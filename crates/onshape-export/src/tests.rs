@@ -714,3 +714,25 @@ fn assemblies_export_fail_disable_and_resume() {
         std::fs::remove_dir_all(p).unwrap();
     }
 }
+
+#[test]
+fn macos_browser_runs_as_its_own_app() {
+    // Started through `open`, Chrome is its own app to macOS, so what its updater does to an
+    // app bundle is never charged to Lifeboat ("Lifeboat was prevented from modifying apps").
+    let exe = Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome");
+    assert_eq!(
+        browser::app_bundle(exe),
+        Some(PathBuf::from("/Applications/Google Chrome.app"))
+    );
+    assert_eq!(
+        browser::app_bundle(Path::new("/usr/bin/google-chrome")),
+        None
+    );
+
+    let profile = Path::new("/Users/x/Library/Application Support/Lifeboat/browser profile");
+    let ps = "  101 /usr/bin/other --user-data-dir=/elsewhere\n\
+  202 /Applications/Google Chrome.app/Contents/Frameworks/Helper --type=renderer --user-data-dir=/Users/x/Library/Application Support/Lifeboat/browser profile\n\
+  303 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/x/Library/Application Support/Lifeboat/browser profile --remote-debugging-port=0\n";
+    assert_eq!(browser::main_pid_in(ps, profile), Some(303));
+    assert_eq!(browser::main_pid_in("", profile), None);
+}
