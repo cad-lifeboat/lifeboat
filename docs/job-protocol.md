@@ -1,0 +1,143 @@
+# Onshape export jobs: asking Lifeboat from another program
+
+Another program on the same computer (a *requester*) can ask Lifeboat to export Onshape
+documents, follow the progress, and cancel. It uses the same file layout and rules as the
+[Fusion Bulk Export job protocol](https://github.com/cad-lifeboat/fusion-bulk-export/blob/main/docs/job-protocol.md),
+in Lifeboat's own folder so the two never take each other's jobs.
+
+Lifeboat runs a job only while it is open, one export at a time (its window's own export and jobs
+share one queue), and shows the job in its window with a **Stop** button.
+
+## Files
+
+```
+~/.cad-export/                       Windows: %USERPROFILE%\.cad-export\
+  agents/
+    lifeboat-onshape.json            Lifeboat announces itself (written by Lifeboat)
+  onshape-jobs/
+    <job id>.json                    a job (written by the requester, never changed by Lifeboat)
+    <job id>.status.json             its state and progress (written by Lifeboat only)
+    <job id>.cancel                  a request to cancel it (created by the requester)
+```
+
+- Lifeboat creates the folders if missing, owner-only (mode 0700 on macOS and Linux).
+- All JSON is UTF-8 without a byte-order mark. Times are ISO 8601 with a UTC offset.
+- **Every JSON file is written atomically, by both sides**: write it to a temporary file in the
+  same folder whose name starts with a dot and ends in `.tmp`, then rename it into place.
+  Readers skip names starting with `.` and names ending in `.tmp`.
+- A job id is 1 to 64 characters from `A-Z a-z 0-9 . _ -`, starts with a letter or digit, does not
+  end in `.status` or `.cancel`, and equals the job file's name without `.json`. A random UUID is
+  the suggested form.
+
+## The agent file
+
+While Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json` up to date (at most
+2 s apart) and removes it when it quits.
+
+```json
+{
+  "protocol": 1,
+  "protocols": [1],
+  "agent": "lifeboat-onshape",
+  "exporter": "lifeboat-onshape",
+  "version": "0.1.0",
+  "pid": 41237,
+  "started": "2026-11-29T09:12:40.512+00:00",
+  "updated": "2026-11-29T09:30:11.004+00:00",
+  "busy": null,
+  "job": null,
+  "jobs_dir": "/Users/someone/.cad-export/onshape-jobs",
+  "features": ["export", "documents", "step", "cancel", "canceled", "paused_until", "saved"]
+}
+```
+
+- `busy`: `null`, `"window"` (an export started in Lifeboat's window) or `"job"`. A job written
+  while Lifeboat is busy waits its turn.
+- **Is Lifeboat there?** No file: not open. `updated` under 60 s old: open. Older: open only while
+  the process `pid` runs (else it crashed and left the file).
+- **Starting Lifeboat** when it is not open: on macOS `open -a Lifeboat`; on Windows run
+  `%LOCALAPPDATA%\Lifeboat\lifeboat.exe` (the default per-user install); on Linux the AppImage or
+  `lifeboat` from the `.deb`. A job can be written before Lifeboat starts: it is taken when
+  Lifeboat opens.
+
+## The job file
+
+```json
+{
+  "protocol": 1,
+  "id": "6f1c2a9e-3b4d-4e8f-9a21-0c5d7e3f1b2a",
+  "requested": "2026-11-29T09:31:00+00:00",
+  "requester": "Example importer 1.4",
+  "action": "export",
+  "output_dir": "/Users/someone/Onshape export",
+  "documents": ["https://cad.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef/e/fedcba9876543210fedcba98"],
+  "step": true
+}
+```
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `protocol` | integer | required | `1`. |
+| `id` | string | required | Equal to the file name without `.json`. |
+| `requested` | string | required | When the job was written. Jobs run in this order (then file time, then id). |
+| `requester` | string | `""` | The requesting program, shown to the person in Lifeboat's window ("Exporting for …"). At most 200 characters. |
+| `action` | string | `"export"` | `"export"` only. |
+| `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
+| `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
+| `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). A Part Studio with only sketches has no STEP; the status `message` says so. |
+| `x-*` | any | | The requester's own fields; ignored. |
+
+Any other field, a wrong type, or a link that is not an Onshape document link fails the job at
+once (`failed`, reason `invalid_job`, the message saying what is wrong). A `protocol` other than
+`1` fails it with `unsupported_protocol`.
+
+## Claiming and running
+
+1. Lifeboat scans `onshape-jobs/` every 2 s for `<id>.json` files without `<id>.status.json`.
+2. It claims one by creating `<id>.status.json` exclusively (a temporary file hard-linked to the
+   final name; an exclusive create where hard links are not available), so a job runs once.
+3. It validates it, creates `output_dir`, and runs it while keeping the status file up to date.
+
+## The status file
+
+```json
+{
+  "protocol": 1,
+  "id": "6f1c2a9e-3b4d-4e8f-9a21-0c5d7e3f1b2a",
+  "agent": "lifeboat-onshape",
+  "state": "paused",
+  "reason": null,
+  "message": "Onshape asked to slow down; carrying on by itself later.",
+  "updated": "2026-11-29T09:33:02.118+00:00",
+  "started": "2026-11-29T09:31:02.004+00:00",
+  "finished": null,
+  "progress": {"done": 3, "total": 7},
+  "paused_until": "2026-11-29T09:38:00Z",
+  "saved": ["/Users/someone/Onshape export/Bracket.onshape-bundle", "/Users/someone/Onshape export/Bracket.step"]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed` or `canceled`. A requester must not wait for `queued`; it may never be seen. |
+| `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`. An unknown reason means `error`. |
+| `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
+| `progress` | `done` of `total` Part Studios (`total` is `null` until Lifeboat knows it). |
+| `paused_until` | While `paused`: when Lifeboat carries on by itself. |
+| `saved` | Paths of the files written so far (bundles and STEP files), in order. |
+
+A job that is canceled or fails keeps the files saved so far. Running the same job again (a new
+id, the same `output_dir`) carries on: Part Studios already saved are not fetched again (Lifeboat
+keeps its place in `output_dir/.onshape-export-state.json`).
+
+## Canceling
+
+Create `<id>.cancel` (empty) in `onshape-jobs/`. Lifeboat notices within a second, stops, and
+writes `canceled` with reason `canceled`. The person's **Stop** button in Lifeboat ends a job the
+same way.
+
+## Versioning
+
+`protocol` is an integer; within protocol 1 changes are additive only (new optional job fields,
+announced in the agent file's `features` first; new status fields; new `reason` codes). A
+requester ignores status fields it does not know. Anything else is protocol 2.

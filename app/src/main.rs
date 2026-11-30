@@ -1,0 +1,187 @@
+// No console window behind the app on Windows (release builds).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod onshape;
+
+use lifeboat_core::fusion;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
+
+#[derive(Default)]
+struct AppState {
+    /// The release chosen by the last status check; installed by fusion_install.
+    offer: Mutex<Option<fusion::Offer>>,
+}
+
+#[derive(Serialize)]
+struct AppInfo {
+    version: &'static str,
+    os: &'static str,
+}
+
+#[tauri::command]
+fn app_info() -> AppInfo {
+    AppInfo { version: env!("CARGO_PKG_VERSION"), os: std::env::consts::OS }
+}
+
+#[derive(Serialize)]
+struct FusionStatus {
+    /// Fusion runs on this system (macOS, Windows).
+    supported: bool,
+    addins_dir: Option<String>,
+    installed: Option<fusion::Installed>,
+    agent: fusion::Agent,
+    offer: Option<fusion::Offer>,
+    plan: Option<fusion::Plan>,
+}
+
+fn home() -> Result<PathBuf, String> {
+    fusion::home_dir().ok_or_else(|| "Lifeboat could not find your home folder.".to_string())
+}
+
+/// What is installed, whether Fusion runs it, and what Lifeboat would install. Asks GitHub once
+/// (the latest release's info; the release list only when the latest can't be used).
+#[tauri::command]
+async fn fusion_status(state: State<'_, AppState>, check_online: bool) -> Result<FusionStatus, String> {
+    let status = tauri::async_runtime::spawn_blocking(move || -> Result<FusionStatus, String> {
+        let home = home()?;
+        let agent = fusion::agent(&home);
+        let Some(addins) = fusion::addins_dir() else {
+            return Ok(FusionStatus { supported: false, addins_dir: None, installed: None, agent, offer: None, plan: None });
+        };
+        let installed = fusion::installed(&addins);
+        let offer = if check_online { fusion::choose_offer(&fusion::NetHttp::new()) } else { fusion::Offer::built_in(None) };
+        let plan = fusion::plan(installed.as_ref(), &offer.version);
+        Ok(FusionStatus {
+            supported: true,
+            addins_dir: Some(addins.display().to_string()),
+            installed,
+            agent,
+            offer: Some(offer),
+            plan: Some(plan),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    *state.offer.lock().unwrap() = status.offer.clone();
+    Ok(status)
+}
+
+/// Is the add-in switched on in a running Fusion? Reads one local file; the window asks every
+/// few seconds while it shows the step the person does in Fusion.
+#[tauri::command]
+fn fusion_agent() -> Result<fusion::Agent, String> {
+    Ok(fusion::agent(&home()?))
+}
+
+#[derive(Clone, Serialize)]
+struct Progress {
+    phase: String,
+    done: u64,
+    total: Option<u64>,
+}
+
+#[tauri::command]
+async fn fusion_install(app: AppHandle, state: State<'_, AppState>) -> Result<fusion::Done, String> {
+    let offer = state
+        .offer
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Check for the add-in first.".to_string())?;
+    let previous_dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("previous-add-ins");
+    let emitter = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = home()?;
+        let addins = fusion::addins_dir().ok_or_else(|| "Fusion does not run on this computer.".to_string())?;
+        let target = fusion::Target { addins: &addins, home: &home, previous_dir: &previous_dir };
+        let mut last_emit = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        let mut progress = |phase: &str, done: u64, total: Option<u64>| {
+            let final_step = total.map(|t| done >= t).unwrap_or(false);
+            if final_step || last_emit.elapsed().as_millis() >= 100 {
+                last_emit = std::time::Instant::now();
+                let _ = emitter.emit("fusion-progress", Progress { phase: phase.into(), done, total });
+            }
+        };
+        fusion::install_offer(&fusion::NetHttp::new(), &offer, &target, &mut progress).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Pick a folder; None when the person cancels.
+#[tauri::command]
+async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = app.dialog().file().set_title("Choose where to save your designs");
+        if let Some(start) = start.filter(|s| !s.is_empty()) {
+            dialog = dialog.set_directory(start);
+        }
+        dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn default_folder(name: String) -> Result<String, String> {
+    let safe: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == ' ').collect();
+    Ok(home()?.join("Documents").join("Lifeboat").join(safe).display().to_string())
+}
+
+/// Open a folder in Finder / Explorer / the file manager, creating it first if needed.
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return Err("Not a folder path.".into());
+    }
+    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Open one of Lifeboat's help pages in the default browser. Only these sites.
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    const ALLOWED: &[&str] = &["https://github.com/cad-lifeboat/", "https://cad.onshape.com/", "https://www.google.com/chrome/", "https://www.microsoft.com/edge"];
+    if !ALLOWED.iter().any(|prefix| url.starts_with(prefix)) {
+        return Err("Lifeboat opens only its own help links.".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState::default())
+        .manage(onshape::OnshapeState::default())
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            fusion_status,
+            fusion_agent,
+            fusion_install,
+            choose_folder,
+            default_folder,
+            open_folder,
+            open_link,
+            onshape::onshape_available,
+            onshape::onshape_start,
+            onshape::onshape_stop,
+            onshape::onshape_forget_sign_in,
+        ])
+        .setup(|app| {
+            onshape::start_job_watcher(app.handle().clone());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Lifeboat could not start")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                onshape::remove_agent(app);
+            }
+        });
+}

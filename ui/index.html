@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lifeboat</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <main>
+    <!-- Home -->
+    <section id="home" class="screen">
+      <header class="brand">
+        <img src="logo.svg" alt="" width="56" height="56">
+        <div>
+          <h1>Lifeboat</h1>
+          <p class="lede">Get your designs out of your cloud CAD, onto your own disk.</p>
+        </div>
+      </header>
+      <div class="cards">
+        <button class="card" id="go-fusion" type="button">
+          <span class="card-title">Fusion</span>
+          <span class="card-text">Puts the exporter add-in into Fusion. It saves every design in your account as .f3d and STEP files, in your own folders.</span>
+          <span class="card-go">Set up Fusion →</span>
+        </button>
+        <button class="card" id="go-onshape" type="button">
+          <span class="card-title">Onshape</span>
+          <span class="card-text">Saves your Onshape Part Studios through your own browser. No API key, no developer account.</span>
+          <span class="card-go">Export from Onshape →</span>
+        </button>
+      </div>
+      <p class="fine">Lifeboat only reads from your accounts. It never changes or deletes anything in them. <span id="version"></span></p>
+    </section>
+
+    <!-- Fusion -->
+    <section id="fusion" class="screen" hidden>
+      <button class="back" type="button" data-back>← Back</button>
+      <h2>Fusion</h2>
+      <div id="fusion-unsupported" class="panel" hidden>
+        <p>Fusion runs only on macOS and Windows, so there is nothing to set up on this computer.</p>
+      </div>
+      <div id="fusion-main">
+        <div class="panel status">
+          <div class="row"><span class="label">In Fusion now</span><span id="f-installed">Checking…</span></div>
+          <div class="row"><span class="label">Available</span><span id="f-offer">Checking…</span></div>
+          <p id="f-note" class="note" hidden></p>
+        </div>
+        <div class="actions">
+          <button id="f-install" class="primary" type="button" disabled>Install</button>
+          <span id="f-message" class="message" role="status"></span>
+        </div>
+        <div id="f-progress" class="progress" hidden><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
+        <div id="f-done" class="panel success" hidden></div>
+        <div id="f-steps" class="panel steps" hidden>
+          <h3>One step in Fusion</h3>
+          <ol>
+            <li id="f-step-open">Open Fusion.</li>
+            <li>Press <kbd>Shift</kbd>+<kbd>S</kbd> (or <b>Utilities → Add-Ins → Scripts and Add-Ins</b>).</li>
+            <li>Find <b>FusionBulkExport</b> in the list: type its name in <b>Search</b>, or check <b>Add-ins</b> under <b>Type</b>.</li>
+            <li>Check its <b>Run on Startup</b> box first, then switch <b>Run</b> on. The window closes when you do; that is normal.</li>
+          </ol>
+          <div id="f-live" class="live waiting"><span class="dot"></span><span class="live-text">Waiting for the add-in to start in Fusion…</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Onshape -->
+    <section id="onshape" class="screen" hidden>
+      <button class="back" type="button" data-back>← Back</button>
+      <h2>Onshape</h2>
+      <div id="o-unavailable" class="panel note" hidden>Onshape export is not in this build of Lifeboat yet.</div>
+      <div id="o-job" class="panel info" hidden></div>
+
+      <form id="o-form" class="panel form" autocomplete="off">
+        <label class="field">
+          <span class="label">Save into</span>
+          <span class="folder-row">
+            <input id="o-folder" type="text" readonly>
+            <button id="o-choose" type="button">Change…</button>
+          </span>
+        </label>
+        <label class="field">
+          <span class="label">Documents</span>
+          <textarea id="o-links" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
+          <span class="hint">Paste Onshape document links, one per line. Open a document in Onshape and copy the address bar. Lifeboat saves every Part Studio in it.</span>
+        </label>
+        <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+        <div class="actions">
+          <button id="o-start" class="primary" type="submit">Start export</button>
+          <span id="o-message" class="message" role="status"></span>
+        </div>
+        <p class="hint">Lifeboat opens Chrome or Edge in a window of its own. Sign in to Onshape there the first time; your password goes only to Onshape.</p>
+      </form>
+
+      <div id="o-run" class="panel" hidden>
+        <div id="o-paused" class="paused" hidden></div>
+        <div class="progress"><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
+        <p id="o-step-text" class="step-text"></p>
+        <ul id="o-saved" class="saved"></ul>
+        <div class="actions">
+          <button id="o-stop" type="button">Stop</button>
+          <button id="o-resume" class="primary" type="button" hidden>Resume</button>
+          <button id="o-open" type="button" hidden>Open the folder</button>
+          <button id="o-again" type="button" hidden>Export more</button>
+        </div>
+      </div>
+
+      <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg"></span></p>
+    </section>
+  </main>
+  <script src="app.js"></script>
+</body>
+</html>

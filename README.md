@@ -1,0 +1,86 @@
+# Lifeboat
+
+Get your designs out of your cloud CAD, onto your own disk.
+
+Lifeboat is a small desktop app for macOS, Windows and Linux. It has two buttons:
+
+- **Fusion**: puts the [Fusion Bulk Export](https://github.com/cad-lifeboat/fusion-bulk-export)
+  add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
+  one step you do in Fusion yourself, and tells you when the add-in is on. The export itself runs
+  inside Fusion.
+- **Onshape**: saves your Onshape Part Studios through your own Chrome or Edge, with no API key.
+  You sign in to Onshape in a browser window Lifeboat opens; your password goes only to Onshape.
+  Each Part Studio becomes one `.onshape-bundle` file, and a `.step` beside it (you can switch
+  that off).
+
+Lifeboat only reads from your accounts. It never changes or deletes anything in them.
+
+## Install
+
+Download the installer for your computer from the releases page:
+
+| Computer | File |
+|---|---|
+| Mac (Apple silicon or Intel) | `Lifeboat_<version>_universal.dmg` |
+| Windows | `Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
+| Linux | `Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
+
+The builds are not signed yet, so the first time your computer asks whether to trust it. The
+steps for each system are in [docs/first-run.md](docs/first-run.md).
+
+## Using it
+
+**Fusion.** Click **Fusion**, then **Install** (or **Update**). Then, in Fusion: press
+**Shift+S**, find **FusionBulkExport**, check **Run on Startup**, and switch **Run** on.
+Lifeboat shows "The add-in is on in Fusion" when it sees it. To export, open the **Utilities** tab
+in Fusion and click **Fusion Bulk Export**.
+
+- Lifeboat installs the newest release of the add-in that it knows how to work with. Without an
+  internet connection it installs the copy built into it.
+- It never replaces the add-in while it is exporting, and never puts an older version over a
+  newer one. The version that was there before is kept in Lifeboat's own folder.
+
+**Onshape.** Click **Onshape**, choose a folder, paste the links of the documents you want (one
+per line: open the document in Onshape and copy the address bar), and click **Start export**.
+
+- Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
+  there the first time. **Forget my Onshape sign-in** deletes that profile.
+- If Onshape asks it to slow down, Lifeboat pauses and says until when, then carries on by
+  itself. **Stop** stops; **Resume** carries on where it stopped.
+- When it is done, **Open the folder** shows the files.
+
+## Privacy
+
+- Everything stays on your computer. Lifeboat has no account, no server and no analytics.
+- It connects only to GitHub (to download the Fusion add-in and its checksum) and, for Onshape,
+  to Onshape itself through the browser window it opens.
+- Your Onshape sign-in lives in Lifeboat's own browser profile on your computer, never in
+  Lifeboat. **Forget my Onshape sign-in** deletes it.
+- The exported files go only to the folder you choose.
+
+## For other programs
+
+Other programs on the same computer can ask Lifeboat for an Onshape export with a job file, and
+follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
+
+## Building
+
+- Rust (stable) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
+  build step).
+- Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev` and `patchelf`.
+- `cargo test -p lifeboat-core -p onshape-export` runs the tests.
+- `cd app && npx @tauri-apps/cli@2.12.5 build` builds the installers into `target/release/bundle/`.
+- Before every push a privacy scan checks the files and commit messages (`.githooks/pre-push`, on
+  with `git config core.hooksPath .githooks`; by hand: `python3 scripts/privacy_scan.py`, and
+  `python3 scripts/privacy_scan.py --assets FILE...` for installers before a release). Its word
+  list stays on the maintainer's computer, never in the repository.
+
+## Not affiliated
+
+Lifeboat is an independent project. It is not made, endorsed or supported by Autodesk or PTC.
+Autodesk and Fusion are trademarks of Autodesk, Inc.; Onshape is a trademark of PTC Inc. They are
+named here only to say what Lifeboat works with.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

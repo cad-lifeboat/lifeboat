@@ -1,0 +1,378 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+mod assembly;
+mod browser;
+mod bundle;
+mod fetch;
+mod links;
+mod resume;
+mod time;
+pub use browser::find_browser;
+pub use fetch::{Clock, Fetcher, Response, SystemClock, Transport};
+pub use links::{parse_link, valid_host, Link};
+use time::utc_now;
+pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
+#[derive(Serialize, Debug, Clone)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Event {
+    Step {
+        text: String,
+    },
+    Progress {
+        n: usize,
+        total: usize,
+    },
+    Request {
+        count: u32,
+    },
+    SignInNeeded,
+    Paused {
+        until: String,
+    },
+    Saved {
+        path: PathBuf,
+    },
+    NoStep {
+        part_studio: String,
+    },
+    Error {
+        plain: String,
+    },
+    Finished {
+        saved: usize,
+        failed: usize,
+        stopped: bool,
+    },
+}
+pub struct Options {
+    pub profile_dir: PathBuf,
+    pub out_dir: PathBuf,
+    pub state_file: Option<PathBuf>,
+    pub min_interval: Duration,
+    pub headless: bool,
+    pub save_step: bool,
+}
+impl Options {
+    pub fn new(profile_dir: PathBuf, out_dir: PathBuf) -> Self {
+        Self {
+            profile_dir,
+            out_dir,
+            state_file: None,
+            min_interval: Duration::from_secs(2),
+            headless: false,
+            save_step: true,
+        }
+    }
+}
+#[derive(Default, Debug)]
+pub struct Summary {
+    pub saved: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub stopped: bool,
+}
+static PROFILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+pub fn delete_profile(p: &Path) -> std::io::Result<()> {
+    let profiles = PROFILES.lock().unwrap();
+    let p = std::fs::canonicalize(p)?;
+    if profiles.contains(&p) || browser_running(&p) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::WouldBlock,
+            "The browser is still open.",
+        ));
+    }
+    std::fs::remove_dir_all(p)
+}
+fn browser_running(p: &Path) -> bool {
+    std::fs::read_to_string(p.join("DevToolsActivePort"))
+        .ok()
+        .and_then(|s| s.lines().next()?.parse::<u16>().ok())
+        .is_some_and(|port| std::net::TcpStream::connect(("127.0.0.1", port)).is_ok())
+}
+pub fn export(
+    links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+) -> Result<Summary, String> {
+    let result: Result<Summary, String> = (|| {
+        std::fs::create_dir_all(&opts.profile_dir)
+            .map_err(|_| "Could not create the sign-in folder.")?;
+        let p = std::fs::canonicalize(&opts.profile_dir)
+            .map_err(|_| "Could not open the sign-in folder.")?;
+        {
+            let mut ps = PROFILES.lock().unwrap();
+            if ps.contains(&p) || browser_running(&p) {
+                return Err("Close the browser using this sign-in folder and try again.".into());
+            }
+            ps.push(p.clone());
+        }
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                PROFILES.lock().unwrap().retain(|p| p != &self.0);
+            }
+        }
+        let _guard = Guard(p);
+        events(Event::Step {
+            text: "Opening Onshape in the browser…".into(),
+        });
+        let browser = browser::launch(&opts.profile_dir, opts.headless)?;
+        let mut tab = browser.tab()?;
+        export_with_transport(links, opts, events, cancel, &mut tab, &SystemClock)
+    })();
+    if let Err(e) = &result {
+        events(Event::Error { plain: e.clone() });
+        events(Event::Finished {
+            saved: 0,
+            failed: 1,
+            stopped: false,
+        });
+    }
+    result
+}
+/// Injectable browser request and time interfaces for embedding and offline testing.
+pub fn export_with_transport(
+    links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+) -> Result<Summary, String> {
+    let mut summary = Summary::default();
+    let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
+    let run = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&opts.out_dir)
+            .map_err(|_| "Could not open the chosen output folder.")?;
+        let mut state = resume::load(opts.state_file.as_deref())?;
+        let mut groups: Vec<(String, Vec<Link>)> = Vec::new();
+        for raw in links {
+            let Some(link) = parse_link(raw) else {
+                summary.failed += 1;
+                events(Event::Error {
+                    plain: "Use an Onshape document link: https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…".into(),
+                });
+                continue;
+            };
+            if let Some((_, group)) = groups.iter_mut().find(|(host, _)| host == &link.host) {
+                group.push(link);
+            } else {
+                groups.push((link.host.clone(), vec![link]));
+            }
+        }
+        let mut skipped_assemblies = false;
+        for (host, group) in groups {
+            f.use_host(&host)?;
+            f.wait_for_sign_in(false)?;
+            let mut work = Vec::new();
+            for link in group {
+                let found = (|| -> Result<_, String> {
+                    let mid = f.json(
+                        "GET",
+                        &format!(
+                            "/documents/d/{}/{}/{}/currentmicroversion",
+                            link.document_id, link.kind, link.workspace_or_version_id
+                        ),
+                        "",
+                        None,
+                    )?["microversion"]
+                        .as_str()
+                        .ok_or("Onshape did not provide a document revision.")?
+                        .to_owned();
+                    let name =
+                        f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
+                            ["name"]
+                            .as_str()
+                            .unwrap_or("onshape")
+                            .to_owned();
+                    let tabs = list_elements(&mut f, &link, &mid)?;
+                    Ok((mid, name, tabs))
+                })();
+                match found {
+                    Ok((mid, name, tabs)) => {
+                        for tab in tabs {
+                            if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
+                                if !skipped_assemblies {
+                                    events(Event::Step {
+                                        text: "Skipping assemblies: STEP files are turned off."
+                                            .into(),
+                                    });
+                                    skipped_assemblies = true;
+                                }
+                                continue;
+                            }
+                            if !work
+                                .iter()
+                                .any(|(l, m, _, t): &(Link, String, String, Value)| {
+                                    l.document_id == link.document_id
+                                        && m == &mid
+                                        && t["id"] == tab["id"]
+                                })
+                            {
+                                work.push((link.clone(), mid.clone(), name.clone(), tab));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        f.check()?;
+                        summary.failed += 1;
+                        events(Event::Error { plain: e });
+                    }
+                }
+            }
+            let total = work.len();
+            for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
+                f.check()?;
+                let eid = tab["id"].as_str().unwrap_or("");
+                if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                    if opts.save_step {
+                        let record = state
+                            .iter_mut()
+                            .find(|r| {
+                                r.host == link.host
+                                    && r.document == link.document_id
+                                    && r.element == eid
+                                    && r.microversion == mid
+                                    && r.path.is_file()
+                            })
+                            .unwrap();
+                        if let Some(path) = resume::restore_step(record)? {
+                            events(Event::Saved { path });
+                        }
+                        resume::store(opts.state_file.as_deref(), &state)?;
+                    }
+                    summary.skipped += 1;
+                } else {
+                    events(Event::Step {
+                        text: format!(
+                            "Saving {}…",
+                            tab["name"].as_str().unwrap_or("the Part Studio")
+                        ),
+                    });
+                    let result = if tab["elementType"] == "ASSEMBLY" {
+                        assembly::save(&mut f, &link, &name, &tab, opts)
+                            .map(|path| (path, None, false))
+                    } else {
+                        bundle::save(&mut f, &link, &mid, &name, &tab, opts)
+                    };
+                    match result {
+                        Ok((path, step_path, sketch_only)) => {
+                            state.push(resume::HostedRecord {
+                                host: link.host.clone(),
+                                record: resume::Record {
+                                    document: link.document_id.clone(),
+                                    element: eid.into(),
+                                    microversion: mid.clone(),
+                                    path: path.clone(),
+                                    step_path: step_path.clone(),
+                                },
+                            });
+                            resume::store(opts.state_file.as_deref(), &state)?;
+                            summary.saved += 1;
+                            events(Event::Saved { path });
+                            if let Some(path) = step_path {
+                                events(Event::Saved { path });
+                            }
+                            if sketch_only {
+                                let part_studio =
+                                    tab["name"].as_str().unwrap_or("Part Studio").to_owned();
+                                events(Event::Step { text: format!("{part_studio} has only sketches, so there is no STEP file for it.") });
+                                events(Event::NoStep { part_studio });
+                            }
+                        }
+                        Err(e) => {
+                            f.check()?;
+                            summary.failed += 1;
+                            events(Event::Error { plain: e });
+                        }
+                    }
+                }
+                events(Event::Progress { n: n + 1, total });
+            }
+        }
+        Ok(())
+    })();
+    summary.stopped = cancel.load(Ordering::Relaxed);
+    if let Err(e) = run {
+        if !summary.stopped {
+            summary.failed += 1;
+            events(Event::Error { plain: e });
+        }
+    }
+    events(Event::Finished {
+        saved: summary.saved,
+        failed: summary.failed,
+        stopped: summary.stopped,
+    });
+    Ok(summary)
+}
+/// Lists selected Part Studios at an immutable document revision.
+pub fn list_part_studios(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+) -> Result<Vec<Value>, String> {
+    f.use_host(&link.host)?;
+    Ok(list_elements(f, link, mid)?
+        .into_iter()
+        .filter(|t| t["elementType"] == "PARTSTUDIO")
+        .collect())
+}
+fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Value>, String> {
+    let rows = f.json(
+        "GET",
+        &format!("/documents/d/{}/m/{mid}/elements", link.document_id),
+        "",
+        None,
+    )?;
+    let all: Vec<Value> = rows
+        .as_array()
+        .ok_or("Onshape did not provide the document tabs.")?
+        .iter()
+        .filter(|t| t["elementType"] == "PARTSTUDIO" || t["elementType"] == "ASSEMBLY")
+        .cloned()
+        .collect();
+    if let Some(e) = &link.element_id {
+        if let Some(t) = all.iter().find(|t| t["id"] == e.as_str()) {
+            return Ok(vec![t.clone()]);
+        }
+    }
+    Ok(all)
+}
+fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tmp = path.with_extension(format!(
+        "tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result: std::io::Result<()> = (|| {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod hosts_tests;

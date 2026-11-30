@@ -1,0 +1,717 @@
+//! Install or update the Fusion Bulk Export add-in in Fusion's AddIns folder.
+//!
+//! Follows the add-in's own rules (its docs/job-protocol.md, "Installing the add-in"):
+//! - Use the latest release whose `protocol` Lifeboat speaks; otherwise the newest older one that
+//!   qualifies; otherwise the copy built into Lifeboat (so it works offline).
+//! - Check the zip's SHA-256 before writing anything.
+//! - Copy into a temporary folder beside the target, move the old folder aside (Lifeboat keeps it
+//!   in its own data folder, not in AddIns, so Fusion lists one add-in), rename the new one in.
+//! - Never replace the add-in while it is exporting; never install an older version over a newer.
+//! - Only the person can switch it on in Fusion; Lifeboat says how and watches for it.
+
+use crate::version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const ADDIN_NAME: &str = "FusionBulkExport";
+pub const REPO: &str = "cad-lifeboat/fusion-bulk-export";
+pub const RELEASE_INFO_NAME: &str = "FusionBulkExport-release.json";
+pub const LATEST_RELEASE_INFO_URL: &str =
+    "https://github.com/cad-lifeboat/fusion-bulk-export/releases/latest/download/FusionBulkExport-release.json";
+pub const RELEASES_API_URL: &str = "https://api.github.com/repos/cad-lifeboat/fusion-bulk-export/releases?per_page=30";
+/// Zips are downloaded only from this project's own releases.
+pub const DOWNLOAD_PREFIX: &str = "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/";
+/// Job protocols Lifeboat knows the add-in by. A release with another number is skipped.
+pub const SUPPORTED_PROTOCOLS: &[u32] = &[1];
+
+/// The release built into Lifeboat, used when the network or GitHub is not there.
+pub const BUILTIN_VERSION: &str = "0.4.3";
+pub const BUILTIN_SHA256: &str = "06f48cccdf0be90c081c512d15826d836291d957477c7289f2b81d4c122b7487";
+pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.4.3.zip");
+
+const MANIFEST: &str = "FusionBulkExport.manifest";
+const STAMP: &str = "install-stamp.json";
+const STAGING: &str = ".FusionBulkExport-installing";
+const AGENT_FILE: &str = "fusion-bulk-export.json";
+/// Release info and the API's release list (with release notes) stay well under this.
+const MAX_INFO_BYTES: usize = 4 * 1024 * 1024;
+const MAX_ZIP_BYTES: usize = 50 * 1024 * 1024;
+const MAX_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
+/// Old add-in folders kept in Lifeboat's data folder after an update.
+const KEEP_PREVIOUS: usize = 3;
+
+// ---------------------------------------------------------------------------------------------
+// Where things are
+
+/// Fusion's per-user AddIns folder, or None on a system Fusion does not run on (Linux).
+pub fn addins_dir() -> Option<PathBuf> {
+    addins_dir_for(std::env::consts::OS, &|name| std::env::var_os(name).map(PathBuf::from))
+}
+
+pub fn addins_dir_for(os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
+    let base = match os {
+        "windows" => env("APPDATA")?,
+        "macos" => env("HOME")?.join("Library").join("Application Support"),
+        _ => return None,
+    };
+    Some(base.join("Autodesk").join("Autodesk Fusion 360").join("API").join("AddIns"))
+}
+
+/// The person's home folder.
+pub fn home_dir() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(name).map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
+}
+
+// ---------------------------------------------------------------------------------------------
+// What is installed, and is it running
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Installed {
+    pub path: PathBuf,
+    /// From install-stamp.json, else the manifest; None when neither can be read.
+    pub version: Option<String>,
+    /// A link to a developer's checkout: Lifeboat leaves it alone.
+    pub is_link: bool,
+}
+
+pub fn installed(addins: &Path) -> Option<Installed> {
+    let path = addins.join(ADDIN_NAME);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    let is_link = meta.file_type().is_symlink();
+    let version = read_version(&path.join(STAMP)).or_else(|| read_version(&path.join(MANIFEST)));
+    Some(Installed { path, version, is_link })
+}
+
+fn read_version(file: &Path) -> Option<String> {
+    let text = fs::read_to_string(file).ok()?;
+    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    value.get("version")?.as_str().map(str::to_owned)
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Agent {
+    /// No agent file: Fusion is closed, or the add-in is not switched on.
+    NotRunning,
+    /// The add-in is on in a running Fusion. `busy`: "button" or "job" while it exports.
+    Running { version: Option<String>, busy: Option<String> },
+}
+
+impl Agent {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, Agent::Running { busy: Some(_), .. })
+    }
+}
+
+/// The add-in's agent file (~/.cad-export/agents/fusion-bulk-export.json), read as its protocol
+/// says: a fresh heartbeat (under 60 s) means running; a stale one means running only while
+/// Fusion's process is still there (Fusion can hold the heartbeat up for minutes).
+pub fn agent(home: &Path) -> Agent {
+    agent_at(home, SystemTime::now(), &process_alive)
+}
+
+pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Agent {
+    let file = home.join(".cad-export").join("agents").join(AGENT_FILE);
+    let Ok(text) = fs::read_to_string(&file) else { return Agent::NotRunning };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        // Being rewritten right now: it exists, so the add-in is there.
+        return Agent::Running { version: None, busy: None };
+    };
+    let fresh = value
+        .get("updated")
+        .and_then(|v| v.as_str())
+        .and_then(parse_utc)
+        .map(|updated| now.duration_since(updated).unwrap_or(Duration::ZERO) < Duration::from_secs(60))
+        .unwrap_or(false);
+    if !fresh {
+        let pid = value.get("pid").and_then(|v| v.as_u64()).and_then(|p| u32::try_from(p).ok());
+        if !pid.map(alive).unwrap_or(false) {
+            return Agent::NotRunning; // Fusion crashed and left the file behind.
+        }
+    }
+    Agent::Running {
+        version: value.get("version").and_then(|v| v.as_str()).map(str::to_owned),
+        busy: value.get("busy").and_then(|v| v.as_str()).map(str::to_owned),
+    }
+}
+
+/// "2026-11-23T09:30:11.004000+00:00" (or with Z) -> a time; None when it is not UTC ISO 8601.
+pub fn parse_utc(text: &str) -> Option<SystemTime> {
+    let text = text.trim();
+    let (date, rest) = text.split_once('T')?;
+    let mut d = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (year, month, day) = (d.next()??, d.next()??, d.next()??);
+    let time_end = rest.find(['Z', '+', '-']).unwrap_or(rest.len());
+    let (clock, zone) = rest.split_at(time_end);
+    if !(zone == "Z" || zone == "+00:00" || zone.is_empty()) {
+        return None;
+    }
+    let mut t = clock.split(':');
+    let hour: i64 = t.next()?.parse().ok()?;
+    let minute: i64 = t.next()?.parse().ok()?;
+    let seconds: f64 = t.next().unwrap_or("0").parse().ok()?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+        return None;
+    }
+    // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let secs = days * 86400 + hour * 3600 + minute * 60;
+    if secs < 0 {
+        return None;
+    }
+    Some(UNIX_EPOCH + Duration::from_secs(secs as u64) + Duration::from_secs_f64(seconds.max(0.0)))
+}
+
+#[cfg(unix)]
+pub fn process_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    // Signal 0 checks only. EPERM means it exists but belongs to someone else.
+    let result = unsafe { libc::kill(pid as i32, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(windows)]
+pub fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    if pid == 0 {
+        return false;
+    }
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let mut code: u32 = 0;
+        let ok = GetExitCodeProcess(handle, &mut code) != 0;
+        CloseHandle(handle);
+        ok && code == STILL_ACTIVE as u32
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn process_alive(_pid: u32) -> bool {
+    true
+}
+
+// ---------------------------------------------------------------------------------------------
+// Which release to install
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+pub struct ReleaseInfo {
+    pub version: String,
+    pub zip_url: String,
+    pub sha256: String,
+    pub protocol: u32,
+    #[serde(default)]
+    pub min_fusion: Option<String>,
+}
+
+impl ReleaseInfo {
+    /// Why Lifeboat would not use this release, or None when it can.
+    pub fn problem(&self) -> Option<String> {
+        if !version::is_plain(&self.version) {
+            return Some(format!("its version {:?} is not a release version", self.version));
+        }
+        if !SUPPORTED_PROTOCOLS.contains(&self.protocol) {
+            return Some(format!("it speaks protocol {}, which this Lifeboat does not know", self.protocol));
+        }
+        if !is_sha256(&self.sha256) {
+            return Some("its checksum is malformed".into());
+        }
+        if !self.zip_url.starts_with(DOWNLOAD_PREFIX) {
+            return Some("its download is not on the project's release page".into());
+        }
+        None
+    }
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// The project's latest release.
+    Latest,
+    /// An older release: the latest could not be used (`note` says why).
+    Older,
+    /// The copy inside Lifeboat (offline, or no release qualified).
+    BuiltIn,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Offer {
+    pub version: String,
+    pub sha256: String,
+    pub source: Source,
+    /// None for the built-in copy.
+    pub zip_url: Option<String>,
+    /// Plain words for the person when it is not the latest release.
+    pub note: Option<String>,
+}
+
+impl Offer {
+    pub fn built_in(note: Option<String>) -> Offer {
+        Offer {
+            version: BUILTIN_VERSION.into(),
+            sha256: BUILTIN_SHA256.into(),
+            source: Source::BuiltIn,
+            zip_url: None,
+            note,
+        }
+    }
+
+    fn from_release(info: &ReleaseInfo, source: Source, note: Option<String>) -> Offer {
+        Offer {
+            version: info.version.clone(),
+            sha256: info.sha256.clone(),
+            source,
+            zip_url: Some(info.zip_url.clone()),
+            note,
+        }
+    }
+}
+
+/// Fetches a URL. `progress(done, total)` is called while it downloads.
+pub trait Http {
+    fn get(&self, url: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String>;
+}
+
+fn get_json<T: for<'de> Deserialize<'de>>(http: &dyn Http, url: &str) -> Result<T, String> {
+    let bytes = http.get(url, MAX_INFO_BYTES, &mut |_, _| {})?;
+    serde_json::from_slice(&bytes).map_err(|e| format!("unreadable answer from GitHub ({e})"))
+}
+
+#[derive(Deserialize)]
+struct ApiRelease {
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<ApiAsset>,
+}
+
+#[derive(Deserialize)]
+struct ApiAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// What to install: the latest release Lifeboat can use, else the newest older one, else the
+/// built-in copy. Never newer than what the project published; never a draft or pre-release.
+pub fn choose_offer(http: &dyn Http) -> Offer {
+    let latest: Result<ReleaseInfo, String> = get_json(http, LATEST_RELEASE_INFO_URL);
+    let mut offer = match &latest {
+        Ok(info) => match info.problem() {
+            None => Offer::from_release(info, Source::Latest, None),
+            Some(problem) => older_offer(http, info, &problem),
+        },
+        Err(_) => Offer::built_in(Some("GitHub could not be reached, so Lifeboat uses the copy built into it.".into())),
+    };
+    // A release older than the built-in copy is never better than it.
+    if offer.source != Source::BuiltIn && version::compare(&offer.version, BUILTIN_VERSION).is_lt() {
+        offer = Offer::built_in(offer.note);
+    }
+    offer
+}
+
+fn older_offer(http: &dyn Http, latest: &ReleaseInfo, problem: &str) -> Offer {
+    let note = format!(
+        "The newest release ({}) can't be used by this Lifeboat: {}. Update Lifeboat to get it.",
+        latest.version, problem
+    );
+    let Ok(releases) = get_json::<Vec<ApiRelease>>(http, RELEASES_API_URL) else {
+        return Offer::built_in(Some(note));
+    };
+    let mut candidates: Vec<ReleaseInfo> = Vec::new();
+    for release in releases.iter().filter(|r| !r.draft && !r.prerelease) {
+        let Some(asset) = release.assets.iter().find(|a| a.name == RELEASE_INFO_NAME) else { continue };
+        if !asset.browser_download_url.starts_with(DOWNLOAD_PREFIX) {
+            continue;
+        }
+        if let Ok(info) = get_json::<ReleaseInfo>(http, &asset.browser_download_url) {
+            if info.problem().is_none() && version::compare(&info.version, &latest.version).is_lt() {
+                candidates.push(info);
+            }
+        }
+        if !candidates.is_empty() {
+            break; // The API lists the newest first.
+        }
+    }
+    candidates.sort_by(|a, b| version::compare(&b.version, &a.version));
+    match candidates.first() {
+        Some(info) => Offer::from_release(info, Source::Older, Some(note)),
+        None => Offer::built_in(Some(note)),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What to do
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum Plan {
+    Install,
+    Update { from: Option<String> },
+    UpToDate,
+    /// The installed add-in is newer than the offer: never downgraded.
+    InstalledIsNewer { installed: String },
+    /// A developer's link to a checkout: left alone.
+    DeveloperLink,
+}
+
+pub fn plan(installed: Option<&Installed>, offer_version: &str) -> Plan {
+    let Some(installed) = installed else { return Plan::Install };
+    if installed.is_link {
+        return Plan::DeveloperLink;
+    }
+    match &installed.version {
+        Some(current) => match version::compare(current, offer_version) {
+            std::cmp::Ordering::Less => Plan::Update { from: Some(current.clone()) },
+            std::cmp::Ordering::Equal => Plan::UpToDate,
+            std::cmp::Ordering::Greater => Plan::InstalledIsNewer { installed: current.clone() },
+        },
+        None => Plan::Update { from: None },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Installing
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InstallError {
+    /// Plain words for the person.
+    Refused(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InstallError::Refused(text) | InstallError::Failed(text) => f.write_str(text),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Done {
+    pub installed: PathBuf,
+    pub version: String,
+    /// Where the previous add-in folder was moved, if there was one.
+    pub previous: Option<PathBuf>,
+    /// Fusion was running with the add-in on: the new version starts with Fusion's next start.
+    pub restart_fusion: bool,
+}
+
+pub struct Target<'a> {
+    pub addins: &'a Path,
+    pub home: &'a Path,
+    /// Lifeboat's own folder for old add-in copies.
+    pub previous_dir: &'a Path,
+}
+
+/// Download (or take the built-in copy of) the offer and install it.
+/// `progress(phase, done, total)`: phase is "download", "check" or "install".
+pub fn install_offer(
+    http: &dyn Http,
+    offer: &Offer,
+    target: &Target,
+    progress: &mut dyn FnMut(&str, u64, Option<u64>),
+) -> Result<Done, InstallError> {
+    preflight(target, &offer.version)?;
+    let bytes: Vec<u8> = match &offer.zip_url {
+        None => BUILTIN_ZIP.to_vec(),
+        Some(url) => {
+            if !url.starts_with(DOWNLOAD_PREFIX) {
+                return Err(InstallError::Refused("That download is not on the project's release page.".into()));
+            }
+            http.get(url, MAX_ZIP_BYTES, &mut |done, total| progress("download", done, total)).map_err(|e| {
+                InstallError::Failed(format!("The download did not finish: {e}. Check the internet connection and try again."))
+            })?
+        }
+    };
+    progress("check", 0, None);
+    install_zip(&bytes, &offer.sha256, &offer.version, target, progress)
+}
+
+fn preflight(target: &Target, version: &str) -> Result<(), InstallError> {
+    if agent(target.home).is_busy() {
+        return Err(InstallError::Refused(
+            "Fusion is exporting right now. Wait until the export has finished, then try again.".into(),
+        ));
+    }
+    match plan(installed(target.addins).as_ref(), version) {
+        Plan::DeveloperLink => Err(InstallError::Refused(
+            "The add-in in Fusion is linked to a developer's copy, so Lifeboat leaves it alone.".into(),
+        )),
+        Plan::InstalledIsNewer { installed } => Err(InstallError::Refused(format!(
+            "Fusion already has a newer version ({installed}). Nothing to do."
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Check and install a release zip. Nothing is written unless the checksum matches and the zip
+/// holds the add-in at the expected version.
+pub fn install_zip(
+    bytes: &[u8],
+    expected_sha256: &str,
+    expected_version: &str,
+    target: &Target,
+    progress: &mut dyn FnMut(&str, u64, Option<u64>),
+) -> Result<Done, InstallError> {
+    let digest = hex(&Sha256::digest(bytes));
+    if digest != expected_sha256 {
+        return Err(InstallError::Refused(
+            "The downloaded add-in did not match its published checksum, so it was not installed. Try again later.".into(),
+        ));
+    }
+    preflight(target, expected_version)?;
+    let files = read_addin(bytes)?;
+    let zip_version = files
+        .iter()
+        .find(|(path, _)| path == Path::new(MANIFEST))
+        .and_then(|(_, data)| serde_json::from_slice::<serde_json::Value>(data).ok())
+        .and_then(|v| v.get("version").and_then(|v| v.as_str()).map(str::to_owned));
+    if zip_version.as_deref() != Some(expected_version) {
+        return Err(InstallError::Refused(
+            "The downloaded add-in is not the version its release names, so it was not installed.".into(),
+        ));
+    }
+
+    let addins = target.addins;
+    fs::create_dir_all(addins).map_err(|e| failed("create Fusion's add-ins folder", &e))?;
+    let staging = addins.join(STAGING);
+    remove(&staging).map_err(|e| failed("clear an earlier unfinished install", &e))?;
+    let total = files.len() as u64;
+    let mut write = || -> std::io::Result<()> {
+        for (index, (relative, data)) in files.iter().enumerate() {
+            let destination = staging.join(relative);
+            if let Some(parent) = destination.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(&destination, data)?;
+            progress("install", index as u64 + 1, Some(total));
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = remove(&staging);
+        return Err(failed("write the add-in", &error));
+    }
+
+    let running = matches!(agent(target.home), Agent::Running { .. });
+    let installed_path = addins.join(ADDIN_NAME);
+    let previous = match installed(addins) {
+        Some(old) => {
+            let label = old.version.clone().unwrap_or_else(|| "unknown".into());
+            match move_aside(&installed_path, target.previous_dir, &label) {
+                Ok(path) => Some(path),
+                Err(error) => {
+                    let _ = remove(&staging);
+                    return Err(failed("move the old add-in aside", &error));
+                }
+            }
+        }
+        None => None,
+    };
+    if let Err(error) = fs::rename(&staging, &installed_path) {
+        // Put the old one back so Fusion keeps a working add-in.
+        if let Some(old) = &previous {
+            let _ = move_dir(old, &installed_path);
+        }
+        let _ = remove(&staging);
+        return Err(failed("put the new add-in in place", &error));
+    }
+    prune_previous(target.previous_dir);
+    Ok(Done {
+        installed: installed_path,
+        version: expected_version.to_owned(),
+        previous,
+        restart_fusion: running,
+    })
+}
+
+fn failed(what: &str, error: &std::io::Error) -> InstallError {
+    InstallError::Failed(format!("Lifeboat could not {what}: {error}."))
+}
+
+/// The files of `<top>/FusionBulkExport/` in the zip, as (path relative to that folder, bytes).
+fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
+    let bad = |why: &str| InstallError::Refused(format!("The add-in download is damaged ({why}), so it was not installed."));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad("not a zip"))?;
+    let mut files = Vec::new();
+    let mut unpacked: u64 = 0;
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|_| bad("unreadable entry"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(path) = entry.enclosed_name() else { return Err(bad("a path outside its folder")) };
+        let parts: Vec<Component> = path.components().collect();
+        // <top>/FusionBulkExport/<rest...>
+        if parts.len() < 3 || parts[1].as_os_str() != ADDIN_NAME {
+            continue;
+        }
+        if !parts.iter().all(|c| matches!(c, Component::Normal(_))) {
+            return Err(bad("a path outside its folder"));
+        }
+        let relative: PathBuf = parts[2..].iter().collect();
+        unpacked += entry.size();
+        if unpacked > MAX_UNPACKED_BYTES {
+            return Err(bad("too large"));
+        }
+        let mut data = Vec::with_capacity(entry.size() as usize);
+        entry.read_to_end(&mut data).map_err(|_| bad("unreadable entry"))?;
+        files.push((relative, data));
+    }
+    if !files.iter().any(|(path, _)| path == Path::new(MANIFEST)) {
+        return Err(bad("no add-in in it"));
+    }
+    Ok(files)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn remove(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+    }
+}
+
+/// Move the installed folder into `previous_dir/FusionBulkExport-<version>-<unix time>`.
+fn move_aside(installed: &Path, previous_dir: &Path, version: &str) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(previous_dir)?;
+    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let safe: String = version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+    let mut destination = previous_dir.join(format!("{ADDIN_NAME}-{safe}-{stamp}"));
+    let mut n = 1;
+    while destination.exists() {
+        destination = previous_dir.join(format!("{ADDIN_NAME}-{safe}-{stamp}-{n}"));
+        n += 1;
+    }
+    move_dir(installed, &destination)?;
+    Ok(destination)
+}
+
+/// Rename, or copy and remove when the two are on different disks.
+fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    match fs::rename(from, to) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            copy_dir(from, to)?;
+            fs::remove_dir_all(from)
+        }
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let destination = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), destination)?;
+        }
+    }
+    Ok(())
+}
+
+/// Keep the newest KEEP_PREVIOUS old copies.
+fn prune_previous(previous_dir: &Path) {
+    let Ok(entries) = fs::read_dir(previous_dir) else { return };
+    let mut old: Vec<(SystemTime, PathBuf)> = entries
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{ADDIN_NAME}-")))
+        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .collect();
+    old.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+    for (_, path) in old.into_iter().skip(KEEP_PREVIOUS) {
+        let _ = remove(&path);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The network
+
+#[cfg(feature = "net")]
+pub struct NetHttp {
+    agent: ureq::Agent,
+}
+
+#[cfg(feature = "net")]
+impl NetHttp {
+    pub fn new() -> NetHttp {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(15))
+            .timeout_read(Duration::from_secs(60))
+            .user_agent(concat!("Lifeboat/", env!("CARGO_PKG_VERSION")))
+            .build();
+        NetHttp { agent }
+    }
+}
+
+#[cfg(feature = "net")]
+impl Default for NetHttp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "net")]
+impl Http for NetHttp {
+    fn get(&self, url: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+        let response = self
+            .agent
+            .get(url)
+            .set("Accept", if url.starts_with("https://api.github.com/") { "application/vnd.github+json" } else { "*/*" })
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => format!("GitHub answered {code}"),
+                ureq::Error::Transport(t) => format!("no connection ({})", t.kind()),
+            })?;
+        let total = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
+        if total.map(|t| t > limit as u64).unwrap_or(false) {
+            return Err("the file is larger than expected".into());
+        }
+        let mut reader = response.into_reader().take(limit as u64 + 1);
+        let mut data = Vec::new();
+        let mut chunk = [0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut chunk).map_err(|e| format!("the connection dropped ({e})"))?;
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&chunk[..n]);
+            if data.len() > limit {
+                return Err("the file is larger than expected".into());
+            }
+            progress(data.len() as u64, total);
+        }
+        Ok(data)
+    }
+}

@@ -1,0 +1,54 @@
+name: Screenshots (Windows)
+
+# Builds the Windows installer, installs it like a person would (per-user, silent), and takes a
+# screenshot tour of every screen on the runner's desktop (scripts/shots/windows_tour.py).
+# Demo profile only: no account is used and nothing is signed in.
+on:
+  workflow_dispatch:
+  push:
+    branches: [shots]
+
+env:
+  TAURI_CLI: "@tauri-apps/cli@2.12.5"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build the installer (with the DevTools port, for the tour only)
+        working-directory: app
+        shell: bash
+        # Same window as tauri.conf.json, plus WebView2's DevTools port so the tour can click by id.
+        # Tauri passes its own browser arguments, so the environment variable alone is not enough.
+        run: |
+          cat > shots.conf.json <<'JSON'
+          {"app": {"windows": [{"title": "Lifeboat", "width": 760, "height": 720, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
+          JSON
+          npx -y ${{ env.TAURI_CLI }} build --bundles nsis --config shots.conf.json
+      - name: Install it (per user, silent)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Lifeboat\*.exe" | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem "$env:LOCALAPPDATA\Lifeboat" -Recurse | Format-Table FullName; throw "Lifeboat not installed where expected" }
+          "Installed: $($exe.FullName)"
+          "LIFEBOAT_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Screenshot tour
+        run: |
+          pip install websocket-client==1.8.0
+          python scripts/shots/windows_tour.py "$env:LIFEBOAT_EXE" shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Lifeboat-windows-shots
+          path: shots/*

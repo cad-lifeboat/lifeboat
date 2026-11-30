@@ -1,0 +1,716 @@
+use super::*;
+use std::cell::RefCell;
+const ID: &str = "0123456789abcdef01234567";
+fn link() -> String {
+    format!("https://cad.onshape.com/documents/{ID}/w/{ID}")
+}
+#[test]
+fn links_need_a_part_studio_tab() {
+    assert!(parse_link(&link()).is_some());
+    assert!(parse_link(&format!("{}/e/{ID}?renderMode=0", link())).is_some());
+    assert!(parse_link(&link().replace("/w/", "/v/")).is_some());
+    assert!(parse_link("garbage").is_none());
+}
+#[test]
+fn zip_has_a_central_directory() {
+    let z = bundle::zip(&[("a.txt".into(), b"hello".to_vec())]);
+    assert_eq!(&z[..4], &0x04034b50u32.to_le_bytes());
+    assert_eq!(&z[z.len() - 22..z.len() - 18], &0x06054b50u32.to_le_bytes());
+    assert_eq!(bundle::crc32(b"hello"), 0x3610a686);
+}
+#[test]
+fn zip_central_directory_follows_the_format() {
+    // Walks the archive the way unzip does: from the end record through every central entry
+    // to its local header. Each central entry is 46 bytes plus its name.
+    let names = ["manifest.json", "partstudios/p/export.step", "x.json"];
+    let entries: Vec<(String, Vec<u8>)> =
+        names.iter().map(|n| (n.to_string(), format!("data of {n}").into_bytes())).collect();
+    let z = bundle::zip(&entries);
+    let u16_at = |i: usize| u16::from_le_bytes([z[i], z[i + 1]]) as usize;
+    let u32_at = |i: usize| u32::from_le_bytes(z[i..i + 4].try_into().unwrap()) as usize;
+    let end = z.len() - 22;
+    assert_eq!(u32_at(end), 0x06054b50);
+    assert_eq!(u16_at(end + 10), names.len());
+    let (cd_len, cd_off) = (u32_at(end + 12), u32_at(end + 16));
+    assert_eq!(cd_off + cd_len, end);
+    let mut at = cd_off;
+    for (name, data) in &entries {
+        assert_eq!(u32_at(at), 0x02014b50, "central entry for {name}");
+        let (n, x, c) = (u16_at(at + 28), u16_at(at + 30), u16_at(at + 32));
+        assert_eq!((x, c), (0, 0));
+        assert_eq!(&z[at + 46..at + 46 + n], name.as_bytes());
+        assert_eq!(u32_at(at + 20), data.len());
+        let local = u32_at(at + 42);
+        assert_eq!(u32_at(local), 0x04034b50);
+        assert_eq!(&z[local + 30..local + 30 + u16_at(local + 26)], name.as_bytes());
+        assert_eq!(&z[local + 30 + n..local + 30 + n + data.len()], &data[..]);
+        at += 46 + n + x + c;
+    }
+    assert_eq!(at, end);
+}
+#[test]
+fn utc_now_is_iso() {
+    assert_eq!(utc_now().len(), 20);
+}
+#[test]
+fn retries() {
+    assert_eq!(fetch::retry_after(Some("9"), 0, UNIX_EPOCH).as_secs(), 9);
+    assert_eq!(
+        fetch::retry_after(Some("Thu, 01 Jan 1970 00:01:00 GMT"), 0, UNIX_EPOCH).as_secs(),
+        60
+    );
+    for (n, v) in [60, 120, 240, 480, 960, 1920, 3600, 3600]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(fetch::retry_after(None, n as u32, UNIX_EPOCH).as_secs(), *v);
+    }
+}
+fn dir() -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let p = std::env::temp_dir().join(format!(
+        "onshape-export-{}-{}",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&p).unwrap();
+    p
+}
+#[test]
+fn resume_and_atomic() {
+    let p = dir();
+    let output = p.join("a");
+    atomic_write(&output, b"ok").unwrap();
+    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 1);
+    let state = p.join("state");
+    resume::store(
+        Some(&state),
+        &[resume::Record {
+            document: ID.into(),
+            element: ID.into(),
+            microversion: "old".into(),
+            path: output.clone(),
+            step_path: None,
+        }],
+    )
+    .unwrap();
+    let s = resume::load(Some(&state)).unwrap();
+    assert!(resume::saved(&s, ID, ID, "old"));
+    assert!(!resume::saved(&s, ID, ID, "new"));
+    std::fs::remove_file(output).unwrap();
+    assert!(!resume::saved(&s, ID, ID, "old"));
+    std::fs::remove_dir_all(p).unwrap();
+}
+struct FakeClock(RefCell<SystemTime>);
+impl Clock for FakeClock {
+    fn now(&self) -> SystemTime {
+        *self.0.borrow()
+    }
+    fn sleep(&self, d: Duration) {
+        *self.0.borrow_mut() += d;
+    }
+}
+struct Fake {
+    limited: bool,
+    missing_configuration: bool,
+    step: bool,
+    downloaded: bool,
+}
+impl Transport for Fake {
+    fn call(
+        &mut self,
+        _: &str,
+        p: &str,
+        _: &str,
+        _: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        if self.limited {
+            self.limited = false;
+            return Ok(Response {
+                status: 429,
+                text: String::new(),
+                retry_after: None,
+            });
+        }
+        if self.missing_configuration && p.ends_with("configuration") {
+            return Ok(Response {
+                status: 404,
+                text: String::new(),
+                retry_after: None,
+            });
+        }
+        if p.contains("/externaldata/") {
+            assert!(binary);
+            self.downloaded = true;
+        } else {
+            assert!(!binary);
+        }
+        let text = if p.ends_with("/export/step") {
+            json!({"requestState":"DONE", "resultExternalDataIds":["step"]}).to_string()
+        } else if p.contains("/externaldata/") {
+            "ISO-10303-21;".into()
+        } else if p.ends_with("sessioninfo") {
+            "{}".into()
+        } else if p.ends_with("currentmicroversion") {
+            json!({"microversion":"mid"}).to_string()
+        } else if p.ends_with("elements") {
+            json!([{"id":ID,"name":"Part Studio","elementType":"PARTSTUDIO"}]).to_string()
+        } else if p.ends_with("features") && self.step {
+            json!({"features":[]}).to_string()
+        } else if p.ends_with("features") {
+            json!({"features":[{"featureType":"newSketch","featureId":"s"}]}).to_string()
+        } else {
+            "{}".into()
+        };
+        Ok(Response {
+            status: 200,
+            text,
+            retry_after: None,
+        })
+    }
+}
+#[test]
+fn full_export_and_retry() {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("state"));
+    let events = RefCell::new(vec![]);
+    let sink = |e| events.borrow_mut().push(e);
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = Fake {
+        limited: true,
+        missing_configuration: false,
+        step: false,
+        downloaded: false,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let s =
+        export_with_transport(&[link()], &opts, &sink, cancel.clone(), &mut fake, &clock).unwrap();
+    assert_eq!(s.saved, 1);
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, Event::Paused { .. }))
+            .count(),
+        1
+    );
+    let path = events
+        .borrow()
+        .iter()
+        .find_map(|e| {
+            if let Event::Saved { path } = e {
+                Some(path.clone())
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(!path.with_extension("step").exists());
+    assert!(events
+        .borrow()
+        .iter()
+        .any(|e| matches!(e, Event::NoStep { part_studio } if part_studio == "Part Studio")));
+    assert!(events.borrow().iter().any(|e| matches!(e, Event::Step { text } if text == "Part Studio has only sketches, so there is no STEP file for it.")));
+    let b = std::fs::read(path).unwrap();
+    let mut i = 0;
+    let mut names = vec![];
+    while b[i..i + 4] == 0x04034b50u32.to_le_bytes() {
+        let size = u32::from_le_bytes(b[i + 18..i + 22].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes(b[i + 26..i + 28].try_into().unwrap()) as usize;
+        let start = i + 30 + n;
+        let name = String::from_utf8(b[i + 30..start].to_vec()).unwrap();
+        if name == "manifest.json" {
+            let m: Value = serde_json::from_slice(&b[start..start + size]).unwrap();
+            assert_eq!(m["schema"], BUNDLE_SCHEMA);
+        }
+        names.push(name);
+        i = start + size;
+    }
+    let mut expected = vec!["manifest.json".to_owned()];
+    for suffix in [
+        "features.json",
+        "bodydetails/index.json",
+        "configuration.json",
+        "variables.json",
+        "sketches.json",
+        "featurescript-final.json",
+    ] {
+        expected.push(format!("partstudios/{ID}/{suffix}"));
+    }
+    assert_eq!(names, expected);
+    assert_eq!(
+        export_with_transport(&[link()], &opts, &sink, cancel, &mut fake, &clock)
+            .unwrap()
+            .skipped,
+        1
+    );
+    std::fs::remove_dir_all(p).unwrap();
+}
+#[test]
+fn event_json_contract() {
+    let events = [
+        (
+            Event::Step {
+                text: "Saving".into(),
+            },
+            "step",
+        ),
+        (Event::Progress { n: 1, total: 2 }, "progress"),
+        (Event::Request { count: 1 }, "request"),
+        (Event::SignInNeeded, "sign_in_needed"),
+        (
+            Event::NoStep {
+                part_studio: "Sketches".into(),
+            },
+            "no_step",
+        ),
+        (
+            Event::Paused {
+                until: time::iso(UNIX_EPOCH + Duration::from_secs(60)),
+            },
+            "paused",
+        ),
+        (
+            Event::Saved {
+                path: PathBuf::from("bundle"),
+            },
+            "saved",
+        ),
+        (
+            Event::Error {
+                plain: "Error".into(),
+            },
+            "error",
+        ),
+        (
+            Event::Finished {
+                saved: 1,
+                failed: 0,
+                stopped: false,
+            },
+            "finished",
+        ),
+    ];
+    for (event, tag) in events {
+        let value = serde_json::to_value(event).unwrap();
+        assert_eq!(value["type"], tag);
+        assert!(value.get("event").is_none());
+        if tag == "no_step" {
+            assert_eq!(value, json!({"type":"no_step","part_studio":"Sketches"}));
+        }
+        if tag == "paused" {
+            assert_eq!(value["until"], "1970-01-01T00:01:00Z");
+        }
+    }
+}
+
+#[test]
+fn missing_configuration_and_binary_download() {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let events = RefCell::new(Vec::new());
+    let sink = |e| events.borrow_mut().push(e);
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = Fake {
+        limited: false,
+        missing_configuration: true,
+        step: true,
+        downloaded: false,
+    };
+    let summary = export_with_transport(
+        &[link()],
+        &opts,
+        &sink,
+        Arc::new(AtomicBool::new(false)),
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(summary.saved, 1);
+    assert_eq!(summary.failed, 0);
+    assert!(fake.downloaded);
+    let path = events
+        .borrow()
+        .iter()
+        .find_map(|e| match e {
+            Event::Saved { path } => Some(path.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let bytes = std::fs::read(path).unwrap();
+    let mut i = 0;
+    let mut manifest = None;
+    let mut step = None;
+    while bytes[i..i + 4] == 0x04034b50u32.to_le_bytes() {
+        let size = u32::from_le_bytes(bytes[i + 18..i + 22].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes(bytes[i + 26..i + 28].try_into().unwrap()) as usize;
+        let start = i + 30 + n;
+        let name = std::str::from_utf8(&bytes[i + 30..start]).unwrap();
+        assert!(!name.ends_with("configuration.json"));
+        if name == "manifest.json" {
+            manifest = Some(serde_json::from_slice::<Value>(&bytes[start..start + size]).unwrap());
+        }
+        if name.ends_with("export.step") {
+            step = Some(bytes[start..start + size].to_vec());
+        }
+        i = start + size;
+    }
+    let manifest = manifest.unwrap();
+    assert!(manifest["elements"][0]["files"]
+        .get("configuration")
+        .is_none());
+    assert!(manifest["file_sources"]
+        .get(format!("partstudios/{ID}/configuration.json"))
+        .is_none());
+    assert_eq!(step.unwrap(), b"ISO-10303-21;");
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+struct Scripted(std::collections::VecDeque<(&'static str, u16, &'static str)>);
+impl Transport for Scripted {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        assert_eq!(method, "GET");
+        assert_eq!(query, "");
+        assert!(body.is_none());
+        assert!(!binary);
+        let (expected, status, text) = self.0.pop_front().expect("unexpected request");
+        assert_eq!(path, expected);
+        Ok(Response {
+            status,
+            text: text.into(),
+            retry_after: None,
+        })
+    }
+}
+
+#[test]
+fn sign_in_lost_retries_once_after_polling() {
+    for status in [401, 403] {
+        for retry_status in [200, status] {
+            let mut transport = Scripted(std::collections::VecDeque::from([
+                ("/document", status, ""),
+                ("/users/sessioninfo", status, ""),
+                ("/users/sessioninfo", 200, ""),
+                ("/users/sessioninfo", 200, "{}"),
+                ("/document", retry_status, "ok"),
+            ]));
+            let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+            let events = RefCell::new(Vec::new());
+            let sink = |e| events.borrow_mut().push(e);
+            let mut f = Fetcher::new(
+                &mut transport,
+                &clock,
+                &sink,
+                Arc::new(AtomicBool::new(false)),
+                Duration::ZERO,
+            );
+            let result = f.text("GET", "/document", "", None);
+            if retry_status == 200 {
+                assert_eq!(result.unwrap(), "ok");
+            } else {
+                assert_eq!(
+                    result.unwrap_err(),
+                    "Onshape refused access to this document. Check that this account can open it."
+                );
+            }
+            assert_eq!(clock.now(), UNIX_EPOCH + Duration::from_secs(10));
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|e| matches!(e, Event::SignInNeeded))
+                    .count(),
+                1
+            );
+            assert!(transport.0.is_empty());
+        }
+    }
+}
+
+#[test]
+fn required_404_keeps_status_and_sign_in_is_cancellable() {
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut transport = Scripted(std::collections::VecDeque::from([("/document", 404, "")]));
+    let sink = |_: Event| {};
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut f = Fetcher::new(
+        &mut transport,
+        &clock,
+        &sink,
+        cancel.clone(),
+        Duration::ZERO,
+    );
+    assert!(f
+        .text("GET", "/document", "", None)
+        .unwrap_err()
+        .ends_with(" (Onshape answered 404)"));
+    let mut transport = Scripted(std::collections::VecDeque::from([("/document", 401, "")]));
+    let sink = |e| {
+        if matches!(e, Event::SignInNeeded) {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    };
+    let mut f = Fetcher::new(
+        &mut transport,
+        &clock,
+        &sink,
+        cancel.clone(),
+        Duration::ZERO,
+    );
+    assert_eq!(
+        f.text("GET", "/document", "", None).unwrap_err(),
+        "Export stopped."
+    );
+    assert!(transport.0.is_empty());
+}
+
+#[test]
+fn step_pair_collision_disabled_and_local_resume() {
+    for save_step in [true, false] {
+        let p = dir();
+        let mut opts = Options::new(p.join("profile"), p.clone());
+        assert!(opts.save_step);
+        opts.save_step = save_step;
+        opts.min_interval = Duration::ZERO;
+        opts.state_file = Some(p.join("state"));
+        let occupied = p.join("onshape - Part Studio.step");
+        std::fs::write(&occupied, b"existing").unwrap();
+        let events = RefCell::new(Vec::new());
+        let sink = |e| events.borrow_mut().push(e);
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let mut fake = Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        };
+        let result = export_with_transport(
+            &[link()],
+            &opts,
+            &sink,
+            Arc::new(AtomicBool::new(false)),
+            &mut fake,
+            &clock,
+        )
+        .unwrap();
+        assert_eq!(result.saved, 1);
+        assert_eq!(result.failed, 0);
+        // Fake's document response has no name, so the fallback name is "onshape".
+        let mut records = resume::load(opts.state_file.as_deref()).unwrap();
+        let record = &mut records[0];
+        let zip = std::fs::read(&record.path).unwrap();
+        let member = bundle::stored_member(&zip, &format!("partstudios/{ID}/export.step"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(member, b"ISO-10303-21;");
+        if save_step {
+            assert_eq!(
+                record.path.file_name().unwrap(),
+                "onshape - Part Studio (2).onshape-bundle"
+            );
+            let path = record.step_path.clone().unwrap();
+            assert_eq!(path, record.path.with_extension("step"));
+            assert_eq!(std::fs::read(&path).unwrap(), member);
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|e| matches!(e, Event::Saved { .. }))
+                    .count(),
+                2
+            );
+            std::fs::remove_file(&path).unwrap();
+            // This repair has no transport at all, so it cannot make requests.
+            assert_eq!(resume::restore_step(record).unwrap(), Some(path.clone()));
+            assert_eq!(std::fs::read(&path).unwrap(), member);
+            std::fs::remove_file(&path).unwrap();
+            let before = events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, Event::Request { .. }))
+                .count();
+            let result = export_with_transport(
+                &[link()],
+                &opts,
+                &sink,
+                Arc::new(AtomicBool::new(false)),
+                &mut fake,
+                &clock,
+            )
+            .unwrap();
+            assert_eq!(result.skipped, 1);
+            assert_eq!(result.failed, 0);
+            // Startup session and three discovery requests; repair adds zero requests.
+            let after = events
+                .borrow()
+                .iter()
+                .filter(|e| matches!(e, Event::Request { .. }))
+                .count();
+            assert_eq!(after - before, 4);
+            assert_eq!(std::fs::read(&path).unwrap(), member);
+            assert_eq!(
+                resume::load(opts.state_file.as_deref()).unwrap()[0].step_path,
+                Some(path)
+            );
+        } else {
+            assert!(record.step_path.is_none());
+            assert_eq!(std::fs::read(&occupied).unwrap(), b"existing");
+            assert_eq!(
+                std::fs::read_dir(&p)
+                    .unwrap()
+                    .filter(|e| e
+                        .as_ref()
+                        .unwrap()
+                        .path()
+                        .extension()
+                        .is_some_and(|e| e == "step"))
+                    .count(),
+                1
+            );
+        }
+        std::fs::remove_dir_all(p).unwrap();
+    }
+}
+
+#[test]
+fn stored_reader_rejects_truncation_and_corruption() {
+    let zip = bundle::zip(&[("export.step".into(), b"shape".to_vec())]);
+    assert!(bundle::stored_member(&zip[..32], "export.step").is_err());
+    let mut corrupt = zip.clone();
+    corrupt[41] ^= 1;
+    assert!(bundle::stored_member(&corrupt, "export.step").is_err());
+    assert!(bundle::stored_member(&zip, "missing").unwrap().is_none());
+}
+
+const ASM: &str = "abcdef0123456789abcdef01";
+struct AssemblyFake {
+    inner: Fake,
+    status: &'static str,
+    requests: usize,
+    translations: usize,
+}
+impl Transport for AssemblyFake {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        self.requests += 1;
+        let text = if path.ends_with("/elements") {
+            json!([
+                {"id":ASM,"name":"Assembly","elementType":"ASSEMBLY"},
+                {"id":ID,"name":"Part Studio","elementType":"PARTSTUDIO"}
+            ])
+            .to_string()
+        } else if path.starts_with("/assemblies/") {
+            self.translations += 1;
+            assert_eq!(
+                path,
+                format!("/assemblies/d/{ID}/w/{ID}/e/{ASM}/translations")
+            );
+            assert_eq!(method, "POST");
+            assert!(!binary);
+            assert_eq!(
+                body,
+                Some(json!({"formatName":"STEP","storeInDocument":false,
+                "notifyUser":false,"triggerAutoDownload":false,"includeExportIds":false,
+                "stepVersionString":"AP242","stepUnit":"METER"}))
+            );
+            json!({"id":"job","requestState":"ACTIVE"}).to_string()
+        } else if path == "/translations/job" {
+            json!({"requestState":self.status,"resultExternalDataIds":["assembly"]}).to_string()
+        } else if path.ends_with("/externaldata/assembly") {
+            assert!(binary);
+            "assembly placed parts".into()
+        } else {
+            return self.inner.call(method, path, query, body, binary);
+        };
+        Ok(Response {
+            status: 200,
+            text,
+            retry_after: None,
+        })
+    }
+}
+#[test]
+fn assemblies_export_fail_disable_and_resume() {
+    for (save_step, status) in [(true, "DONE"), (true, "FAILED"), (false, "DONE")] {
+        let p = dir();
+        let mut opts = Options::new(p.join("profile"), p.clone());
+        opts.save_step = save_step;
+        opts.min_interval = Duration::ZERO;
+        opts.state_file = Some(p.join("state"));
+        let events = RefCell::new(Vec::new());
+        let sink = |e| events.borrow_mut().push(e);
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let mut fake = AssemblyFake {
+            inner: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            status,
+            requests: 0,
+            translations: 0,
+        };
+        let result = export_with_transport(
+            &[link()],
+            &opts,
+            &sink,
+            Arc::new(AtomicBool::new(false)),
+            &mut fake,
+            &clock,
+        )
+        .unwrap();
+        assert!(p.join("onshape - Part Studio.onshape-bundle").is_file());
+        assert_eq!(fake.translations, usize::from(save_step));
+        assert_eq!(result.failed, usize::from(save_step && status == "FAILED"));
+        assert!(events.borrow().iter().any(
+            |e| matches!(e, Event::Progress { total, .. } if *total == if save_step {2} else {1})
+        ));
+        if save_step && status == "DONE" {
+            let path = p.join("onshape - Assembly.step");
+            assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+            assert!(p.join("onshape - Part Studio.step").is_file());
+            assert!(!p.join("onshape - Assembly.onshape-bundle").exists());
+            let mut records = resume::load(opts.state_file.as_deref()).unwrap();
+            let record = records.iter_mut().find(|r| r.element == ASM).unwrap();
+            let before = fake.requests;
+            assert!(resume::saved(std::slice::from_ref(record), ID, ASM, "mid"));
+            assert!(resume::restore_step(record).unwrap().is_none());
+            assert_eq!(fake.requests, before); // local resume uses zero requests
+            let before = fake.translations;
+            let result = export_with_transport(
+                &[format!("{}/e/{ASM}", link())],
+                &opts,
+                &sink,
+                Arc::new(AtomicBool::new(false)),
+                &mut fake,
+                &clock,
+            )
+            .unwrap();
+            assert_eq!(result.skipped, 1);
+            assert_eq!(fake.translations, before);
+        } else if save_step {
+            assert!(events.borrow().iter().any(|e| matches!(e, Event::Error { plain } if plain.starts_with("Onshape could not export the assembly Assembly to STEP.") && plain.ends_with("(Onshape answered FAILED)"))));
+        } else {
+            assert_eq!(events.borrow().iter().filter(|e| matches!(e, Event::Step { text } if text == "Skipping assemblies: STEP files are turned off.")).count(), 1);
+        }
+        std::fs::remove_dir_all(p).unwrap();
+    }
+}

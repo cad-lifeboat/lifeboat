@@ -1,0 +1,379 @@
+'use strict';
+
+const tauri = window.__TAURI__;
+const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+const listen = (name, fn) => tauri.event.listen(name, (e) => fn(e.payload));
+const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------------------------------------
+// Screens
+
+function show(id) {
+  for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
+  window.scrollTo(0, 0);
+  if (id === 'fusion') fusionOpen();
+  else fusionStopWatching();
+  if (id === 'onshape') onshapeOpen();
+}
+
+$('go-fusion').addEventListener('click', () => show('fusion'));
+$('go-onshape').addEventListener('click', () => show('onshape'));
+for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => show('home'));
+
+invoke('app_info').then((info) => { $('version').textContent = 'Version ' + info.version + '.'; });
+
+function setProgress(root, done, total, text) {
+  const bar = root.querySelector('.bar');
+  const fill = root.querySelector('.fill');
+  if (total) {
+    bar.classList.remove('indeterminate');
+    fill.style.width = Math.min(100, Math.round((100 * done) / total)) + '%';
+  } else {
+    bar.classList.add('indeterminate');
+    fill.style.width = '';
+  }
+  root.querySelector('.progress-text').textContent = text || '';
+}
+
+function message(el, text, kind) {
+  el.textContent = text || '';
+  el.classList.toggle('error', kind === true || kind === 'error');
+  el.classList.toggle('ok', kind === 'ok');
+}
+
+function size(n) {
+  if (n < 1048576) return Math.max(1, Math.round(n / 1024)) + ' KB';
+  return (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+}
+
+function isBundle(path) {
+  return /\.onshape-bundle$/i.test(String(path));
+}
+
+function clock(iso) {
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fusion
+
+let fusionWatch = null;
+let fusionBusy = false;
+
+async function fusionOpen() {
+  if (fusionBusy) return;
+  $('f-done').hidden = true;
+  $('f-progress').hidden = true;
+  message($('f-message'), '');
+  $('f-installed').textContent = 'Checking…';
+  $('f-offer').textContent = 'Checking…';
+  $('f-note').hidden = true;
+  const button = $('f-install');
+  button.disabled = true;
+  $('f-steps').hidden = true;
+  let status;
+  try {
+    status = await invoke('fusion_status', { checkOnline: true });
+  } catch (e) {
+    message($('f-message'), String(e), true);
+    return;
+  }
+  if (!status.supported) {
+    $('fusion-unsupported').hidden = false;
+    $('fusion-main').hidden = true;
+    return;
+  }
+  const inst = status.installed;
+  $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
+  const offer = status.offer;
+  const where = { latest: 'latest release', older: 'older release', built_in: 'built into Lifeboat' }[offer.source];
+  $('f-offer').textContent = offer.version + ' (' + where + ')';
+  if (offer.note) {
+    $('f-note').textContent = offer.note;
+    $('f-note').hidden = false;
+  }
+  const plan = status.plan;
+  button.hidden = false;
+  switch (plan.action) {
+    case 'install':
+      button.textContent = 'Install';
+      button.disabled = false;
+      break;
+    case 'update':
+      button.textContent = 'Update to ' + offer.version;
+      button.disabled = false;
+      break;
+    case 'up_to_date':
+      button.hidden = true;
+      message($('f-message'), '✓ Fusion has the newest exporter.', 'ok');
+      showSteps(status.agent, false);
+      break;
+    case 'installed_is_newer':
+      button.hidden = true;
+      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ').', 'ok');
+      showSteps(status.agent, false);
+      break;
+    case 'developer_link':
+      button.hidden = true;
+      message($('f-message'), 'The add-in in Fusion is linked to a developer\'s copy, so Lifeboat leaves it alone.');
+      break;
+  }
+  if (status.agent.busy) {
+    button.disabled = true;
+    message($('f-message'), 'Fusion is exporting right now. Update after the export has finished.');
+  }
+}
+
+$('f-install').addEventListener('click', async () => {
+  const button = $('f-install');
+  button.disabled = true;
+  fusionBusy = true;
+  message($('f-message'), '');
+  const progress = $('f-progress');
+  progress.hidden = false;
+  setProgress(progress, 0, 0, 'Starting…');
+  const unlisten = await listen('fusion-progress', (p) => {
+    if (p.phase === 'download') setProgress(progress, p.done, p.total, 'Downloading ' + size(p.done) + (p.total ? ' of ' + size(p.total) : ''));
+    else if (p.phase === 'check') setProgress(progress, 0, 0, 'Checking the download…');
+    else setProgress(progress, p.done, p.total, 'Installing file ' + p.done + ' of ' + (p.total || '?'));
+  });
+  try {
+    const done = await invoke('fusion_install');
+    progress.hidden = true;
+    button.hidden = true;
+    $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
+    const panel = $('f-done');
+    panel.textContent = '';
+    const head = document.createElement('p');
+    head.innerHTML = '<b>Installed Fusion Bulk Export ' + done.version + '.</b>';
+    panel.appendChild(head);
+    if (done.previous) {
+      const kept = document.createElement('p');
+      kept.textContent = 'The version that was there before is kept in Lifeboat\'s own folder, out of Fusion\'s way.';
+      panel.appendChild(kept);
+    }
+    panel.hidden = false;
+    showSteps(await invoke('fusion_agent'), done.restart_fusion);
+    $('f-steps').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) {
+    progress.hidden = true;
+    message($('f-message'), String(e), true);
+    button.disabled = false;
+  } finally {
+    unlisten();
+    fusionBusy = false;
+  }
+});
+
+function showSteps(agent, restart) {
+  $('f-steps').hidden = false;
+  $('f-step-open').innerHTML = restart
+    ? '<b>Quit Fusion and open it again</b>, so it starts the new version.'
+    : 'Open Fusion.';
+  renderAgent(agent, restart);
+  fusionStopWatching();
+  fusionWatch = setInterval(async () => {
+    try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+  }, 3000);
+}
+
+function renderAgent(agent, restart) {
+  const live = $('f-live');
+  const on = agent.state === 'running' && !restart;
+  live.classList.toggle('on', on);
+  live.classList.toggle('waiting', !on);
+  live.querySelector('.live-text').textContent = on
+    ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
+    : 'Waiting for the add-in to start in Fusion…';
+  if (on) restart = false;
+}
+
+function fusionStopWatching() {
+  if (fusionWatch) clearInterval(fusionWatch);
+  fusionWatch = null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Onshape
+
+let onshapeRunning = false;
+let onshapeSaved = 0;
+let lastRequest = null;
+let runFolder = null;
+
+async function onshapeOpen() {
+  const available = await invoke('onshape_available');
+  $('o-unavailable').hidden = available;
+  $('o-start').disabled = !available || onshapeRunning;
+  if (!$('o-folder').value) {
+    $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
+  }
+}
+
+$('o-choose').addEventListener('click', async () => {
+  const folder = await invoke('choose_folder', { start: $('o-folder').value });
+  if (folder) $('o-folder').value = folder;
+});
+
+// An error about the links goes away as soon as they are edited.
+$('o-links').addEventListener('input', () => message($('o-message'), ''));
+
+$('o-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  startOnshape({
+    links: $('o-links').value.split(/\r?\n/),
+    outputDir: $('o-folder').value,
+    step: $('o-step').checked,
+  });
+});
+
+async function startOnshape(request) {
+  message($('o-message'), '');
+  try {
+    await invoke('onshape_start', request);
+  } catch (e) {
+    message($('o-message'), String(e), true);
+    return;
+  }
+  lastRequest = request;
+  runFolder = request.outputDir;
+  beginRun(null);
+}
+
+function beginRun(job) {
+  onshapeRunning = true;
+  onshapeSaved = 0;
+  $('o-form').hidden = true;
+  $('o-run').hidden = false;
+  $('o-paused').hidden = true;
+  $('o-saved').textContent = '';
+  $('o-step-text').textContent = 'Opening the browser…';
+  setProgress($('o-run'), 0, 0, '');
+  $('o-stop').hidden = false;
+  $('o-stop').disabled = false;
+  for (const id of ['o-resume', 'o-open', 'o-again']) $(id).hidden = true;
+  const banner = $('o-job');
+  if (job) {
+    banner.textContent = 'Exporting for ' + (job.requester || 'another program on this computer') + '.';
+    banner.hidden = false;
+  } else {
+    banner.hidden = true;
+  }
+}
+
+function endRun(state, text) {
+  onshapeRunning = false;
+  $('o-stop').hidden = true;
+  $('o-paused').hidden = true;
+  const bar = $('o-run').querySelector('.bar');
+  bar.classList.remove('indeterminate');
+  if (state === 'done') {
+    $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '.');
+    $('o-run').querySelector('.fill').style.width = '100%';
+  } else {
+    $('o-step-text').textContent = text || 'Stopped.';
+  }
+  $('o-resume').hidden = !(lastRequest && state !== 'done');
+  $('o-open').hidden = false;
+  $('o-again').hidden = false;
+  $('o-job').hidden = true;
+}
+
+function handleEvent(ev) {
+  switch (ev.type) {
+    case 'step':
+      $('o-step-text').textContent = ev.text;
+      break;
+    case 'progress':
+      $('o-paused').hidden = true;
+      setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' Part Studios');
+      break;
+    case 'paused':
+      $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; Lifeboat carries on by itself.';
+      $('o-paused').hidden = false;
+      break;
+    case 'resumed':
+      $('o-paused').hidden = true;
+      break;
+    case 'saved': {
+      const li = document.createElement('li');
+      const name = String(ev.path).split(/[\\/]/).pop();
+      li.textContent = name;
+      $('o-saved').prepend(li);
+      if (isBundle(name)) onshapeSaved += 1;
+      break;
+    }
+    case 'no_step': {
+      const li = document.createElement('li');
+      li.className = 'skip';
+      li.textContent = ev.part_studio + ': only sketches, so no STEP file';
+      $('o-saved').prepend(li);
+      break;
+    }
+    case 'sign_in_needed':
+      $('o-step-text').textContent = 'Sign in to Onshape in the browser window Lifeboat opened. Lifeboat carries on when you have.';
+      break;
+    case 'error':
+      $('o-step-text').textContent = ev.plain;
+      break;
+    case 'ended':
+      endRun(ev.state, ev.message);
+      break;
+  }
+}
+
+listen('onshape-event', (payload) => {
+  const ev = payload.event;
+  if (payload.job) {
+    // A job from another program: show it like the window's own export.
+    if (ev.type === 'job_status') {
+      const s = ev.status;
+      if (!onshapeRunning && !['done', 'failed', 'canceled'].includes(s.state)) {
+        show('onshape');
+        lastRequest = null;
+        runFolder = payload.output_dir;
+        beginRun({ requester: payload.requester });
+      }
+      if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' Part Studios');
+      if (s.message) $('o-step-text').textContent = s.message;
+      $('o-paused').hidden = !s.paused_until;
+      if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; Lifeboat carries on by itself.';
+      $('o-saved').textContent = '';
+      for (const path of (s.saved || []).slice().reverse()) {
+        const li = document.createElement('li');
+        li.textContent = String(path).split(/[\\/]/).pop();
+        $('o-saved').appendChild(li);
+      }
+      onshapeSaved = (s.saved || []).filter(isBundle).length;
+      if (['done', 'failed', 'canceled'].includes(s.state)) endRun(s.state, s.message);
+    }
+    return;
+  }
+  handleEvent(ev);
+});
+
+$('o-stop').addEventListener('click', async () => {
+  $('o-stop').disabled = true;
+  $('o-step-text').textContent = 'Stopping…';
+  await invoke('onshape_stop');
+});
+
+$('o-resume').addEventListener('click', () => { if (lastRequest) startOnshape(lastRequest); });
+$('o-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
+$('o-again').addEventListener('click', () => {
+  $('o-run').hidden = true;
+  $('o-form').hidden = false;
+  $('o-links').value = '';
+  onshapeOpen();
+});
+
+$('o-forget').addEventListener('click', async () => {
+  try {
+    const removed = await invoke('onshape_forget_sign_in');
+    $('o-forget-msg').textContent = removed ? 'Done. Onshape will ask you to sign in next time.' : 'There was no saved sign-in.';
+  } catch (e) {
+    $('o-forget-msg').textContent = String(e);
+  }
+});
