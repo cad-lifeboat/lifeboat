@@ -50,8 +50,102 @@ pub fn find_browser() -> Option<PathBuf> {
 
 // ---------- the browser ----------
 pub(crate) struct Browser {
-    child: Child,
+    process: Process,
     port: u16,
+}
+
+/// How the browser was started, and so how it is stopped.
+enum Process {
+    /// Started as our child (Windows and Linux).
+    Child(Child),
+    /// macOS: started by Launch Services (`open`), so it is its own app to macOS, not part of
+    /// Lifeboat. Started as our child, everything Chrome does is charged to Lifeboat: when
+    /// Chrome touches an app bundle (its updater does, at launch), macOS shows "Lifeboat was
+    /// prevented from modifying apps". Lifeboat itself never writes inside an app bundle.
+    /// The id is found from the profile folder once the browser is up (None until then).
+    Opened { profile: PathBuf, pid: Option<u32> },
+}
+
+fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    if headless {
+        args.push("--headless=new".to_string());
+    }
+    args.push(format!("--user-data-dir={}", profile.display()));
+    for a in [
+        "--remote-debugging-port=0",
+        "--remote-allow-origins=http://127.0.0.1",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--new-window",
+        "about:blank",
+    ] {
+        args.push(a.to_string());
+    }
+    args
+}
+
+/// The .app folder holding a macOS executable (`X.app/Contents/MacOS/X`).
+pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
+    let app = exe.ancestors().nth(3)?;
+    (app.extension()? == "app").then(|| app.to_path_buf())
+}
+
+/// The id of the browser's main process for this profile, from `ps`: the one process whose
+/// command line has our --user-data-dir and no --type= (those are its helpers).
+fn main_pid(profile: &Path) -> Option<u32> {
+    let out = Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,command="])
+        .output()
+        .ok()?;
+    main_pid_in(&String::from_utf8_lossy(&out.stdout), profile)
+}
+
+pub(crate) fn main_pid_in(ps: &str, profile: &Path) -> Option<u32> {
+    let dir = format!("--user-data-dir={}", profile.display());
+    ps.lines().find_map(|line| {
+        let line = line.trim_start();
+        let (pid, command) = line.split_once(' ')?;
+        let ours = command.contains(&dir) && !command.contains(" --type=");
+        ours.then(|| pid.parse().ok()).flatten()
+    })
+}
+
+fn signal(pid: u32, sig: &str) -> bool {
+    Command::new("/bin/kill")
+        .args([sig, &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+impl Process {
+    fn stop(&mut self) {
+        match self {
+            Process::Child(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Process::Opened { profile, pid } => {
+                let Some(pid) = pid.or_else(|| main_pid(profile)) else {
+                    return;
+                };
+                // Asked to quit, Chrome closes its helpers and saves the profile; killed only
+                // if it is still there after 5 s.
+                signal(pid, "-TERM");
+                let start = Instant::now();
+                while signal(pid, "-0") {
+                    if start.elapsed() > Duration::from_secs(5) {
+                        signal(pid, "-KILL");
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> {
@@ -61,33 +155,52 @@ pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> 
         .map_err(|e| format!("Cannot create the browser profile folder: {e}"))?;
     let port_file = profile.join("DevToolsActivePort");
     let _ = std::fs::remove_file(&port_file);
-    let mut cmd = Command::new(&exe);
-    cmd.stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    if headless {
-        cmd.arg("--headless=new");
-    }
-    cmd.arg(format!("--user-data-dir={}", profile.display()))
-        .args([
-            "--remote-debugging-port=0",
-            "--remote-allow-origins=http://127.0.0.1",
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--new-window",
-        ]);
-    let mut child = cmd
-        .arg("about:blank")
-        .spawn()
-        .map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+    let args = browser_args(profile, headless);
+    let mut process = match app_bundle(&exe).filter(|_| cfg!(target_os = "macos")) {
+        Some(app) => {
+            // -n: a new instance even when the person's own Chrome is open (ours has its own
+            // profile); -a: this app.
+            let status = Command::new("/usr/bin/open")
+                .arg("-n")
+                .arg("-a")
+                .arg(&app)
+                .arg("--args")
+                .args(&args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map_err(|e| format!("Could not start {}: {e}", app.display()))?;
+            if !status.success() {
+                return Err(format!("Could not start {}.", app.display()));
+            }
+            Process::Opened {
+                profile: profile.to_path_buf(),
+                pid: None,
+            }
+        }
+        None => {
+            let mut cmd = Command::new(&exe);
+            cmd.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .args(&args);
+            Process::Child(
+                cmd.spawn()
+                    .map_err(|e| format!("Could not start {}: {e}", exe.display()))?,
+            )
+        }
+    };
     let start = Instant::now();
     loop {
         if let Ok(text) = std::fs::read_to_string(&port_file) {
             if let Some(port) = text.lines().next().and_then(|l| l.trim().parse().ok()) {
-                return Ok(Browser { child, port });
+                if let Process::Opened { profile, pid } = &mut process {
+                    *pid = main_pid(profile);
+                }
+                return Ok(Browser { process, port });
             }
         }
         if start.elapsed() > Duration::from_secs(30) {
-            let _ = child.kill();
+            process.stop();
             return Err("The browser started but did not open its control port. Close all its windows and try again.".into());
         }
         thread::sleep(Duration::from_millis(200));
@@ -226,8 +339,7 @@ impl Tab {
 
 impl Drop for Browser {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.process.stop();
     }
 }
 impl Browser {
