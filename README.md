@@ -21,9 +21,9 @@ Download the installer for your computer from the releases page:
 
 | Computer | File |
 |---|---|
-| Mac (Apple silicon or Intel) | `Lifeboat_<version>_universal.dmg` |
-| Windows | `Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
-| Linux | `Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
+| Mac (Apple silicon or Intel) | `CAD Lifeboat_<version>_universal.dmg` |
+| Windows | `CAD Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
+| Linux | `CAD Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
 
 The builds are not signed yet, so the first time your computer asks whether to trust it. The
 steps for each system are in [docs/first-run.md](docs/first-run.md).
