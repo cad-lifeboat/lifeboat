@@ -70,10 +70,6 @@ follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 - Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev` and `patchelf`.
 - `cargo test -p lifeboat-core -p onshape-export` runs the tests.
 - `cd app && npx @tauri-apps/cli@2.12.5 build` builds the installers into `target/release/bundle/`.
-- Before every push a privacy scan checks the files and commit messages (`.githooks/pre-push`, on
-  with `git config core.hooksPath .githooks`; by hand: `python3 scripts/privacy_scan.py`, and
-  `python3 scripts/privacy_scan.py --assets FILE...` for installers before a release). Its word
-  list stays on the maintainer's computer, never in the repository.
 
 ## Not affiliated
 
