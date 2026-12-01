@@ -39,7 +39,7 @@ struct FusionStatus {
 }
 
 fn home() -> Result<PathBuf, String> {
-    fusion::home_dir().ok_or_else(|| "Lifeboat could not find your home folder.".to_string())
+    fusion::home_dir().ok_or_else(|| "CAD Lifeboat could not find your home folder.".to_string())
 }
 
 /// What is installed, whether Fusion runs it, and what Lifeboat would install. Asks GitHub once
@@ -148,7 +148,7 @@ fn open_folder(path: String) -> Result<(), String> {
 fn open_link(url: String) -> Result<(), String> {
     const ALLOWED: &[&str] = &["https://github.com/cad-lifeboat/", "https://cad.onshape.com/", "https://www.google.com/chrome/", "https://www.microsoft.com/edge"];
     if !ALLOWED.iter().any(|prefix| url.starts_with(prefix)) {
-        return Err("Lifeboat opens only its own help links.".into());
+        return Err("CAD Lifeboat opens only its own help links.".into());
     }
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
@@ -178,7 +178,7 @@ fn main() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("Lifeboat could not start")
+        .expect("CAD Lifeboat could not start")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
                 onshape::remove_agent(app);

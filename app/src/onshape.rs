@@ -155,7 +155,7 @@ pub fn onshape_forget_sign_in(app: AppHandle, state: State<'_, OnshapeState>) ->
         return Ok(false);
     }
     onshape_export::delete_profile(&dir).map_err(|_| {
-        "Lifeboat could not delete its browser profile. Close the browser window Lifeboat opened, then try again.".to_string()
+        "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again.".to_string()
     })?;
     Ok(true)
 }

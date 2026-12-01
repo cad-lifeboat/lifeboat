@@ -31,7 +31,7 @@ jobs:
         # Tauri passes its own browser arguments, so the environment variable alone is not enough.
         run: |
           cat > shots.conf.json <<'JSON'
-          {"app": {"windows": [{"title": "Lifeboat", "width": 760, "height": 720, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
+          {"app": {"windows": [{"title": "CAD Lifeboat", "width": 760, "height": 720, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
           JSON
           npx -y ${{ env.TAURI_CLI }} build --bundles nsis --config shots.conf.json
       - name: Install it (per user, silent)
@@ -39,8 +39,8 @@ jobs:
         run: |
           $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait
-          $exe = Get-ChildItem "$env:LOCALAPPDATA\Lifeboat\*.exe" | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
-          if (-not $exe) { Get-ChildItem "$env:LOCALAPPDATA\Lifeboat" -Recurse | Format-Table FullName; throw "Lifeboat not installed where expected" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\CAD Lifeboat\*.exe" | Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $exe) { Get-ChildItem "$env:LOCALAPPDATA\CAD Lifeboat" -Recurse | Format-Table FullName; throw "Lifeboat not installed where expected" }
           "Installed: $($exe.FullName)"
           "LIFEBOAT_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Screenshot tour
