@@ -343,7 +343,7 @@ impl Status {
                 }
             }
             "sign_in_needed" => {
-                self.set("message", json!("Sign in to Onshape in the browser window Lifeboat opened."));
+                self.set("message", json!("Sign in to Onshape in the browser window CAD Lifeboat opened."));
             }
             "error" => {
                 if let Some(text) = event.get("plain").or_else(|| event.get("message")).and_then(Value::as_str) {
@@ -456,7 +456,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     let job = match parsed {
         Ok(value) => {
             if value.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL as u64) {
-                status.finish(State::Failed, Some("unsupported_protocol"), "This Lifeboat speaks job protocol 1.");
+                status.finish(State::Failed, Some("unsupported_protocol"), "This version of CAD Lifeboat speaks job protocol 1.");
                 return Some(status.value());
             }
             match parse_job(&id, &value) {
@@ -473,7 +473,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
         }
     };
     if fs::create_dir_all(&job.output_dir).is_err() {
-        status.finish(State::Failed, Some("output_unwritable"), "Lifeboat cannot create or write the output folder.");
+        status.finish(State::Failed, Some("output_unwritable"), "CAD Lifeboat cannot create or write the output folder.");
         return Some(status.value());
     }
 

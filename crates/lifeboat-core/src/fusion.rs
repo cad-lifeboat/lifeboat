@@ -227,7 +227,7 @@ impl ReleaseInfo {
             return Some(format!("its version {:?} is not a release version", self.version));
         }
         if !SUPPORTED_PROTOCOLS.contains(&self.protocol) {
-            return Some(format!("it speaks protocol {}, which this Lifeboat does not know", self.protocol));
+            return Some(format!("it speaks protocol {}, which this version of CAD Lifeboat does not know", self.protocol));
         }
         if !is_sha256(&self.sha256) {
             return Some("its checksum is malformed".into());
@@ -322,7 +322,7 @@ pub fn choose_offer(http: &dyn Http) -> Offer {
             None => Offer::from_release(info, Source::Latest, None),
             Some(problem) => older_offer(http, info, &problem),
         },
-        Err(_) => Offer::built_in(Some("GitHub could not be reached, so Lifeboat uses the copy built into it.".into())),
+        Err(_) => Offer::built_in(Some("GitHub could not be reached, so CAD Lifeboat uses the copy built into it.".into())),
     };
     // A release older than the built-in copy is never better than it.
     if offer.source != Source::BuiltIn && version::compare(&offer.version, BUILTIN_VERSION).is_lt() {
@@ -333,7 +333,7 @@ pub fn choose_offer(http: &dyn Http) -> Offer {
 
 fn older_offer(http: &dyn Http, latest: &ReleaseInfo, problem: &str) -> Offer {
     let note = format!(
-        "The newest release ({}) can't be used by this Lifeboat: {}. Update Lifeboat to get it.",
+        "The newest release ({}) can't be used by this version of CAD Lifeboat: {}. Update CAD Lifeboat to get it.",
         latest.version, problem
     );
     let Ok(releases) = get_json::<Vec<ApiRelease>>(http, RELEASES_API_URL) else {
@@ -458,7 +458,7 @@ fn preflight(target: &Target, version: &str) -> Result<(), InstallError> {
     }
     match plan(installed(target.addins).as_ref(), version) {
         Plan::DeveloperLink => Err(InstallError::Refused(
-            "The add-in in Fusion is linked to a developer's copy, so Lifeboat leaves it alone.".into(),
+            "The add-in in Fusion is linked to a developer's copy, so CAD Lifeboat leaves it alone.".into(),
         )),
         Plan::InstalledIsNewer { installed } => Err(InstallError::Refused(format!(
             "Fusion already has a newer version ({installed}). Nothing to do."
@@ -549,7 +549,7 @@ pub fn install_zip(
 }
 
 fn failed(what: &str, error: &std::io::Error) -> InstallError {
-    InstallError::Failed(format!("Lifeboat could not {what}: {error}."))
+    InstallError::Failed(format!("CAD Lifeboat could not {what}: {error}."))
 }
 
 /// The files of `<top>/FusionBulkExport/` in the zip, as (path relative to that folder, bytes).

@@ -88,7 +88,7 @@ async function fusionOpen() {
   const inst = status.installed;
   $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
   const offer = status.offer;
-  const where = { latest: 'latest release', older: 'older release', built_in: 'built into Lifeboat' }[offer.source];
+  const where = { latest: 'latest release', older: 'older release', built_in: 'built into CAD Lifeboat' }[offer.source];
   $('f-offer').textContent = offer.version + ' (' + where + ')';
   if (offer.note) {
     $('f-note').textContent = offer.note;
@@ -117,7 +117,7 @@ async function fusionOpen() {
       break;
     case 'developer_link':
       button.hidden = true;
-      message($('f-message'), 'The add-in in Fusion is linked to a developer\'s copy, so Lifeboat leaves it alone.');
+      message($('f-message'), 'The add-in in Fusion is linked to a developer\'s copy, so CAD Lifeboat leaves it alone.');
       break;
   }
   if (status.agent.busy) {
@@ -291,7 +291,7 @@ function handleEvent(ev) {
       setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' Part Studios');
       break;
     case 'paused':
-      $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; Lifeboat carries on by itself.';
+      $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
       $('o-paused').hidden = false;
       break;
     case 'resumed':
@@ -313,7 +313,7 @@ function handleEvent(ev) {
       break;
     }
     case 'sign_in_needed':
-      $('o-step-text').textContent = 'Sign in to Onshape in the browser window Lifeboat opened. Lifeboat carries on when you have.';
+      $('o-step-text').textContent = 'Sign in to Onshape in the browser window CAD Lifeboat opened. CAD Lifeboat carries on when you have.';
       break;
     case 'error':
       $('o-step-text').textContent = ev.plain;
@@ -339,7 +339,7 @@ listen('onshape-event', (payload) => {
       if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' Part Studios');
       if (s.message) $('o-step-text').textContent = s.message;
       $('o-paused').hidden = !s.paused_until;
-      if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; Lifeboat carries on by itself.';
+      if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
       $('o-saved').textContent = '';
       for (const path of (s.saved || []).slice().reverse()) {
         const li = document.createElement('li');

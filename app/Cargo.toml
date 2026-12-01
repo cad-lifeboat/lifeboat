@@ -1,6 +1,6 @@
 [package]
 name = "lifeboat"
-description = "Lifeboat: get your designs out of your cloud CAD, onto your own disk."
+description = "CAD Lifeboat: get your designs out of your cloud CAD, onto your own disk."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

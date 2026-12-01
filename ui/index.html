@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Lifeboat</title>
+  <title>CAD Lifeboat</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -13,7 +13,7 @@
       <header class="brand">
         <img src="logo.svg" alt="" width="56" height="56">
         <div>
-          <h1>Lifeboat</h1>
+          <h1>CAD Lifeboat</h1>
           <p class="lede">Get your designs out of your cloud CAD, onto your own disk.</p>
         </div>
       </header>
@@ -29,7 +29,7 @@
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
-      <p class="fine">Lifeboat only reads from your accounts. It never changes or deletes anything in them. <span id="version"></span></p>
+      <p class="fine">CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them. <span id="version"></span></p>
     </section>
 
     <!-- Fusion -->
@@ -68,7 +68,7 @@
     <section id="onshape" class="screen" hidden>
       <button class="back" type="button" data-back>← Back</button>
       <h2>Onshape</h2>
-      <div id="o-unavailable" class="panel note" hidden>Onshape export is not in this build of Lifeboat yet.</div>
+      <div id="o-unavailable" class="panel note" hidden>Onshape export is not in this build of CAD Lifeboat yet.</div>
       <div id="o-job" class="panel info" hidden></div>
 
       <form id="o-form" class="panel form" autocomplete="off">
@@ -82,14 +82,14 @@
         <label class="field">
           <span class="label">Documents</span>
           <textarea id="o-links" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span class="hint">Paste Onshape document links, one per line. Open a document in Onshape and copy the address bar. Lifeboat saves every Part Studio in it.</span>
+          <span class="hint">Paste Onshape document links, one per line. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
         </label>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status"></span>
         </div>
-        <p class="hint">Lifeboat opens Chrome or Edge in a window of its own. Sign in to Onshape there the first time; your password goes only to Onshape.</p>
+        <p class="hint">CAD Lifeboat opens Chrome or Edge in a window of its own. Sign in to Onshape there the first time; your password goes only to Onshape.</p>
       </form>
 
       <div id="o-run" class="panel" hidden>
