@@ -5,7 +5,7 @@ first time it opens like any other app.
 
 ## macOS
 
-1. Open `CAD Lifeboat_<version>_universal.dmg` and drag **CAD Lifeboat** into **Applications**.
+1. Open `CAD.Lifeboat_<version>_universal.dmg` and drag **CAD Lifeboat** into **Applications**.
 2. Open **CAD Lifeboat** from Applications. macOS says "CAD Lifeboat" Not Opened. Click **Done** (not
    **Move to Trash**).
 
@@ -20,15 +20,15 @@ first time it opens like any other app.
 
 ## Windows
 
-1. Double-click `CAD Lifeboat_<version>_x64-setup.exe`.
+1. Double-click `CAD.Lifeboat_<version>_x64-setup.exe`.
 2. If a blue **Windows protected your PC** box appears, click **More info**, then **Run anyway**.
 3. The installer puts CAD Lifeboat in your Start menu. No administrator rights are needed.
 
 ## Linux
 
 - **AppImage**: right-click the file, **Properties → Permissions**, check **Allow executing file as
-  program** (or run `chmod +x "CAD Lifeboat"_*.AppImage`), then double-click it.
+  program** (or run `chmod +x CAD.Lifeboat_*.AppImage`), then double-click it.
 - **.deb** (Ubuntu, Debian): double-click it to open it in your software installer, or
-  `sudo apt install ./"CAD Lifeboat"_*.deb`.
+  `sudo apt install ./CAD.Lifeboat_*.deb`.
 
 Fusion runs only on macOS and Windows, so on Linux the **Fusion** button only says so.
