@@ -1740,18 +1740,59 @@ fn bundle_manifest_matches_documented_contract() {
             _ => {}
         }
     }
+    struct ContractTransport {
+        fake: Fake,
+        no_parts: bool,
+    }
+    impl Transport for ContractTransport {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            if path.starts_with("/parts/") || path.starts_with("/variables/") {
+                let (status, text) = if self.fake.missing_configuration {
+                    (404, String::new())
+                } else if path.starts_with("/parts/") {
+                    (
+                        200,
+                        if self.no_parts {
+                            "[]"
+                        } else {
+                            "[{\"partId\":\"p\"}]"
+                        }
+                        .into(),
+                    )
+                } else {
+                    (200, "[]".into())
+                };
+                return Ok(Response {
+                    status,
+                    text,
+                    retry_after: None,
+                });
+            }
+            self.fake.call(method, path, query, body, binary)
+        }
+    }
     let mut seen = std::collections::BTreeSet::new();
     for step in [false, true] {
-        for missing_configuration in [false, true] {
+        for (missing_configuration, no_parts) in [(false, false), (true, false), (false, true)] {
             let p = dir();
             let opts = Options::new(p.join("profile"), p.clone());
             let clock = FakeClock(RefCell::new(UNIX_EPOCH));
             let sink = |_: Event| {};
-            let mut fake = Fake {
-                limited: false,
-                missing_configuration,
-                step,
-                downloaded: false,
+            let mut fake = ContractTransport {
+                no_parts,
+                fake: Fake {
+                    limited: false,
+                    missing_configuration,
+                    step,
+                    downloaded: false,
+                },
             };
             let mut fetcher = Fetcher::new(
                 &mut fake,
@@ -1788,7 +1829,21 @@ fn bundle_manifest_matches_documented_contract() {
                 assert_eq!(u16_at(offset + 28), 0);
                 let name = std::str::from_utf8(&bytes[offset + 30..start]).unwrap();
                 assert!(bundle::stored_member(&bytes, name).unwrap().is_some());
-                assert!(manifest["file_sources"].get(name).is_some());
+                let provenance = &manifest["file_sources"][name];
+                assert!(provenance.is_object());
+                let payload = bundle::stored_member(&bytes, name).unwrap().unwrap();
+                if name == "manifest.json" {
+                    assert_eq!(provenance["source"], "generated");
+                    assert!(provenance.get("size").is_none());
+                    assert!(provenance.get("crc32").is_none());
+                } else {
+                    assert_eq!(provenance["size"].as_u64(), Some(payload.len() as u64));
+                    assert_eq!(
+                        provenance["crc32"].as_u64(),
+                        Some(u64::from(bundle::crc32(payload)))
+                    );
+                    assert!(provenance["source"].as_str().unwrap().starts_with('/'));
+                }
                 names.push(name.to_owned());
                 offset = start + u32_at(offset + 18);
             }
@@ -1798,12 +1853,16 @@ fn bundle_manifest_matches_documented_contract() {
                 "bodydetails/index.json",
                 "configuration.json",
                 "variables.json",
+                "parts.json",
                 "sketches.json",
                 "featurescript-final.json",
                 "export.step",
             ] {
-                if (suffix == "configuration.json" && missing_configuration)
-                    || (suffix == "export.step" && !step)
+                if (matches!(
+                    suffix,
+                    "configuration.json" | "variables.json" | "parts.json"
+                ) && missing_configuration)
+                    || (suffix == "export.step" && (!step || no_parts))
                 {
                     continue;
                 }
@@ -1840,7 +1899,18 @@ fn bundle_manifest_matches_documented_contract() {
                     .is_none(),
                 missing_configuration
             );
-            assert_eq!(sidecar.is_some(), step);
+            assert_eq!(sidecar.is_some(), step && !no_parts);
+            assert_eq!(manifest["document"]["host"], link.host);
+            assert_eq!(
+                manifest["omitted"].as_array().unwrap().len(),
+                if missing_configuration { 3 } else { 0 }
+            );
+            for omission in manifest["omitted"].as_array().unwrap() {
+                assert_eq!(omission["status"], 404);
+                assert!(!names
+                    .iter()
+                    .any(|name| Some(name.as_str()) == omission["member"].as_str()));
+            }
             std::fs::remove_dir_all(p).unwrap();
         }
     }
