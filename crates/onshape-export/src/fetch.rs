@@ -69,11 +69,19 @@ pub trait Transport {
 pub trait Clock {
     fn now(&self) -> SystemTime;
     fn sleep(&self, d: Duration);
+    /// Elapsed time for pacing. Override with a monotonic source when available.
+    fn monotonic(&self) -> Duration {
+        self.now().duration_since(UNIX_EPOCH).unwrap_or_default()
+    }
 }
 pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> SystemTime {
         SystemTime::now()
+    }
+    fn monotonic(&self) -> Duration {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed()
     }
     fn sleep(&self, d: Duration) {
         thread::sleep(d)
@@ -86,7 +94,7 @@ pub struct Fetcher<'a> {
     events: &'a dyn Fn(Event),
     cancel: Arc<AtomicBool>,
     interval: Duration,
-    last: Option<SystemTime>,
+    last: Option<Duration>,
     pub(crate) requests: u32,
 }
 impl<'a> Fetcher<'a> {
@@ -167,18 +175,20 @@ impl<'a> Fetcher<'a> {
         loop {
             self.check()?;
             if let Some(last) = self.last {
-                let elapsed = self.clock.now().duration_since(last).unwrap_or_default();
+                let elapsed = self.clock.monotonic().saturating_sub(last);
                 self.sleep(self.interval.saturating_sub(elapsed))?;
             }
             self.check()?;
-            self.last = Some(self.clock.now());
+            if let Some(file) = output.as_deref_mut() {
+                file.restart()
+                    .map_err(|e| format!("Could not save download: {e}"))?;
+            }
+            self.last = Some(self.clock.monotonic());
             self.requests += 1;
             (self.events)(Event::Request {
                 count: self.requests,
             });
             let result = if let Some(file) = output.as_deref_mut() {
-                file.restart()
-                    .map_err(|e| format!("Could not save download: {e}"))?;
                 self.transport
                     .download_origin(&format!("https://{}", self.host), path, file)
             } else {

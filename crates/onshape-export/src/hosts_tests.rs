@@ -1326,3 +1326,245 @@ fn download_sinks_restart_without_a_partial_prefix_or_tail() {
     assert_eq!(actual, b"new");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+// Wall time can change independently of elapsed time during an export.
+struct PacingClock {
+    elapsed: std::cell::Cell<Duration>,
+    wall: std::cell::Cell<Duration>,
+    stop: Arc<AtomicBool>,
+    stop_on_sleep: bool,
+}
+impl Clock for PacingClock {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH + self.wall.get()
+    }
+    fn monotonic(&self) -> Duration {
+        self.elapsed.get()
+    }
+    fn sleep(&self, d: Duration) {
+        self.elapsed.set(self.elapsed.get() + d);
+        if self.stop_on_sleep {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+struct PacedTransport<'a> {
+    clock: &'a PacingClock,
+    starts: Vec<Duration>,
+    statuses: std::collections::VecDeque<u16>,
+}
+impl Transport for PacedTransport<'_> {
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let response = self.call("GET", path, "", None, true)?;
+        for _ in 0..100 {
+            output.write_all(b"chunk").unwrap();
+            self.clock.sleep(Duration::from_millis(1));
+        }
+        Ok(response)
+    }
+    fn call(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.starts.push(self.clock.elapsed.get());
+        let status = self.statuses.pop_front().unwrap_or(200);
+        if status == 599 {
+            return Err("NetworkError".into());
+        }
+        Ok(Response {
+            status,
+            text: "{}".into(),
+            retry_after: Some("1".into()),
+        })
+    }
+}
+#[test]
+fn pacing_survives_wall_jumps_and_thousands_of_requests() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock = PacingClock {
+        elapsed: Default::default(),
+        wall: Default::default(),
+        stop: stop.clone(),
+        stop_on_sleep: false,
+    };
+    let mut transport = PacedTransport {
+        clock: &clock,
+        starts: vec![],
+        statuses: Default::default(),
+    };
+    let counts = RefCell::new(Vec::new());
+    let events = |event| {
+        if let Event::Request { count } = event {
+            counts.borrow_mut().push(count);
+        }
+    };
+    {
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &events,
+            stop,
+            Duration::from_secs(2),
+        );
+        for i in 0..3000 {
+            clock.wall.set(if i % 2 == 0 {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(1_000_000)
+            });
+            f.text("GET", "/documents", "", None).unwrap();
+        }
+    }
+    assert!(transport
+        .starts
+        .windows(2)
+        .all(|w| w[1] - w[0] >= Duration::from_secs(2)));
+    assert_eq!(counts.borrow().len(), 3000);
+}
+#[test]
+fn pacing_counts_retries_probes_and_resumes_after_rate_limits() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock = PacingClock {
+        elapsed: Default::default(),
+        wall: Default::default(),
+        stop: stop.clone(),
+        stop_on_sleep: false,
+    };
+    let mut transport = PacedTransport {
+        clock: &clock,
+        starts: vec![],
+        statuses: [599, 0, 200, 429, 200, 503, 200]
+            .into_iter()
+            .chain((0..2998).flat_map(|_| [429, 200]))
+            .collect(),
+    };
+    {
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &|_| {},
+            stop,
+            Duration::from_secs(2),
+        );
+        for _ in 0..3000 {
+            f.text("GET", "/documents", "", None).unwrap();
+        }
+        assert_eq!(f.requests, 6003);
+    }
+    assert!(transport
+        .starts
+        .windows(2)
+        .all(|w| w[1] - w[0] >= Duration::from_secs(2)));
+}
+#[test]
+fn stop_interrupts_pacing_before_another_attempt() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock = PacingClock {
+        elapsed: Default::default(),
+        wall: Default::default(),
+        stop: stop.clone(),
+        stop_on_sleep: true,
+    };
+    let mut transport = PacedTransport {
+        clock: &clock,
+        starts: vec![],
+        statuses: Default::default(),
+    };
+    {
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &|_| {},
+            stop,
+            Duration::from_secs(2),
+        );
+        f.text("GET", "/documents", "", None).unwrap();
+        assert!(f
+            .text("GET", "/documents", "", None)
+            .unwrap_err()
+            .contains("stopped"));
+        assert_eq!(f.requests, 1);
+    }
+    assert!(clock.elapsed.get() <= Duration::from_millis(100));
+}
+
+#[test]
+fn pacing_download_setup_failure_does_not_count_a_request() {
+    let root = std::env::temp_dir().join(format!("pacing-count-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("download");
+    std::fs::write(&path, b"partial").unwrap();
+    let mut file = std::fs::File::open(&path).unwrap();
+    let clock = NoWait;
+    let mut transport = Fake {
+        navigations: vec![],
+        requests: vec![],
+        probes: 0,
+    };
+    let counts = RefCell::new(Vec::new());
+    let events = |event| {
+        if let Event::Request { count } = event {
+            counts.borrow_mut().push(count);
+        }
+    };
+    {
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &events,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        assert!(f.download("/download", &mut file).is_err());
+        assert_eq!(f.requests, 0);
+    }
+    assert!(counts.borrow().is_empty());
+    assert!(transport.requests.is_empty());
+    drop(file);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pacing_chunk_reads_count_once_and_preserve_next_interval() {
+    let root = std::env::temp_dir().join(format!("pacing-chunks-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut file = std::fs::File::create(root.join("download")).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let clock = PacingClock {
+        elapsed: Default::default(),
+        wall: Default::default(),
+        stop: stop.clone(),
+        stop_on_sleep: false,
+    };
+    let mut transport = PacedTransport {
+        clock: &clock,
+        starts: vec![],
+        statuses: Default::default(),
+    };
+    {
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &|_| {},
+            stop,
+            Duration::from_secs(2),
+        );
+        f.download("/download", &mut file).unwrap();
+        assert_eq!(f.requests, 1);
+        f.text("GET", "/documents", "", None).unwrap();
+        assert_eq!(f.requests, 2);
+    }
+    assert_eq!(file.metadata().unwrap().len(), 500);
+    assert_eq!(transport.starts, [Duration::ZERO, Duration::from_secs(2)]);
+    drop(file);
+    std::fs::remove_dir_all(root).unwrap();
+}
