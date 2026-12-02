@@ -7,7 +7,17 @@ pub struct Link {
     pub element_id: Option<String>,
 }
 pub fn parse_link(link: &str) -> Option<Link> {
-    let raw = link.trim().strip_prefix("https://")?;
+    let link = link.trim();
+    let link = match (link.strip_prefix('<'), link.strip_suffix('>')) {
+        (Some(_), Some(_)) => &link[1..link.len() - 1],
+        (None, None) => link,
+        _ => return None,
+    };
+    // A copied address can wrap onto another line.
+    let compact: String = link.chars().filter(|c| !c.is_whitespace()).collect();
+    let raw = compact
+        .strip_prefix("https://")
+        .or_else(|| compact.strip_prefix("http://"))?;
     let (authority, path) = raw.split_once('/')?;
     let host = valid_host(authority)?;
     let rest = path.strip_prefix("documents/")?;
@@ -18,7 +28,11 @@ pub fn parse_link(link: &str) -> Option<Link> {
         .split('/')
         .collect();
     let hex = |s: &str| s.len() == 24 && s.bytes().all(|c| c.is_ascii_hexdigit());
-    if !(p.len() == 3 || p.len() == 5) || !hex(p[0]) || !matches!(p[1], "w" | "v") || !hex(p[2]) {
+    if !(p.len() == 3 || p.len() == 5)
+        || !hex(p[0])
+        || !matches!(p[1], "w" | "v" | "m")
+        || !hex(p[2])
+    {
         return None;
     }
     if p.len() == 5 && (p[3] != "e" || !hex(p[4])) {
@@ -26,10 +40,10 @@ pub fn parse_link(link: &str) -> Option<Link> {
     }
     Some(Link {
         host,
-        document_id: p[0].into(),
+        document_id: p[0].to_ascii_lowercase(),
         kind: p[1].into(),
-        workspace_or_version_id: p[2].into(),
-        element_id: p.get(4).map(|x| x.to_string()),
+        workspace_or_version_id: p[2].to_ascii_lowercase(),
+        element_id: p.get(4).map(|x| x.to_ascii_lowercase()),
     })
 }
 
@@ -53,6 +67,16 @@ pub fn valid_host(host: &str) -> Option<String> {
 mod tests {
     use super::*;
     const IDS: &str = "/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn pasted_link_forms() {
+        for kind in ["w", "v", "m"] {
+            let raw = format!(" <http://CAD.onshape.com/documents/ABCDEF0123456789ABCDEF01/{kind}/ABCDEF0123456789ABCDEF02/\n e/ABCDEF0123456789ABCDEF03/?x=1#tab> ");
+            let link = parse_link(&raw).expect("pasted link");
+            assert_eq!(link.document_id, "abcdef0123456789abcdef01");
+            assert_eq!(link.workspace_or_version_id, "abcdef0123456789abcdef02");
+            assert_eq!(link.element_id.as_deref(), Some("abcdef0123456789abcdef03"));
+        }
+    }
     #[test]
     fn hosts_and_links() {
         for host in [
@@ -99,7 +123,7 @@ mod tests {
         let too_long = format!("{}.onshape.com", "a".repeat(64));
         assert!(valid_host(&too_long).is_none());
         assert!(parse_link(&format!("https://{too_long}{IDS}")).is_none());
-        for scheme in ["http", "ftp"] {
+        for scheme in ["ftp", "file"] {
             assert!(parse_link(&format!("{scheme}://acme.onshape.com{IDS}")).is_none());
         }
     }

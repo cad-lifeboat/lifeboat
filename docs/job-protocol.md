@@ -83,7 +83,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
-| `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
+| `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
 | `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). A Part Studio with only sketches has no STEP; the status `message` says so. |
 | `x-*` | any | | The requester's own fields; ignored. |
 

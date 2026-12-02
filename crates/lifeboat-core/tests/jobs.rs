@@ -187,9 +187,15 @@ fn document_links() {
     assert!(valid_document_link(DOC));
     assert!(valid_document_link("https://cad.onshape.com/documents/0123456789abcdef01234567/v/89abcdef0123456789abcdef"));
     assert!(valid_document_link(&format!("{DOC}?renderMode=0#x")));
-    assert!(!valid_document_link("https://cad.onshape.com/documents/0123456789abcdef01234567"));
-    assert!(valid_document_link("https://acme.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"));
-    assert!(!valid_document_link("http://cad.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"));
+    assert!(!valid_document_link(
+        "https://cad.onshape.com/documents/0123456789abcdef01234567"
+    ));
+    assert!(valid_document_link(
+        "https://acme.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"
+    ));
+    assert!(valid_document_link(
+        "http://cad.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"
+    ));
     assert!(!valid_document_link("https://cad.onshape.com.evil.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"));
     assert!(!valid_document_link("https://cad.onshape.com/documents/xyz/w/89abcdef0123456789abcdef"));
     assert!(valid_id("6f1c2a9e-3b4d"));
