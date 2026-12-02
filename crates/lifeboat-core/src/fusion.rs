@@ -793,6 +793,10 @@ pub struct NetHttp {
 impl NetHttp {
     pub fn new() -> NetHttp {
         let agent = ureq::AgentBuilder::new()
+            .redirects(0)
+            // The whole download, slow links included; stalls are caught by the read timeout.
+            .timeout(Duration::from_secs(1800))
+            .try_proxy_from_env(true)
             .timeout_connect(Duration::from_secs(15))
             .timeout_read(Duration::from_secs(60))
             .user_agent(concat!("Lifeboat/", env!("CARGO_PKG_VERSION")))
@@ -810,41 +814,193 @@ impl Default for NetHttp {
 
 #[cfg(feature = "net")]
 impl Http for NetHttp {
-    fn get(&self, url: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
-        let response = self
-            .agent
-            .get(url)
-            .set("Accept", if url.starts_with("https://api.github.com/") { "application/vnd.github+json" } else { "*/*" })
-            .call()
-            .map_err(|e| match e {
-                ureq::Error::Status(code, _) => format!("GitHub answered {code}"),
-                ureq::Error::Transport(t) => format!("no connection ({})", t.kind()),
-            })?;
-        let total = response.header("Content-Length").and_then(|v| v.parse::<u64>().ok());
-        if total.map(|t| t > limit as u64).unwrap_or(false) {
-            return Err("the file is larger than expected".into());
+    fn get(
+        &self,
+        url: &str,
+        limit: usize,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Vec<u8>, String> {
+        if !github_url(url) {
+            return Err("downloads require an HTTPS GitHub URL".into());
         }
-        let mut reader = response.into_reader().take(limit as u64 + 1);
-        let mut data = Vec::new();
-        let mut chunk = [0u8; 64 * 1024];
-        loop {
-            let n = reader.read(&mut chunk).map_err(|e| format!("the connection dropped ({e})"))?;
-            if n == 0 {
+        let mut current = url.to_owned();
+        let mut response = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+        for hop in 0..=5 {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return Err("the GitHub download timed out".into());
+            }
+            let host = current[8..].split('/').next().unwrap_or_default();
+            let exclusions = std::env::var("NO_PROXY")
+                .or_else(|_| std::env::var("no_proxy"))
+                .unwrap_or_default();
+            let direct = ureq::AgentBuilder::new()
+                .redirects(0)
+                .timeout_connect(Duration::from_secs(15))
+                .timeout_read(Duration::from_secs(60))
+                // GitHub's API refuses requests without a User-Agent.
+                .user_agent(concat!("Lifeboat/", env!("CARGO_PKG_VERSION")))
+                .build();
+            let agent = if bypass_proxy(host, &exclusions) {
+                &direct
+            } else {
+                &self.agent
+            };
+            let reply = agent
+                .get(&current)
+                .timeout(remaining)
+                .set("Accept-Encoding", "identity")
+                .set(
+                    "Accept",
+                    if current.starts_with("https://api.github.com/") {
+                        "application/vnd.github+json"
+                    } else {
+                        "*/*"
+                    },
+                )
+                .call()
+                .map_err(|e| match e {
+                    ureq::Error::Status(code, reply) => status_error(code, &reply),
+                    ureq::Error::Transport(t) => format!("no connection ({})", t.kind()),
+                })?;
+            if matches!(reply.status(), 301 | 302 | 303 | 307 | 308) {
+                if hop == 5 {
+                    return Err("too many GitHub redirects".into());
+                }
+                let location = reply
+                    .header("Location")
+                    .ok_or("GitHub redirect has no location")?;
+                let next = if location.starts_with('/') && !location.starts_with("//") {
+                    let authority = current[8..].split('/').next().unwrap_or_default();
+                    format!("https://{authority}{location}")
+                } else {
+                    location.to_owned()
+                };
+                if !github_url(&next) {
+                    return Err("redirects require an HTTPS GitHub URL".into());
+                }
+                current = next;
+            } else {
+                response = Some(reply);
                 break;
             }
-            data.extend_from_slice(&chunk[..n]);
-            if data.len() > limit {
-                return Err("the file is larger than expected".into());
-            }
-            progress(data.len() as u64, total);
         }
-        Ok(data)
+        read_download(response.ok_or("GitHub redirect failed")?, limit, progress)
     }
+}
+
+#[cfg(feature = "net")]
+fn bypass_proxy(host: &str, exclusions: &str) -> bool {
+    exclusions.split(',').any(|entry| {
+        let entry = entry.trim().strip_suffix(":443").unwrap_or(entry.trim());
+        let entry = entry.trim_start_matches('.');
+        entry == "*"
+            || (!entry.is_empty()
+                && (host.eq_ignore_ascii_case(entry)
+                    || host
+                        .to_ascii_lowercase()
+                        .ends_with(&format!(".{}", entry.to_ascii_lowercase()))))
+    })
+}
+
+#[cfg(feature = "net")]
+fn github_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    matches!(
+        host,
+        "github.com"
+            | "api.github.com"
+            | "objects.githubusercontent.com"
+            | "release-assets.githubusercontent.com"
+            | "github-releases.githubusercontent.com"
+    )
+}
+
+#[cfg(feature = "net")]
+fn status_error(code: u16, response: &ureq::Response) -> String {
+    if code == 429 || (code == 403 && response.header("X-RateLimit-Remaining") == Some("0")) {
+        let retry = response
+            .header("Retry-After")
+            .map(|s| format!(" Retry after {s}."))
+            .unwrap_or_default();
+        return format!("GitHub rate limit reached.{retry} Try again later.");
+    }
+    format!("GitHub answered {code}")
+}
+
+#[cfg(feature = "net")]
+fn read_download(
+    response: ureq::Response,
+    limit: usize,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, String> {
+    if response
+        .header("Content-Encoding")
+        .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+    {
+        return Err("GitHub sent an unsupported content encoding".into());
+    }
+    let total = response
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok());
+    if total.map(|t| t > limit as u64).unwrap_or(false) {
+        return Err("the file is larger than expected".into());
+    }
+    let mut reader = response.into_reader().take(limit as u64 + 1);
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("the connection dropped ({e})"))?;
+        if n == 0 {
+            break;
+        }
+        data.extend_from_slice(&chunk[..n]);
+        if data.len() > limit {
+            return Err("the file is larger than expected".into());
+        }
+        progress(data.len() as u64, total);
+    }
+    if total.is_some_and(|total| total != data.len() as u64) {
+        return Err("the GitHub download was incomplete".into());
+    }
+    Ok(data)
 }
 
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+    #[cfg(feature = "net")]
+    #[test]
+    fn download_response_limits_encoding_and_rate_limits() {
+        let read = |headers: &str, body: &str, limit| {
+            let response = ureq::Response::new(200, "OK", body).unwrap();
+            // Parse a wire response to exercise headers as well as the body.
+            let wire = format!("HTTP/1.1 200 OK\r\n{headers}\r\n{body}");
+            let response = wire.parse::<ureq::Response>().unwrap_or(response);
+            read_download(response, limit, &mut |_, _| {})
+        };
+        assert!(read("Content-Encoding: gzip\r\n", "compressed", 100)
+            .unwrap_err()
+            .contains("encoding"));
+        assert!(read("Content-Length: 20\r\n", "short", 100).is_err());
+        assert!(read("", "12345", 4).is_err());
+        for (code, header) in [(403, "X-RateLimit-Remaining: 0"), (429, "Retry-After: 60")] {
+            let response: ureq::Response = format!("HTTP/1.1 {code} Error\r\n{header}\r\n\r\n")
+                .parse()
+                .unwrap();
+            assert!(status_error(code, &response).contains("rate limit"));
+        }
+        assert!(bypass_proxy("api.github.com", ".github.com:443"));
+        assert!(!bypass_proxy("api.github.com", "hub.com"));
+        assert!(github_url("https://objects.githubusercontent.com/asset"));
+    }
+
     #[test]
     fn locked_files_explain_how_to_retry() {
         let error = failed(
