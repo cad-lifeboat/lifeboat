@@ -190,6 +190,8 @@ pub(crate) struct Browser {
 
 /// How the browser was started, and so how it is stopped.
 enum Process {
+    /// An earlier export owns this browser. Leave it running for reuse.
+    Reused,
     /// Started as our child (Windows and Linux).
     Child(Child),
     /// macOS: started by Launch Services (`open`), so it is its own app to macOS, not part of
@@ -240,7 +242,13 @@ pub(crate) fn main_pid_in(ps: &str, profile: &Path) -> Option<u32> {
     ps.lines().find_map(|line| {
         let line = line.trim_start();
         let (pid, command) = line.split_once(' ')?;
-        let ours = command.contains(&dir) && !command.contains(" --type=");
+        let ours = command.match_indices(&dir).any(|(i, _)| {
+            (i == 0 || command.as_bytes()[i - 1].is_ascii_whitespace())
+                && command[i + dir.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+        }) && !command.contains(" --type=");
         ours.then(|| pid.parse().ok()).flatten()
     })
 }
@@ -258,6 +266,7 @@ fn signal(pid: u32, sig: &str) -> bool {
 impl Process {
     fn stop(&mut self) {
         match self {
+            Process::Reused => {}
             Process::Child(child) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -282,7 +291,28 @@ impl Process {
     }
 }
 
+// Match the browser endpoint token as well as the port. A stale port file can point
+// at an unrelated program that has since taken that port.
+fn existing_port(profile: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
+    let mut lines = text.lines();
+    let port: u16 = lines.next()?.trim().parse().ok()?;
+    let endpoint = lines.next()?.trim();
+    if !endpoint.starts_with("/devtools/browser/") {
+        return None;
+    }
+    let version: Value = serde_json::from_str(&http(port, "GET", "/json/version").ok()?).ok()?;
+    let expected = format!("ws://127.0.0.1:{port}{endpoint}");
+    (version["webSocketDebuggerUrl"].as_str() == Some(expected.as_str())).then_some(port)
+}
+
 pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> {
+    if let Some(port) = existing_port(profile) {
+        return Ok(Browser {
+            process: Process::Reused,
+            port,
+        });
+    }
     let exe = find_browser()
         .ok_or("Install Google Chrome, or use Microsoft Edge, then open this app again.")?;
     std::fs::create_dir_all(profile)
@@ -386,9 +416,11 @@ fn http(port: u16, method: &str, path: &str) -> Result<String, String> {
 /// Prefix of a DevTools protocol error, such as "Execution context was destroyed" while a
 /// sign-in page redirects. A closed window or a failing page script reads differently.
 const BROWSER_ERROR: &str = "browser: ";
+const TAB_DISCONNECTED: &str = "The Onshape tab was closed. Click Export to open it again.";
 const WINDOW_CLOSED: &str = "The browser window was closed. Click Export to open it again.";
 
 pub(crate) struct Tab {
+    port: u16,
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     next: u64,
     cancel: Option<Arc<AtomicBool>>,
@@ -398,6 +430,12 @@ impl Tab {
     pub(crate) fn onshape(port: u16) -> Result<Tab, String> {
         let list: Value =
             serde_json::from_str(&http(port, "GET", "/json/list")?).map_err(|e| e.to_string())?;
+        if !list
+            .as_array()
+            .is_some_and(|tabs| tabs.iter().any(|t| t["type"] == "page"))
+        {
+            return Err(WINDOW_CLOSED.into());
+        }
         let mut target = list
             .as_array()
             .into_iter()
@@ -424,6 +462,7 @@ impl Tab {
             s.set_read_timeout(Some(Duration::from_millis(100))).ok();
         }
         Ok(Tab {
+            port,
             ws,
             next: 1,
             cancel: None,
@@ -450,7 +489,7 @@ impl Tab {
             .send(Message::text(
                 json!({"id": id, "method": method, "params": params}).to_string(),
             ))
-            .map_err(|_| WINDOW_CLOSED.to_owned())?;
+            .map_err(|_| TAB_DISCONNECTED.to_owned())?;
         let started = Instant::now();
         loop {
             self.check_cancel()?;
@@ -461,7 +500,7 @@ impl Tab {
                 Ok(msg) => msg,
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
                 Err(tungstenite::Error::Capacity(_)) => return Err("The download is too large for the browser connection. Try exporting a smaller selection.".into()),
-                Err(_) => return Err(WINDOW_CLOSED.to_owned()),
+                Err(_) => return Err(TAB_DISCONNECTED.to_owned()),
             };
             let Message::Text(text) = msg else { continue };
             let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -469,10 +508,7 @@ impl Tab {
                 return Err("The browser tab crashed. Click Export to try again.".into());
             }
             if v["method"] == "Inspector.detached" {
-                return Err(
-                    "The Onshape tab was closed or disconnected. Click Export to open it again."
-                        .into(),
-                );
+                return Err(TAB_DISCONNECTED.into());
             }
             if v["id"].as_u64() == Some(id) {
                 if let Some(err) = v.get("error") {
@@ -496,6 +532,10 @@ impl Tab {
                 json!({"id":id,"method":"Page.crash"}).to_string(),
             ))
             .map_err(|_| WINDOW_CLOSED.to_owned())
+    }
+    #[cfg(test)]
+    pub(crate) fn test_command(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call(method, params)
     }
     fn eval(&mut self, expression: &str) -> Result<Value, String> {
         let r = self.call(
@@ -544,7 +584,7 @@ impl Transport for Tab {
         &mut self,
         origin: &str,
         path: &str,
-        output: &mut dyn Write,
+        output: &mut dyn Sink,
     ) -> Result<Response, String> {
         self.request_to(origin, "GET", path, "", None, true, Some(output))
     }
@@ -612,7 +652,51 @@ impl Tab {
         query: &str,
         body: Option<Value>,
         binary: bool,
-        output: Option<&mut dyn Write>,
+        mut output: Option<&mut dyn Sink>,
+    ) -> Result<Response, String> {
+        loop {
+            self.check_cancel()?;
+            let result = self.request_once(
+                origin,
+                method,
+                path,
+                query,
+                body.clone(),
+                binary,
+                output.as_mut().map(|sink| &mut **sink as &mut dyn Sink),
+            );
+            match result {
+                Err(e) if e == TAB_DISCONNECTED => {
+                    self.check_cancel()?;
+                    let cancel = self.cancel.clone();
+                    *self = Tab::onshape(self.port).map_err(|_| WINDOW_CLOSED.to_owned())?;
+                    self.cancel = cancel;
+                    self.goto(origin)?;
+                    self.check_cancel()?;
+                    if let Some(sink) = output.as_deref_mut() {
+                        sink.restart()
+                            .map_err(|e| format!("Could not restart download: {e}"))?;
+                    }
+                }
+                Err(e) => return Err(e),
+                Ok(response) => {
+                    self.check_cancel()?;
+                    return Ok(response);
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_once(
+        &mut self,
+        origin: &str,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+        output: Option<&mut dyn Sink>,
     ) -> Result<Response, String> {
         let full = if query.is_empty() {
             format!("{origin}/api/v10{path}")

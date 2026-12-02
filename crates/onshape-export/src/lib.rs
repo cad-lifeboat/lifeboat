@@ -17,7 +17,7 @@ mod links;
 mod resume;
 mod time;
 pub use browser::find_browser;
-pub use fetch::{Clock, Fetcher, Response, SystemClock, Transport};
+pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport};
 pub use links::{parse_link, valid_host, Link};
 use time::utc_now;
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";

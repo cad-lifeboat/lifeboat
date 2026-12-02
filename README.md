@@ -10,6 +10,7 @@ CAD Lifeboat is a small desktop app for macOS, Windows and Linux. It has two but
   inside Fusion.
 - **Onshape**: saves your Onshape Part Studios through your own Chrome or Edge, with no API key.
   You sign in to Onshape in a browser window CAD Lifeboat opens; your password goes only to Onshape.
+  If you close its Onshape tab, it opens a new one and carries on; closing the whole window stops the export.
   Each Part Studio becomes one `.onshape-bundle` file, and a `.step` beside it (you can switch
   that off).
 

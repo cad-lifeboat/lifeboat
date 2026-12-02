@@ -5,13 +5,32 @@ pub struct Response {
     pub text: String,
     pub retry_after: Option<String>,
 }
+/// A download destination that can discard an interrupted attempt.
+pub trait Sink: std::io::Write {
+    fn restart(&mut self) -> std::io::Result<()>;
+}
+
+impl Sink for std::fs::File {
+    fn restart(&mut self) -> std::io::Result<()> {
+        self.set_len(0)?;
+        std::io::Seek::rewind(self)
+    }
+}
+
+impl Sink for Vec<u8> {
+    fn restart(&mut self) -> std::io::Result<()> {
+        self.clear();
+        Ok(())
+    }
+}
+
 pub trait Transport {
     /// Write successful binary responses as chunks arrive. Error responses have no output.
     fn download_origin(
         &mut self,
         origin: &str,
         path: &str,
-        output: &mut dyn std::io::Write,
+        output: &mut dyn Sink,
     ) -> Result<Response, String> {
         let mut response = self.call_origin(origin, "GET", path, "", None, true)?;
         if (200..300).contains(&response.status) {
@@ -158,9 +177,7 @@ impl<'a> Fetcher<'a> {
                 count: self.requests,
             });
             let result = if let Some(file) = output.as_deref_mut() {
-                use std::io::{Seek, SeekFrom};
-                file.set_len(0)
-                    .and_then(|_| file.seek(SeekFrom::Start(0)))
+                file.restart()
                     .map_err(|e| format!("Could not save download: {e}"))?;
                 self.transport
                     .download_origin(&format!("https://{}", self.host), path, file)
