@@ -385,17 +385,39 @@ pub struct Agent {
     version: String,
     started: String,
     pub busy: Mutex<Option<(Busy, Option<String>)>>,
+    ownership: Mutex<Option<fs::File>>,
+    running: Mutex<()>,
 }
 
 impl Agent {
     pub fn new(home: &Path, version: &str) -> Agent {
-        Agent { home: home.to_path_buf(), version: version.into(), started: now_iso(), busy: Mutex::new(None) }
+        Agent {
+            home: home.to_path_buf(),
+            version: version.into(),
+            started: now_iso(),
+            busy: Mutex::new(None),
+            ownership: Mutex::new(None),
+            running: Mutex::new(()),
+        }
     }
 
     pub fn write(&self) -> std::io::Result<()> {
         ensure_dir(&root(&self.home))?;
         ensure_dir(&root(&self.home).join("agents"))?;
         ensure_dir(&jobs_dir(&self.home))?;
+        let mut ownership = self.ownership.lock().unwrap();
+        if ownership.is_none() {
+            // Keep this inode: removing a lock file could let two owners lock different files.
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(root(&self.home).join("agents").join(".lifeboat-onshape.lock"))?;
+            file.try_lock().map_err(std::io::Error::other)?;
+            *ownership = Some(file);
+            self.interrupt_abandoned();
+        }
         let busy = self.busy.lock().unwrap().clone();
         let job = busy.as_ref().and_then(|(_, id)| id.clone());
         let value = json!({
@@ -415,8 +437,42 @@ impl Agent {
         write_atomic(&agent_file(&self.home), &value)
     }
 
+    fn interrupt_abandoned(&self) {
+        let dir = jobs_dir(&self.home);
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Some(id) = name.strip_suffix(".status.json") else {
+                continue;
+            };
+            if !valid_id(id) {
+                continue;
+            }
+            let Some(Value::Object(value)) =
+                fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            else {
+                continue;
+            };
+            if !matches!(value.get("state").and_then(Value::as_str), Some("queued" | "running" | "paused")) {
+                continue;
+            }
+            let mut status = Status { path: entry.path(), value };
+            status.finish(
+                State::Failed,
+                Some("interrupted"),
+                "CAD Lifeboat stopped before the export finished. The files saved so far are kept.",
+            );
+        }
+    }
+
     pub fn remove(&self) {
-        let _ = fs::remove_file(agent_file(&self.home));
+        let mut ownership = self.ownership.lock().unwrap();
+        if ownership.is_some() {
+            let _ = fs::remove_file(agent_file(&self.home));
+            *ownership = None;
+        }
     }
 }
 
@@ -441,6 +497,8 @@ pub struct Request {
 /// Claim the oldest pending job and run it. Returns the finished status, or None when there was
 /// nothing to do (or someone else claimed it first).
 pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dyn Fn(&Job, &Value)) -> Option<Value> {
+    let _running = agent.running.try_lock().ok()?;
+    agent.write().ok()?;
     let (id, path) = pending(home).into_iter().next()?;
     let dir = jobs_dir(home);
     if !valid_id(&id) {
@@ -477,6 +535,11 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
             return Some(status.value());
         }
     };
+    let cancel_file = dir.join(format!("{id}.cancel"));
+    if cancel_file.exists() {
+        status.finish(State::Canceled, Some("canceled"), "Canceled. The documents saved so far are kept.");
+        return Some(status.value());
+    }
     if fs::create_dir_all(&job.output_dir).is_err() {
         status.finish(State::Failed, Some("output_unwritable"), "CAD Lifeboat cannot create or write the output folder.");
         return Some(status.value());
@@ -511,6 +574,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
                         cancel.store(true, Ordering::SeqCst);
                     }
                     let _ = agent.write();
+                    status.lock().unwrap().write();
                     std::thread::sleep(Duration::from_millis(500));
                 }
             });
@@ -543,6 +607,26 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+    #[test]
+    fn exclusive_claim_has_one_winner_under_race() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("race.status.json");
+        let barrier = std::sync::Barrier::new(16);
+        let winners = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..16 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    if create_exclusive(&path, &json!({"state": "queued"})).unwrap() {
+                        winners.fetch_add(1, Ordering::SeqCst);
+                    }
+                });
+            }
+        });
+        assert_eq!(winners.load(Ordering::SeqCst), 1);
+        assert_eq!(serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["state"], "queued");
+    }
+
     #[test]
     fn status_recreates_deleted_jobs_folder() {
         let home = tempfile::tempdir().unwrap();

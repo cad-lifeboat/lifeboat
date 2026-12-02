@@ -96,7 +96,7 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). A `prot
 1. CAD Lifeboat scans `onshape-jobs/` every 2 s for `<id>.json` files without `<id>.status.json`.
 2. It claims one by creating `<id>.status.json` exclusively (a temporary file hard-linked to the
    final name; an exclusive create where hard links are not available), so a job runs once.
-3. It validates it, creates `output_dir`, and runs it while keeping the status file up to date.
+3. It validates it, creates `output_dir`, and runs it while keeping the status file up to date, even during a quiet download.
 
 ## The status file
 
@@ -120,7 +120,7 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). A `prot
 | Field | Meaning |
 |---|---|
 | `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed` or `canceled`. A requester must not wait for `queued`; it may never be seen. |
-| `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`. An unknown reason means `error`. |
+| `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped). An unknown reason means `error`. |
 | `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
 | `progress` | `done` of `total` Part Studios (`total` is `null` until CAD Lifeboat knows it). |
 | `paused_until` | While `paused`: when CAD Lifeboat carries on by itself. |
@@ -134,10 +134,13 @@ keeps its place in `output_dir/.onshape-export-state.json`).
 
 Create `<id>.cancel` (empty) in `onshape-jobs/`. CAD Lifeboat notices within a second, stops, and
 writes `canceled` with reason `canceled`. The person's **Stop** button in CAD Lifeboat ends a job the
-same way.
+same way. A cancel present before claim prevents export. A cancel after a final status has no effect; ids must never be reused.
 
 ## Versioning
 
 `protocol` is an integer; within protocol 1 changes are additive only (new optional job fields,
 announced in the agent file's `features` first; new status fields; new `reason` codes). A
 requester ignores status fields it does not know. Anything else is protocol 2.
+
+One app holds an OS lock for the agent file and job queue; other open instances wait for ownership.
+After a crash, the next owner finishes queued, running or paused claims as `failed` with reason `interrupted`, keeping saved paths and never exporting those ids again.
