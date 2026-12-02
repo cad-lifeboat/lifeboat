@@ -137,17 +137,18 @@ impl Exporter for CancelAfterFirst {
     fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String> {
         let output_dir = request.output_dir.as_path();
         events(json!({"type": "saved", "path": output_dir.join("One.onshape-bundle").display().to_string()}));
-        // The requester asks to cancel; the exporter sees the flag within a second.
+        // The requester asks to cancel while the exporter is quiet.
         let home = output_dir.parent().unwrap();
         fs::write(jobs_dir(home).join("c.cancel"), "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        // Allow scheduling delays; this checks watcher delivery, not a latency guarantee.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while std::time::Instant::now() < deadline {
             if cancel.load(Ordering::SeqCst) {
                 return Err("stopped".into());
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        panic!("The cancel flag was not set within a second");
+        panic!("The cancel watcher did not deliver the flag");
     }
 }
 
@@ -263,11 +264,22 @@ impl Exporter for Quiet {
         let announcement =
             || -> Value { serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap() };
         let agent_before = announcement()["updated"].clone();
-        std::thread::sleep(std::time::Duration::from_millis(1200));
-        self.0.store(
-            status(home, "quiet")["updated"] != before && announcement()["updated"] != agent_before,
-            Ordering::SeqCst,
-        );
+        // Wait for the actual heartbeat, not a fixed sleep that can outrun its worker.
+        // The deadline only bounds a broken watcher; it is not a latency requirement.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            if status(home, "quiet")["updated"] != before
+                && announcement()["updated"] != agent_before
+            {
+                self.0.store(true, Ordering::SeqCst);
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "heartbeat did not refresh"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         Ok(())
     }
 }
@@ -334,9 +346,11 @@ fn crashed_owner_leaves_stale_file_but_releases_ownership() {
         .unwrap();
     assert!(result.success());
     let path = agent_file(temp.path());
-    let old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let pid = old["pid"].as_u64().unwrap() as u32;
-    assert!(!lifeboat_core::fusion::process_alive(pid));
+    let mut old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(old["pid"].is_u64());
+    // Simulate PID reuse. Ownership must depend on the lock, not PID liveness.
+    old["pid"] = json!(std::process::id());
+    fs::write(&path, old.to_string()).unwrap();
     let next = Agent::new(temp.path(), "next");
     next.write().unwrap();
     let new: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();

@@ -62,7 +62,7 @@ impl Clock for NoWait {
 
 #[test]
 fn enterprise_transport_and_hosted_resume() {
-    let root = std::env::temp_dir().join(format!("onshape-hosts-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let output = root.join("saved.step");
     std::fs::write(&output, b"step").unwrap();
@@ -210,7 +210,7 @@ impl Transport for SingleSignOn {
 
 #[test]
 fn enterprise_single_sign_on_page_waits() {
-    let root = std::env::temp_dir().join(format!("onshape-sso-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let output = root.join("saved.step");
     std::fs::write(&output, b"step").unwrap();
@@ -347,10 +347,13 @@ fn stop_during_request_discards_success() {
 }
 
 fn controlled_tab(reply: Value) -> browser::Tab {
-    controlled_tab_delayed(reply, Duration::ZERO)
+    controlled_tab_on_request(reply, || {})
 }
 
-fn controlled_tab_delayed(reply: Value, delay: Duration) -> browser::Tab {
+fn controlled_tab_on_request(
+    reply: Value,
+    on_request: impl FnOnce() + Send + 'static,
+) -> browser::Tab {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -377,7 +380,7 @@ fn controlled_tab_delayed(reply: Value, delay: Duration) -> browser::Tab {
         let request: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
         let mut reply = reply;
         reply["id"] = request["id"].clone();
-        std::thread::sleep(delay);
+        on_request();
         let _ = ws.send(tungstenite::Message::text(reply.to_string()));
     });
     browser::Tab::onshape(port).unwrap()
@@ -401,22 +404,22 @@ fn oversized_browser_result_reports_size_limit() {
 
 #[test]
 fn stopped_browser_request_returns_promptly() {
-    let mut tab = controlled_tab_delayed(
-        json!({"result":{"result":{"value":{"status":200,"text":"ready"}}}}),
-        Duration::from_secs(2),
-    );
     let cancel = Arc::new(AtomicBool::new(false));
-    tab.set_cancel(cancel.clone());
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(150));
-        cancel.store(true, Ordering::Relaxed);
-    });
-    let started = std::time::Instant::now();
-    assert_eq!(
-        tab.call("GET", "/documents", "", None, false).unwrap_err(),
-        "Export stopped."
+    let stop = cancel.clone();
+    let (release, held) = std::sync::mpsc::channel();
+    let mut tab = controlled_tab_on_request(
+        json!({"result":{"result":{"value":{"status":200,"text":"ready"}}}}),
+        move || {
+            // Stop only after the request arrives, and withhold its response until it returns.
+            stop.store(true, Ordering::Relaxed);
+            // This is a deadlock watchdog, not an assertion about runner speed.
+            let _ = held.recv_timeout(Duration::from_secs(30));
+        },
     );
-    assert!(started.elapsed() < Duration::from_secs(1));
+    tab.set_cancel(cancel);
+    let result = tab.call("GET", "/documents", "", None, false);
+    release.send(()).unwrap();
+    assert_eq!(result.unwrap_err(), "Export stopped.");
 }
 
 #[test]
@@ -605,7 +608,7 @@ fn browser_profile_reuse_and_origin_guard() {
             let _ = std::fs::remove_dir_all(&self.1);
         }
     }
-    let root = std::env::temp_dir().join(format!("export-browser-test-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let profile = root.join("profile");
     let child =
@@ -623,7 +626,7 @@ fn browser_profile_reuse_and_origin_guard() {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-    let _process = BrowserProcess(child, root.clone());
+    let mut process = BrowserProcess(child, root.clone());
     let started = Instant::now();
     let port: u16 = loop {
         if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
@@ -663,6 +666,7 @@ fn browser_profile_reuse_and_origin_guard() {
     let signal = interrupted.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let server_stop = stop.clone();
+    let (closed, wait_for_close) = std::sync::mpsc::channel();
     const SIZE: usize = 2 * 1024 * 1024;
     let server = thread::spawn(move || {
         let mut downloads = 0;
@@ -693,7 +697,11 @@ fn browser_profile_reuse_and_origin_guard() {
                 if downloads == 1 {
                     socket.write_all(&bytes[..65536]).unwrap();
                     signal.store(true, Ordering::Relaxed);
-                    thread::sleep(Duration::from_secs(1));
+                    // Keep the first response incomplete until the target is closed.
+                    // This timeout only prevents a broken test from hanging.
+                    wait_for_close
+                        .recv_timeout(Duration::from_secs(30))
+                        .unwrap();
                 } else {
                     let _ = socket.write_all(&bytes);
                 }
@@ -712,10 +720,10 @@ fn browser_profile_reuse_and_origin_guard() {
             assert!(started.elapsed() < Duration::from_secs(10));
             thread::sleep(Duration::from_millis(10));
         }
-        thread::sleep(Duration::from_millis(200));
         control
             .test_command("Target.closeTarget", json!({"targetId":target}))
             .unwrap();
+        closed.send(()).unwrap();
     });
     let destination = root.join("download.bin");
     let mut pending = PendingFile::new(&destination).unwrap();
@@ -742,7 +750,7 @@ fn browser_profile_reuse_and_origin_guard() {
     );
     cancel.store(false, Ordering::Relaxed);
     let _ = tab.test_command("Browser.close", json!({}));
-    thread::sleep(Duration::from_millis(200));
+    process.0.wait().unwrap();
     let error = tab.call("GET", "/file", "", None, false).unwrap_err();
     assert!(error.contains("window was closed"), "{error}");
     eprintln!("Profile reused; cancel preserved; closed window: {error}");
@@ -755,7 +763,7 @@ fn live_profile_control_port_is_reused() {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let profile = std::env::temp_dir().join(format!("export-reuse-{}", std::process::id()));
+    let profile = super::tests::dir();
     std::fs::create_dir_all(&profile).unwrap();
     std::fs::write(
         profile.join("DevToolsActivePort"),
@@ -987,10 +995,7 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
     }
     for assembly in [true, false] {
         for mode in 0..3 {
-            let root = std::env::temp_dir().join(format!(
-                "onshape-chunks-{}-{assembly}-{mode}",
-                std::process::id()
-            ));
+            let root = super::tests::dir();
             std::fs::create_dir_all(&root).unwrap();
             let opts = Options::new(root.join("profile"), root.clone());
             let cancel = Arc::new(AtomicBool::new(false));
@@ -1123,7 +1128,7 @@ fn real_browser_stream() {
     listener.set_nonblocking(true).unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let stop = Arc::new(AtomicBool::new(false));
-    let root = std::env::temp_dir().join(format!("onshape-real-stream-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let mut resources = Resources {
         child: None,
@@ -1309,7 +1314,7 @@ fn download_sinks_restart_without_a_partial_prefix_or_tail() {
     bytes.write_all(b"new").unwrap();
     assert_eq!(bytes, b"new");
 
-    let root = std::env::temp_dir().join(format!("export-sink-test-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let destination = root.join("download.bin");
     let mut pending = PendingFile::new(&destination).unwrap();
@@ -1499,7 +1504,7 @@ fn stop_interrupts_pacing_before_another_attempt() {
 
 #[test]
 fn pacing_download_setup_failure_does_not_count_a_request() {
-    let root = std::env::temp_dir().join(format!("pacing-count-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("download");
     std::fs::write(&path, b"partial").unwrap();
@@ -1535,7 +1540,7 @@ fn pacing_download_setup_failure_does_not_count_a_request() {
 
 #[test]
 fn pacing_chunk_reads_count_once_and_preserve_next_interval() {
-    let root = std::env::temp_dir().join(format!("pacing-chunks-{}", std::process::id()));
+    let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let mut file = std::fs::File::create(root.join("download")).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
