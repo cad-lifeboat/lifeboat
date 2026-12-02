@@ -6,6 +6,7 @@ pub struct Response {
     pub retry_after: Option<String>,
 }
 pub trait Transport {
+    fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
     fn navigate(&mut self, _origin: &str) -> Result<(), String> {
         Ok(())
     }
@@ -61,6 +62,7 @@ impl<'a> Fetcher<'a> {
         cancel: Arc<AtomicBool>,
         interval: Duration,
     ) -> Self {
+        transport.set_cancel(cancel.clone());
         Self {
             transport,
             host: "cad.onshape.com".into(),
@@ -108,7 +110,7 @@ impl<'a> Fetcher<'a> {
         optional: bool,
         binary: bool,
     ) -> Result<Option<String>, String> {
-        let (mut limited, mut server) = (0, 0);
+        let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
         let mut signed_in_again = false;
         loop {
             self.check()?;
@@ -122,17 +124,30 @@ impl<'a> Fetcher<'a> {
             (self.events)(Event::Request {
                 count: self.requests,
             });
-            let r = self
-                .transport
-                .call_origin(
-                    &format!("https://{}", self.host),
-                    method,
-                    path,
-                    query,
-                    body.clone(),
-                    binary,
-                )
-                .map_err(|_| "Could not reach Onshape through the browser window.".to_owned())?;
+            let result = self.transport.call_origin(
+                &format!("https://{}", self.host),
+                method,
+                path,
+                query,
+                body.clone(),
+                binary,
+            );
+            self.check()?;
+            let r = match result {
+                Ok(r) => r,
+                Err(e) if e.contains("Failed to fetch") || e.contains("NetworkError") => {
+                    if network >= 3 {
+                        return Err("Could not reach Onshape after three retries. Check your connection and try again.".into());
+                    }
+                    (self.events)(Event::Step {
+                        text: "Waiting for the connection to Onshape. Retrying shortly.".into(),
+                    });
+                    self.sleep(Duration::from_secs(2u64.pow(network + 1)))?;
+                    network += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if r.status == 0 {
                 // The window is on another site (a company's single sign-on page) or between
                 // pages: the person is signing in. Wait for it; this is not a refusal.
@@ -160,7 +175,7 @@ impl<'a> Fetcher<'a> {
             }
             if r.status == 429 {
                 let delay = retry_after(r.retry_after.as_deref(), limited, self.clock.now());
-                limited += 1;
+                limited = limited.saturating_add(1);
                 (self.events)(Event::Paused {
                     until: time::iso(self.clock.now() + delay),
                 });
@@ -172,6 +187,9 @@ impl<'a> Fetcher<'a> {
                 self.sleep(Duration::from_secs(2u64.pow(server + 1)))?;
                 server += 1;
                 continue;
+            }
+            if (500..600).contains(&r.status) {
+                return Err(format!("Onshape is unavailable after two retries. Try again later. (Onshape answered {})", r.status));
             }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide this Part Studio; try again later. (Onshape answered {})", r.status));
@@ -203,10 +221,13 @@ impl<'a> Fetcher<'a> {
 pub fn retry_after(value: Option<&str>, consecutive: u32, now: SystemTime) -> Duration {
     if let Some(s) = value {
         if let Ok(n) = s.trim().parse::<u64>() {
-            return Duration::from_secs(n);
+            return Duration::from_secs(n.clamp(1, 3600));
         }
         if let Some(t) = http_date(s) {
-            return t.duration_since(now).unwrap_or_default();
+            return t
+                .duration_since(now)
+                .unwrap_or_default()
+                .clamp(Duration::from_secs(1), Duration::from_secs(3600));
         }
     }
     Duration::from_secs(
@@ -233,7 +254,13 @@ fn http_date(s: &str) -> Option<SystemTime> {
         .map(str::parse::<i64>)
         .collect::<Result<_, _>>()
         .ok()?;
-    if h.len() != 3 {
+    if h.len() != 3
+        || !(1..=31).contains(&d)
+        || !(1970..=9999).contains(&y)
+        || !(0..=23).contains(&h[0])
+        || !(0..=59).contains(&h[1])
+        || !(0..=59).contains(&h[2])
+    {
         return None;
     }
     y -= i64::from(m <= 2);

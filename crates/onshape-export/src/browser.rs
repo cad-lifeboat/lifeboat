@@ -260,6 +260,7 @@ const WINDOW_CLOSED: &str = "The browser window was closed. Click Export to open
 pub(crate) struct Tab {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     next: u64,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl Tab {
@@ -289,12 +290,29 @@ impl Tab {
         let (ws, _) =
             tungstenite::connect(ws_url.as_str()).map_err(|e| format!("browser tab: {e}"))?;
         if let MaybeTlsStream::Plain(s) = ws.get_ref() {
-            s.set_read_timeout(Some(Duration::from_secs(300))).ok();
+            s.set_read_timeout(Some(Duration::from_millis(100))).ok();
         }
-        Ok(Tab { ws, next: 1 })
+        Ok(Tab {
+            ws,
+            next: 1,
+            cancel: None,
+        })
+    }
+
+    fn check_cancel(&self) -> Result<(), String> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(|c| c.load(Ordering::Relaxed))
+        {
+            Err("Export stopped.".into())
+        } else {
+            Ok(())
+        }
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.check_cancel()?;
         let id = self.next;
         self.next += 1;
         self.ws
@@ -302,10 +320,29 @@ impl Tab {
                 json!({"id": id, "method": method, "params": params}).to_string(),
             ))
             .map_err(|_| WINDOW_CLOSED.to_owned())?;
+        let started = Instant::now();
         loop {
-            let msg = self.ws.read().map_err(|_| WINDOW_CLOSED.to_owned())?;
+            self.check_cancel()?;
+            if started.elapsed() >= Duration::from_secs(1800) {
+                return Err("The browser request timed out after 30 minutes. Try exporting a smaller selection.".into());
+            }
+            let msg = match self.ws.read() {
+                Ok(msg) => msg,
+                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                Err(tungstenite::Error::Capacity(_)) => return Err("The download is too large for the browser connection. Try exporting a smaller selection.".into()),
+                Err(_) => return Err(WINDOW_CLOSED.to_owned()),
+            };
             let Message::Text(text) = msg else { continue };
             let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            if v["method"] == "Inspector.targetCrashed" {
+                return Err("The browser tab crashed. Click Export to try again.".into());
+            }
+            if v["method"] == "Inspector.detached" {
+                return Err(
+                    "The Onshape tab was closed or disconnected. Click Export to open it again."
+                        .into(),
+                );
+            }
             if v["id"].as_u64() == Some(id) {
                 if let Some(err) = v.get("error") {
                     return Err(format!("{BROWSER_ERROR}{err}"));
@@ -358,6 +395,9 @@ impl Browser {
     }
 }
 impl Transport for Tab {
+    fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.cancel = Some(cancel);
+    }
     fn navigate(&mut self, origin: &str) -> Result<(), String> {
         self.goto(origin)
     }
@@ -403,7 +443,21 @@ impl Tab {
         let r = match self.eval(&format!("({FETCH_JS})({args})")) {
             Ok(r) => r,
             // The page navigated away mid-call (sign-in redirects): not on the site yet.
-            Err(e) if e.starts_with(BROWSER_ERROR) => {
+            Err(e) if e.contains("Target crashed") => {
+                return Err("The browser tab crashed. Click Export to try again.".into());
+            }
+            Err(e)
+                if e.contains("Object reference chain is too long")
+                    || e.contains("Cannot serialize") =>
+            {
+                return Err("The download is too large for the browser connection. Try exporting a smaller selection.".into());
+            }
+            Err(e)
+                if e.starts_with(BROWSER_ERROR)
+                    && (e.contains("Execution context was destroyed")
+                        || e.contains("Cannot find context")
+                        || e.contains("Inspected target navigated or closed")) =>
+            {
                 return Ok(Response {
                     status: 0,
                     text: String::new(),
