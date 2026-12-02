@@ -5,7 +5,7 @@
   --muted: #5b6672;
   --line: #dcd8cf;
   --navy: #0f3d5e;
-  --accent: #e8553d;
+  --accent: #b83220;
   --accent-text: #ffffff;
   --ok: #1f7a4d;
   --ok-bg: #e7f4ec;
@@ -24,7 +24,8 @@
     --muted: #9aa7b2;
     --line: #2e3a45;
     --navy: #8cc3ea;
-    --accent: #f06a52;
+    --accent: #ff9b87;
+    --accent-text: #12181e;
     --ok: #6fd39d;
     --ok-bg: #183026;
     --warn-bg: #33290f;
@@ -123,7 +124,7 @@ kbd {
 .live.waiting .dot { background: var(--navy); animation: pulse 1.4s infinite; }
 .live.on { color: var(--ok); }
 .live.on .dot { background: var(--ok); }
-@keyframes pulse { 50% { opacity: .25; } }
+@keyframes pulse { 50% { transform: scale(.8); } }
 
 .form .field { display: block; margin-bottom: 14px; }
 .form .label { display: block; margin-bottom: 4px; }
@@ -143,9 +144,12 @@ textarea { resize: vertical; }
 .saved li::before { content: "✓ "; color: var(--ok); }
 .saved li.skip::before { content: "– "; color: var(--muted); }
 
-/* Paths and server messages can be longer than the window. */
-.panel, .message, .card, .brand > div { min-width: 0; overflow-wrap: anywhere; }
-.row { flex-wrap: wrap; }
-.folder-row input { min-width: 0; }
+/* Let enlarged text and narrow windows grow vertically. */
+.folder-row { flex-wrap: wrap; }
 .progress { flex-wrap: wrap; }
-.bar { min-width: 40px; }
+.row { flex-wrap: wrap; }
+.folder-row input { flex: 1 1 12em; min-width: 0; }
+.brand > div, .card, .field, .panel, .message { min-width: 0; }
+.panel, .message, .card, .brand { overflow-wrap: anywhere; }
+.live .dot, .brand img { flex-shrink: 0; }
+.bar { min-width: 4em; }
