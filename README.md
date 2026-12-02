@@ -94,6 +94,12 @@ CAD Lifeboat is an independent project. It is not made, endorsed or supported by
 Autodesk and Fusion are trademarks of Autodesk, Inc.; Onshape is a trademark of PTC Inc. They are
 named here only to say what CAD Lifeboat works with.
 
+## Releasing
+
+Put the same version in `Cargo.toml`, `app/tauri.conf.json` and `crates/onshape-export/Cargo.toml`,
+commit the notes as `docs/release-notes/v<x.y.z>.md`, and push the tag `v<x.y.z>`. GitHub builds the five
+installers and `SHA256SUMS` into a draft release; check it, then publish it and mark it latest.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
