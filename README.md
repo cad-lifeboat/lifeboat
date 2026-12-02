@@ -48,6 +48,7 @@ per line: open the document in Onshape and copy the address bar), and click **St
 - Links from a company's Onshape (`https://<company>.onshape.com/documents/…`) work too: the window
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.
+- A short break in the connection does not end the export: CAD Lifeboat says it is waiting and tries again.
 - If Onshape asks it to slow down, CAD Lifeboat pauses and says until when, then carries on by
   itself. **Stop** stops; **Resume** carries on where it stopped.
 - When it is done, **Open the folder** shows the files.

@@ -257,3 +257,211 @@ fn enterprise_single_sign_on_page_waits() {
         if text == "Sign in to acme.onshape.com in the browser window.")));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+struct NetworkDrop(usize);
+impl Transport for NetworkDrop {
+    fn call(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.0 += 1;
+        if self.0 < 3 {
+            return Err("page script failed: TypeError: Failed to fetch".into());
+        }
+        Ok(Response {
+            status: 200,
+            text: "ready".into(),
+            retry_after: None,
+        })
+    }
+}
+
+#[test]
+fn short_network_drop_retries_and_announces_wait() {
+    let mut transport = NetworkDrop(0);
+    let events = RefCell::new(Vec::new());
+    let emit = |e| events.borrow_mut().push(e);
+    let mut f = Fetcher::new(
+        &mut transport,
+        &NoWait,
+        &emit,
+        Arc::new(AtomicBool::new(false)),
+        Duration::ZERO,
+    );
+    assert_eq!(f.text("GET", "/documents", "", None).unwrap(), "ready");
+    assert!(events
+        .borrow()
+        .iter()
+        .any(|e| matches!(e, Event::Step { text } if text.contains("Retrying"))));
+}
+
+#[test]
+fn retry_after_is_bounded_even_for_past_and_huge_values() {
+    let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    for header in [
+        "0",
+        "18446744073709551615",
+        "Wed, 01 Jan 2020 00:00:00 GMT",
+        "Wed, 99 Jan 2020 00:00:00 GMT",
+        "Wed, 01 Jan 9223372036854775807 00:00:00 GMT",
+    ] {
+        let delay = fetch::retry_after(Some(header), 0, now);
+        assert!(
+            (Duration::from_secs(1)..=Duration::from_secs(3600)).contains(&delay),
+            "{header}: {delay:?}"
+        );
+    }
+}
+
+#[test]
+fn stop_during_request_discards_success() {
+    struct Stop(Arc<AtomicBool>);
+    impl Transport for Stop {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            self.0.store(true, Ordering::Relaxed);
+            Ok(Response {
+                status: 200,
+                text: "partial".into(),
+                retry_after: None,
+            })
+        }
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut transport = Stop(cancel.clone());
+    let mut f = Fetcher::new(&mut transport, &NoWait, &|_| {}, cancel, Duration::ZERO);
+    assert_eq!(
+        f.text("GET", "/documents", "", None).unwrap_err(),
+        "Export stopped."
+    );
+}
+
+fn controlled_tab(reply: Value) -> browser::Tab {
+    controlled_tab_delayed(reply, Duration::ZERO)
+}
+
+fn controlled_tab_delayed(reply: Value, delay: Duration) -> browser::Tab {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut http, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            http.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let body = json!([{"type":"page", "url":"about:blank", "webSocketDebuggerUrl":format!("ws://127.0.0.1:{port}/tab")}]).to_string();
+        write!(
+            http,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        drop(http);
+        let (socket, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(socket).unwrap();
+        let request = ws.read().unwrap();
+        let request: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+        let mut reply = reply;
+        reply["id"] = request["id"].clone();
+        std::thread::sleep(delay);
+        let _ = ws.send(tungstenite::Message::text(reply.to_string()));
+    });
+    browser::Tab::onshape(port).unwrap()
+}
+
+#[test]
+fn crashed_target_reports_crash_instead_of_sign_in() {
+    let mut tab = controlled_tab(json!({"error":{"code":-32000,"message":"Target crashed"}}));
+    let error = tab.call("GET", "/documents", "", None, false).unwrap_err();
+    assert!(error.contains("crashed"), "{error}");
+}
+
+#[test]
+fn oversized_browser_result_reports_size_limit() {
+    let mut tab = controlled_tab(
+        json!({"error":{"code":-32000,"message":"Object reference chain is too long"}}),
+    );
+    let error = tab.call("GET", "/download", "", None, true).unwrap_err();
+    assert!(error.contains("too large"), "{error}");
+}
+
+#[test]
+fn stopped_browser_request_returns_promptly() {
+    let mut tab = controlled_tab_delayed(
+        json!({"result":{"result":{"value":{"status":200,"text":"ready"}}}}),
+        Duration::from_secs(2),
+    );
+    let cancel = Arc::new(AtomicBool::new(false));
+    tab.set_cancel(cancel.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        cancel.store(true, Ordering::Relaxed);
+    });
+    let started = std::time::Instant::now();
+    assert_eq!(
+        tab.call("GET", "/documents", "", None, false).unwrap_err(),
+        "Export stopped."
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn exhausted_server_retries_report_service_failure() {
+    struct Unavailable;
+    impl Transport for Unavailable {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            Ok(Response {
+                status: 503,
+                text: String::new(),
+                retry_after: None,
+            })
+        }
+    }
+    let mut transport = Unavailable;
+    let mut f = Fetcher::new(
+        &mut transport,
+        &NoWait,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        Duration::ZERO,
+    );
+    let error = f.text("GET", "/users/sessioninfo", "", None).unwrap_err();
+    assert!(error.contains("Onshape is unavailable"), "{error}");
+    assert_eq!(f.requests, 3);
+}
+
+#[test]
+fn crash_event_reports_crash() {
+    let mut tab = controlled_tab(json!({"method":"Inspector.targetCrashed"}));
+    let error = tab.call("GET", "/documents", "", None, false).unwrap_err();
+    assert!(error.contains("crashed"), "{error}");
+}
+
+#[test]
+fn detached_tab_reports_tab_closed() {
+    let mut tab =
+        controlled_tab(json!({"method":"Inspector.detached", "params":{"reason":"target_closed"}}));
+    let error = tab.call("GET", "/documents", "", None, false).unwrap_err();
+    assert!(error.contains("tab was closed"), "{error}");
+}
