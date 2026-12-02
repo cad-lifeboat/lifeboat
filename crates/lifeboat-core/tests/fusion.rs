@@ -56,6 +56,43 @@ fn addin_zip(version: &str) -> Vec<u8> {
         zip.write_all(b"# core").unwrap();
         zip.start_file(format!("{top}/FusionBulkExport/install-stamp.json"), options).unwrap();
         write!(zip, "{{\"version\": \"{version}\", \"sha256\": \"x\"}}").unwrap();
+        for required in [
+            "fusion_bulk_export/__init__.py",
+            "fusion_bulk_export/autorun.py",
+            "fusion_bulk_export/checks.py",
+            "fusion_bulk_export/command.py",
+            "fusion_bulk_export/errors.py",
+            "fusion_bulk_export/f3z.py",
+            "fusion_bulk_export/fusion.py",
+            "fusion_bulk_export/jobs.py",
+            "fusion_bulk_export/journal.py",
+            "fusion_bulk_export/lock.py",
+            "fusion_bulk_export/memory.py",
+            "fusion_bulk_export/names.py",
+            "fusion_bulk_export/picker.py",
+            "fusion_bulk_export/power.py",
+            "fusion_bulk_export/report.py",
+            "fusion_bulk_export/results.py",
+            "fusion_bulk_export/settings.py",
+            "fusion_bulk_export/staging.py",
+            "fusion_bulk_export/toollibs.py",
+            "fusion_bulk_export/upaxis.py",
+            "fusion_bulk_export/words.py",
+            "resources/16x16.png",
+            "resources/16x16@2x.png",
+            "resources/32x32.png",
+            "resources/32x32@2x.png",
+            "resources/64x64.png",
+            "resources/64x64@2x.png",
+            "ui/summary.html",
+            "ui/summary.js",
+            "ui/tree.html",
+            "ui/tree.js",
+        ] {
+            zip.start_file(format!("{top}/FusionBulkExport/{required}"), options)
+                .unwrap();
+            zip.write_all(b"fixture").unwrap();
+        }
         zip.finish().unwrap();
     }
     buffer.into_inner()
@@ -361,4 +398,190 @@ fn addins_folder_per_system() {
     assert!(addins_dir_for("windows", &env).unwrap().ends_with("Autodesk/Autodesk Fusion 360/API/AddIns"));
     assert!(addins_dir_for("macos", &env).unwrap().starts_with("/Users/x/Library/Application Support"));
     assert_eq!(addins_dir_for("linux", &env), None);
+}
+
+#[test]
+fn github_faults_explain_fallback_and_asset_failure_keeps_old_copy() {
+    for code in [403, 429, 500, 503] {
+        let fault = format!("GitHub answered {code}");
+        let mut http = FakeHttp::new();
+        http.pages
+            .insert(LATEST_RELEASE_INFO_URL.into(), Err(fault.clone()));
+        let offer = choose_offer(&http);
+        assert_eq!(offer.source, Source::BuiltIn);
+        assert!(offer.note.unwrap().contains(&fault));
+
+        let zip = addin_zip("0.6.0");
+        http.pages.insert(
+            LATEST_RELEASE_INFO_URL.into(),
+            Ok(info("0.6.0", 2, &zip).into_bytes()),
+        );
+        http.pages
+            .insert(RELEASES_API_URL.into(), Err(fault.clone()));
+        assert!(choose_offer(&http).note.unwrap().contains(&fault));
+
+        http.pages.insert(
+            LATEST_RELEASE_INFO_URL.into(),
+            Ok(info("0.6.0", 1, &zip).into_bytes()),
+        );
+        http.pages.insert(zip_url("0.6.0"), Err(fault.clone()));
+        let d = dirs();
+        d.put_installed("0.4.2");
+        let error = install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress())
+            .unwrap_err();
+        assert!(error.to_string().contains(&fault));
+        assert_eq!(
+            installed(&d.addins).unwrap().version.as_deref(),
+            Some("0.4.2")
+        );
+    }
+}
+
+#[test]
+fn release_url_must_name_the_declared_version() {
+    let mut body: serde_json::Value =
+        serde_json::from_str(&info("0.5.0", 1, &addin_zip("0.5.0"))).unwrap();
+    body["zip_url"] = zip_url("0.6.0").into();
+    assert_eq!(
+        choose_offer(&FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body.to_string())).source,
+        Source::BuiltIn
+    );
+}
+
+#[test]
+fn checksum_matching_incomplete_archive_keeps_old_copy() {
+    let d = dirs();
+    d.put_installed("0.4.2");
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut zip = zip::ZipWriter::new(&mut buffer);
+        zip.start_file(
+            "release/FusionBulkExport/FusionBulkExport.manifest",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(br#"{"version":"0.5.0"}"#).unwrap();
+        zip.finish().unwrap();
+    }
+    let zip = buffer.into_inner();
+    assert!(install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).is_err());
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.4.2")
+    );
+}
+
+#[test]
+fn damaged_downloads_keep_old_copy() {
+    let valid = addin_zip("0.5.0");
+    for bytes in [
+        Vec::new(),
+        b"<html>error</html>".to_vec(),
+        valid[..valid.len() / 2].to_vec(),
+    ] {
+        let d = dirs();
+        d.put_installed("0.4.2");
+        let http = FakeHttp::new()
+            .page(LATEST_RELEASE_INFO_URL, info("0.5.0", 1, &valid))
+            .page(&zip_url("0.5.0"), bytes);
+        assert!(
+            install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).is_err()
+        );
+        assert_eq!(
+            installed(&d.addins).unwrap().version.as_deref(),
+            Some("0.4.2")
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn readonly_crash_staging_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dirs();
+    d.put_installed("0.4.2");
+    let staging = d.addins.join(".FusionBulkExport-installing");
+    fs::create_dir_all(staging.join("nested")).unwrap();
+    fs::write(staging.join("nested/partial"), b"partial").unwrap();
+    fs::set_permissions(
+        staging.join("nested/partial"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .unwrap();
+    fs::set_permissions(staging.join("nested"), fs::Permissions::from_mode(0o500)).unwrap();
+    let zip = addin_zip("0.5.0");
+    let result = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress());
+    // Restore access so a failing test can clean up.
+    if staging.join("nested").exists() {
+        fs::set_permissions(staging.join("nested"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[test]
+fn staging_write_failure_keeps_old_copy() {
+    let d = dirs();
+    d.put_installed("0.4.2");
+    let zip = addin_zip("0.5.0");
+    let mut injected = false;
+    let result = install_zip(
+        &zip,
+        &sha(&zip),
+        "0.5.0",
+        &d.target(),
+        &mut |phase, _, _| {
+            if phase == "install" && !injected {
+                injected = true;
+                // Block the next file write without depending on the test account's permissions.
+                fs::create_dir(
+                    d.addins
+                        .join(".FusionBulkExport-installing/FusionBulkExport.py"),
+                )
+                .unwrap();
+            }
+        },
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.4.2")
+    );
+    assert!(!d.previous.exists());
+}
+
+#[test]
+fn missing_or_malformed_release_metadata_uses_builtin_with_reason() {
+    for body in [
+        b"".to_vec(),
+        b"<html>error</html>".to_vec(),
+        br#"{"version":"0.5.0"}"#.to_vec(),
+    ] {
+        let offer = choose_offer(&FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body));
+        assert_eq!(offer.source, Source::BuiltIn);
+        assert!(offer.note.unwrap().contains("unreadable"));
+    }
+    let mut body: serde_json::Value =
+        serde_json::from_str(&info("0.5.0", 1, &addin_zip("0.5.0"))).unwrap();
+    body["sha256"] = "not a checksum".into();
+    let offer = choose_offer(&FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body.to_string()));
+    assert_eq!(offer.source, Source::BuiltIn);
+    assert!(offer.note.unwrap().contains("checksum"));
+}
+
+#[cfg(unix)]
+#[test]
+fn readonly_addins_keeps_working_copy() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dirs();
+    d.put_installed("0.4.2");
+    fs::set_permissions(&d.addins, fs::Permissions::from_mode(0o500)).unwrap();
+    let zip = addin_zip("0.5.0");
+    let result = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress());
+    fs::set_permissions(&d.addins, fs::Permissions::from_mode(0o700)).unwrap();
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("writable"), "{error}");
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.4.2")
+    );
 }
