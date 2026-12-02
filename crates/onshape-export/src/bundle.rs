@@ -22,11 +22,23 @@ pub(crate) fn safe_name(name: &str) -> String {
             }
         })
         .collect();
-    let s = s.trim().trim_matches('.').to_owned();
+    let mut s = s.trim().trim_matches(['.', ' ']).to_owned();
+    s = s.chars().take(80).collect();
+    s = s.trim_end_matches(['.', ' ']).to_owned();
+    let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (base.len() == 4
+            && (base.starts_with("COM") || base.starts_with("LPT"))
+            && matches!(base.as_bytes()[3], b'1'..=b'9'))
+    {
+        s.insert(0, '_');
+    }
+    let s: String = s.chars().take(80).collect();
+    let s = s.trim_end_matches(['.', ' ']);
     if s.is_empty() {
         "onshape".into()
     } else {
-        s.chars().take(80).collect()
+        s.to_owned()
     }
 }
 
@@ -37,7 +49,7 @@ pub(crate) fn save(
     name: &str,
     tab_row: &Value,
     opts: &Options,
-) -> Result<(PathBuf, Option<PathBuf>, bool), String> {
+) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
     let kind = &link.kind;
@@ -250,7 +262,7 @@ pub(crate) fn save(
     let manifest = json!({
         "schema": BUNDLE_SCHEMA, "fetched_at": utc_now(), "fetcher": format!("onshape-export {}", env!("CARGO_PKG_VERSION")),
         "api_version": "v10",
-        "document": {"id": did, "name": name, "workspace_or_version": link.kind, "wvid": wid, "microversion": mid},
+        "document": {"host": link.host, "id": did, "name": name, "workspace_or_version": link.kind, "wvid": wid, "microversion": mid},
         "root_element": eid,
         "elements": [{"id": eid, "name": tab_row["name"], "type": "PARTSTUDIO", "files": paths}],
         "external": [], "calls": f.requests, "consistent": true, "file_sources": sources});
@@ -275,8 +287,9 @@ pub(crate) fn save(
         n += 1;
     }
     f.check()?;
-    atomic_write(&out, &zip(&members))
-        .map_err(|_| "Could not save the file in the chosen folder.")?;
+    let bytes = zip(&members);
+    let file_size = bytes.len() as u64;
+    atomic_write(&out, &bytes).map_err(|_| "Could not save the file in the chosen folder.")?;
     let step_path = if opts.save_step {
         if let Some((_, bytes)) = step {
             let path = out.with_extension("step");
@@ -289,7 +302,7 @@ pub(crate) fn save(
     } else {
         None
     };
-    Ok((out, step_path, sketch_only))
+    Ok((out, step_path, sketch_only, file_size))
 }
 pub(crate) fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xffff_ffffu32;
@@ -353,6 +366,7 @@ pub(crate) fn zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// Reads stored local entries produced by `zip`, rejecting truncated or corrupt data.
+#[cfg(test)]
 pub(crate) fn stored_member<'a>(zip: &'a [u8], name: &str) -> Result<Option<&'a [u8]>, String> {
     let invalid = || "The saved bundle cannot be read.".to_owned();
     let mut offset = 0usize;
@@ -385,5 +399,77 @@ pub(crate) fn stored_member<'a>(zip: &'a [u8], name: &str) -> Result<Option<&'a 
             return Ok(Some(data));
         }
         offset = end;
+    }
+}
+
+/// Check the fixed ZIP end record written by this exporter without reading payloads.
+pub(crate) fn valid_tail(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return false;
+    };
+    if len < 22 || file.seek(SeekFrom::End(-22)).is_err() {
+        return false;
+    }
+    let mut tail = [0; 22];
+    if file.read_exact(&mut tail).is_err() {
+        return false;
+    }
+    let u16_at = |i| u16::from_le_bytes(tail[i..i + 2].try_into().unwrap());
+    let u32_at = |i| u32::from_le_bytes(tail[i..i + 4].try_into().unwrap()) as u64;
+    tail[..4] == 0x06054b50u32.to_le_bytes()
+        && u16_at(4) == 0
+        && u16_at(6) == 0
+        && u16_at(8) == u16_at(10)
+        && u16_at(10) > 0
+        && u16_at(20) == 0
+        && u32_at(12) + u32_at(16) == len - 22
+}
+
+/// Read one stored member, seeking past other payloads.
+pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let invalid = || "The saved bundle cannot be read.".to_owned();
+    let mut file = std::fs::File::open(path).map_err(|_| invalid())?;
+    let len = file.metadata().map_err(|_| invalid())?.len();
+    loop {
+        let mut h = [0; 30];
+        file.read_exact(&mut h[..4]).map_err(|_| invalid())?;
+        if h[..4] == 0x02014b50u32.to_le_bytes() {
+            return Ok(None);
+        }
+        if h[..4] != 0x04034b50u32.to_le_bytes() {
+            return Err(invalid());
+        }
+        file.read_exact(&mut h[4..]).map_err(|_| invalid())?;
+        let u16_at = |i| u16::from_le_bytes(h[i..i + 2].try_into().unwrap());
+        let u32_at = |i| u32::from_le_bytes(h[i..i + 4].try_into().unwrap());
+        if u16_at(6) != 0x0800 || u16_at(8) != 0 || u32_at(18) != u32_at(22) {
+            return Err(invalid());
+        }
+        let mut entry = vec![0; u16_at(26) as usize];
+        file.read_exact(&mut entry).map_err(|_| invalid())?;
+        file.seek(SeekFrom::Current(u16_at(28) as i64))
+            .map_err(|_| invalid())?;
+        let size = u32_at(18) as u64;
+        let start = file.stream_position().map_err(|_| invalid())?;
+        if start.checked_add(size).is_none_or(|end| end > len) {
+            return Err(invalid());
+        }
+        if entry == name.as_bytes() {
+            let mut data = Vec::new();
+            file.take(size)
+                .read_to_end(&mut data)
+                .map_err(|_| invalid())?;
+            if data.len() as u64 != size || crc32(&data) != u32_at(14) {
+                return Err(invalid());
+            }
+            return Ok(Some(data));
+        }
+        file.seek(SeekFrom::Current(size as i64))
+            .map_err(|_| invalid())?;
     }
 }

@@ -585,12 +585,22 @@ fn step_pair_collision_disabled_and_local_resume() {
 
 #[test]
 fn stored_reader_rejects_truncation_and_corruption() {
+    let p = dir();
+    let path = p.join("saved.onshape-bundle");
     let zip = bundle::zip(&[("export.step".into(), b"shape".to_vec())]);
-    assert!(bundle::stored_member(&zip[..32], "export.step").is_err());
+    std::fs::write(&path, &zip[..32]).unwrap();
+    assert!(bundle::read_member(&path, "export.step").is_err());
     let mut corrupt = zip.clone();
     corrupt[41] ^= 1;
-    assert!(bundle::stored_member(&corrupt, "export.step").is_err());
-    assert!(bundle::stored_member(&zip, "missing").unwrap().is_none());
+    std::fs::write(&path, &corrupt).unwrap();
+    assert!(bundle::read_member(&path, "export.step").is_err());
+    std::fs::write(&path, &zip).unwrap();
+    assert!(bundle::read_member(&path, "missing").unwrap().is_none());
+    assert_eq!(
+        bundle::read_member(&path, "export.step").unwrap().unwrap(),
+        b"shape"
+    );
+    std::fs::remove_dir_all(p).unwrap();
 }
 
 const ASM: &str = "abcdef0123456789abcdef01";
@@ -735,4 +745,274 @@ fn macos_browser_runs_as_its_own_app() {
   303 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/x/Library/Application Support/Lifeboat/browser profile --remote-debugging-port=0\n";
     assert_eq!(browser::main_pid_in(ps, profile), Some(303));
     assert_eq!(browser::main_pid_in("", profile), None);
+}
+
+#[test]
+fn damaged_progress_preserves_readable_rows() {
+    let p = dir();
+    let state = p.join("state.json");
+    let file = p.join("saved");
+    std::fs::write(&file, b"saved").unwrap();
+    let row = json!({"document": ID, "element": ID, "microversion": "mid", "path": file});
+    std::fs::write(&state, format!("[{row},{{")).unwrap();
+    let records = resume::load(Some(&state)).unwrap();
+    assert_eq!(records.len(), 1);
+    std::fs::write(&state, b"").unwrap();
+    assert!(resume::load(Some(&state)).unwrap().is_empty());
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn saved_sizes_are_preserved_without_reading_contents() {
+    let p = dir();
+    let state = p.join("state.json");
+    let file = p.join("saved");
+    std::fs::write(&file, b"original").unwrap();
+    let rows = vec![
+        json!({"document": ID, "element": ID, "microversion": "mid", "path": file, "file_size": 8}),
+    ];
+    resume::store(Some(&state), &rows).unwrap();
+    let stored: Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert!(stored[0].get("file_crc32").is_none());
+    std::fs::write(&file, b"replaced").unwrap();
+    let records = resume::load(Some(&state)).unwrap();
+    assert_eq!(records.len(), 1); // Equal-size changes need no full checksum scan.
+    std::fs::write(&file, b"short").unwrap();
+    assert!(!resume::saved_host(
+        &records,
+        "cad.onshape.com",
+        ID,
+        ID,
+        "mid"
+    ));
+    resume::store(Some(&state), &records).unwrap();
+    assert!(resume::load(Some(&state)).unwrap().is_empty());
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn portable_bundle_names() {
+    for name in [
+        "CON",
+        "aux.txt",
+        "LPT1",
+        "name. .",
+        &"界".repeat(200),
+        &"x".repeat(200),
+        &format!("CON.{}", "x".repeat(100)),
+    ] {
+        let safe = bundle::safe_name(name);
+        assert!(!safe.ends_with(['.', ' ']));
+        assert!(safe.chars().count() <= 80);
+        assert!(!["CON", "AUX", "LPT1"]
+            .contains(&safe.split('.').next().unwrap().to_uppercase().as_str()));
+    }
+}
+
+#[test]
+fn resume_recovers_bundle_without_progress_and_restores_missing_step() {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("state"));
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = Fake {
+        limited: false,
+        missing_configuration: false,
+        step: true,
+        downloaded: false,
+    };
+    let run = |fake: &mut Fake| {
+        export_with_transport(
+            &[link()],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            fake,
+            &clock,
+        )
+        .unwrap()
+    };
+    assert_eq!(run(&mut fake).saved, 1);
+    let records = resume::load(opts.state_file.as_deref()).unwrap();
+    let step = records[0].step_path.as_ref().unwrap();
+    std::fs::remove_file(step).unwrap();
+    std::fs::write(opts.state_file.as_ref().unwrap(), b"broken").unwrap();
+    let result = run(&mut fake);
+    assert_eq!((result.saved, result.skipped, result.failed), (0, 1, 0));
+    assert_eq!(std::fs::read(step).unwrap(), b"ISO-10303-21;");
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn truncated_archive_is_not_saved() {
+    let p = dir();
+    let path = p.join("saved.onshape-bundle");
+    let bytes = bundle::zip(&[("manifest.json".into(), b"{}".to_vec())]);
+    std::fs::write(&path, &bytes[..bytes.len() - 22]).unwrap();
+    let record = serde_json::from_value(
+        json!({"document": ID, "element": ID, "microversion": "mid", "path": path}),
+    )
+    .unwrap();
+    assert!(!resume::saved(&[record], ID, ID, "mid"));
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn assembly_without_progress_is_reexported_without_sidecars() {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("progress/state"));
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = AssemblyFake {
+        inner: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        status: "DONE",
+        requests: 0,
+        translations: 0,
+    };
+    let run = |fake: &mut AssemblyFake| {
+        export_with_transport(
+            &[format!("{}/e/{ASM}", link())],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            fake,
+            &clock,
+        )
+        .unwrap()
+    };
+    assert_eq!(run(&mut fake).failed, 1);
+    let path = p.join("onshape - Assembly.step");
+    assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 1);
+    std::fs::create_dir(p.join("progress")).unwrap();
+    assert_eq!(run(&mut fake).saved, 1);
+    assert_eq!(fake.translations, 2);
+    assert_eq!(run(&mut fake).skipped, 1);
+    let records = resume::load(opts.state_file.as_deref()).unwrap();
+    let saved = records[0].path.clone();
+    std::fs::write(&saved, b"short").unwrap();
+    assert_eq!(run(&mut fake).saved, 1);
+    assert_eq!(fake.translations, 3);
+    assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn export_cleans_dead_process_temps_but_keeps_live_writes() {
+    let p = dir();
+    let progress_dir = p.join("progress");
+    std::fs::create_dir(&progress_dir).unwrap();
+    let stale = p.join("assembly.tmp-4294967295-4");
+    let bundle = p.join("bundle.tmp-4294967295-5");
+    let progress = progress_dir.join("state.tmp-4294967295-6");
+    let unrelated = p.join("notes.tmp-other");
+    let own = p.join(format!("own.tmp-{}-8", std::process::id()));
+    let aged = p.join(format!("aged.tmp-{}-9", std::process::id()));
+    std::fs::write(&own, b"current").unwrap();
+    std::fs::write(&aged, b"old").unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&aged)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(86401))
+        .unwrap();
+    for path in [&stale, &bundle, &progress, &unrelated] {
+        std::fs::write(path, b"partial").unwrap();
+    }
+    use std::io::BufRead;
+    let mut writer = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "tests::hold_export_temp",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("ONSHAPE_TEMP_TEST", &p)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let active = p.join(format!("active.tmp-{}-7", writer.id()));
+    let mut output = std::io::BufReader::new(writer.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+        if line.trim() == "locked" {
+            break;
+        }
+    }
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.state_file = Some(progress_dir.join("state"));
+    let mut fake = Fake {
+        limited: false,
+        missing_configuration: false,
+        step: false,
+        downloaded: false,
+    };
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let run = |fake: &mut Fake| {
+        export_with_transport(
+            &[],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            fake,
+            &clock,
+        )
+        .unwrap()
+    };
+    assert_eq!(run(&mut fake).failed, 0);
+    assert!(!stale.exists());
+    assert!(!bundle.exists());
+    assert!(!progress.exists());
+    assert!(active.exists());
+    assert!(unrelated.exists());
+    assert!(own.exists());
+    assert!(!aged.exists());
+    assert_eq!(std::fs::read(&active).unwrap(), b"partial");
+    writer.kill().unwrap();
+    assert!(!writer.wait().unwrap().success());
+    assert_eq!(run(&mut fake).failed, 0);
+    assert!(!active.exists());
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+#[ignore = "started by the temporary file cleanup test"]
+fn hold_export_temp() {
+    use std::io::{Read, Write};
+    let path = PathBuf::from(std::env::var_os("ONSHAPE_TEMP_TEST").unwrap())
+        .join(format!("active.tmp-{}-7", std::process::id()));
+    std::fs::write(&path, b"partial").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap();
+    let _file = file;
+    println!("locked");
+    std::io::stdout().flush().unwrap();
+    std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+}
+
+#[test]
+fn bundle_resume_checks_tail_without_scanning_payload() {
+    let p = dir();
+    let path = p.join("saved.onshape-bundle");
+    let mut bytes = bundle::zip(&[("payload".into(), b"data".to_vec())]);
+    bytes[37] ^= 1;
+    std::fs::write(&path, &bytes).unwrap();
+    let record = serde_json::from_value(
+        json!({"document": ID, "element": ID, "microversion": "mid", "path": path}),
+    )
+    .unwrap();
+    assert!(resume::saved(&[record], ID, ID, "mid"));
+    std::fs::remove_dir_all(p).unwrap();
 }

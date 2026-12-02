@@ -154,7 +154,12 @@ pub fn export_with_transport(
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
+        cleanup_temps(&opts.out_dir).map_err(|_| "Could not clean up unfinished export files.")?;
+        if let Some(parent) = opts.state_file.as_deref().and_then(Path::parent) {
+            cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
+        }
         let mut state = resume::load(opts.state_file.as_deref())?;
+        resume::recover(&opts.out_dir, &mut state);
         let mut groups: Vec<(String, Vec<Link>)> = Vec::new();
         for raw in links {
             let Some(link) = parse_link(raw) else {
@@ -243,7 +248,13 @@ pub fn export_with_transport(
                                     && r.document == link.document_id
                                     && r.element == eid
                                     && r.microversion == mid
-                                    && r.path.is_file()
+                                    && resume::saved_host(
+                                        std::slice::from_ref(*r),
+                                        &link.host,
+                                        &link.document_id,
+                                        eid,
+                                        &mid,
+                                    )
                             })
                             .unwrap();
                         if let Some(path) = resume::restore_step(record)? {
@@ -260,23 +271,30 @@ pub fn export_with_transport(
                         ),
                     });
                     let result = if tab["elementType"] == "ASSEMBLY" {
-                        assembly::save(&mut f, &link, &name, &tab, opts)
-                            .map(|path| (path, None, false))
+                        assembly::save(&mut f, &link, &name, &tab, opts).and_then(|path| {
+                            let size = std::fs::metadata(&path)
+                                .map_err(|_| "Could not check the saved STEP file.")?
+                                .len();
+                            Ok((path, None, false, size))
+                        })
                     } else {
                         bundle::save(&mut f, &link, &mid, &name, &tab, opts)
                     };
                     match result {
-                        Ok((path, step_path, sketch_only)) => {
-                            state.push(resume::HostedRecord {
-                                host: link.host.clone(),
-                                record: resume::Record {
-                                    document: link.document_id.clone(),
-                                    element: eid.into(),
-                                    microversion: mid.clone(),
-                                    path: path.clone(),
-                                    step_path: step_path.clone(),
+                        Ok((path, step_path, sketch_only, file_size)) => {
+                            state.push_written(
+                                resume::HostedRecord {
+                                    host: link.host.clone(),
+                                    record: resume::Record {
+                                        document: link.document_id.clone(),
+                                        element: eid.into(),
+                                        microversion: mid.clone(),
+                                        path: path.clone(),
+                                        step_path: step_path.clone(),
+                                    },
                                 },
-                            });
+                                file_size,
+                            );
                             resume::store(opts.state_file.as_deref(), &state)?;
                             summary.saved += 1;
                             events(Event::Saved { path });
@@ -349,6 +367,84 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
     }
     Ok(all)
 }
+fn live_processes() -> Option<std::collections::HashSet<u32>> {
+    #[cfg(windows)]
+    let output = std::process::Command::new("tasklist")
+        .args(["/FO", "CSV", "/NH"])
+        .output()
+        .ok()?;
+    #[cfg(not(windows))]
+    let output = std::process::Command::new("ps")
+        .args(["-e", "-o", "pid="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let live: std::collections::HashSet<u32> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            #[cfg(windows)]
+            let line = line.split("\",\"").nth(1)?.trim_matches('"');
+            line.trim().parse().ok()
+        })
+        .collect();
+    live.contains(&std::process::id()).then_some(live)
+}
+
+fn cleanup_temps(dir: &Path) -> std::io::Result<()> {
+    let dir = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    let mut processes = None;
+    for entry in entries {
+        let entry = entry?;
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some((pid, n)) = ext.strip_prefix("tmp-").and_then(|s| s.split_once('-')) else {
+            continue;
+        };
+        let (Ok(pid), Ok(_)) = (pid.parse::<u32>(), n.parse::<u64>()) else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(86400));
+        let dead = pid != std::process::id()
+            && processes
+                .get_or_insert_with(live_processes)
+                .as_ref()
+                .is_some_and(|live| !live.contains(&pid));
+        if old || dead {
+            match std::fs::remove_file(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(())
+}
+
 fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -357,14 +453,22 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    // Do not remove a file we did not create if create_new fails.
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     let result: std::io::Result<()> = (|| {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
         file.write_all(data)?;
         file.sync_all()?;
-        std::fs::rename(&tmp, path)
+        std::fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        std::fs::File::open(parent)?.sync_all()?;
+        Ok(())
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(tmp);
