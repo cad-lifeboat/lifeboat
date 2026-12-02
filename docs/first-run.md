@@ -1,7 +1,7 @@
 # Opening CAD Lifeboat the first time
 
-CAD Lifeboat's builds are not signed yet, so each system asks once whether to trust it. After the
-first time it opens like any other app.
+CAD Lifeboat’s builds are not signed yet. Your system may block them when you first open them.
+The warning and button names can vary by system version and security settings.
 
 ## macOS
 
@@ -18,17 +18,25 @@ first time it opens like any other app.
 
 4. Open CAD Lifeboat again and click **Open**.
 
+   On older macOS versions, use **System Preferences → Security & Privacy → General** to find
+   **Open Anyway**. If your computer’s policy blocks this, ask its administrator.
+
 ## Windows
 
 1. Double-click `CAD.Lifeboat_<version>_x64-setup.exe`.
 2. If a blue **Windows protected your PC** box appears, click **More info**, then **Run anyway**.
-3. The installer puts CAD Lifeboat in your Start menu. No administrator rights are needed.
+3. The `.exe` installer installs for your user and adds CAD Lifeboat to the Start menu.
+   It normally needs no administrator rights. If **Run anyway** is unavailable, your computer’s
+   policy may require an administrator’s help.
 
 ## Linux
 
-- **AppImage**: right-click the file, **Properties → Permissions**, check **Allow executing file as
-  program** (or run `chmod +x CAD.Lifeboat_*.AppImage`), then double-click it.
+- **AppImage**: allow the file to run as a program in its properties (the menu names vary),
+  or run `chmod +x CAD.Lifeboat_*.AppImage`, then double-click it.
 - **.deb** (Ubuntu, Debian): double-click it to open it in your software installer, or
   `sudo apt install ./CAD.Lifeboat_*.deb`.
 
 Fusion runs only on macOS and Windows, so on Linux the **Fusion** button only says so.
+
+The app opens with **Fusion** and **Onshape** buttons. Nothing exports until you start it.
+For Onshape, install Chrome or Edge and follow [Using it](../README.md#using-it).

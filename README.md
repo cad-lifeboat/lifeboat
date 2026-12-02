@@ -8,11 +8,13 @@ CAD Lifeboat is a small desktop app for macOS, Windows and Linux. It has two but
   add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
   one step you do in Fusion yourself, and tells you when the add-in is on. The export itself runs
   inside Fusion.
-- **Onshape**: saves your Onshape Part Studios through your own Chrome or Edge, with no API key.
-  You sign in to Onshape in a browser window CAD Lifeboat opens; your password goes only to Onshape.
+- **Onshape**: saves your Onshape Part Studios and assemblies through Chrome or Edge, with no API key.
+  Sign in in the browser window CAD Lifeboat opens, including through your company’s single sign-on
+  if needed.
   If you close its Onshape tab, it opens a new one and carries on; closing the whole window stops the export.
-  Each Part Studio becomes one `.onshape-bundle` file, and a `.step` beside it (you can switch
-  that off). A Part Studio with no parts gets no STEP.
+  Each Part Studio becomes one `.onshape-bundle` file, with a `.step` beside it unless it has no
+  parts (only sketches, or nothing). Assemblies save as `.step` only. You can turn off separate STEP
+  files; this skips assemblies.
 
 CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them.
 
@@ -26,14 +28,15 @@ Download the installer for your computer from the [latest release](https://githu
 | Windows | `CAD.Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
 | Linux | `CAD.Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
 
-The builds are not signed yet, so the first time your computer asks whether to trust it. The
+The builds are not signed yet, so your computer may block the first launch. The
 steps for each system are in [docs/first-run.md](docs/first-run.md).
 
 ## Using it
 
-**Fusion.** Click **Fusion**, then **Install** (or **Update**). Then, in Fusion: press
+**Fusion.** Click **Fusion**, then **Install** (or **Update to <version>**). Then, in Fusion: press
 **Shift+S**, find **FusionBulkExport**, check **Run on Startup**, and switch **Run** on.
-CAD Lifeboat shows "The add-in is on in Fusion" when it sees it. To export, open the **Utilities** tab
+After an update, quit Fusion and open it again if asked.
+CAD Lifeboat confirms when the add-in is on. To export, open the **Utilities** tab
 in Fusion and click **Fusion Bulk Export**.
 
 - CAD Lifeboat installs the newest release of the add-in that it knows how to work with. Without an
@@ -43,27 +46,33 @@ in Fusion and click **Fusion Bulk Export**.
 
 Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY` settings for its downloads from GitHub.
 
-**Onshape.** Click **Onshape**, choose a folder, paste the links of the documents you want (one
-per line: open the document in Onshape and copy the address bar), and click **Start export**.
+**Onshape.** Install Chrome or Edge first. Click **Onshape**. **Save into** defaults to
+`Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
+Paste document links, one per line, and click **Start export**. A link copied from a Part Studio
+or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
-  there the first time. **Forget my Onshape sign-in** deletes that profile.
+  there the first time. The profile is separate from your usual browser profile.
 - Links from a company's Onshape (`https://<company>.onshape.com/documents/…`) work too: the window
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.
-- A short break in the connection does not end the export: CAD Lifeboat says it is waiting and tries again.
+- For a network fetch failure, CAD Lifeboat says it is waiting and retries up to three times.
 - If Onshape asks it to slow down, CAD Lifeboat pauses and says until when, then carries on by
-  itself. **Stop** stops; **Resume** carries on where it stopped.
+  itself. **Stop** stops the export.
+  **Resume** retries the same request and skips unchanged items already saved.
 - An assembly's STEP is waited for up to ten minutes. If one fails, check that you can open every document it uses.
-- When it is done, **Open the folder** shows the files.
+- The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
+  avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
 ## Privacy
 
-- Everything stays on your computer. CAD Lifeboat has no account, no server and no analytics.
-- It connects only to GitHub (to download the Fusion add-in and its checksum) and, for Onshape,
-  to Onshape itself through the browser window it opens.
-- Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer, never in
-  CAD Lifeboat. **Forget my Onshape sign-in** deletes it.
+- Saved designs stay on your computer. CAD Lifeboat has no account, no server and no analytics.
+- It connects to GitHub (to check releases and download the Fusion add-in and its checksum) and, for Onshape,
+  to Onshape through the browser window it opens. Company sign-in can visit other sites,
+  and the browser may make its own background connections.
+- Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer. Stop any export and close the browser window it opened, then click
+  **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies
+  and company sign-in data. It keeps your exports, resume file and usual browser profile.
 - The exported files go only to the folder you choose.
 
 ## For other programs
