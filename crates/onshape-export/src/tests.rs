@@ -235,6 +235,7 @@ fn full_export_and_retry() {
         "bodydetails/index.json",
         "configuration.json",
         "variables.json",
+        "parts.json",
         "sketches.json",
         "featurescript-final.json",
     ] {
@@ -1348,4 +1349,243 @@ fn assembly_regression_absent() {
 #[test]
 fn assembly_regression_denied() {
     assembly_scenario("denied");
+}
+
+#[test]
+fn bundle_records_missing_optional_members_and_payload_integrity() {
+    let p = bundle_case_dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = Fake {
+        limited: false,
+        missing_configuration: true,
+        step: true,
+        downloaded: false,
+    };
+    let mut f = Fetcher::new(
+        &mut fake,
+        &clock,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        Duration::ZERO,
+    );
+    let (path, step, _, _) = bundle::save(
+        &mut f,
+        &parse_link(&link()).unwrap(),
+        "mid",
+        "Document",
+        &json!({"id":ID,"name":"Part Studio"}),
+        &opts,
+    )
+    .unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    let manifest: Value = serde_json::from_slice(
+        bundle::stored_member(&bytes, "manifest.json")
+            .unwrap()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        manifest["omitted"][0]["member"],
+        format!("partstudios/{ID}/configuration.json")
+    );
+    assert_eq!(manifest["omitted"][0]["status"], 404);
+    assert_eq!(manifest["consistent"], true);
+    for (name, source) in manifest["file_sources"].as_object().unwrap() {
+        let data = bundle::stored_member(&bytes, name).unwrap().unwrap();
+        assert_eq!(bundle::read_member(&path, name).unwrap().unwrap(), data);
+        assert_eq!(source["microversion"], "mid");
+        if name != "manifest.json" {
+            assert_eq!(source["size"], data.len() as u64);
+            assert_eq!(source["crc32"], bundle::crc32(data));
+        }
+    }
+    let member = bundle::read_member(&path, &format!("partstudios/{ID}/export.step"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(std::fs::read(step.unwrap()).unwrap(), member);
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+struct BundleCases {
+    inner: Fake,
+    features: Value,
+    parts: Value,
+    moved: bool,
+    required_missing: bool,
+}
+impl Transport for BundleCases {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        let text = if path.ends_with("/features") {
+            Some(self.features.to_string())
+        } else if path.starts_with("/parts/") {
+            Some(self.parts.to_string())
+        } else if path.ends_with("/currentmicroversion") && self.moved {
+            Some(json!({"microversion":"moved"}).to_string())
+        } else if path.ends_with("/configuration") {
+            Some(json!({"configurationParameters":[{"parameterId":"size","defaultValue":"small"}],"currentConfiguration":[{"parameterId":"size","parameterValue":"large"}]}).to_string())
+        } else {
+            None
+        };
+        if self.required_missing && path.ends_with("/sketches") {
+            return Ok(Response {
+                status: 404,
+                text: String::new(),
+                retry_after: None,
+            });
+        }
+        if let Some(text) = text {
+            return Ok(Response {
+                status: 200,
+                text,
+                retry_after: None,
+            });
+        }
+        self.inner.call(method, path, query, body, binary)
+    }
+}
+
+#[test]
+fn bundle_empty_configured_studio_and_required_failures() {
+    for (moved, required_missing) in [(false, false), (true, false), (false, true)] {
+        let p = bundle_case_dir();
+        let opts = Options::new(p.join("profile"), p.clone());
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let mut fake = BundleCases {
+            inner: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            features: json!({"features":[]}),
+            parts: json!([]),
+            moved,
+            required_missing,
+        };
+        let mut f = Fetcher::new(
+            &mut fake,
+            &clock,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        let result = bundle::save(
+            &mut f,
+            &parse_link(&link()).unwrap(),
+            "mid",
+            "Document",
+            &json!({"id":ID}),
+            &opts,
+        );
+        if moved || required_missing {
+            assert!(result.is_err());
+            assert!(!p.join("Document - Part Studio.onshape-bundle").exists());
+        } else {
+            let (path, step, no_step, _) = result.unwrap();
+            assert!(no_step);
+            assert!(step.is_none());
+            assert!(!fake.inner.downloaded);
+            let configuration: Value = serde_json::from_slice(
+                &bundle::read_member(&path, &format!("partstudios/{ID}/configuration.json"))
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(
+                configuration["currentConfiguration"][0]["parameterValue"],
+                "large"
+            );
+        }
+        std::fs::remove_dir_all(p).unwrap();
+    }
+}
+
+fn bundle_case_dir() -> PathBuf {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.lane")
+        .join(format!(
+            "bundle-tests-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+#[test]
+fn bundle_preserves_sketch_variable_surface_and_derived_features() {
+    for (feature, parts, has_step) in [
+        (
+            json!({"featureType":"newSketch","featureId":"sketch"}),
+            json!([]),
+            false,
+        ),
+        (
+            json!({"featureType":"assignVariable","featureId":"variable","parameters":[{"parameterId":"value","expression":"12 mm"}]}),
+            json!([]),
+            false,
+        ),
+        (
+            json!({"featureType":"extrude","featureId":"surface","parameters":[{"parameterId":"bodyType","value":"SURFACE"}]}),
+            json!([{"bodyType":"sheet"}]),
+            true,
+        ),
+        (
+            json!({"featureType":"derived","featureId":"derived","parameters":[{"parameterId":"buildFunction","namespace":"unavailable"}]}),
+            json!([{"bodyType":"solid"}]),
+            true,
+        ),
+    ] {
+        let p = bundle_case_dir();
+        let opts = Options::new(p.join("profile"), p.clone());
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let features = json!({"features":[feature]});
+        let mut fake = BundleCases {
+            inner: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            features: features.clone(),
+            parts,
+            moved: false,
+            required_missing: false,
+        };
+        let mut f = Fetcher::new(
+            &mut fake,
+            &clock,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        let (path, step, _, _) = bundle::save(
+            &mut f,
+            &parse_link(&link()).unwrap(),
+            "mid",
+            "Document",
+            &json!({"id":ID}),
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(step.is_some(), has_step);
+        let saved: Value = serde_json::from_slice(
+            &bundle::read_member(&path, &format!("partstudios/{ID}/features.json"))
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved, features);
+        std::fs::remove_dir_all(p).unwrap();
+    }
 }

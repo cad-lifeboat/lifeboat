@@ -60,6 +60,7 @@ pub(crate) fn save(
     let prefix = format!("partstudios/{eid}");
     let mut files: Vec<(String, Vec<u8>, &str)> = Vec::new();
     let mut paths = serde_json::Map::new();
+    let mut omitted = Vec::new();
 
     let features_text = f.text(
         "GET",
@@ -140,6 +141,10 @@ pub(crate) fn save(
             "configuration".into(),
             json!(format!("{prefix}/configuration.json")),
         );
+    } else {
+        omitted.push(json!({"member": format!("{prefix}/configuration.json"), "status": 404,
+            "source": format!("/elements/d/{did}/m/{mid}/e/{eid}/configuration"), "microversion": mid,
+            "note": "Onshape did not provide configuration data."}));
     }
     if let Some(t) = f.call(
         "GET",
@@ -154,16 +159,45 @@ pub(crate) fn save(
             "variables".into(),
             json!(format!("{prefix}/variables.json")),
         );
+    } else {
+        omitted.push(json!({"member": format!("{prefix}/variables.json"), "status": 404,
+            "source": format!("/variables/d/{did}/{kind}/{wid}/e/{eid}/variables"), "microversion": mid,
+            "note": "Onshape did not provide variable data."}));
     }
-    let sketch_only = !list.is_empty()
-        && list.iter().all(|x| {
-            x["suppressed"] == true
-                || x["parentSuppressed"] == true
-                || matches!(
-                    x["featureType"].as_str(),
-                    Some("newSketch" | "assignVariable")
-                )
-        });
+    // Optional: a Part Studio still saves when Onshape will not list its parts.
+    let parts = f.call(
+        "GET",
+        &format!("/parts/d/{did}/m/{mid}/e/{eid}"),
+        "includeSurfaces=true",
+        None,
+        true,
+        false,
+    )?;
+    let no_parts = parts.as_deref().is_some_and(|parts| {
+        serde_json::from_str::<Value>(parts)
+            .ok()
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+    });
+    if let Some(parts) = parts {
+        files.push((format!("{prefix}/parts.json"), parts.into_bytes(), "m"));
+        paths.insert("parts".into(), json!(format!("{prefix}/parts.json")));
+    } else {
+        omitted.push(
+            json!({"member": format!("{prefix}/parts.json"), "status": 404,
+            "source": format!("/parts/d/{did}/m/{mid}/e/{eid}"), "microversion": mid,
+            "note": "Onshape did not list the parts."}),
+        );
+    }
+    let sketch_only = no_parts
+        || !list.is_empty()
+            && list.iter().all(|x| {
+                x["suppressed"] == true
+                    || x["parentSuppressed"] == true
+                    || matches!(
+                        x["featureType"].as_str(),
+                        Some("newSketch" | "assignVariable")
+                    )
+            });
     let stem = safe_name(&format!(
         "{name} - {}",
         tab_row["name"].as_str().unwrap_or("Part Studio")
@@ -241,6 +275,10 @@ pub(crate) fn save(
         "",
         Some(json!({"script": script, "queries": {}})),
     )?;
+    paths.insert(
+        "featurescript".into(),
+        json!(format!("{prefix}/featurescript-final.json")),
+    );
     files.push((
         format!("{prefix}/featurescript-final.json"),
         fs.into_bytes(),
@@ -259,18 +297,54 @@ pub(crate) fn save(
     }
 
     let mut sources = serde_json::Map::new();
-    for (n, _, kind) in &files {
-        sources.insert(n.clone(), json!({"microversion": mid, "path_kind": kind}));
+    for (n, data, kind) in &files {
+        let source = if n.ends_with("/configuration.json") {
+            format!("/elements/d/{did}/m/{mid}/e/{eid}/configuration")
+        } else if n.ends_with("/variables.json") {
+            format!(
+                "/variables/d/{did}/{kind}/{wid}/e/{eid}/variables",
+                kind = link.kind
+            )
+        } else if n.ends_with("/parts.json") {
+            format!("/parts/d/{did}/m/{mid}/e/{eid}")
+        } else if n.ends_with("/featurescript-final.json") {
+            format!("{base}/featurescript")
+        } else if n.contains("/bodydetails/") {
+            format!("{base}/bodydetails")
+        } else if n.ends_with("/sketches.json") {
+            format!("{base}/sketches")
+        } else {
+            format!("{base}/features")
+        };
+        sources.insert(n.clone(), json!({"microversion": mid, "path_kind": kind, "source": source, "size": data.len(), "crc32": crc32(data)}));
     }
-    if step.is_some() {
+    if let Some(step) = step.as_mut() {
+        use std::io::{Read, Seek};
+        let file = step.file();
+        file.rewind()
+            .map_err(|e| format!("Could not read the STEP file: {e}"))?;
+        let mut crc = 0xffff_ffff;
+        let mut size = 0u64;
+        let mut buffer = [0; 65536];
+        loop {
+            f.check()?;
+            let n = file
+                .read(&mut buffer)
+                .map_err(|e| format!("Could not read the STEP file: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            crc = crc32_update(crc, &buffer[..n]);
+            size += n as u64;
+        }
         sources.insert(
             format!("{prefix}/export.step"),
-            json!({"microversion": mid, "path_kind": "w"}),
+            json!({"microversion": mid, "path_kind": link.kind, "source": format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "size": size, "crc32": !crc}),
         );
     }
     sources.insert(
         "manifest.json".into(),
-        json!({"microversion": mid, "path_kind": "m"}),
+        json!({"microversion": mid, "path_kind": "m", "source": "generated"}),
     );
     let manifest = json!({
         "schema": BUNDLE_SCHEMA, "fetched_at": utc_now(), "fetcher": format!("onshape-export {}", env!("CARGO_PKG_VERSION")),
@@ -278,7 +352,7 @@ pub(crate) fn save(
         "document": {"host": link.host, "id": did, "name": name, "workspace_or_version": link.kind, "wvid": wid, "microversion": mid},
         "root_element": eid,
         "elements": [{"id": eid, "name": tab_row["name"], "type": "PARTSTUDIO", "files": paths}],
-        "external": [], "calls": f.requests, "consistent": true, "file_sources": sources});
+        "external": [], "omitted": omitted, "calls": f.requests, "consistent": true, "file_sources": sources});
     let mut members: Vec<(String, Vec<u8>)> = vec![(
         "manifest.json".into(),
         serde_json::to_vec_pretty(&manifest).unwrap(),
