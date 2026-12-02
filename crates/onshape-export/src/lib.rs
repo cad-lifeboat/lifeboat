@@ -453,10 +453,6 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
     // Do not remove a file we did not create if create_new fails.
     let mut file = std::fs::OpenOptions::new()
         .write(true)
@@ -466,8 +462,15 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)?;
+        // Make the rename itself durable (Unix; Windows has no directory handle for this).
         #[cfg(unix)]
-        std::fs::File::open(parent)?.sync_all()?;
+        {
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            std::fs::File::open(parent)?.sync_all()?;
+        }
         Ok(())
     })();
     if result.is_err() {
