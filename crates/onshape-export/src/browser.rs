@@ -149,37 +149,120 @@ pub(crate) fn read_download(
     result
 }
 
-fn home() -> PathBuf {
-    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."))
-}
-
-pub fn find_browser() -> Option<PathBuf> {
-    let mut c: Vec<PathBuf> = Vec::new();
-    if cfg!(target_os = "macos") {
+pub(crate) fn browser_candidates(
+    os: &str,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let mut c = Vec::new();
+    if os == "macos" {
         for app in ["Google Chrome", "Microsoft Edge"] {
-            c.push(PathBuf::from(format!(
-                "/Applications/{app}.app/Contents/MacOS/{app}"
-            )));
-            c.push(home().join(format!("Applications/{app}.app/Contents/MacOS/{app}")));
+            let relative = format!("Applications/{app}.app/Contents/MacOS/{app}");
+            c.push(Path::new("/").join(&relative));
+            if let Some(home) = env("HOME") {
+                c.push(PathBuf::from(home).join(&relative));
+            }
         }
-    } else if cfg!(windows) {
+    } else if os == "windows" {
         for var in ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
-            if let Some(root) = std::env::var_os(var) {
+            if let Some(root) = env(var) {
                 let root = PathBuf::from(root);
-                c.push(root.join(r"Google\Chrome\Application\chrome.exe"));
-                c.push(root.join(r"Microsoft\Edge\Application\msedge.exe"));
+                c.push(root.join("Google/Chrome/Application/chrome.exe"));
+                c.push(root.join("Microsoft/Edge/Application/msedge.exe"));
             }
         }
     } else {
-        for name in ["google-chrome", "google-chrome-stable", "microsoft-edge"] {
-            for dir in ["/usr/bin", "/usr/local/bin", "/snap/bin"] {
-                c.push(Path::new(dir).join(name));
+        let mut dirs: Vec<PathBuf> = env("PATH")
+            .map(|path| {
+                std::env::split_paths(&path)
+                    .filter(|p| p.is_absolute())
+                    .collect()
+            })
+            .unwrap_or_default();
+        dirs.extend(["/usr/bin", "/usr/local/bin", "/snap/bin"].map(PathBuf::from));
+        for name in [
+            "google-chrome",
+            "google-chrome-stable",
+            "microsoft-edge",
+            "microsoft-edge-stable",
+            "chromium",
+            "chromium-browser",
+        ] {
+            c.extend(dirs.iter().map(|dir| dir.join(name)));
+        }
+        let mut exports = vec![PathBuf::from("/var/lib/flatpak/exports/bin")];
+        if let Some(home) = env("HOME") {
+            exports.push(PathBuf::from(home).join(".local/share/flatpak/exports/bin"));
+        }
+        for dir in exports {
+            for app in [
+                "com.google.Chrome",
+                "com.microsoft.Edge",
+                "org.chromium.Chromium",
+            ] {
+                c.push(dir.join(app));
             }
         }
     }
-    c.into_iter().find(|p| p.is_file())
+    c
+}
+
+pub(crate) fn runnable(path: &Path) -> bool {
+    let Ok(metadata) = path.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub fn find_browser() -> Option<PathBuf> {
+    browser_candidates(std::env::consts::OS, &|key| std::env::var_os(key))
+        .into_iter()
+        .find(|p| runnable(p))
+}
+
+fn install_browser_message() -> &'static str {
+    if cfg!(target_os = "linux") {
+        "Install Google Chrome, Microsoft Edge, or Chromium, then open this app again."
+    } else if cfg!(windows) {
+        "Install Google Chrome or repair Microsoft Edge, then open this app again."
+    } else {
+        "Install Google Chrome or Microsoft Edge in Applications, then open this app again."
+    }
+}
+
+pub(crate) fn prepare_profile(profile: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(profile).map_err(|e| {
+        format!("Cannot create the browser profile folder. Choose a writable folder: {e}")
+    })?;
+    let port_file = profile.join("DevToolsActivePort");
+    match std::fs::remove_file(&port_file) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "Cannot reset the browser control port. Choose a writable profile folder: {e}"
+        )),
+    }?;
+    let probe = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&port_file)
+        .map_err(|e| {
+            format!("Cannot write the browser profile folder. Choose a writable folder: {e}")
+        })?;
+    drop(probe);
+    std::fs::remove_file(port_file).map_err(|e| {
+        format!("Cannot reset the browser control port. Choose a writable profile folder: {e}")
+    })
 }
 
 // ---------- the browser ----------
@@ -202,7 +285,7 @@ enum Process {
     Opened { profile: PathBuf, pid: Option<u32> },
 }
 
-fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
+pub(crate) fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
     let mut args = Vec::new();
     if headless {
         args.push("--headless=new".to_string());
@@ -313,14 +396,20 @@ pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> 
             port,
         });
     }
-    let exe = find_browser()
-        .ok_or("Install Google Chrome, or use Microsoft Edge, then open this app again.")?;
-    std::fs::create_dir_all(profile)
-        .map_err(|e| format!("Cannot create the browser profile folder: {e}"))?;
+    let exe = find_browser().ok_or_else(install_browser_message)?;
+    launch_executable(profile, &exe, headless, Duration::from_secs(30))
+}
+
+pub(crate) fn launch_executable(
+    profile: &Path,
+    exe: &Path,
+    headless: bool,
+    timeout: Duration,
+) -> Result<Browser, String> {
+    prepare_profile(profile)?;
     let port_file = profile.join("DevToolsActivePort");
-    let _ = std::fs::remove_file(&port_file);
     let args = browser_args(profile, headless);
-    let mut process = match app_bundle(&exe).filter(|_| cfg!(target_os = "macos")) {
+    let mut process = match app_bundle(exe).filter(|_| cfg!(target_os = "macos")) {
         Some(app) => {
             // -n: a new instance even when the person's own Chrome is open (ours has its own
             // profile); -a: this app.
@@ -343,7 +432,7 @@ pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> 
             }
         }
         None => {
-            let mut cmd = Command::new(&exe);
+            let mut cmd = Command::new(exe);
             cmd.stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .args(&args);
@@ -363,9 +452,21 @@ pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> 
                 return Ok(Browser { process, port });
             }
         }
-        if start.elapsed() > Duration::from_secs(30) {
+        if let Process::Child(child) = &mut process {
+            match child.try_wait() {
+                Ok(Some(status)) => return Err(format!(
+                    "The browser exited before opening its control port ({status}). Close the browser using this profile and try again."
+                )),
+                Ok(None) => {}
+                Err(e) => {
+                    process.stop();
+                    return Err(format!("Could not check the browser process: {e}"));
+                }
+            }
+        }
+        if start.elapsed() >= timeout {
             process.stop();
-            return Err("The browser started but did not open its control port. Close all its windows and try again.".into());
+            return Err("The browser did not open its control port within 30 seconds. Check that its profile folder is writable, close the browser using this profile, and try again.".into());
         }
         thread::sleep(Duration::from_millis(200));
     }

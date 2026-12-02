@@ -1573,3 +1573,97 @@ fn pacing_chunk_reads_count_once_and_preserve_next_interval() {
     drop(file);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn browser_discovery_covers_platform_locations() {
+    let root = std::env::temp_dir().join("user space é");
+    let env = |key: &str| match key {
+        "HOME" | "LOCALAPPDATA" | "ProgramFiles" | "ProgramFiles(x86)" => {
+            Some(root.clone().into_os_string())
+        }
+        "PATH" => Some(std::env::join_paths([root.join("bin")]).unwrap()),
+        _ => None,
+    };
+    let linux = browser::browser_candidates("linux", &env);
+    for path in [
+        root.join("bin/chromium"),
+        PathBuf::from("/snap/bin/chromium"),
+        root.join(".local/share/flatpak/exports/bin/com.google.Chrome"),
+        PathBuf::from("/var/lib/flatpak/exports/bin/com.microsoft.Edge"),
+    ] {
+        assert!(linux.contains(&path), "{path:?}");
+    }
+    let mac = browser::browser_candidates("macos", &env);
+    assert!(mac.contains(&root.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome")));
+    assert!(mac.contains(&PathBuf::from(
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"
+    )));
+    let windows = browser::browser_candidates("windows", &env);
+    assert!(windows.contains(&root.join("Microsoft/Edge/Application/msedge.exe")));
+    assert!(windows.contains(&root.join("Google/Chrome/Application/chrome.exe")));
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_discovery_skips_unrunnable_files() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let root = std::env::temp_dir().join(format!("browser-discovery-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("browser");
+    std::fs::write(&file, b"").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(!browser::runnable(&file));
+    let broken = root.join("broken");
+    symlink(root.join("missing"), &broken).unwrap();
+    assert!(!browser::runnable(&broken));
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(browser::runnable(&file));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn browser_profile_arguments_preserve_spaces_and_unicode() {
+    let profile = Path::new("profile space é");
+    assert!(
+        browser::browser_args(profile, false).contains(&"--user-data-dir=profile space é".into())
+    );
+}
+
+#[test]
+fn browser_profile_rejects_unremovable_port_file() {
+    let profile = std::env::temp_dir().join(format!("browser-port-file-{}", std::process::id()));
+    std::fs::create_dir_all(profile.join("DevToolsActivePort")).unwrap();
+    let error = browser::prepare_profile(&profile).unwrap_err();
+    assert!(
+        error.contains("Cannot reset the browser control port"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(profile).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn browser_immediate_exit_and_control_port_deadline() {
+    let profile = std::env::temp_dir().join(format!("browser-start-{}", std::process::id()));
+    let error = browser::launch_executable(
+        &profile,
+        Path::new("/usr/bin/false"),
+        true,
+        Duration::from_secs(2),
+    )
+    .err()
+    .expect("browser should exit");
+    assert!(
+        error.contains("exited before opening its control port"),
+        "{error}"
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let script = profile.join("browser");
+    std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let error = browser::launch_executable(&profile, &script, true, Duration::from_millis(20))
+        .err()
+        .expect("deadline should expire");
+    assert!(error.contains("within 30 seconds"), "{error}");
+    std::fs::remove_dir_all(profile).unwrap();
+}

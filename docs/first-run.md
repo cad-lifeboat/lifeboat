@@ -39,4 +39,4 @@ The warning and button names can vary by system version and security settings.
 Fusion runs only on macOS and Windows, so on Linux the **Fusion** button only says so.
 
 The app opens with **Fusion** and **Onshape** buttons. Nothing exports until you start it.
-For Onshape, install Chrome or Edge and follow [Using it](../README.md#using-it).
+For Onshape, install Google Chrome or Microsoft Edge (on Linux also Chromium, including Snap and Flatpak) and follow [Using it](../README.md#using-it).
