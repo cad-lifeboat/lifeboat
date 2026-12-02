@@ -140,13 +140,14 @@ impl Exporter for CancelAfterFirst {
         // The requester asks to cancel; the exporter sees the flag within a second.
         let home = output_dir.parent().unwrap();
         fs::write(jobs_dir(home).join("c.cancel"), "").unwrap();
-        for _ in 0..40 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while std::time::Instant::now() < deadline {
             if cancel.load(Ordering::SeqCst) {
                 return Err("stopped".into());
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        Ok(())
+        panic!("The cancel flag was not set within a second");
     }
 }
 
@@ -253,8 +254,14 @@ impl Exporter for Quiet {
     fn export(&self, request: &Request, _: &dyn Fn(Value), _: &Arc<AtomicBool>) -> Result<(), String> {
         let home = request.output_dir.parent().unwrap();
         let before = status(home, "quiet")["updated"].clone();
+        let announcement =
+            || -> Value { serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap() };
+        let agent_before = announcement()["updated"].clone();
         std::thread::sleep(std::time::Duration::from_millis(1200));
-        self.0.store(status(home, "quiet")["updated"] != before, Ordering::SeqCst);
+        self.0.store(
+            status(home, "quiet")["updated"] != before && announcement()["updated"] != agent_before,
+            Ordering::SeqCst,
+        );
         Ok(())
     }
 }
@@ -330,4 +337,342 @@ fn crashed_owner_leaves_stale_file_but_releases_ownership() {
     assert_eq!(new["version"], "next");
     next.remove();
     assert!(!agent_file(temp.path()).exists());
+}
+
+#[test]
+fn required_fields_and_types_are_invalid_jobs() {
+    let cases = [
+        json!({"protocol": null}),
+        json!({"protocol": "1"}),
+        json!({"protocol": 1.0}),
+        json!({"protocol": true}),
+        json!({"id": 1}),
+        json!({"id": null}),
+        json!({"requested": null}),
+        json!({"requested": 1}),
+        json!({"output_dir": null}),
+        json!({"output_dir": 1}),
+        json!({"documents": null}),
+        json!({"documents": "link"}),
+        json!({"documents": [1]}),
+        json!({"requester": 1}),
+        json!({"action": true}),
+    ];
+    for extra in cases {
+        let temp = tempfile::tempdir().unwrap();
+        job(temp.path(), "types", "2026-11-29T10:00:00Z", extra.clone());
+        let fake = Fake::ok(vec![]);
+        let result = run_next(
+            temp.path(),
+            &Agent::new(temp.path(), "1"),
+            &fake,
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(result["reason"], "invalid_job", "{extra}");
+        assert!(fake.seen.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn field_defaults_and_inclusive_limits() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = job(
+        temp.path(),
+        "limits",
+        "2026-11-29T10:00:00Z",
+        json!({"requester": null, "action": null}),
+    );
+    let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let parsed = parse_job("limits", &value).unwrap();
+    assert_eq!(parsed.requester, "");
+    assert!(parsed.step);
+    value["requester"] = json!("é".repeat(200));
+    value["documents"] = json!(vec![DOC; 500]);
+    assert_eq!(parse_job("limits", &value).unwrap().documents.len(), 500);
+    value["requester"] = json!("é".repeat(201));
+    assert!(parse_job("limits", &value).is_err());
+    value["requester"] = json!("");
+    value["documents"] = json!(vec![DOC; 501]);
+    assert!(parse_job("limits", &value).is_err());
+}
+
+#[test]
+fn id_boundaries_and_reserved_suffixes() {
+    for id in [
+        "", ".a", "_a", "-a", "a.cancel", "a.status", "a/b", "é", "a b",
+    ] {
+        assert!(!valid_id(id), "{id}");
+    }
+    assert!(valid_id(&"a".repeat(64)));
+    assert!(!valid_id(&"a".repeat(65)));
+    assert!(valid_id("A0.z_-"));
+}
+
+#[test]
+fn scanner_ignores_temporary_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = jobs_dir(temp.path());
+    fs::create_dir_all(&dir).unwrap();
+    for name in [
+        ".hidden.json",
+        ".job.json.tmp",
+        "job.json.tmp",
+        "job.status.json",
+        "job.cancel",
+    ] {
+        fs::write(dir.join(name), "{}").unwrap();
+    }
+    assert!(pending(temp.path()).is_empty());
+}
+
+#[test]
+fn agent_schema_features_busy_and_permissions() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = Agent::new(temp.path(), "1.2.3");
+    for busy in [
+        None,
+        Some((Busy::Window, None)),
+        Some((Busy::Job, Some("one".into()))),
+    ] {
+        *agent.busy.lock().unwrap() = busy.clone();
+        agent.write().unwrap();
+        let value: Value =
+            serde_json::from_slice(&fs::read(agent_file(temp.path())).unwrap()).unwrap();
+        assert_eq!(value["protocol"], 1);
+        assert_eq!(value["protocols"], json!([1]));
+        assert_eq!(value["exporter"], AGENT_ID);
+        assert_eq!(value["version"], "1.2.3");
+        assert_eq!(value["pid"], std::process::id());
+        assert_eq!(
+            value["jobs_dir"],
+            jobs_dir(temp.path()).to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            value["features"],
+            json!([
+                "export",
+                "documents",
+                "step",
+                "cancel",
+                "canceled",
+                "paused_until",
+                "saved"
+            ])
+        );
+        for key in ["started", "updated"] {
+            assert!(lifeboat_core::fusion::parse_utc(value[key].as_str().unwrap()).is_some());
+        }
+        let expected = match busy {
+            None => Value::Null,
+            Some((Busy::Window, _)) => json!("window"),
+            _ => json!("job"),
+        };
+        assert_eq!(value["busy"], expected);
+        assert_eq!(
+            value["job"],
+            if expected == "job" {
+                json!("one")
+            } else {
+                Value::Null
+            }
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for path in [
+            root(temp.path()),
+            jobs_dir(temp.path()),
+            agent_file(temp.path()).parent().unwrap().to_path_buf(),
+        ] {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
+    }
+    agent.remove();
+    assert!(!agent_file(temp.path()).exists());
+}
+
+#[test]
+fn recovery_interrupts_all_nonfinal_states_and_preserves_final_states() {
+    let temp = tempfile::tempdir().unwrap();
+    let dir = jobs_dir(temp.path());
+    fs::create_dir_all(&dir).unwrap();
+    for state in ["queued", "running", "paused", "done", "failed", "canceled"] {
+        fs::write(
+            dir.join(format!("{state}.status.json")),
+            json!({
+                "state": state, "saved": ["one.step"], "paused_until": "later", "x-extra": 1
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    Agent::new(temp.path(), "1").write().unwrap();
+    for state in ["queued", "running", "paused", "done", "failed", "canceled"] {
+        let value = status(temp.path(), state);
+        assert_eq!(value["saved"], json!(["one.step"]));
+        assert_eq!(value["x-extra"], 1);
+        if ["queued", "running", "paused"].contains(&state) {
+            assert_eq!(value["state"], "failed");
+            assert_eq!(value["reason"], "interrupted");
+            assert!(value["paused_until"].is_null());
+            assert!(value["finished"].is_string());
+        } else {
+            assert_eq!(value["state"], state);
+        }
+    }
+}
+
+#[test]
+fn non_object_jobs_are_invalid() {
+    for value in [json!([]), Value::Null, json!(true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = job(temp.path(), "object", "", json!({}));
+        fs::write(path, value.to_string()).unwrap();
+        let result = run_next(
+            temp.path(),
+            &Agent::new(temp.path(), "1"),
+            &Fake::ok(vec![]),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(result["reason"], "invalid_job");
+    }
+}
+
+#[test]
+fn extension_fields_accept_every_json_type() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = job(temp.path(), "extensions", "", json!({}));
+    let mut value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    for extension in [
+        Value::Null,
+        json!(true),
+        json!(1),
+        json!("text"),
+        json!([]),
+        json!({}),
+    ] {
+        value["x-extra"] = extension;
+        assert!(parse_job("extensions", &value).is_ok());
+    }
+    value["extra"] = json!(true);
+    assert!(parse_job("extensions", &value)
+        .unwrap_err()
+        .contains("extra"));
+}
+
+#[test]
+fn unwritable_output_fails_without_exporting_or_changing_request() {
+    let temp = tempfile::tempdir().unwrap();
+    let output = temp.path().join("file");
+    fs::write(&output, "not a directory").unwrap();
+    let path = job(temp.path(), "output", "", json!({"output_dir": output}));
+    let before = fs::read(&path).unwrap();
+    let fake = Fake::ok(vec![]);
+    let result = run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &fake,
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(result["reason"], "output_unwritable");
+    assert!(fake.seen.lock().unwrap().is_empty());
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn exporter_failure_keeps_saved_paths_and_publishes_running_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = job(temp.path(), "failure", "", json!({}));
+    let before = fs::read(&path).unwrap();
+    let agent = Agent::new(temp.path(), "1");
+    let mut fake = Fake::ok(vec![json!({"type":"saved", "path":"one.step"})]);
+    fake.result = Err("Download failed.".into());
+    let result = run_next(temp.path(), &agent, &fake, &|_, value| {
+        if value["state"] == "running" {
+            assert!(value["started"].is_string());
+            assert!(value["finished"].is_null());
+            let announcement: Value =
+                serde_json::from_slice(&fs::read(agent_file(temp.path())).unwrap()).unwrap();
+            assert_eq!(announcement["busy"], "job");
+            assert_eq!(announcement["job"], "failure");
+        }
+    })
+    .unwrap();
+    assert_eq!(result["reason"], "error");
+    assert_eq!(result["saved"], json!(["one.step"]));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn integer_protocol_versions_are_unsupported() {
+    for protocol in [json!(0), json!(-1), json!(2), json!(u64::MAX)] {
+        let temp = tempfile::tempdir().unwrap();
+        job(temp.path(), "version", "", json!({"protocol": protocol}));
+        let result = run_next(
+            temp.path(),
+            &Agent::new(temp.path(), "1"),
+            &Fake::ok(vec![]),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(result["reason"], "unsupported_protocol");
+    }
+}
+
+#[test]
+fn ordering_uses_requested_text_then_file_time_then_id() {
+    let temp = tempfile::tempdir().unwrap();
+    for id in ["z", "a", "middle"] {
+        let path = job(temp.path(), id, "same", json!({}));
+        let time = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(if id == "middle" { 1 } else { 2 });
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+    assert_eq!(
+        pending(temp.path())
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        ["middle", "a", "z"]
+    );
+}
+
+#[test]
+fn explicit_null_fields_are_not_defaults() {
+    for field in [
+        "protocol",
+        "id",
+        "requested",
+        "requester",
+        "action",
+        "output_dir",
+        "documents",
+        "step",
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = job(temp.path(), "nulls", "", json!({}));
+        let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        value[field] = Value::Null;
+        fs::write(path, value.to_string()).unwrap();
+        let result = run_next(
+            temp.path(),
+            &Agent::new(temp.path(), "1"),
+            &Fake::ok(vec![]),
+            &|_, _| {},
+        )
+        .unwrap();
+        assert_eq!(result["reason"], "invalid_job", "{field}");
+    }
 }

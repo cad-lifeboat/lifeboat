@@ -518,8 +518,29 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
         .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|_| "The job file is not valid JSON.".to_string()));
     let job = match parsed {
         Ok(value) => {
-            if value.get("protocol").and_then(Value::as_u64) != Some(PROTOCOL as u64) {
-                status.finish(State::Failed, Some("unsupported_protocol"), "This version of CAD Lifeboat speaks job protocol 1.");
+            if !value.is_object() {
+                status.finish(
+                    State::Failed,
+                    Some("invalid_job"),
+                    "The job is not a JSON object.",
+                );
+                return Some(status.value());
+            }
+            let protocol = value.get("protocol");
+            if !protocol.is_some_and(|p| p.is_i64() || p.is_u64()) {
+                status.finish(
+                    State::Failed,
+                    Some("invalid_job"),
+                    "\"protocol\" must be an integer.",
+                );
+                return Some(status.value());
+            }
+            if protocol.and_then(Value::as_u64) != Some(PROTOCOL as u64) {
+                status.finish(
+                    State::Failed,
+                    Some("unsupported_protocol"),
+                    "This version of CAD Lifeboat speaks job protocol 1.",
+                );
                 return Some(status.value());
             }
             match parse_job(&id, &value) {
@@ -638,5 +659,67 @@ mod regression_tests {
         status.finish(State::Done, None, "Saved.");
         let value: Value = serde_json::from_slice(&fs::read(&status.path).unwrap()).unwrap();
         assert_eq!(value["state"], "done");
+    }
+    #[test]
+    fn atomic_writes_use_dot_named_temps_and_leave_only_complete_json() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("status.json");
+        let tmp = tmp_beside(&path);
+        assert_eq!(tmp.parent(), path.parent());
+        let name = tmp.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with('.') && name.ends_with(".tmp"));
+        for n in 0..10 {
+            write_atomic(&path, &json!({"n": n, "text": "é"})).unwrap();
+            let bytes = fs::read(&path).unwrap();
+            assert!(!bytes.starts_with(&[0xef, 0xbb, 0xbf]));
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["n"], n);
+        }
+        assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn status_schema_pause_resume_saved_and_terminal_states() {
+        let home = tempfile::tempdir().unwrap();
+        let mut status = Status::new(home.path(), "schema");
+        let value = status.value();
+        assert_eq!(value["protocol"], 1);
+        assert_eq!(value["id"], "schema");
+        assert_eq!(value["agent"], AGENT_ID);
+        assert_eq!(value["state"], "queued");
+        for key in ["reason", "started", "finished", "paused_until"] {
+            assert!(value[key].is_null(), "{key}");
+        }
+        assert_eq!(value["progress"], json!({"done": 0, "total": null}));
+        assert_eq!(value["saved"], json!([]));
+        assert!(value["message"].is_string());
+        assert!(crate::fusion::parse_utc(value["updated"].as_str().unwrap()).is_some());
+        status.apply(&json!({"type":"paused", "until":"2026-11-29T10:05:00Z"}));
+        assert_eq!(status.state(), State::Paused);
+        assert_eq!(status.value()["paused_until"], "2026-11-29T10:05:00Z");
+        status.apply(&json!({"type":"resumed"}));
+        assert_eq!(status.state(), State::Running);
+        assert!(status.value()["paused_until"].is_null());
+        status.apply(&json!({"type":"saved", "path":"one.onshape-bundle"}));
+        status.apply(&json!({"type":"saved", "path":"one.step"}));
+        status.apply(&json!({"type":"no_step", "part_studio":"Sketches"}));
+        assert!(status.value()["message"]
+            .as_str()
+            .unwrap()
+            .contains("only sketches"));
+        for state in [State::Done, State::Failed, State::Canceled] {
+            assert!(state.is_final());
+            status.finish(state, Some("error"), "Finished.");
+            assert_eq!(status.state(), state);
+            assert_eq!(
+                status.value()["saved"],
+                json!(["one.onshape-bundle", "one.step"])
+            );
+            assert!(
+                crate::fusion::parse_utc(status.value()["finished"].as_str().unwrap()).is_some()
+            );
+        }
+        for state in [State::Queued, State::Running, State::Paused] {
+            assert!(!state.is_final());
+        }
     }
 }
