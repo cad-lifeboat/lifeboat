@@ -24,15 +24,16 @@ share one queue), and shows the job in its window with a **Stop** button.
 - All JSON is UTF-8 without a byte-order mark. Times are ISO 8601 with a UTC offset.
 - **Every JSON file is written atomically, by both sides**: write it to a temporary file in the
   same folder whose name starts with a dot and ends in `.tmp`, then rename it into place.
-  Readers skip names starting with `.` and names ending in `.tmp`.
+  Readers skip names starting with `.` and names ending in `.tmp`. The claim fallback described
+  below uses exclusive creation instead; a reader may briefly see an incomplete claim and should retry.
 - A job id is 1 to 64 characters from `A-Z a-z 0-9 . _ -`, starts with a letter or digit, does not
   end in `.status` or `.cancel`, and equals the job file's name without `.json`. A random UUID is
   the suggested form.
 
 ## The agent file
 
-While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json` up to date (at most
-2 s apart) and removes it when it quits.
+While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json` up to date (normally about
+2 s apart while idle, and about 500 ms apart during a job; scheduling and disk delays can add time) and removes it when it quits.
 
 ```json
 {
@@ -79,7 +80,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 |---|---|---|---|
 | `protocol` | integer | required | `1`. |
 | `id` | string | required | Equal to the file name without `.json`. |
-| `requested` | string | required | When the job was written. Jobs run in this order (then file time, then id). |
+| `requested` | string | required | When the job was written. Jobs sort by this text (then file time, then id); use the same UTC timestamp format for all requests. |
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
@@ -88,12 +89,12 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `x-*` | any | | The requester's own fields; ignored. |
 
 Any other field, a wrong type, or a link that is not an Onshape document link fails the job at
-once (`failed`, reason `invalid_job`, the message saying what is wrong). A `protocol` other than
-`1` fails it with `unsupported_protocol`.
+once (`failed`, reason `invalid_job`, the message saying what is wrong). An integer `protocol` other than
+`1` fails it with `unsupported_protocol`; a missing or wrongly typed value is `invalid_job`.
 
 ## Claiming and running
 
-1. CAD Lifeboat scans `onshape-jobs/` every 2 s for `<id>.json` files without `<id>.status.json`.
+1. CAD Lifeboat scans `onshape-jobs/` about every 2 s while idle for `<id>.json` files without `<id>.status.json`.
 2. It claims one by creating `<id>.status.json` exclusively (a temporary file hard-linked to the
    final name; an exclusive create where hard links are not available), so a job runs once.
 3. It validates it, creates `output_dir`, and runs it while keeping the status file up to date, even during a quiet download.
@@ -132,8 +133,8 @@ keeps its place in `output_dir/.onshape-export-state.json`).
 
 ## Canceling
 
-Create `<id>.cancel` (empty) in `onshape-jobs/`. CAD Lifeboat notices within a second, stops, and
-writes `canceled` with reason `canceled`. The person's **Stop** button in CAD Lifeboat ends a job the
+Create `<id>.cancel` (empty) in `onshape-jobs/`. CAD Lifeboat checks about every 500 ms and asks the exporter to stop. Scheduling, disk
+delays, and an in-flight request can delay completion. It then writes `canceled` with reason `canceled`. The person's **Stop** button in CAD Lifeboat ends a job the
 same way. A cancel present before claim prevents export. A cancel after a final status has no effect; ids must never be reused.
 
 ## Versioning
