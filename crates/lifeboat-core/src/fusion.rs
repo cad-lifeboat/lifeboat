@@ -55,8 +55,12 @@ pub fn addins_dir() -> Option<PathBuf> {
 
 pub fn addins_dir_for(os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
     let base = match os {
-        "windows" => env("APPDATA")?,
-        "macos" => env("HOME")?.join("Library").join("Application Support"),
+        // An empty variable would give a relative path, under whatever folder the app started in.
+        "windows" => env("APPDATA").filter(|p| !p.as_os_str().is_empty())?,
+        "macos" => env("HOME")
+            .filter(|p| !p.as_os_str().is_empty())?
+            .join("Library")
+            .join("Application Support"),
         _ => return None,
     };
     Some(base.join("Autodesk").join("Autodesk Fusion 360").join("API").join("AddIns"))
