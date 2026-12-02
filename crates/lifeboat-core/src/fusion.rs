@@ -661,15 +661,11 @@ fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
     }
     // The published checksum covers the archive; only the entry point Fusion runs is required, so a
     // future release may add or rename modules.
-    for required in [
-        "FusionBulkExport.py",
-    ] {
-        if !files
-            .iter()
-            .any(|(path, data)| path == Path::new(required) && !data.is_empty())
-        {
-            return Err(bad("incomplete add-in folder"));
-        }
+    if !files
+        .iter()
+        .any(|(path, data)| path == Path::new("FusionBulkExport.py") && !data.is_empty())
+    {
+        return Err(bad("incomplete add-in folder"));
     }
     Ok(files)
 }
@@ -696,8 +692,12 @@ fn remove_staging(path: &Path) -> std::io::Result<()> {
         let access = if meta.is_dir() { 0o700 } else { 0o200 };
         permissions.set_mode(permissions.mode() | access);
     }
+    // Windows: clears the read-only attribute (no world-writable bits there).
     #[cfg(not(unix))]
-    permissions.set_readonly(false);
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        permissions.set_readonly(false);
+    }
     fs::set_permissions(path, permissions)?;
     if meta.is_dir() {
         for entry in fs::read_dir(path)? {
