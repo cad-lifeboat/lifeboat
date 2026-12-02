@@ -432,7 +432,7 @@ pub(crate) fn save(
     )];
     members.extend(files.into_iter().map(|(n, b, _)| (n, b)));
     f.check()?;
-    let mut archive = PendingFile::new(&out).map_err(|e| save_error(e))?;
+    let mut archive = PendingFile::new(&out).map_err(save_error)?;
     let step_name = format!("{prefix}/export.step");
     zip_to(
         archive.file(),
@@ -440,7 +440,7 @@ pub(crate) fn save(
         step.as_mut().map(|s| (step_name.as_str(), s.file())),
         &|| f.check().map_err(std::io::Error::other),
     )
-    .map_err(|e| save_error(e))?;
+    .map_err(save_error)?;
     f.check()?;
     archive.commit(&out).map_err(save_error)?;
     let file_size = std::fs::metadata(&out)
