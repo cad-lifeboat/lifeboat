@@ -459,11 +459,331 @@ fn crash_event_reports_crash() {
 }
 
 #[test]
-fn detached_tab_reports_tab_closed() {
+fn detached_tab_without_window_reports_window_closed() {
     let mut tab =
         controlled_tab(json!({"method":"Inspector.detached", "params":{"reason":"target_closed"}}));
     let error = tab.call("GET", "/documents", "", None, false).unwrap_err();
-    assert!(error.contains("tab was closed"), "{error}");
+    assert!(error.contains("window was closed"), "{error}");
+}
+
+#[test]
+fn profile_process_match_requires_complete_path() {
+    assert_eq!(
+        browser::main_pid_in(
+            "123 /browser --user-data-dir=/tmp/profile-other",
+            Path::new("/tmp/profile")
+        ),
+        None
+    );
+}
+
+#[test]
+fn detached_tab_with_live_window_is_reopened() {
+    use std::io::{Read, Write};
+    for binary in [false, true] {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for index in 0..5 {
+                let (mut socket, _) = listener.accept().unwrap();
+                if index == 1 || index == 4 {
+                    let mut ws = tungstenite::accept(socket).unwrap();
+                    let request = ws.read().unwrap();
+                    let request: Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
+                    let reply = if index == 1 {
+                        json!({"method":"Inspector.detached"})
+                    } else {
+                        json!({"id":request["id"], "result":{}})
+                    };
+                    ws.send(tungstenite::Message::text(reply.to_string()))
+                        .unwrap();
+                    if index == 4 {
+                        let request = ws.read().unwrap();
+                        let request: Value =
+                            serde_json::from_str(request.to_text().unwrap()).unwrap();
+                        ws.send(tungstenite::Message::text(
+                            json!({"id":request["id"],"result":{"result":{"value":"complete"}}})
+                                .to_string(),
+                        ))
+                        .unwrap();
+                        if let Ok(request) = ws.read() {
+                            let request: Value =
+                                serde_json::from_str(request.to_text().unwrap()).unwrap();
+                            let value = if binary {
+                                json!({"status":200,"stream":"download"})
+                            } else {
+                                json!({"status":200,"text":"ready"})
+                            };
+                            ws.send(tungstenite::Message::text(
+                                json!({"id":request["id"],"result":{"result":{"value":value}}})
+                                    .to_string(),
+                            ))
+                            .unwrap();
+                            if binary {
+                                for done in [false, true] {
+                                    let request = ws.read().unwrap();
+                                    let request: Value =
+                                        serde_json::from_str(request.to_text().unwrap()).unwrap();
+                                    ws.send(tungstenite::Message::text(json!({"id":request["id"],"result":{"result":{"value":{"done":done,"base64":if done {""} else {"cmVhZHk="}}}}}).to_string())).unwrap();
+                                }
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    socket.read_exact(&mut byte).unwrap();
+                    request.push(byte[0]);
+                }
+                let target = json!({"type":"page","url":"about:blank","webSocketDebuggerUrl":format!("ws://127.0.0.1:{port}/tab")});
+                let body = if index == 0 {
+                    json!([target])
+                } else if index == 2 {
+                    json!([{"type":"page","url":"https://example.org"}])
+                } else {
+                    target
+                }
+                .to_string();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let mut tab = browser::Tab::onshape(port).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        tab.set_cancel(cancel.clone());
+        if binary {
+            let mut bytes = Vec::new();
+            assert_eq!(
+                tab.download_origin("https://cad.onshape.com", "/documents", &mut bytes)
+                    .unwrap()
+                    .status,
+                200
+            );
+            assert_eq!(bytes, b"ready");
+        } else {
+            assert_eq!(
+                tab.call("GET", "/documents", "", None, false).unwrap().text,
+                "ready"
+            );
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            tab.call("GET", "/documents", "", None, false).unwrap_err(),
+            "Export stopped."
+        );
+    }
+}
+
+#[test]
+fn closed_window_reports_window_closed() {
+    let mut tab = controlled_tab(json!({"method":"Inspector.detached"}));
+    let error = tab.call("GET", "/documents", "", None, false).unwrap_err();
+    assert!(error.contains("window was closed"), "{error}");
+}
+
+/// Build with buildq cargo test -p onshape-export --no-run, copy the test binary
+/// back, then run it locally with TMPDIR=/tmp and LIFEBOAT_TEST_BROWSER set:
+/// <test-binary> browser_profile_reuse_and_origin_guard --ignored --nocapture
+#[test]
+#[ignore = "requires LIFEBOAT_TEST_BROWSER"]
+fn browser_profile_reuse_and_origin_guard() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+    struct BrowserProcess(std::process::Child, PathBuf);
+    impl Drop for BrowserProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            let _ = std::fs::remove_dir_all(&self.1);
+        }
+    }
+    let root = std::env::temp_dir().join(format!("export-browser-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let profile = root.join("profile");
+    let child =
+        Command::new(std::env::var_os("LIFEBOAT_TEST_BROWSER").expect("set LIFEBOAT_TEST_BROWSER"))
+            .args([
+                "--headless=new",
+                "--no-sandbox",
+                "--remote-debugging-port=0",
+                "--remote-allow-origins=http://127.0.0.1",
+                "--no-first-run",
+            ])
+            .arg(format!("--user-data-dir={}", profile.display()))
+            .arg("about:blank")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+    let _process = BrowserProcess(child, root.clone());
+    let started = Instant::now();
+    let port: u16 = loop {
+        if let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) {
+            if let Some(port) = text.lines().next().and_then(|s| s.parse().ok()) {
+                break port;
+            }
+        }
+        assert!(started.elapsed() < Duration::from_secs(20));
+        thread::sleep(Duration::from_millis(50));
+    };
+    let port_file = std::fs::read_to_string(profile.join("DevToolsActivePort")).unwrap();
+    let first = browser::launch(&profile, true).unwrap();
+    let second = browser::launch(&profile, true).unwrap();
+    assert_eq!(
+        port_file,
+        std::fs::read_to_string(profile.join("DevToolsActivePort")).unwrap()
+    );
+    let mut tab = second.tab().unwrap();
+    assert_eq!(
+        tab.call("GET", "/users/sessioninfo", "", None, false)
+            .unwrap()
+            .status,
+        0
+    );
+    let mut control = browser::Tab::onshape(port).unwrap();
+    let target = control
+        .test_command("Target.getTargetInfo", json!({}))
+        .unwrap()["targetInfo"]["targetId"]
+        .clone();
+    control
+        .test_command("Target.createTarget", json!({"url":"data:text/html,keep"}))
+        .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let signal = interrupted.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let server_stop = stop.clone();
+    const SIZE: usize = 2 * 1024 * 1024;
+    let server = thread::spawn(move || {
+        let mut downloads = 0;
+        while !server_stop.load(Ordering::Relaxed) {
+            let (mut socket, _) = match listener.accept() {
+                Ok(s) => s,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                    continue;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                if socket.read_exact(&mut byte).is_err() {
+                    break;
+                }
+                request.push(byte[0]);
+            }
+            if request.starts_with(b"GET /api/v10/file ") {
+                downloads += 1;
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nConnection: close\r\n\r\n"
+                );
+                let bytes: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+                if downloads == 1 {
+                    socket.write_all(&bytes[..65536]).unwrap();
+                    signal.store(true, Ordering::Relaxed);
+                    thread::sleep(Duration::from_secs(1));
+                } else {
+                    let _ = socket.write_all(&bytes);
+                }
+            } else {
+                let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n<title></title>");
+            }
+        }
+        downloads
+    });
+    tab.goto(&origin).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    tab.set_cancel(cancel.clone());
+    let closer = thread::spawn(move || {
+        let started = Instant::now();
+        while !interrupted.load(Ordering::Relaxed) {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(200));
+        control
+            .test_command("Target.closeTarget", json!({"targetId":target}))
+            .unwrap();
+    });
+    let destination = root.join("download.bin");
+    let mut pending = PendingFile::new(&destination).unwrap();
+    let started = Instant::now();
+    let result = tab.download_origin(&origin, "/file", pending.file());
+    closer.join().unwrap();
+    stop.store(true, Ordering::Relaxed);
+    let downloads = server.join().unwrap();
+    let response = result.unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(downloads, 2);
+    pending.commit(&destination).unwrap();
+    let bytes = std::fs::read(&destination).unwrap();
+    assert_eq!(bytes.len(), SIZE);
+    assert!(bytes.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
+    eprintln!(
+        "Tab closed during download, restarted from byte zero: {:.3?}",
+        started.elapsed()
+    );
+    cancel.store(true, Ordering::Relaxed);
+    assert_eq!(
+        tab.call("GET", "/file", "", None, false).unwrap_err(),
+        "Export stopped."
+    );
+    cancel.store(false, Ordering::Relaxed);
+    let _ = tab.test_command("Browser.close", json!({}));
+    thread::sleep(Duration::from_millis(200));
+    let error = tab.call("GET", "/file", "", None, false).unwrap_err();
+    assert!(error.contains("window was closed"), "{error}");
+    eprintln!("Profile reused; cancel preserved; closed window: {error}");
+    drop(second);
+    drop(first);
+}
+
+#[test]
+fn live_profile_control_port_is_reused() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let profile = std::env::temp_dir().join(format!("export-reuse-{}", std::process::id()));
+    std::fs::create_dir_all(&profile).unwrap();
+    std::fs::write(
+        profile.join("DevToolsActivePort"),
+        format!("{port}\n/devtools/browser/test\n"),
+    )
+    .unwrap();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            request.push(byte[0]);
+        }
+        let body =
+            json!({"webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools/browser/test")})
+                .to_string();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+    });
+    let result = browser::launch(&profile, true);
+    let _ = std::fs::remove_dir_all(profile);
+    assert!(result.is_ok(), "{}", result.err().unwrap());
 }
 
 #[test]
@@ -509,6 +829,8 @@ fn browser_download_writes_chunks_and_releases_on_failure_or_stop() {
     for mode in 0..3 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let server_cancel = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let server = std::thread::spawn(move || {
             let (mut http, _) = listener.accept().unwrap();
@@ -547,6 +869,9 @@ fn browser_download_writes_chunks_and_releases_on_failure_or_stop() {
                 } else {
                     json!({"id":request["id"],"result":{"result":{"value":value}}})
                 };
+                if mode == 2 && index == 1 {
+                    server_cancel.store(true, Ordering::Relaxed);
+                }
                 ws.send(tungstenite::Message::text(reply.to_string()))
                     .unwrap();
             }
@@ -568,13 +893,18 @@ fn browser_download_writes_chunks_and_releases_on_failure_or_stop() {
                 Ok(())
             }
         }
-        let cancel = Arc::new(AtomicBool::new(false));
+        impl crate::Sink for Sink {
+            fn restart(&mut self) -> std::io::Result<()> {
+                self.bytes.clear();
+                Ok(())
+            }
+        }
         let mut tab = browser::Tab::onshape(port).unwrap();
         tab.set_cancel(cancel.clone());
         let mut sink = Sink {
             bytes: vec![],
             cancel,
-            stop: mode == 2,
+            stop: false,
         };
         let result = tab.download_origin("https://cad.onshape.com", "/download", &mut sink);
         match mode {
@@ -585,12 +915,12 @@ fn browser_download_writes_chunks_and_releases_on_failure_or_stop() {
             1 => {
                 assert!(result.unwrap_err().contains("stream failed"));
                 assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 20);
-                assert_eq!(sink.bytes.len(), 18 * 3);
+                assert_eq!(sink.bytes, [0, 128, 255].repeat(18));
             }
             _ => {
                 assert_eq!(result.unwrap_err(), "Export stopped.");
                 assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), 2);
-                assert_eq!(sink.bytes.len(), 3);
+                assert!(sink.bytes.len() <= 3);
             }
         }
         server.join().unwrap();
@@ -633,7 +963,7 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
             &mut self,
             _: &str,
             _: &str,
-            output: &mut dyn std::io::Write,
+            output: &mut dyn crate::Sink,
         ) -> Result<Response, String> {
             self.downloads += 1;
             for i in 0..100 {
@@ -912,52 +1242,87 @@ fn real_browser_stream() {
         "40 MiB download: {elapsed:.3?} ({:.1} MiB/s)",
         40.0 / elapsed.as_secs_f64()
     );
-    struct Trigger<'a> {
-        action: &'a mut dyn FnMut(),
-        bytes: usize,
-    }
-    impl Write for Trigger<'_> {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if self.bytes == 0 {
-                (self.action)();
-            }
-            self.bytes += bytes.len();
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    tab.test_eval("globalThis.__reads = 0; const read = ReadableStreamDefaultReader.prototype.read; ReadableStreamDefaultReader.prototype.read = async function(...args) { const result = await read.apply(this,args); if (!result.done) __reads++; await new Promise(resolve => setTimeout(resolve,50)); return result; }").unwrap();
     let cancel = Arc::new(AtomicBool::new(false));
     tab.set_cancel(cancel.clone());
-    let mut stop_action = || cancel.store(true, Ordering::Relaxed);
-    let mut sink = Trigger {
-        action: &mut stop_action,
-        bytes: 0,
-    };
+    let stop_flag = cancel.clone();
+    let stop_thread = thread::spawn(move || {
+        let started = Instant::now();
+        while crash_control
+            .test_eval("__reads")
+            .unwrap()
+            .as_u64()
+            .unwrap_or(0)
+            < 2
+        {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+        stop_flag.store(true, Ordering::Relaxed);
+        crash_control
+    });
     let started = Instant::now();
+    let mut sink = Vec::new();
     assert_eq!(
         tab.download_origin(&origin, "/big", &mut sink).unwrap_err(),
         "Export stopped."
     );
-    assert!(sink.bytes > 0 && sink.bytes < SIZE);
+    let mut crash_control = stop_thread.join().unwrap();
+    assert!(!sink.is_empty() && sink.len() < SIZE);
     assert!(started.elapsed() < Duration::from_secs(5));
-    eprintln!("Stop after first chunk: {:.3?}", started.elapsed());
+    eprintln!("Stop during chunk reads: {:.3?}", started.elapsed());
     cancel.store(false, Ordering::Relaxed);
     assert_eq!(tab.test_eval("__lifeboatDownloads.size").unwrap(), json!(0));
     assert_eq!(tab.test_eval("__testStream.locked").unwrap(), json!(false));
-    let mut crash_action = || crash_control.test_crash().unwrap();
-    let mut sink = Trigger {
-        action: &mut crash_action,
-        bytes: 0,
-    };
+    tab.test_eval("__reads = 0").unwrap();
+    let crash_thread = thread::spawn(move || {
+        let started = Instant::now();
+        while crash_control
+            .test_eval("__reads")
+            .unwrap()
+            .as_u64()
+            .unwrap_or(0)
+            < 2
+        {
+            assert!(started.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(10));
+        }
+        crash_control.test_crash().unwrap();
+    });
     let started = Instant::now();
     let error = tab.download_origin(&origin, "/big", &mut sink).unwrap_err();
-    assert!(sink.bytes > 0 && sink.bytes < SIZE);
+    crash_thread.join().unwrap();
+    assert!(!sink.is_empty() && sink.len() < SIZE);
     assert!(error.contains("crashed"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(30));
     eprintln!(
-        "Crash after first chunk: {:.3?}: {error}",
+        "Crash during chunk reads: {:.3?}: {error}",
         started.elapsed()
     );
+}
+
+#[test]
+fn download_sinks_restart_without_a_partial_prefix_or_tail() {
+    use std::io::{Read, Write};
+    let mut bytes = b"long partial attempt".to_vec();
+    bytes.restart().unwrap();
+    bytes.write_all(b"new").unwrap();
+    assert_eq!(bytes, b"new");
+
+    let root = std::env::temp_dir().join(format!("export-sink-test-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let destination = root.join("download.bin");
+    let mut pending = PendingFile::new(&destination).unwrap();
+    pending.file().write_all(b"long partial attempt").unwrap();
+    pending.file().restart().unwrap();
+    assert_eq!(pending.file().metadata().unwrap().len(), 0);
+    pending.file().write_all(b"new").unwrap();
+    pending.commit(&destination).unwrap();
+    let mut actual = Vec::new();
+    std::fs::File::open(&destination)
+        .unwrap()
+        .read_to_end(&mut actual)
+        .unwrap();
+    assert_eq!(actual, b"new");
+    std::fs::remove_dir_all(root).unwrap();
 }
