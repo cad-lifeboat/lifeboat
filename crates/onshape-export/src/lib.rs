@@ -31,6 +31,7 @@ pub enum Event {
         n: usize,
         total: usize,
     },
+    /// Transport attempts, including retries and sign-in probes; chunks are not new attempts.
     Request {
         count: u32,
     },
@@ -57,6 +58,7 @@ pub struct Options {
     pub profile_dir: PathBuf,
     pub out_dir: PathBuf,
     pub state_file: Option<PathBuf>,
+    /// Minimum time between transport attempt starts, including retries and downloads.
     pub min_interval: Duration,
     pub headless: bool,
     pub save_step: bool,
