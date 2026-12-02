@@ -11,6 +11,76 @@ fn needs_topology(v: &Value) -> bool {
     }
 }
 
+// Extended paths keep the selected folder's trailing dots and spaces literal.
+#[cfg(any(windows, test))]
+pub(crate) fn windows_output_path(path: &str) -> Result<String, String> {
+    let path = path.replace('/', "\\");
+    if path.starts_with(r"\\?\") {
+        return Ok(path);
+    }
+    if let Some(rest) = path.strip_prefix(r"\\") {
+        if rest.split('\\').take(2).count() == 2 && !rest.split('\\').take(2).any(str::is_empty) {
+            return Ok(format!(r"\\?\UNC\{rest}"));
+        }
+    } else if path.as_bytes().get(1) == Some(&b':')
+        && path.as_bytes().get(2) == Some(&b'\\')
+        && path.as_bytes()[0].is_ascii_alphabetic()
+    {
+        return Ok(format!(r"\\?\{path}"));
+    }
+    Err("Choose an absolute drive or shared folder path.".into())
+}
+
+pub(crate) fn output_collision<'a>(stem: &str, names: impl Iterator<Item = &'a str>) -> bool {
+    let bundle = format!("{stem}.onshape-bundle").to_lowercase();
+    let step = format!("{stem}.step").to_lowercase();
+    names
+        .map(str::to_lowercase)
+        .any(|n| n == bundle || n == step)
+}
+
+pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<PathBuf, String> {
+    let names = std::fs::read_dir(dir)
+        .map_err(|e| save_error(e.to_string()))?
+        .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
+        .collect::<std::io::Result<Vec<_>>>()
+        .map_err(|e| save_error(e.to_string()))?;
+    let mut candidate = stem.to_owned();
+    let mut n = 2;
+    while output_collision(&candidate, names.iter().map(String::as_str)) {
+        candidate = format!("{stem} ({n})");
+        n += 1;
+    }
+    Ok(dir.join(format!("{candidate}.{extension}")))
+}
+
+pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
+    let error = error.to_string();
+    // "File too large" (os error 27) on Unix, ERROR_FILE_TOO_LARGE (os error 223) on Windows.
+    let too_large = error.to_ascii_lowercase().contains("too large")
+        || error.contains("os error 27)")
+        || error.contains("os error 223)");
+    if too_large {
+        format!("Could not save the export: {error}. The disk cannot hold a file this large: FAT32 cannot hold files of 4 GB or larger; choose a folder on exFAT or another disk that supports larger files.")
+    } else {
+        format!(
+            "Could not save the export: {error}. Check the folder and free space, then try again."
+        )
+    }
+}
+
+/// A path as the person reads it: without the \\?\ prefix Windows long paths use internally.
+pub fn display_path(path: &Path) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = text.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
 pub(crate) fn safe_name(name: &str) -> String {
     let s: String = name
         .chars()
@@ -23,7 +93,14 @@ pub(crate) fn safe_name(name: &str) -> String {
         })
         .collect();
     let mut s = s.trim().trim_matches(['.', ' ']).to_owned();
-    s = s.chars().take(80).collect();
+    s = s
+        .chars()
+        .scan(0usize, |bytes, c| {
+            *bytes += c.len_utf8();
+            (*bytes <= 160).then_some(c)
+        })
+        .take(80)
+        .collect();
     s = s.trim_end_matches(['.', ' ']).to_owned();
     let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
     if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
@@ -202,12 +279,7 @@ pub(crate) fn save(
         "{name} - {}",
         tab_row["name"].as_str().unwrap_or("Part Studio")
     ));
-    let mut out = opts.out_dir.join(format!("{stem}.onshape-bundle"));
-    let mut n = 2;
-    while out.exists() || (opts.save_step && !sketch_only && out.with_extension("step").exists()) {
-        out = opts.out_dir.join(format!("{stem} ({n}).onshape-bundle"));
-        n += 1;
-    }
+    let out = output_path(&opts.out_dir, &stem, "onshape-bundle")?;
     let mut step = None;
     if !sketch_only {
         let mut job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
@@ -234,7 +306,8 @@ pub(crate) fn save(
                 ids[0].as_str().unwrap_or("")
             ),
             pending.file(),
-        )?;
+        )
+        .map_err(save_error)?;
         step = Some(pending);
         paths.insert("step".into(), json!(format!("{prefix}/export.step")));
     }
@@ -359,8 +432,7 @@ pub(crate) fn save(
     )];
     members.extend(files.into_iter().map(|(n, b, _)| (n, b)));
     f.check()?;
-    let mut archive =
-        PendingFile::new(&out).map_err(|e| format!("Could not save the file: {e}"))?;
+    let mut archive = PendingFile::new(&out).map_err(|e| save_error(e))?;
     let step_name = format!("{prefix}/export.step");
     zip_to(
         archive.file(),
@@ -368,11 +440,9 @@ pub(crate) fn save(
         step.as_mut().map(|s| (step_name.as_str(), s.file())),
         &|| f.check().map_err(std::io::Error::other),
     )
-    .map_err(|e| format!("Could not save the file: {e}"))?;
+    .map_err(|e| save_error(e))?;
     f.check()?;
-    archive
-        .commit(&out)
-        .map_err(|_| "Could not save the file in the chosen folder.")?;
+    archive.commit(&out).map_err(save_error)?;
     let file_size = std::fs::metadata(&out)
         .map_err(|_| "Could not check the saved bundle file.")?
         .len();
@@ -380,8 +450,7 @@ pub(crate) fn save(
         if let Some(step) = step {
             let path = out.with_extension("step");
             f.check()?;
-            step.commit(&path)
-                .map_err(|_| "Could not save the STEP file in the chosen folder.")?;
+            step.commit(&path).map_err(save_error)?;
             Some(path)
         } else {
             None
