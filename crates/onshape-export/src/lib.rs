@@ -275,7 +275,7 @@ pub fn export_with_transport(
                         ),
                     });
                     let result = if tab["elementType"] == "ASSEMBLY" {
-                        assembly::save(&mut f, &link, &name, &tab, opts).and_then(|path| {
+                        assembly::save(&mut f, &link, &name, &tab, opts, clock).and_then(|path| {
                             let size = std::fs::metadata(&path)
                                 .map_err(|_| "Could not check the saved STEP file.")?
                                 .len();

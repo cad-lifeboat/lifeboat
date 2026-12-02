@@ -52,6 +52,7 @@ per line: open the document in Onshape and copy the address bar), and click **St
 - A short break in the connection does not end the export: CAD Lifeboat says it is waiting and tries again.
 - If Onshape asks it to slow down, CAD Lifeboat pauses and says until when, then carries on by
   itself. **Stop** stops; **Resume** carries on where it stopped.
+- An assembly's STEP is waited for up to ten minutes. If one fails, check that you can open every document it uses.
 - When it is done, **Open the folder** shows the files.
 
 ## Privacy
