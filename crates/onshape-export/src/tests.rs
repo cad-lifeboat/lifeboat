@@ -235,6 +235,7 @@ fn full_export_and_retry() {
         "bodydetails/index.json",
         "configuration.json",
         "variables.json",
+        "parts.json",
         "sketches.json",
         "featurescript-final.json",
     ] {
