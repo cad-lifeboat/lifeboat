@@ -6,6 +6,22 @@ pub struct Response {
     pub retry_after: Option<String>,
 }
 pub trait Transport {
+    /// Write successful binary responses as chunks arrive. Error responses have no output.
+    fn download_origin(
+        &mut self,
+        origin: &str,
+        path: &str,
+        output: &mut dyn std::io::Write,
+    ) -> Result<Response, String> {
+        let mut response = self.call_origin(origin, "GET", path, "", None, true)?;
+        if (200..300).contains(&response.status) {
+            std::io::Write::write_all(output, response.text.as_bytes())
+                .map_err(|e| format!("Could not save download: {e}"))?;
+            response.text.clear();
+        }
+        Ok(response)
+    }
+
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
     fn navigate(&mut self, _origin: &str) -> Result<(), String> {
         Ok(())
@@ -110,6 +126,23 @@ impl<'a> Fetcher<'a> {
         optional: bool,
         binary: bool,
     ) -> Result<Option<String>, String> {
+        self.call_inner(method, path, query, body, optional, binary, None)
+    }
+    pub(crate) fn download(&mut self, path: &str, file: &mut std::fs::File) -> Result<(), String> {
+        self.call_inner("GET", path, "", None, false, true, Some(file))?;
+        Ok(())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn call_inner(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        optional: bool,
+        binary: bool,
+        mut output: Option<&mut std::fs::File>,
+    ) -> Result<Option<String>, String> {
         let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
         let mut signed_in_again = false;
         loop {
@@ -124,14 +157,23 @@ impl<'a> Fetcher<'a> {
             (self.events)(Event::Request {
                 count: self.requests,
             });
-            let result = self.transport.call_origin(
-                &format!("https://{}", self.host),
-                method,
-                path,
-                query,
-                body.clone(),
-                binary,
-            );
+            let result = if let Some(file) = output.as_deref_mut() {
+                use std::io::{Seek, SeekFrom};
+                file.set_len(0)
+                    .and_then(|_| file.seek(SeekFrom::Start(0)))
+                    .map_err(|e| format!("Could not save download: {e}"))?;
+                self.transport
+                    .download_origin(&format!("https://{}", self.host), path, file)
+            } else {
+                self.transport.call_origin(
+                    &format!("https://{}", self.host),
+                    method,
+                    path,
+                    query,
+                    body.clone(),
+                    binary,
+                )
+            };
             self.check()?;
             let r = match result {
                 Ok(r) => r,
