@@ -585,3 +585,74 @@ fn readonly_addins_keeps_working_copy() {
         Some("0.4.2")
     );
 }
+
+#[test]
+fn empty_environment_does_not_produce_relative_addins() {
+    assert_eq!(addins_dir_for("windows", &|_| Some("".into())), None);
+    assert_eq!(addins_dir_for("macos", &|_| Some("".into())), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn stale_developer_link_is_left_alone() {
+    let d = dirs();
+    fs::create_dir_all(&d.addins).unwrap();
+    let missing = d.home.join("missing checkout");
+    let link = d.addins.join(ADDIN_NAME);
+    std::os::unix::fs::symlink(&missing, &link).unwrap();
+    assert_eq!(
+        plan(installed(&d.addins).as_ref(), BUILTIN_VERSION),
+        Plan::DeveloperLink
+    );
+    assert!(install_zip(
+        BUILTIN_ZIP,
+        BUILTIN_SHA256,
+        BUILTIN_VERSION,
+        &d.target(),
+        &mut no_progress()
+    )
+    .is_err());
+    assert_eq!(fs::read_link(link).unwrap(), missing);
+}
+
+#[test]
+fn redirected_addins_can_be_created_on_a_fresh_install() {
+    let d = dirs();
+    let base = d.home.join("redirected é space");
+    let addins =
+        addins_dir_for("windows", &|name| (name == "APPDATA").then(|| base.clone())).unwrap();
+    let target = Target {
+        addins: &addins,
+        home: &d.home,
+        previous_dir: &d.previous,
+    };
+    install_zip(
+        BUILTIN_ZIP,
+        BUILTIN_SHA256,
+        BUILTIN_VERSION,
+        &target,
+        &mut no_progress(),
+    )
+    .unwrap();
+    assert_eq!(
+        installed(&addins).unwrap().version.as_deref(),
+        Some(BUILTIN_VERSION)
+    );
+}
+
+#[test]
+fn machine_install_does_not_redirect_per_user_addins() {
+    let d = dirs();
+    let roaming = d.home.join("roaming é space");
+    let machine = d.home.join("machine install");
+    fs::create_dir_all(&machine).unwrap();
+    let env = |name: &str| match name {
+        "APPDATA" => Some(roaming.clone()),
+        "PROGRAMDATA" | "PROGRAMFILES" | "LOCALAPPDATA" => Some(machine.clone()),
+        _ => None,
+    };
+    assert_eq!(
+        addins_dir_for("windows", &env),
+        Some(roaming.join("Autodesk/Autodesk Fusion 360/API/AddIns"))
+    );
+}
