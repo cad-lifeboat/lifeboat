@@ -41,6 +41,8 @@ in Fusion and click **Fusion Bulk Export**.
 - It never replaces the add-in while it is exporting, and never puts an older version over a
   newer one. The version that was there before is kept in CAD Lifeboat's own folder.
 
+Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY` settings for its downloads from GitHub.
+
 **Onshape.** Click **Onshape**, choose a folder, paste the links of the documents you want (one
 per line: open the document in Onshape and copy the address bar), and click **Start export**.
 

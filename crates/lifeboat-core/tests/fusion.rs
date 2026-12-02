@@ -656,3 +656,29 @@ fn machine_install_does_not_redirect_per_user_addins() {
         Some(roaming.join("Autodesk/Autodesk Fusion 360/API/AddIns"))
     );
 }
+
+#[cfg(feature = "net")]
+#[test]
+fn net_rejects_insecure_and_foreign_urls_before_connecting() {
+    for url in [
+        "http://github.com/file",
+        "https://example.invalid/file",
+        "https://github.com.evil.invalid/file",
+        "https://user@github.com/file",
+    ] {
+        let error = NetHttp::new().get(url, 32, &mut |_, _| {}).unwrap_err();
+        assert!(error.contains("HTTPS GitHub"), "{url}: {error}");
+    }
+}
+
+#[test]
+fn rate_limit_failure_keeps_builtin_fallback_and_explanation() {
+    let mut http = FakeHttp::new();
+    http.pages.insert(
+        LATEST_RELEASE_INFO_URL.into(),
+        Err("GitHub rate limit reached. Retry after 60. Try again later.".into()),
+    );
+    let offer = choose_offer(&http);
+    assert_eq!(offer.source, Source::BuiltIn);
+    assert!(offer.note.unwrap().contains("rate limit"));
+}
