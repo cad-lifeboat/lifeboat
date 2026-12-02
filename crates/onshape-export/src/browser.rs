@@ -4,7 +4,10 @@ use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::time::Instant;
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
+// Status 0: the window is not on this Onshape site right now (a company's single sign-on
+// page, or between pages while the person signs in). Fetching from there would fail.
 const FETCH_JS: &str = r#"async ({method, path, body, binary}) => {
+  if (location.origin !== new URL(path).origin) return {status: 0, text: "", retry_after: null};
   const headers = {Accept: binary ? "*/*" : "application/json;charset=UTF-8; qs=0.09"};
   if (body !== null) {
     headers["Content-Type"] = "application/json";
@@ -249,6 +252,11 @@ fn http(port: u16, method: &str, path: &str) -> Result<String, String> {
     }
 }
 
+/// Prefix of a DevTools protocol error, such as "Execution context was destroyed" while a
+/// sign-in page redirects. A closed window or a failing page script reads differently.
+const BROWSER_ERROR: &str = "browser: ";
+const WINDOW_CLOSED: &str = "The browser window was closed. Click Export to open it again.";
+
 pub(crate) struct Tab {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     next: u64,
@@ -293,16 +301,14 @@ impl Tab {
             .send(Message::text(
                 json!({"id": id, "method": method, "params": params}).to_string(),
             ))
-            .map_err(|e| format!("browser: {e}"))?;
+            .map_err(|_| WINDOW_CLOSED.to_owned())?;
         loop {
-            let msg = self.ws.read().map_err(|_| {
-                "The browser window was closed. Click Export to open it again.".to_owned()
-            })?;
+            let msg = self.ws.read().map_err(|_| WINDOW_CLOSED.to_owned())?;
             let Message::Text(text) = msg else { continue };
             let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             if v["id"].as_u64() == Some(id) {
                 if let Some(err) = v.get("error") {
-                    return Err(format!("browser: {err}"));
+                    return Err(format!("{BROWSER_ERROR}{err}"));
                 }
                 return Ok(v["result"].clone());
             }
@@ -328,8 +334,12 @@ impl Tab {
         let start = Instant::now();
         thread::sleep(Duration::from_millis(500));
         while start.elapsed() < Duration::from_secs(60) {
-            if self.eval("document.readyState")?.as_str() == Some("complete") {
-                return Ok(());
+            match self.eval("document.readyState") {
+                Ok(v) if v.as_str() == Some("complete") => return Ok(()),
+                Ok(_) => {}
+                // Redirects (a company's single sign-on) replace the page while we ask.
+                Err(e) if e.starts_with(BROWSER_ERROR) => {}
+                Err(e) => return Err(e),
             }
             thread::sleep(Duration::from_millis(300));
         }
@@ -390,7 +400,18 @@ impl Tab {
             format!("{origin}/api/v10{path}?{query}")
         };
         let args = json!({"method":method,"path":full,"body":body,"binary":binary});
-        let r = self.eval(&format!("({FETCH_JS})({args})"))?;
+        let r = match self.eval(&format!("({FETCH_JS})({args})")) {
+            Ok(r) => r,
+            // The page navigated away mid-call (sign-in redirects): not on the site yet.
+            Err(e) if e.starts_with(BROWSER_ERROR) => {
+                return Ok(Response {
+                    status: 0,
+                    text: String::new(),
+                    retry_after: None,
+                })
+            }
+            Err(e) => return Err(e),
+        };
         Ok(Response {
             status: r["status"].as_u64().unwrap_or(0) as u16,
             text: r["text"].as_str().unwrap_or("").into(),
