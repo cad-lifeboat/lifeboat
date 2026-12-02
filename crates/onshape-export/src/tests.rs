@@ -68,7 +68,7 @@ fn retries() {
 }
 fn dir() -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let p = std::env::temp_dir().join(format!(
+    let p = std::env::current_dir().unwrap().join(".lane").join(format!(
         "onshape-export-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
@@ -1015,4 +1015,337 @@ fn bundle_resume_checks_tail_without_scanning_payload() {
     .unwrap();
     assert!(resume::saved(&[record], ID, ID, "mid"));
     std::fs::remove_dir_all(p).unwrap();
+}
+
+struct AssemblyScenario {
+    inner: AssemblyFake,
+    polls: usize,
+    active: usize,
+    result: Value,
+    empty: bool,
+    pinned: bool,
+    version: bool,
+    denied: bool,
+}
+impl Transport for AssemblyScenario {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        let value = if path.starts_with("/assemblies/") {
+            if self.denied {
+                return Ok(Response {
+                    status: 403,
+                    text: String::new(),
+                    retry_after: None,
+                });
+            }
+            if self.pinned {
+                assert!(path.contains("/w/"));
+            }
+            if self.version {
+                assert!(path.contains("/v/"));
+            }
+            if self.result["requestState"] == "ACTIVE" {
+                self.result.clone()
+            } else {
+                json!({"id":"job", "requestState":"ACTIVE"})
+            }
+        } else if self.pinned && self.polls > 0 && path.ends_with("/currentmicroversion") {
+            json!({"microversion":"moved"})
+        } else if path == "/translations/job" {
+            self.polls += 1;
+            if self.polls <= self.active {
+                json!({"id":"job", "requestState":"ACTIVE"})
+            } else {
+                self.result.clone()
+            }
+        } else if self.empty && path.contains("/externaldata/") {
+            return Ok(Response {
+                status: 200,
+                text: String::new(),
+                retry_after: None,
+            });
+        } else {
+            return self.inner.call(method, path, query, body, binary);
+        };
+        Ok(Response {
+            status: 200,
+            text: value.to_string(),
+            retry_after: None,
+        })
+    }
+}
+fn assembly_scenario(case: &str) {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = AssemblyScenario {
+        inner: AssemblyFake {
+            inner: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            status: "DONE",
+            requests: 0,
+            translations: 0,
+        },
+        polls: 0,
+        active: match case {
+            "long" => 25,
+            "timeout" => usize::MAX,
+            _ => 0,
+        },
+        result: match case {
+            "job" => json!({"requestState":"ACTIVE"}),
+            "absent" => json!({"requestState":"DONE"}),
+            "missing" => json!({"requestState":"DONE","resultExternalDataIds":[""]}),
+            "multiple" => json!({"requestState":"DONE","resultExternalDataIds":["a","b"]}),
+            "failed" => json!({"requestState":"FAILED"}),
+            _ => json!({"requestState":"DONE","resultExternalDataIds":["assembly"]}),
+        },
+        empty: case == "empty",
+        pinned: case == "revision",
+        version: case == "version",
+        denied: case == "denied",
+    };
+    let input = if case == "version" {
+        link().replace("/w/", "/v/")
+    } else {
+        link()
+    };
+    let events = RefCell::new(Vec::new());
+    let result = export_with_transport(
+        &[format!("{input}/e/{ASM}")],
+        &opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    if case == "job" {
+        assert!(events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Error {plain} if plain.contains("translation job id"))));
+    }
+    if matches!(case, "missing" | "multiple" | "absent") {
+        assert!(events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Error {plain} if plain.contains("one STEP result"))));
+    }
+    if matches!(case, "failed" | "denied") {
+        assert!(events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Error {plain} if plain.contains("referenced documents"))));
+    }
+    assert_eq!(
+        result.saved,
+        usize::from(matches!(case, "long" | "version" | "revision")),
+        "{case}"
+    );
+    assert_eq!(
+        result.failed,
+        usize::from(!matches!(case, "long" | "version" | "revision")),
+        "{case}"
+    );
+    if result.failed > 0 {
+        assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0, "{case}");
+    }
+    if case == "long" {
+        assert!(clock.now().duration_since(UNIX_EPOCH).unwrap() >= Duration::from_secs(50));
+    }
+    if case == "timeout" {
+        assert_eq!(
+            clock.now().duration_since(UNIX_EPOCH).unwrap(),
+            Duration::from_secs(600)
+        );
+    }
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn assembly_regression_long() {
+    assembly_scenario("long");
+}
+#[test]
+fn assembly_regression_empty() {
+    assembly_scenario("empty");
+}
+#[test]
+fn assembly_regression_revision() {
+    assembly_scenario("revision");
+}
+#[test]
+fn assembly_regression_timeout() {
+    assembly_scenario("timeout");
+}
+#[test]
+fn assembly_regression_missing() {
+    assembly_scenario("missing");
+}
+#[test]
+fn assembly_regression_multiple() {
+    assembly_scenario("multiple");
+}
+#[test]
+fn assembly_regression_failed() {
+    assembly_scenario("failed");
+}
+
+#[test]
+fn assembly_poll_wait_stops_promptly() {
+    struct StopClock {
+        cancel: Arc<AtomicBool>,
+        elapsed: RefCell<Duration>,
+    }
+    impl Clock for StopClock {
+        fn now(&self) -> SystemTime {
+            UNIX_EPOCH + *self.elapsed.borrow()
+        }
+        fn sleep(&self, d: Duration) {
+            *self.elapsed.borrow_mut() += d;
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let clock = StopClock {
+        cancel: cancel.clone(),
+        elapsed: RefCell::new(Duration::ZERO),
+    };
+    let mut fake = AssemblyFake {
+        inner: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        status: "ACTIVE",
+        requests: 0,
+        translations: 0,
+    };
+    let result = export_with_transport(
+        &[format!("{}/e/{ASM}", link())],
+        &opts,
+        &|_| {},
+        cancel,
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    assert!(result.stopped);
+    assert!(*clock.elapsed.borrow() <= Duration::from_millis(100));
+    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0);
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn assembly_same_names_keep_distinct_files_and_resume() {
+    struct SameNames(AssemblyScenario);
+    impl Transport for SameNames {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            if path.ends_with("/elements") {
+                return Ok(Response {
+                    status: 200,
+                    retry_after: None,
+                    text: json!([
+                        {"id":ASM,"name":"Shared","elementType":"ASSEMBLY"},
+                        {"id":"second","name":"Shared","elementType":"ASSEMBLY"},
+                        {"id":ID,"name":"Shared","elementType":"PARTSTUDIO"}
+                    ])
+                    .to_string(),
+                });
+            }
+            self.0.call(method, path, query, body, binary)
+        }
+    }
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("state"));
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = SameNames(AssemblyScenario {
+        inner: AssemblyFake {
+            inner: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            status: "DONE",
+            requests: 0,
+            translations: 0,
+        },
+        polls: 0,
+        active: 0,
+        result: json!({"requestState":"DONE","resultExternalDataIds":["assembly"]}),
+        empty: false,
+        pinned: false,
+        version: false,
+        denied: false,
+    });
+    let run = |fake: &mut SameNames| {
+        export_with_transport(
+            &[link()],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            fake,
+            &clock,
+        )
+        .unwrap()
+    };
+    assert_eq!(run(&mut fake).saved, 3);
+    let state = resume::load(opts.state_file.as_deref()).unwrap();
+    assert_eq!(state.len(), 3);
+    let paths: std::collections::HashSet<_> = state.iter().map(|r| r.path.clone()).collect();
+    assert_eq!(paths.len(), 3);
+    for r in state.iter().filter(|r| r.element != ID) {
+        assert_eq!(std::fs::read(&r.path).unwrap(), b"assembly placed parts");
+    }
+    assert!(p.join("onshape - Shared (3).step").is_file());
+    let before = fake.0.polls;
+    assert_eq!(run(&mut fake).skipped, 3);
+    assert_eq!(fake.0.polls, before);
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn assembly_regression_version() {
+    assembly_scenario("version");
+}
+
+#[test]
+fn assembly_regression_job() {
+    assembly_scenario("job");
+}
+
+#[test]
+fn assembly_regression_absent() {
+    assembly_scenario("absent");
+}
+
+#[test]
+fn assembly_regression_denied() {
+    assembly_scenario("denied");
 }
