@@ -258,6 +258,14 @@ impl ReleaseInfo {
         if !self.zip_url.starts_with(DOWNLOAD_PREFIX) {
             return Some("its download is not on the project's release page".into());
         }
+        if self.zip_url
+            != format!(
+                "{DOWNLOAD_PREFIX}v{0}/FusionBulkExport-{0}.zip",
+                self.version
+            )
+        {
+            return Some("its download names another version".into());
+        }
         None
     }
 }
@@ -345,7 +353,9 @@ pub fn choose_offer(http: &dyn Http) -> Offer {
             None => Offer::from_release(info, Source::Latest, None),
             Some(problem) => older_offer(http, info, &problem),
         },
-        Err(_) => Offer::built_in(Some("GitHub could not be reached, so CAD Lifeboat uses the copy built into it.".into())),
+        Err(error) => Offer::built_in(Some(format!(
+            "Could not read the release from GitHub: {error}. Using the built-in copy."
+        ))),
     };
     // A release older than the built-in copy is never better than it.
     if offer.source != Source::BuiltIn && version::compare(&offer.version, BUILTIN_VERSION).is_lt() {
@@ -359,8 +369,13 @@ fn older_offer(http: &dyn Http, latest: &ReleaseInfo, problem: &str) -> Offer {
         "The newest release ({}) can't be used by this version of CAD Lifeboat: {}. Update CAD Lifeboat to get it.",
         latest.version, problem
     );
-    let Ok(releases) = get_json::<Vec<ApiRelease>>(http, RELEASES_API_URL) else {
-        return Offer::built_in(Some(note));
+    let releases = match get_json::<Vec<ApiRelease>>(http, RELEASES_API_URL) {
+        Ok(releases) => releases,
+        Err(error) => {
+            return Offer::built_in(Some(format!(
+                "{note} Could not read the release list: {error}. Using the built-in copy."
+            )))
+        }
     };
     let mut candidates: Vec<ReleaseInfo> = Vec::new();
     for release in releases.iter().filter(|r| !r.draft && !r.prerelease) {
@@ -500,6 +515,24 @@ pub fn install_zip(
     target: &Target,
     progress: &mut dyn FnMut(&str, u64, Option<u64>),
 ) -> Result<Done, InstallError> {
+    install_zip_with_rename(
+        bytes,
+        expected_sha256,
+        expected_version,
+        target,
+        progress,
+        &|from, to| fs::rename(from, to),
+    )
+}
+
+fn install_zip_with_rename(
+    bytes: &[u8],
+    expected_sha256: &str,
+    expected_version: &str,
+    target: &Target,
+    progress: &mut dyn FnMut(&str, u64, Option<u64>),
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<Done, InstallError> {
     let digest = hex(&Sha256::digest(bytes));
     if digest != expected_sha256 {
         return Err(InstallError::Refused(
@@ -522,7 +555,7 @@ pub fn install_zip(
     let addins = target.addins;
     fs::create_dir_all(addins).map_err(|e| failed("create Fusion's add-ins folder", &e))?;
     let staging = addins.join(STAGING);
-    remove(&staging).map_err(|e| failed("clear an earlier unfinished install", &e))?;
+    remove_staging(&staging).map_err(|e| failed("clear an earlier unfinished install", &e))?;
     let total = files.len() as u64;
     let mut write = || -> std::io::Result<()> {
         for (index, (relative, data)) in files.iter().enumerate() {
@@ -536,7 +569,7 @@ pub fn install_zip(
         Ok(())
     };
     if let Err(error) = write() {
-        let _ = remove(&staging);
+        let _ = remove_staging(&staging);
         return Err(failed("write the add-in", &error));
     }
 
@@ -547,13 +580,13 @@ pub fn install_zip(
     if had_old {
         // Keep the rollback on the same volume. Copying to another disk must never
         // remove files from the only working copy.
-        fs::rename(&installed_path, &backup).map_err(|e| failed("move the old add-in aside", &e))?;
+        rename(&installed_path, &backup).map_err(|e| failed("move the old add-in aside", &e))?;
     }
-    if let Err(error) = fs::rename(&staging, &installed_path) {
+    if let Err(error) = rename(&staging, &installed_path) {
         if had_old {
-            fs::rename(&backup, &installed_path).map_err(|e| failed("restore the previous add-in", &e))?;
+            rename(&backup, &installed_path).map_err(|e| failed("restore the previous add-in", &e))?;
         }
-        let _ = remove(&staging);
+        let _ = remove_staging(&staging);
         return Err(failed("put the new add-in in place", &error));
     }
     let previous = if had_old {
@@ -582,11 +615,16 @@ fn recover(target: &Target) -> std::io::Result<()> {
             move_aside(&backup, target.previous_dir, &label)?;
         }
     }
-    remove(&target.addins.join(STAGING))
+    remove_staging(&target.addins.join(STAGING))
 }
 
 fn failed(what: &str, error: &std::io::Error) -> InstallError {
-    InstallError::Failed(format!("CAD Lifeboat could not {what}: {error}."))
+    let advice = if error.kind() == std::io::ErrorKind::PermissionDenied {
+        " Close Fusion and try again. Check that the add-ins folder is writable."
+    } else {
+        " Check free disk space and that the add-ins folder is writable, then try again."
+    };
+    InstallError::Failed(format!("CAD Lifeboat could not {what}: {error}.{advice}"))
 }
 
 /// The files of `<top>/FusionBulkExport/` in the zip, as (path relative to that folder, bytes).
@@ -621,11 +659,54 @@ fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
     if !files.iter().any(|(path, _)| path == Path::new(MANIFEST)) {
         return Err(bad("no add-in in it"));
     }
+    // The published checksum covers the archive; only the entry point Fusion runs is required, so a
+    // future release may add or rename modules.
+    if !files
+        .iter()
+        .any(|(path, data)| path == Path::new("FusionBulkExport.py") && !data.is_empty())
+    {
+        return Err(bad("incomplete add-in folder"));
+    }
     Ok(files)
 }
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+// Crash leftovers belong to this installer. Clear their read-only flags without
+// following links or changing permissions on the working add-in.
+fn remove_staging(path: &Path) -> std::io::Result<()> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if meta.file_type().is_symlink() {
+        return remove(path);
+    }
+    let mut permissions = meta.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let access = if meta.is_dir() { 0o700 } else { 0o200 };
+        permissions.set_mode(permissions.mode() | access);
+    }
+    // Windows: clears the read-only attribute (no world-writable bits there).
+    #[cfg(not(unix))]
+    #[allow(clippy::permissions_set_readonly_false)]
+    {
+        permissions.set_readonly(false);
+    }
+    fs::set_permissions(path, permissions)?;
+    if meta.is_dir() {
+        for entry in fs::read_dir(path)? {
+            remove_staging(&entry?.path())?;
+        }
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
 }
 
 fn remove(path: &Path) -> std::io::Result<()> {
@@ -760,6 +841,44 @@ impl Http for NetHttp {
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+    #[test]
+    fn locked_files_explain_how_to_retry() {
+        let error = failed(
+            "move the old add-in aside",
+            &std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        assert!(error.to_string().contains("Close Fusion and try again"));
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let old = addins.join(ADDIN_NAME);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(MANIFEST), br#"{"version":"0.4.2"}"#).unwrap();
+        fs::write(old.join("FusionBulkExport.py"), b"old entry").unwrap();
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
+        let result = install_zip_with_rename(
+            BUILTIN_ZIP,
+            BUILTIN_SHA256,
+            BUILTIN_VERSION,
+            &target,
+            &mut |_, _, _| {},
+            &|_, _| Err(std::io::ErrorKind::PermissionDenied.into()),
+        )
+        .unwrap_err();
+        assert!(result.to_string().contains("Close Fusion and try again"));
+        assert_eq!(
+            fs::read(old.join("FusionBulkExport.py")).unwrap(),
+            b"old entry"
+        );
+        assert_eq!(
+            installed(&addins).unwrap().version.as_deref(),
+            Some("0.4.2")
+        );
+    }
+
     #[test]
     fn future_heartbeat_requires_live_process() {
         let dir = tempfile::tempdir().unwrap();
