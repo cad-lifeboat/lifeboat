@@ -164,6 +164,17 @@ pub(crate) fn save(
                     Some("newSketch" | "assignVariable")
                 )
         });
+    let stem = safe_name(&format!(
+        "{name} - {}",
+        tab_row["name"].as_str().unwrap_or("Part Studio")
+    ));
+    let mut out = opts.out_dir.join(format!("{stem}.onshape-bundle"));
+    let mut n = 2;
+    while out.exists() || (opts.save_step && !sketch_only && out.with_extension("step").exists()) {
+        out = opts.out_dir.join(format!("{stem} ({n}).onshape-bundle"));
+        n += 1;
+    }
+    let mut step = None;
     if !sketch_only {
         let mut job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
             "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
@@ -181,20 +192,16 @@ pub(crate) fn save(
         if job["requestState"] != "DONE" || ids.len() != 1 {
             return Err("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again.".into());
         }
-        let step = f
-            .call(
-                "GET",
-                &format!(
-                    "/documents/d/{did}/externaldata/{}",
-                    ids[0].as_str().unwrap_or("")
-                ),
-                "",
-                None,
-                false,
-                true,
-            )?
-            .unwrap_or_default();
-        files.push((format!("{prefix}/export.step"), step.into_bytes(), "w"));
+        let mut pending =
+            PendingFile::new(&out).map_err(|e| format!("Could not save download: {e}"))?;
+        f.download(
+            &format!(
+                "/documents/d/{did}/externaldata/{}",
+                ids[0].as_str().unwrap_or("")
+            ),
+            pending.file(),
+        )?;
+        step = Some(pending);
         paths.insert("step".into(), json!(format!("{prefix}/export.step")));
     }
     let sketches = f.text("GET", &format!("{base}/sketches"), "", None)?;
@@ -255,6 +262,12 @@ pub(crate) fn save(
     for (n, _, kind) in &files {
         sources.insert(n.clone(), json!({"microversion": mid, "path_kind": kind}));
     }
+    if step.is_some() {
+        sources.insert(
+            format!("{prefix}/export.step"),
+            json!({"microversion": mid, "path_kind": "w"}),
+        );
+    }
     sources.insert(
         "manifest.json".into(),
         json!({"microversion": mid, "path_kind": "m"}),
@@ -271,29 +284,29 @@ pub(crate) fn save(
         serde_json::to_vec_pretty(&manifest).unwrap(),
     )];
     members.extend(files.into_iter().map(|(n, b, _)| (n, b)));
-    let dir = &opts.out_dir;
-    let stem = safe_name(&format!(
-        "{name} - {}",
-        tab_row["name"].as_str().unwrap_or("Part Studio")
-    ));
-    let mut out = dir.join(format!("{stem}.onshape-bundle"));
-    let mut n = 2;
-    let step = members
-        .iter()
-        .find(|(name, _)| name == &format!("{prefix}/export.step"));
-    while out.exists() || (opts.save_step && step.is_some() && out.with_extension("step").exists())
-    {
-        out = dir.join(format!("{stem} ({n}).onshape-bundle"));
-        n += 1;
-    }
     f.check()?;
-    let bytes = zip(&members);
-    let file_size = bytes.len() as u64;
-    atomic_write(&out, &bytes).map_err(|_| "Could not save the file in the chosen folder.")?;
+    let mut archive =
+        PendingFile::new(&out).map_err(|e| format!("Could not save the file: {e}"))?;
+    let step_name = format!("{prefix}/export.step");
+    zip_to(
+        archive.file(),
+        &members,
+        step.as_mut().map(|s| (step_name.as_str(), s.file())),
+        &|| f.check().map_err(std::io::Error::other),
+    )
+    .map_err(|e| format!("Could not save the file: {e}"))?;
+    f.check()?;
+    archive
+        .commit(&out)
+        .map_err(|_| "Could not save the file in the chosen folder.")?;
+    let file_size = std::fs::metadata(&out)
+        .map_err(|_| "Could not check the saved bundle file.")?
+        .len();
     let step_path = if opts.save_step {
-        if let Some((_, bytes)) = step {
+        if let Some(step) = step {
             let path = out.with_extension("step");
-            atomic_write(&path, bytes)
+            f.check()?;
+            step.commit(&path)
                 .map_err(|_| "Could not save the STEP file in the chosen folder.")?;
             Some(path)
         } else {
@@ -305,7 +318,9 @@ pub(crate) fn save(
     Ok((out, step_path, sketch_only, file_size))
 }
 pub(crate) fn crc32(data: &[u8]) -> u32 {
-    let mut c = 0xffff_ffffu32;
+    !crc32_update(0xffff_ffff, data)
+}
+fn crc32_update(mut c: u32, data: &[u8]) -> u32 {
     for &b in data {
         c ^= u32::from(b);
         for _ in 0..8 {
@@ -316,14 +331,58 @@ pub(crate) fn crc32(data: &[u8]) -> u32 {
             };
         }
     }
-    !c
+    c
 }
 
 /// A ZIP with stored entries.
+#[cfg(test)]
 pub(crate) fn zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let (mut out, mut central) = (Vec::new(), Vec::new());
-    for (name, data) in entries {
-        let (crc, len, off) = (crc32(data), data.len() as u32, out.len() as u32);
+    let mut out = Vec::new();
+    zip_to(&mut out, entries, None, &|| Ok(())).unwrap();
+    out
+}
+
+fn zip_to(
+    out: &mut dyn std::io::Write,
+    entries: &[(String, Vec<u8>)],
+    mut step: Option<(&str, &mut std::fs::File)>,
+    check: &dyn Fn() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom};
+    let invalid = || std::io::Error::other("The export is too large for this archive format.");
+    let mut metadata = entries
+        .iter()
+        .map(|(name, data)| {
+            Ok((
+                name.as_str(),
+                crc32(data),
+                u32::try_from(data.len()).map_err(|_| invalid())?,
+            ))
+        })
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut buffer = [0u8; 65536];
+    if let Some((name, file)) = step.as_mut() {
+        file.seek(SeekFrom::Start(0))?;
+        let mut crc = 0xffff_ffff;
+        loop {
+            check()?;
+            let n = file.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            crc = crc32_update(crc, &buffer[..n]);
+        }
+        metadata.push((
+            name,
+            !crc,
+            u32::try_from(file.metadata()?.len()).map_err(|_| invalid())?,
+        ));
+        file.seek(SeekFrom::Start(0))?;
+    }
+    let count = u16::try_from(metadata.len()).map_err(|_| invalid())?;
+    let (mut off, mut central) = (0u32, Vec::new());
+    for (index, (name, crc, len)) in metadata.into_iter().enumerate() {
+        check()?;
         let n = name.as_bytes();
         let head = |sig: u32, central: bool| {
             let mut h = Vec::new();
@@ -349,20 +408,36 @@ pub(crate) fn zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
             h.extend(n);
             h
         };
-        out.extend(head(0x0403_4b50, false));
-        out.extend(data);
+        let local = head(0x0403_4b50, false);
+        out.write_all(&local)?;
+        if let Some((_, data)) = entries.get(index) {
+            out.write_all(data)?;
+        } else if let Some((_, file)) = step.as_mut() {
+            loop {
+                check()?;
+                let n = file.read(&mut buffer)?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buffer[..n])?;
+            }
+        }
         central.extend(head(0x0201_4b50, true));
+        off = off
+            .checked_add(u32::try_from(local.len()).map_err(|_| invalid())?)
+            .and_then(|n| n.checked_add(len))
+            .ok_or_else(invalid)?;
     }
-    let (cd_off, cd_len) = (out.len() as u32, central.len() as u32);
-    out.extend(central);
-    out.extend(0x0605_4b50u32.to_le_bytes());
-    out.extend([0u8; 4]);
-    out.extend((entries.len() as u16).to_le_bytes());
-    out.extend((entries.len() as u16).to_le_bytes());
-    out.extend(cd_len.to_le_bytes());
-    out.extend(cd_off.to_le_bytes());
-    out.extend(0u16.to_le_bytes());
-    out
+    let cd_len = u32::try_from(central.len()).map_err(|_| invalid())?;
+    off.checked_add(cd_len).ok_or_else(invalid)?;
+    out.write_all(&central)?;
+    out.write_all(&0x0605_4b50u32.to_le_bytes())?;
+    out.write_all(&[0u8; 4])?;
+    out.write_all(&count.to_le_bytes())?;
+    out.write_all(&count.to_le_bytes())?;
+    out.write_all(&cd_len.to_le_bytes())?;
+    out.write_all(&off.to_le_bytes())?;
+    out.write_all(&0u16.to_le_bytes())
 }
 
 /// Reads stored local entries produced by `zip`, rejecting truncated or corrupt data.

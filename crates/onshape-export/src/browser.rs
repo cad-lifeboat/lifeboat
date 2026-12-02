@@ -6,7 +6,7 @@ use std::time::Instant;
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
 // Status 0: the window is not on this Onshape site right now (a company's single sign-on
 // page, or between pages while the person signs in). Fetching from there would fail.
-const FETCH_JS: &str = r#"async ({method, path, body, binary}) => {
+const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
   if (location.origin !== new URL(path).origin) return {status: 0, text: "", retry_after: null};
   const headers = {Accept: binary ? "*/*" : "application/json;charset=UTF-8; qs=0.09"};
   if (body !== null) {
@@ -14,9 +14,140 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary}) => {
     const x = document.cookie.split("; ").find(c => c.startsWith("XSRF-TOKEN="));
     if (x) headers["X-XSRF-TOKEN"] = decodeURIComponent(x.slice(11));
   }
-  const r = await fetch(path, {method, headers, credentials: "same-origin", body: body === null ? undefined : JSON.stringify(body)});
+  const downloads = globalThis.__lifeboatDownloads ??= new Map();
+  const controller = new AbortController();
+  if (binary) downloads.set(request_id, {controller});
+  let r;
+  try {
+    r = await fetch(path, {method, headers, credentials: "same-origin", signal: controller.signal, body: body === null ? undefined : JSON.stringify(body)});
+  } catch (error) {
+    downloads.delete(request_id);
+    throw error;
+  }
+  if (binary && r.ok && r.body) {
+    downloads.set(request_id, {controller, reader: r.body.getReader(), pending: null, offset: 0});
+    return {status: r.status, stream: request_id, retry_after: r.headers.get("Retry-After")};
+  }
+  downloads.delete(request_id);
   return {status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After")};
 }"#;
+
+// One evaluation returns at most 1 MiB of raw bytes.
+const READ_DOWNLOAD_JS: &str = r#"async (id) => {
+  const downloads = globalThis.__lifeboatDownloads;
+  const state = downloads?.get(id);
+  if (!state) throw new Error("Download reader is missing");
+  try {
+    if (!state.pending) {
+      const {value, done} = await state.reader.read();
+      if (done) {
+        state.reader.releaseLock();
+        downloads.delete(id);
+        return {done: true, base64: ""};
+      }
+      state.pending = value;
+      state.offset = 0;
+    }
+    const end = Math.min(state.pending.length, state.offset + 1048576);
+    let text = "";
+    for (let i = state.offset; i < end; i += 32768) {
+      text += String.fromCharCode(...state.pending.subarray(i, Math.min(i + 32768, end)));
+    }
+    const base64 = btoa(text);
+    state.offset = end;
+    if (end === state.pending.length) state.pending = null;
+    return {done: false, base64};
+  } catch (error) {
+    downloads.delete(id);
+    await state.reader.cancel().catch(() => {});
+    state.reader.releaseLock();
+    throw error;
+  }
+}"#;
+
+fn decode_chunk(encoded: &str) -> Result<Vec<u8>, String> {
+    const LIMIT: usize = 1048576;
+    let invalid = || "Invalid base64 download chunk.".to_owned();
+    fn digit(byte: u8) -> Option<u8> {
+        match byte {
+            b'A'..=b'Z' => Some(byte - b'A'),
+            b'a'..=b'z' => Some(byte - b'a' + 26),
+            b'0'..=b'9' => Some(byte - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    if encoded.len() > LIMIT.div_ceil(3) * 4 {
+        return Err("Download chunk is too large.".into());
+    }
+    if !encoded.len().is_multiple_of(4) {
+        return Err(invalid());
+    }
+    let mut out = Vec::with_capacity(encoded.len() / 4 * 3);
+    for (index, block) in encoded.as_bytes().as_chunks::<4>().0.iter().enumerate() {
+        let a = digit(block[0]).ok_or_else(invalid)?;
+        let b = digit(block[1]).ok_or_else(invalid)?;
+        let last = (index + 1) * 4 == encoded.len();
+        out.push((a << 2) | (b >> 4));
+        if block[2] == b'=' {
+            if !last || block[3] != b'=' || b & 15 != 0 {
+                return Err(invalid());
+            }
+        } else {
+            let c = digit(block[2]).ok_or_else(invalid)?;
+            out.push((b << 4) | (c >> 2));
+            if block[3] == b'=' {
+                if !last || c & 3 != 0 {
+                    return Err(invalid());
+                }
+            } else {
+                let d = digit(block[3]).ok_or_else(invalid)?;
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    if out.len() > LIMIT {
+        return Err("Download chunk is too large.".into());
+    }
+    Ok(out)
+}
+
+pub(crate) fn read_download(
+    id: &str,
+    eval: &mut dyn FnMut(&str, bool) -> Result<Value, String>,
+    output: &mut dyn Write,
+) -> Result<(), String> {
+    let id = serde_json::to_string(id).map_err(|e| e.to_string())?;
+    let result = (|| loop {
+        let chunk = eval(&format!("({READ_DOWNLOAD_JS})({id})"), false)?;
+        let encoded = chunk["base64"].as_str().ok_or("Invalid download chunk.")?;
+        let bytes = decode_chunk(encoded)?;
+        output
+            .write_all(&bytes)
+            .map_err(|e| format!("Could not save download: {e}"))?;
+        if chunk["done"] == true {
+            return Ok(());
+        }
+    })();
+    if result.is_err() {
+        let _ = eval(
+            &format!(
+                r#"(() => {{
+          const downloads = globalThis.__lifeboatDownloads;
+          const state = downloads?.get({id});
+          downloads?.delete({id});
+          if (state) {{
+            state.controller?.abort();
+            if (state.reader) state.reader.cancel().catch(() => {{}}).finally(() => state.reader.releaseLock());
+          }}
+        }})()"#
+            ),
+            true,
+        );
+    }
+    result
+}
 
 fn home() -> PathBuf {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -352,6 +483,20 @@ impl Tab {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_eval(&mut self, expression: &str) -> Result<Value, String> {
+        self.eval(expression)
+    }
+    #[cfg(test)]
+    pub(crate) fn test_crash(&mut self) -> Result<(), String> {
+        let id = self.next;
+        self.next += 1;
+        self.ws
+            .send(Message::text(
+                json!({"id":id,"method":"Page.crash"}).to_string(),
+            ))
+            .map_err(|_| WINDOW_CLOSED.to_owned())
+    }
     fn eval(&mut self, expression: &str) -> Result<Value, String> {
         let r = self.call(
             "Runtime.evaluate",
@@ -395,6 +540,15 @@ impl Browser {
     }
 }
 impl Transport for Tab {
+    fn download_origin(
+        &mut self,
+        origin: &str,
+        path: &str,
+        output: &mut dyn Write,
+    ) -> Result<Response, String> {
+        self.request_to(origin, "GET", path, "", None, true, Some(output))
+    }
+
     fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
         self.cancel = Some(cancel);
     }
@@ -425,6 +579,18 @@ impl Transport for Tab {
     }
 }
 impl Tab {
+    fn send_cleanup(&mut self, expression: &str) -> Result<(), String> {
+        let id = self.next;
+        self.next += 1;
+        self.ws
+            .send(Message::text(
+                json!({"id":id,"method":"Runtime.evaluate",
+            "params":{"expression":expression}})
+                .to_string(),
+            ))
+            .map_err(|_| WINDOW_CLOSED.to_owned())
+    }
+
     fn request(
         &mut self,
         origin: &str,
@@ -434,13 +600,41 @@ impl Tab {
         body: Option<Value>,
         binary: bool,
     ) -> Result<Response, String> {
+        self.request_to(origin, method, path, query, body, binary, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn request_to(
+        &mut self,
+        origin: &str,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+        output: Option<&mut dyn Write>,
+    ) -> Result<Response, String> {
         let full = if query.is_empty() {
             format!("{origin}/api/v10{path}")
         } else {
             format!("{origin}/api/v10{path}?{query}")
         };
-        let args = json!({"method":method,"path":full,"body":body,"binary":binary});
-        let r = match self.eval(&format!("({FETCH_JS})({args})")) {
+        let request_id = self.next.to_string();
+        let args = json!({"method":method,"path":full,"body":body,"binary":binary,"request_id":request_id});
+        let result = self.eval(&format!("({FETCH_JS})({args})"));
+        if binary && result.is_err() {
+            let _ = read_download(
+                &request_id,
+                &mut |expression, cleanup| {
+                    if cleanup {
+                        self.send_cleanup(expression)?;
+                    }
+                    Err("Download interrupted.".into())
+                },
+                &mut std::io::sink(),
+            );
+        }
+        let r = match result {
             Ok(r) => r,
             // The page navigated away mid-call (sign-in redirects): not on the site yet.
             Err(e) if e.contains("Target crashed") => {
@@ -466,9 +660,37 @@ impl Tab {
             }
             Err(e) => return Err(e),
         };
+        let text = if let Some(id) = r["stream"].as_str() {
+            let mut bytes = Vec::new();
+            let streaming = output.is_some();
+            let output = output.unwrap_or(&mut bytes);
+            read_download(
+                id,
+                &mut |expression, cleanup| {
+                    if cleanup {
+                        // Cleanup must still run after Stop. Do not wait for the pending read.
+                        self.send_cleanup(expression)?;
+                        return Ok(Value::Null);
+                    }
+                    self.eval(expression)
+                },
+                output,
+            )?;
+            if streaming {
+                return Ok(Response {
+                    status: r["status"].as_u64().unwrap_or(0) as u16,
+                    text: String::new(),
+                    retry_after: r["retry_after"].as_str().map(str::to_owned),
+                });
+            }
+            String::from_utf8(bytes)
+                .map_err(|_| "Onshape sent a download that could not be read.")?
+        } else {
+            r["text"].as_str().unwrap_or("").to_owned()
+        };
         Ok(Response {
             status: r["status"].as_u64().unwrap_or(0) as u16,
-            text: r["text"].as_str().unwrap_or("").into(),
+            text,
             retry_after: r["retry_after"].as_str().map(str::to_owned),
         })
     }

@@ -445,38 +445,60 @@ fn cleanup_temps(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let tmp = path.with_extension(format!(
-        "tmp-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    // Do not remove a file we did not create if create_new fails.
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp)?;
-    let result: std::io::Result<()> = (|| {
-        file.write_all(data)?;
-        file.sync_all()?;
-        std::fs::rename(&tmp, path)?;
+struct PendingFile {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+impl PendingFile {
+    fn new(destination: &Path) -> std::io::Result<Self> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut name = destination.as_os_str().to_os_string();
+        name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = PathBuf::from(name);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        Ok(Self {
+            path,
+            file: Some(file),
+        })
+    }
+    fn file(&mut self) -> &mut std::fs::File {
+        self.file.as_mut().unwrap()
+    }
+    fn commit(mut self, destination: &Path) -> std::io::Result<()> {
+        self.file().sync_all()?;
+        drop(self.file.take());
+        std::fs::rename(&self.path, destination)?;
         // Make the rename itself durable (Unix; Windows has no directory handle for this).
         #[cfg(unix)]
         {
-            let parent = path
+            let parent = destination
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
             std::fs::File::open(parent)?.sync_all()?;
         }
         Ok(())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(tmp);
     }
-    result
+}
+impl Drop for PendingFile {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut pending = PendingFile::new(path)?;
+    pending.file().write_all(data)?;
+    pending.commit(path)
 }
 #[cfg(test)]
 mod tests;
