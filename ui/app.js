@@ -11,6 +11,8 @@ const $ = (id) => document.getElementById(id);
 function show(id) {
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
   window.scrollTo(0, 0);
+  const target = $(id).querySelector('button, input, textarea');
+  if (target) target.focus();
   if (id === 'fusion') fusionOpen();
   else fusionStopWatching();
   if (id === 'onshape') onshapeOpen();
@@ -127,6 +129,7 @@ async function fusionOpen() {
 }
 
 $('f-install').addEventListener('click', async () => {
+  if (fusionBusy) return;
   const button = $('f-install');
   button.disabled = true;
   fusionBusy = true;
@@ -134,12 +137,13 @@ $('f-install').addEventListener('click', async () => {
   const progress = $('f-progress');
   progress.hidden = false;
   setProgress(progress, 0, 0, 'Starting…');
-  const unlisten = await listen('fusion-progress', (p) => {
+  let unlisten = () => {};
+  try {
+    unlisten = await listen('fusion-progress', (p) => {
     if (p.phase === 'download') setProgress(progress, p.done, p.total, 'Downloading ' + size(p.done) + (p.total ? ' of ' + size(p.total) : ''));
     else if (p.phase === 'check') setProgress(progress, 0, 0, 'Checking the download…');
     else setProgress(progress, p.done, p.total, 'Installing file ' + p.done + ' of ' + (p.total || '?'));
-  });
-  try {
+    });
     const done = await invoke('fusion_install');
     progress.hidden = true;
     button.hidden = true;
@@ -155,7 +159,8 @@ $('f-install').addEventListener('click', async () => {
       panel.appendChild(kept);
     }
     panel.hidden = false;
-    showSteps(await invoke('fusion_agent'), done.restart_fusion);
+    const agent = await invoke('fusion_agent').catch(() => ({ state: 'unknown' }));
+    showSteps(agent, done.restart_fusion);
     $('f-steps').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (e) {
     progress.hidden = true;
@@ -230,16 +235,17 @@ $('o-form').addEventListener('submit', (e) => {
 });
 
 async function startOnshape(request) {
-  message($('o-message'), '');
-  try {
-    await invoke('onshape_start', request);
-  } catch (e) {
-    message($('o-message'), String(e), true);
-    return;
-  }
+  if (onshapeRunning) return;
   lastRequest = request;
   runFolder = request.outputDir;
   beginRun(null);
+  message($('o-message'), '');
+  try {
+    await eventsReady;
+    await invoke('onshape_start', request);
+  } catch (e) {
+    endRun('failed', String(e));
+  }
 }
 
 function beginRun(job) {
@@ -249,6 +255,7 @@ function beginRun(job) {
   $('o-run').hidden = false;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
+  $('o-requests').textContent = '';
   $('o-step-text').textContent = 'Opening the browser…';
   setProgress($('o-run'), 0, 0, '');
   $('o-stop').hidden = false;
@@ -283,6 +290,9 @@ function endRun(state, text) {
 
 function handleEvent(ev) {
   switch (ev.type) {
+    case 'request':
+      $('o-requests').textContent = ev.count + ' requests';
+      break;
     case 'step':
       $('o-step-text').textContent = ev.text;
       break;
@@ -324,13 +334,13 @@ function handleEvent(ev) {
   }
 }
 
-listen('onshape-event', (payload) => {
+function receiveEvent(payload) {
   const ev = payload.event;
   if (payload.job) {
     // A job from another program: show it like the window's own export.
     if (ev.type === 'job_status') {
       const s = ev.status;
-      if (!onshapeRunning && !['done', 'failed', 'canceled'].includes(s.state)) {
+      if (!onshapeRunning) {
         show('onshape');
         lastRequest = null;
         runFolder = payload.output_dir;
@@ -352,12 +362,47 @@ listen('onshape-event', (payload) => {
     return;
   }
   handleEvent(ev);
-});
+}
+
+let lastSequence = 0;
+function receiveOrdered(payload) {
+  if (payload.sequence <= lastSequence) return;
+  lastSequence = payload.sequence;
+  if (!payload.job && (payload.event.type === 'started' || (!onshapeRunning && payload.event.type !== 'ended'))) {
+    runFolder = payload.output_dir;
+    beginRun(null);
+  }
+  receiveEvent(payload);
+}
+// Subscribe first; buffer live events while the retained state is read.
+const pendingEvents = [];
+let restoring = true;
+const eventsReady = listen('onshape-event', payload => {
+  if (restoring) pendingEvents.push(payload);
+  else receiveOrdered(payload);
+}).then(async () => {
+  try {
+    const history = await invoke('onshape_history');
+    if (history.request) lastRequest = {
+      links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+    };
+    if (history.events.length) show('onshape');
+    for (const payload of history.events) receiveOrdered(payload);
+  } finally {
+    restoring = false;
+    for (const payload of pendingEvents) receiveOrdered(payload);
+  }
+}).catch(e => message($('o-message'), String(e), true));
 
 $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
   $('o-step-text').textContent = 'Stopping…';
-  await invoke('onshape_stop');
+  try {
+    if (!await invoke('onshape_stop')) endRun('canceled');
+  } catch (e) {
+    $('o-stop').disabled = false;
+    $('o-step-text').textContent = String(e);
+  }
 });
 
 $('o-resume').addEventListener('click', () => { if (lastRequest) startOnshape(lastRequest); });
@@ -376,4 +421,8 @@ $('o-forget').addEventListener('click', async () => {
   } catch (e) {
     $('o-forget-msg').textContent = String(e);
   }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') show('home');
 });
