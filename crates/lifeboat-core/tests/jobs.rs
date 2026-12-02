@@ -205,3 +205,129 @@ fn iso_times_round_trip_with_the_fusion_parser() {
     let diff = now.duration_since(back).unwrap_or_else(|e| e.duration());
     assert!(diff.as_millis() < 2, "{text}");
 }
+
+#[test]
+fn only_one_agent_owns_the_announcement() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = Agent::new(temp.path(), "first");
+    let second = Agent::new(temp.path(), "second");
+    first.write().unwrap();
+    assert!(second.write().is_err());
+    second.remove();
+    assert!(agent_file(temp.path()).exists());
+    first.remove();
+    second.write().unwrap();
+}
+
+#[test]
+fn abandoned_claim_is_interrupted_without_exporting() {
+    let temp = tempfile::tempdir().unwrap();
+    job(temp.path(), "lost", "2026-11-29T10:00:00+00:00", json!({}));
+    fs::write(
+        jobs_dir(temp.path()).join("lost.status.json"),
+        json!({"state":"running", "saved":["/out/One.step"]}).to_string(),
+    )
+    .unwrap();
+    let fake = Fake::ok(vec![]);
+    run_next(temp.path(), &Agent::new(temp.path(), "1"), &fake, &|_, _| {});
+    let s = status(temp.path(), "lost");
+    assert_eq!(s["state"], "failed");
+    assert_eq!(s["reason"], "interrupted");
+    assert_eq!(s["saved"], json!(["/out/One.step"]));
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn cancel_before_claim_never_calls_exporter() {
+    let temp = tempfile::tempdir().unwrap();
+    job(temp.path(), "stop", "2026-11-29T10:00:00+00:00", json!({}));
+    fs::write(jobs_dir(temp.path()).join("stop.cancel"), "").unwrap();
+    let fake = Fake::ok(vec![]);
+    let s = run_next(temp.path(), &Agent::new(temp.path(), "1"), &fake, &|_, _| {}).unwrap();
+    assert_eq!(s["state"], "canceled");
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+struct Quiet(AtomicBool);
+impl Exporter for Quiet {
+    fn export(&self, request: &Request, _: &dyn Fn(Value), _: &Arc<AtomicBool>) -> Result<(), String> {
+        let home = request.output_dir.parent().unwrap();
+        let before = status(home, "quiet")["updated"].clone();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        self.0.store(status(home, "quiet")["updated"] != before, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[test]
+fn quiet_export_refreshes_status() {
+    let temp = tempfile::tempdir().unwrap();
+    job(temp.path(), "quiet", "2026-11-29T10:00:00+00:00", json!({}));
+    let quiet = Quiet(AtomicBool::new(false));
+    run_next(temp.path(), &Agent::new(temp.path(), "1"), &quiet, &|_, _| {});
+    assert!(quiet.0.load(Ordering::SeqCst));
+}
+
+#[test]
+fn racing_claims_export_once() {
+    let temp = tempfile::tempdir().unwrap();
+    job(temp.path(), "race", "2026-11-29T10:00:00+00:00", json!({}));
+    let fake = Fake::ok(vec![]);
+    let barrier = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            let barrier = &barrier;
+            let fake = &fake;
+            let home = temp.path();
+            scope.spawn(move || {
+                let agent = Agent::new(home, "1");
+                barrier.wait();
+                run_next(home, &agent, fake, &|_, _| {});
+            });
+        }
+    });
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn late_and_unrelated_cancel_leave_jobs_alone() {
+    let temp = tempfile::tempdir().unwrap();
+    let agent = Agent::new(temp.path(), "1");
+    job(temp.path(), "done", "2026-11-29T10:00:00+00:00", json!({}));
+    let fake = Fake::ok(vec![]);
+    run_next(temp.path(), &agent, &fake, &|_, _| {});
+    fs::write(jobs_dir(temp.path()).join("done.cancel"), "").unwrap();
+    job(temp.path(), "next", "2026-11-29T10:00:00+00:00", json!({}));
+    let s = run_next(temp.path(), &agent, &fake, &|_, _| {}).unwrap();
+    assert_eq!(s["state"], "done");
+    assert_eq!(status(temp.path(), "done")["state"], "done");
+}
+
+#[test]
+fn crashed_owner_child() {
+    let Some(home) = std::env::var_os("JOB_TEST_HOME") else { return };
+    let agent = Agent::new(Path::new(&home), "1");
+    agent.write().unwrap();
+    std::process::exit(0); // Leave the announcement, as an abrupt process exit does.
+}
+
+#[test]
+fn crashed_owner_leaves_stale_file_but_releases_ownership() {
+    let temp = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "crashed_owner_child"])
+        .env("JOB_TEST_HOME", temp.path())
+        .status()
+        .unwrap();
+    assert!(result.success());
+    let path = agent_file(temp.path());
+    let old: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let pid = old["pid"].as_u64().unwrap() as u32;
+    assert!(!lifeboat_core::fusion::process_alive(pid));
+    let next = Agent::new(temp.path(), "next");
+    next.write().unwrap();
+    let new: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(new["version"], "next");
+    next.remove();
+    assert!(!agent_file(temp.path()).exists());
+}
