@@ -168,6 +168,7 @@ fn main() {
             default_folder,
             open_folder,
             open_link,
+            onshape::onshape_history,
             onshape::onshape_available,
             onshape::onshape_start,
             onshape::onshape_stop,
@@ -180,6 +181,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("CAD Lifeboat could not start")
         .run(|app, event| {
+            if let tauri::RunEvent::ExitRequested { api, .. } = &event {
+                if onshape::request_exit(app) {
+                    api.prevent_exit();
+                }
+            }
             if let tauri::RunEvent::Exit = event {
                 onshape::remove_agent(app);
             }

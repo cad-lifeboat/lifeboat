@@ -7,16 +7,19 @@
 use lifeboat_core::jobs::{self, Exporter, Request};
 use serde::Serialize;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// One export at a time, from the window or from a job.
 #[derive(Default)]
 pub struct OnshapeState {
     running: Mutex<Option<Running>>,
+    history: Mutex<History>,
+    quitting: AtomicBool,
 }
 
 struct Running {
@@ -74,13 +77,88 @@ pub fn onshape_available() -> bool {
 }
 
 #[derive(Clone, Serialize)]
-struct WindowEvent {
+pub struct WindowEvent {
+    sequence: usize,
     /// None for an export started in the window; the job id for one another program asked for.
     job: Option<String>,
     requester: Option<String>,
     /// The folder a job saves into (the window knows its own).
     output_dir: Option<String>,
     event: Value,
+}
+
+// Keep the request once, recent diagnostics, and the state needed to rebuild
+// the current screen. Saved paths must survive eviction of recent events.
+#[derive(Default)]
+struct History {
+    sequence: usize,
+    request: Option<Request>,
+    recent: VecDeque<WindowEvent>,
+    latest: BTreeMap<String, WindowEvent>,
+    saved: Vec<WindowEvent>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct WindowHistory {
+    request: Option<Request>,
+    events: Vec<WindowEvent>,
+}
+
+impl History {
+    fn start(&mut self, request: Option<Request>) {
+        self.request = request;
+        self.recent.clear();
+        self.latest.clear();
+        self.saved.clear();
+    }
+
+    fn push(&mut self, mut event: WindowEvent) -> WindowEvent {
+        self.sequence += 1;
+        event.sequence = self.sequence;
+        let kind = event.event["type"].as_str().unwrap_or("").to_owned();
+        if matches!(kind.as_str(), "saved" | "no_step") {
+            self.saved.push(event.clone());
+        } else {
+            self.latest.insert(kind.clone(), event.clone());
+        }
+        // A job status already contains its entire saved list. Retain only its
+        // latest snapshot instead of hundreds of copies of the growing list.
+        if kind != "job_status" {
+            self.recent.push_back(event.clone());
+            if self.recent.len() > 500 {
+                self.recent.pop_front();
+            }
+        }
+        event
+    }
+
+    fn snapshot(&self) -> WindowHistory {
+        let mut events = BTreeMap::new();
+        for event in self
+            .recent
+            .iter()
+            .chain(self.latest.values())
+            .chain(self.saved.iter())
+        {
+            events.insert(event.sequence, event.clone());
+        }
+        WindowHistory {
+            request: self.request.clone(),
+            events: events.into_values().collect(),
+        }
+    }
+}
+
+fn publish(app: &AppHandle, event: WindowEvent) {
+    let state = app.state::<OnshapeState>();
+    let mut history = state.history.lock().unwrap();
+    let event = history.push(event);
+    let _ = app.emit("onshape-event", event);
+}
+
+#[tauri::command]
+pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
+    state.history.lock().unwrap().snapshot()
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
@@ -97,20 +175,35 @@ pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
+    let exporter = exporter(&app)?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut running = state.running.lock().unwrap();
-        if running.is_some() {
+        if running.is_some() || state.quitting.load(Ordering::SeqCst) {
             return Err("An export is already running. Wait for it to finish, or stop it.".into());
         }
         *running = Some(Running { cancel: cancel.clone() });
     }
-    let exporter = exporter(&app)?;
-    let request = Request { documents, output_dir, step };
+    let request = Request {
+        documents,
+        output_dir,
+        step,
+    };
+    state.history.lock().unwrap().start(Some(request.clone()));
     std::thread::spawn(move || {
         let emit = |event: Value| {
-            let _ = app.emit("onshape-event", WindowEvent { job: None, requester: None, output_dir: None, event });
+            publish(
+                &app,
+                WindowEvent {
+                    sequence: 0,
+                    job: None,
+                    requester: None,
+                    output_dir: Some(request.output_dir.display().to_string()),
+                    event,
+                },
+            );
         };
+        emit(json!({"type": "started"}));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
@@ -118,6 +211,9 @@ pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<
         let _ = std::fs::create_dir_all(&request.output_dir);
         let result = exporter.export(&request, &emit, &cancel);
         let stopped = cancel.load(Ordering::SeqCst);
+        let state = app.state::<OnshapeState>();
+        let mut running = state.running.lock().unwrap();
+        *running = None;
         emit(match result {
             _ if stopped => json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."}),
             Ok(()) => json!({"type": "ended", "state": "done"}),
@@ -127,7 +223,7 @@ pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<
             *agent.busy.lock().unwrap() = None;
             let _ = agent.write();
         }
-        *app.state::<OnshapeState>().running.lock().unwrap() = None;
+        drop(running);
     });
     Ok(())
 }
@@ -170,26 +266,47 @@ pub fn start_job_watcher(app: AppHandle) {
     let _ = agent.write();
     app.manage(agent.clone());
     std::thread::spawn(move || loop {
+        if app.state::<OnshapeState>().quitting.load(Ordering::SeqCst) {
+            break;
+        }
         let _ = agent.write(); // the heartbeat
         let idle = app.state::<OnshapeState>().running.lock().unwrap().is_none();
         if idle && !jobs::pending(&home).is_empty() {
             if let Ok(exporter) = exporter(&app) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
-                *app.state::<OnshapeState>().running.lock().unwrap() = Some(Running { cancel: cancel_bridge.clone() });
-                let bridged = Bridged { inner: exporter, stop: cancel_bridge };
-                let notify = |job: &jobs::Job, status: &Value| {
-                    let _ = app.emit(
-                        "onshape-event",
-                        WindowEvent {
-                            job: Some(job.id.clone()),
-                            requester: Some(job.requester.clone()),
-                            output_dir: Some(job.output_dir.display().to_string()),
-                            event: json!({"type": "job_status", "status": status}),
-                        },
-                    );
+                let claimed = {
+                    let state = app.state::<OnshapeState>();
+                    let mut running = state.running.lock().unwrap();
+                    if running.is_some() || state.quitting.load(Ordering::SeqCst) {
+                        false
+                    } else {
+                        *running = Some(Running {
+                            cancel: cancel_bridge.clone(),
+                        });
+                        state.history.lock().unwrap().start(None);
+                        true
+                    }
                 };
-                jobs::run_next(&home, &agent, &bridged, &notify);
-                *app.state::<OnshapeState>().running.lock().unwrap() = None;
+                if claimed {
+                    let bridged = Bridged {
+                        inner: exporter,
+                        stop: cancel_bridge,
+                    };
+                    let notify = |job: &jobs::Job, status: &Value| {
+                        publish(
+                            &app,
+                            WindowEvent {
+                                sequence: 0,
+                                job: Some(job.id.clone()),
+                                requester: Some(job.requester.clone()),
+                                output_dir: Some(job.output_dir.display().to_string()),
+                                event: json!({"type": "job_status", "status": status}),
+                            },
+                        );
+                    };
+                    jobs::run_next(&home, &agent, &bridged, &notify);
+                    *app.state::<OnshapeState>().running.lock().unwrap() = None;
+                }
             }
         }
         std::thread::sleep(Duration::from_secs(2));
@@ -225,5 +342,141 @@ impl Exporter for Bridged {
 pub fn remove_agent(app: &AppHandle) {
     if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
         agent.remove();
+    }
+}
+
+const EXIT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn begin_exit(quitting: &AtomicBool) -> bool {
+    !quitting.swap(true, Ordering::SeqCst)
+}
+
+fn keep_waiting(elapsed: Duration, busy: bool) -> bool {
+    busy && elapsed < EXIT_TIMEOUT
+}
+
+/// Stop once, allow cleanup for at most ten seconds, and honor a second close.
+pub fn request_exit(app: &AppHandle) -> bool {
+    let state = app.state::<OnshapeState>();
+    if !begin_exit(&state.quitting) {
+        return false;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        loop {
+            let state = app.state::<OnshapeState>();
+            // Do not let a worker holding the slot lock defeat the deadline.
+            let busy = match state.running.try_lock() {
+                Ok(running) => {
+                    if let Some(running) = running.as_ref() {
+                        running.cancel.store(true, Ordering::SeqCst);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                Err(_) => true,
+            };
+            if !keep_waiting(started.elapsed(), busy) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        app.exit(0);
+    });
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(kind: &str) -> WindowEvent {
+        WindowEvent {
+            sequence: 0,
+            job: None,
+            requester: None,
+            output_dir: None,
+            event: json!({"type": kind}),
+        }
+    }
+
+    #[test]
+    fn history_bounds_requests_and_preserves_screen_state() {
+        let mut history = History::default();
+        for kind in ["started", "step", "paused", "saved"] {
+            history.push(event(kind));
+        }
+        for _ in 0..20_000 {
+            history.push(event("request"));
+        }
+        history.push(event("ended"));
+        assert_eq!(history.recent.len(), 500);
+        let snapshot = history.snapshot();
+        for kind in ["started", "step", "paused", "saved", "ended"] {
+            assert!(snapshot.events.iter().any(|e| e.event["type"] == kind));
+        }
+        assert!(snapshot.events.len() <= 506);
+    }
+
+    #[test]
+    fn new_run_clears_history_without_reusing_sequences() {
+        let mut history = History::default();
+        let previous = history.push(event("saved")).sequence;
+        history.start(None);
+        assert!(history.snapshot().events.is_empty());
+        assert!(history.push(event("started")).sequence > previous);
+    }
+
+    #[test]
+    fn job_status_keeps_only_latest_saved_list() {
+        let mut history = History::default();
+        for _ in 0..1_000 {
+            history.push(event("job_status"));
+        }
+        assert_eq!(history.snapshot().events.len(), 1);
+    }
+
+    #[test]
+    fn exit_wait_ends_at_deadline_or_when_idle() {
+        assert!(keep_waiting(Duration::from_secs(9), true));
+        assert!(!keep_waiting(Duration::from_secs(10), true));
+        assert!(!keep_waiting(Duration::ZERO, false));
+    }
+
+    #[test]
+    fn second_close_skips_cleanup_wait() {
+        let quitting = AtomicBool::new(false);
+        assert!(begin_exit(&quitting));
+        assert!(!begin_exit(&quitting));
+    }
+
+    #[test]
+    fn snapshot_serializes_request_once() {
+        let mut history = History::default();
+        history.start(Some(Request {
+            documents: vec!["document".into(); 500],
+            output_dir: PathBuf::from("exports"),
+            step: true,
+        }));
+        for _ in 0..1_000 {
+            history.push(event("request"));
+        }
+        let value = serde_json::to_value(history.snapshot()).unwrap();
+        assert_eq!(value["request"]["documents"].as_array().unwrap().len(), 500);
+        for event in value["events"].as_array().unwrap() {
+            assert!(event.get("request").is_none());
+        }
+        history.start(None);
+        assert!(history.snapshot().request.is_none());
+    }
+
+    #[test]
+    fn history_types_are_clone_and_serialize() {
+        fn check<T: Clone + Serialize>() {}
+        check::<Request>();
+        check::<WindowEvent>();
+        check::<WindowHistory>();
     }
 }
