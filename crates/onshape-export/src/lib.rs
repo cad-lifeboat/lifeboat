@@ -182,18 +182,22 @@ pub fn export_with_transport(
             let mut work = Vec::new();
             for link in group {
                 let found = (|| -> Result<_, String> {
-                    let mid = f.json(
-                        "GET",
-                        &format!(
-                            "/documents/d/{}/{}/{}/currentmicroversion",
-                            link.document_id, link.kind, link.workspace_or_version_id
-                        ),
-                        "",
-                        None,
-                    )?["microversion"]
-                        .as_str()
-                        .ok_or("Onshape did not provide a document revision.")?
-                        .to_owned();
+                    let mid = if link.kind == "m" {
+                        link.workspace_or_version_id.clone()
+                    } else {
+                        f.json(
+                            "GET",
+                            &format!(
+                                "/documents/d/{}/{}/{}/currentmicroversion",
+                                link.document_id, link.kind, link.workspace_or_version_id
+                            ),
+                            "",
+                            None,
+                        )?["microversion"]
+                            .as_str()
+                            .ok_or("Onshape did not provide a document revision.")?
+                            .to_owned()
+                    };
                     let name =
                         f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
                             ["name"]
@@ -361,9 +365,15 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         .cloned()
         .collect();
     if let Some(e) = &link.element_id {
-        if let Some(t) = all.iter().find(|t| t["id"] == e.as_str()) {
-            return Ok(vec![t.clone()]);
+        if !rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == e.as_str())
+        {
+            return Err("The selected tab is no longer available.".into());
         }
+        return Ok(all.into_iter().filter(|t| t["id"] == e.as_str()).collect());
     }
     Ok(all)
 }
@@ -505,3 +515,76 @@ mod tests;
 
 #[cfg(test)]
 mod hosts_tests;
+
+#[cfg(test)]
+mod listing_tests {
+    use super::*;
+    struct Tabs;
+    impl Transport for Tabs {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            Ok(Response {
+                status: 200,
+                text: serde_json::json!([
+                    {"id": "0123456789abcdef01234567", "elementType": "DRAWING"},
+                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"}
+                ])
+                .to_string(),
+                retry_after: None,
+            })
+        }
+    }
+    #[test]
+    fn microversion_links_do_not_resolve_a_workspace() {
+        struct Revision;
+        impl Transport for Revision {
+            fn call(
+                &mut self,
+                _: &str,
+                path: &str,
+                _: &str,
+                _: Option<Value>,
+                _: bool,
+            ) -> Result<Response, String> {
+                assert!(!path.ends_with("currentmicroversion"));
+                Ok(Response {
+                    status: 200,
+                    text: if path.ends_with("/elements") {
+                        "[]"
+                    } else {
+                        "{}"
+                    }
+                    .into(),
+                    retry_after: None,
+                })
+            }
+        }
+        let out = std::env::temp_dir().join(format!("onshape-microversion-{}", std::process::id()));
+        let mut opts = Options::new(out.join("profile"), out);
+        opts.min_interval = Duration::ZERO;
+        let summary = export_with_transport(&["https://cad.onshape.com/documents/0123456789abcdef01234567/m/0123456789abcdef01234568".into()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut Revision, &SystemClock).unwrap();
+        assert_eq!(summary.failed, 0);
+    }
+    #[test]
+    fn drawing_or_missing_selection_does_not_export_other_tabs() {
+        let mut transport = Tabs;
+        let mut f = Fetcher::new(
+            &mut transport,
+            &SystemClock,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        for id in ["0123456789abcdef01234567", "0123456789abcdef01234569"] {
+            let link = parse_link(&format!("https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/{id}")).unwrap();
+            let result = list_elements(&mut f, &link, "revision");
+            assert!(result.is_err() || result.unwrap().is_empty());
+        }
+    }
+}

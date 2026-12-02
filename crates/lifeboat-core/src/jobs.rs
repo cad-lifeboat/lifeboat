@@ -155,7 +155,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// An Onshape link as the address bar shows it with a document open, checked by the export
-/// library itself (cad.onshape.com or a company's <name>.onshape.com; w or v; optional tab).
+/// library itself (cad.onshape.com or a company's <name>.onshape.com; w, v or m; optional tab).
 pub fn valid_document_link(link: &str) -> bool {
     onshape_export::parse_link(link).is_some()
 }
@@ -638,5 +638,36 @@ mod regression_tests {
         status.finish(State::Done, None, "Saved.");
         let value: Value = serde_json::from_slice(&fs::read(&status.path).unwrap()).unwrap();
         assert_eq!(value["state"], "done");
+    }
+}
+
+#[cfg(test)]
+mod link_regressions {
+    use super::*;
+
+    #[test]
+    fn pasted_links_share_the_export_rule() {
+        for kind in ["w", "v", "m"] {
+            let link = format!(" <http://cad.onshape.com/documents/ABCDEF0123456789ABCDEF01/{kind}/ABCDEF0123456789ABCDEF02/\n> ");
+            assert!(valid_document_link(&link));
+            assert_eq!(
+                valid_document_link(&link),
+                onshape_export::parse_link(&link).is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn document_limit_is_500() {
+        let link =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        let mut job = serde_json::json!({
+            "id": "limit", "requested": "2026-01-01T00:00:00Z",
+            "output_dir": std::env::current_dir().unwrap(),
+            "documents": vec![link; 500]
+        });
+        assert!(parse_job("limit", &job).is_ok());
+        job["documents"].as_array_mut().unwrap().push(link.into());
+        assert!(parse_job("limit", &job).unwrap_err().contains("500"));
     }
 }
