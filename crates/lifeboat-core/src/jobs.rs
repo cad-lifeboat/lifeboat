@@ -299,6 +299,11 @@ impl Status {
 
     fn write(&mut self) {
         self.set("updated", json!(now_iso()));
+        if let Some(parent) = self.path.parent() {
+            if ensure_dir(parent).is_err() {
+                return;
+            }
+        }
         let _ = write_atomic(&self.path, &self.value());
     }
 
@@ -533,4 +538,21 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     let _ = agent.write();
     notify(&job, &status.value());
     Some(status.value())
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn status_recreates_deleted_jobs_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = jobs_dir(home.path());
+        fs::create_dir_all(&dir).unwrap();
+        let mut status = Status::new(&dir, "test");
+        status.write();
+        fs::remove_dir_all(&dir).unwrap();
+        status.finish(State::Done, None, "Saved.");
+        let value: Value = serde_json::from_slice(&fs::read(&status.path).unwrap()).unwrap();
+        assert_eq!(value["state"], "done");
+    }
 }

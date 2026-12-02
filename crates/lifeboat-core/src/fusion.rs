@@ -35,6 +35,7 @@ pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.4.3
 
 const MANIFEST: &str = "FusionBulkExport.manifest";
 const STAMP: &str = "install-stamp.json";
+const BACKUP: &str = ".FusionBulkExport-previous";
 const STAGING: &str = ".FusionBulkExport-installing";
 const AGENT_FILE: &str = "fusion-bulk-export.json";
 /// Release info and the API's release list (with release notes) stay well under this.
@@ -126,7 +127,8 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
         .get("updated")
         .and_then(|v| v.as_str())
         .and_then(parse_utc)
-        .map(|updated| now.duration_since(updated).unwrap_or(Duration::ZERO) < Duration::from_secs(60))
+        .and_then(|updated| now.duration_since(updated).ok())
+        .map(|age| age < Duration::from_secs(60))
         .unwrap_or(false);
     if !fresh {
         let pid = value.get("pid").and_then(|v| v.as_u64()).and_then(|p| u32::try_from(p).ok());
@@ -155,7 +157,28 @@ pub fn parse_utc(text: &str) -> Option<SystemTime> {
     let hour: i64 = t.next()?.parse().ok()?;
     let minute: i64 = t.next()?.parse().ok()?;
     let seconds: f64 = t.next().unwrap_or("0").parse().ok()?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        2 => {
+            if leap {
+                29
+            } else {
+                28
+            }
+        }
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if d.next().is_some()
+        || t.next().is_some()
+        || !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=max_day).contains(&day)
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !seconds.is_finite()
+        || !(0.0..60.0).contains(&seconds)
+    {
         return None;
     }
     // Days from 1970-01-01 (Howard Hinnant's days_from_civil).
@@ -451,6 +474,7 @@ pub fn install_offer(
 }
 
 fn preflight(target: &Target, version: &str) -> Result<(), InstallError> {
+    recover(target).map_err(|e| failed("repair an unfinished install", &e))?;
     if agent(target.home).is_busy() {
         return Err(InstallError::Refused(
             "Fusion is exporting right now. Wait until the export has finished, then try again.".into(),
@@ -518,34 +542,47 @@ pub fn install_zip(
 
     let running = matches!(agent(target.home), Agent::Running { .. });
     let installed_path = addins.join(ADDIN_NAME);
-    let previous = match installed(addins) {
-        Some(old) => {
-            let label = old.version.clone().unwrap_or_else(|| "unknown".into());
-            match move_aside(&installed_path, target.previous_dir, &label) {
-                Ok(path) => Some(path),
-                Err(error) => {
-                    let _ = remove(&staging);
-                    return Err(failed("move the old add-in aside", &error));
-                }
-            }
-        }
-        None => None,
-    };
+    let backup = addins.join(BACKUP);
+    let had_old = installed(addins).is_some();
+    if had_old {
+        // Keep the rollback on the same volume. Copying to another disk must never
+        // remove files from the only working copy.
+        fs::rename(&installed_path, &backup).map_err(|e| failed("move the old add-in aside", &e))?;
+    }
     if let Err(error) = fs::rename(&staging, &installed_path) {
-        // Put the old one back so Fusion keeps a working add-in.
-        if let Some(old) = &previous {
-            let _ = move_dir(old, &installed_path);
+        if had_old {
+            fs::rename(&backup, &installed_path).map_err(|e| failed("restore the previous add-in", &e))?;
         }
         let _ = remove(&staging);
         return Err(failed("put the new add-in in place", &error));
     }
+    let previous = if had_old {
+        let label = read_version(&backup.join(STAMP))
+            .or_else(|| read_version(&backup.join(MANIFEST)))
+            .unwrap_or_else(|| "unknown".into());
+        // A failed archive is retried on the next run; the rollback stays intact.
+        move_aside(&backup, target.previous_dir, &label).ok()
+    } else {
+        None
+    };
     prune_previous(target.previous_dir);
-    Ok(Done {
-        installed: installed_path,
-        version: expected_version.to_owned(),
-        previous,
-        restart_fusion: running,
-    })
+    Ok(Done { installed: installed_path, version: expected_version.to_owned(), previous, restart_fusion: running })
+}
+
+/// A sibling backup means a swap was interrupted. Restore it if the target
+/// is absent; otherwise the swap finished and the backup can be archived.
+fn recover(target: &Target) -> std::io::Result<()> {
+    let backup = target.addins.join(BACKUP);
+    if backup.exists() {
+        let destination = target.addins.join(ADDIN_NAME);
+        if !destination.exists() {
+            fs::rename(&backup, &destination)?;
+        } else {
+            let label = read_version(&backup.join(MANIFEST)).unwrap_or_else(|| "unknown".into());
+            move_aside(&backup, target.previous_dir, &label)?;
+        }
+    }
+    remove(&target.addins.join(STAGING))
 }
 
 fn failed(what: &str, error: &std::io::Error) -> InstallError {
@@ -619,10 +656,14 @@ fn move_aside(installed: &Path, previous_dir: &Path, version: &str) -> std::io::
 fn move_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
-        Err(_) => {
-            copy_dir(from, to)?;
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            if let Err(e) = copy_dir(from, to) {
+                let _ = remove(to);
+                return Err(e);
+            }
             fs::remove_dir_all(from)
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -713,5 +754,51 @@ impl Http for NetHttp {
             progress(data.len() as u64, total);
         }
         Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    #[test]
+    fn future_heartbeat_requires_live_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let agents = dir.path().join(".cad-export/agents");
+        fs::create_dir_all(&agents).unwrap();
+        fs::write(agents.join(AGENT_FILE), r#"{"updated":"2099-01-01T00:00:00Z","pid":1,"busy":"job"}"#).unwrap();
+        assert_eq!(agent_at(dir.path(), SystemTime::now(), &|_| false), Agent::NotRunning);
+    }
+
+    #[test]
+    fn invalid_timestamp_never_panics() {
+        assert!(parse_utc("2026-01-01T00:00:NaNZ").is_none());
+        assert!(parse_utc("2026-02-30T00:00:00Z").is_none());
+        assert!(parse_utc("2026-01-01T00:00:60Z").is_none());
+    }
+
+    #[test]
+    fn interrupted_swap_restores_old_before_preflight() {
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let backup = addins.join(".FusionBulkExport-previous");
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join(MANIFEST), r#"{"version":"9.0.0"}"#).unwrap();
+        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        assert!(preflight(&target, "1.0.0").is_err());
+        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("9.0.0"));
+        assert!(!backup.exists());
+        // Staging alone must not replace an installed newer version.
+        fs::create_dir_all(addins.join(STAGING)).unwrap();
+        fs::write(addins.join(STAGING).join("partial"), b"partial").unwrap();
+        assert!(preflight(&target, "1.0.0").is_err());
+        assert!(!addins.join(STAGING).exists());
+
+        // The new rename completed, but the previous copy was not archived.
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(backup.join(MANIFEST), r#"{"version":"8.0.0"}"#).unwrap();
+        assert!(preflight(&target, "1.0.0").is_err());
+        assert!(!backup.exists());
+        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("9.0.0"));
+        assert_eq!(fs::read_dir(target.previous_dir).unwrap().count(), 1);
     }
 }
