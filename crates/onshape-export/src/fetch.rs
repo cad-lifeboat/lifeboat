@@ -133,6 +133,15 @@ impl<'a> Fetcher<'a> {
                     binary,
                 )
                 .map_err(|_| "Could not reach Onshape through the browser window.".to_owned())?;
+            if r.status == 0 {
+                // The window is on another site (a company's single sign-on page) or between
+                // pages: the person is signing in. Wait for it; this is not a refusal.
+                if path == "/users/sessioninfo" {
+                    return Ok(Some(String::new()));
+                }
+                self.wait_for_sign_in(false)?;
+                continue;
+            }
             if r.status == 404 && optional {
                 return Ok(None);
             }

@@ -45,6 +45,9 @@ per line: open the document in Onshape and copy the address bar), and click **St
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. **Forget my Onshape sign-in** deletes that profile.
+- Links from a company's Onshape (`https://<company>.onshape.com/documents/…`) work too: the window
+  opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
+  are signed in.
 - If Onshape asks it to slow down, CAD Lifeboat pauses and says until when, then carries on by
   itself. **Stop** stops; **Resume** carries on where it stopped.
 - When it is done, **Open the folder** shows the files.

@@ -158,3 +158,102 @@ fn enterprise_transport_and_hosted_resume() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A company host whose sign-in goes through a single sign-on page on another site: the window
+/// is away from Onshape (status 0) for a while, also in the middle of the export, and the export
+/// waits for the person instead of giving up.
+struct SingleSignOn {
+    away: usize,
+    calls: Vec<String>,
+}
+impl Transport for SingleSignOn {
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.calls.push(path.into());
+        // Off to the identity provider for the first probes, and once more when the export
+        // first asks for the document (a session that ran out and was sent back to sign in).
+        let away = self.away > 0
+            || (path == format!("/documents/{ID}")
+                && self.calls.iter().filter(|c| *c == path).count() == 1);
+        if away {
+            self.away = self.away.saturating_sub(1);
+            return Ok(Response {
+                status: 0,
+                text: String::new(),
+                retry_after: None,
+            });
+        }
+        let text = if path == "/users/sessioninfo" {
+            "{}".into()
+        } else if path.ends_with("currentmicroversion") {
+            json!({"microversion":"mid"}).to_string()
+        } else if path.ends_with("/elements") {
+            json!([{"id":ID,"name":"Assembly","elementType":"ASSEMBLY"}]).to_string()
+        } else if path == format!("/documents/{ID}") {
+            json!({"name":"Document"}).to_string()
+        } else {
+            panic!("unexpected request {path}");
+        };
+        Ok(Response {
+            status: 200,
+            text,
+            retry_after: None,
+        })
+    }
+}
+
+#[test]
+fn enterprise_single_sign_on_page_waits() {
+    let root = std::env::temp_dir().join(format!("onshape-sso-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let output = root.join("saved.step");
+    std::fs::write(&output, b"step").unwrap();
+    let state_path = root.join("state.json");
+    let state = vec![resume::HostedRecord {
+        host: "acme.onshape.com".into(),
+        record: resume::Record {
+            document: ID.into(),
+            element: ID.into(),
+            microversion: "mid".into(),
+            path: output,
+            step_path: None,
+        },
+    }];
+    resume::store(Some(&state_path), &state).unwrap();
+    let mut opts = Options::new(root.join("profile"), root.clone());
+    opts.state_file = Some(state_path);
+    let mut sso = SingleSignOn {
+        away: 3,
+        calls: vec![],
+    };
+    let events = RefCell::new(Vec::new());
+    let result = export_with_transport(
+        &[format!("https://acme.onshape.com/documents/{ID}/w/{ID}")],
+        &opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        &mut sso,
+        &NoWait,
+    )
+    .unwrap();
+    assert_eq!((result.failed, result.skipped), (0, 1));
+    assert!(
+        sso.calls
+            .iter()
+            .filter(|c| *c == "/users/sessioninfo")
+            .count()
+            >= 4
+    );
+    assert!(events
+        .borrow()
+        .iter()
+        .any(|e| matches!(e, Event::Step { text }
+        if text == "Sign in to acme.onshape.com in the browser window.")));
+    std::fs::remove_dir_all(root).unwrap();
+}
