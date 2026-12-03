@@ -153,6 +153,14 @@ fn open_link(url: String) -> Result<(), String> {
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    if !scale.is_finite() || !(0.5..=3.0).contains(&scale) {
+        return Err("Invalid zoom level.".into());
+    }
+    window.set_zoom(scale).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -161,6 +169,7 @@ fn main() {
         .manage(onshape::OnshapeState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            set_zoom,
             fusion_status,
             fusion_agent,
             fusion_install,
