@@ -18,7 +18,7 @@ jobs:
         include:
           - name: macOS universal
             os: macos-15-intel
-            args: --target universal-apple-darwin --bundles app,dmg
+            args: --target universal-apple-darwin --bundles app
             targets: aarch64-apple-darwin,x86_64-apple-darwin
           - name: Windows x64
             os: windows-latest
@@ -47,9 +47,16 @@ jobs:
         run: cargo clippy -p lifeboat --all-targets -- -D warnings
       - name: Tests (app)
         run: cargo test -p lifeboat
+      - name: Test DMG retry handling
+        if: runner.os == 'macOS'
+        run: python3 -m unittest discover -s scripts -p test_bundle_dmg.py
       - name: Build the app
         working-directory: app
         run: npx -y ${{ env.TAURI_CLI }} build ${{ matrix.args }}
+      - name: Bundle the macOS disk image
+        if: runner.os == 'macOS'
+        working-directory: app
+        run: python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle/dmg npx -y ${{ env.TAURI_CLI }} bundle --target universal-apple-darwin --bundles dmg
       - name: Collect the installers
         shell: bash
         run: |
