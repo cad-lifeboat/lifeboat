@@ -308,6 +308,11 @@ pub(crate) fn save(
             pending.file(),
         )
         .map_err(save_error)?;
+        if pending.file().metadata().map_err(save_error)?.len() == 0 {
+            return Err(
+                "Onshape sent an empty STEP file, so it was not saved. Try again later.".into(),
+            );
+        }
         step = Some(pending);
         paths.insert("step".into(), json!(format!("{prefix}/export.step")));
     }

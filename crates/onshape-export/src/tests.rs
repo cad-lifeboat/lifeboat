@@ -1921,3 +1921,50 @@ fn bundle_manifest_matches_documented_contract() {
         );
     }
 }
+
+#[test]
+fn empty_part_studio_download_is_not_published() {
+    struct EmptyStep(Fake);
+    impl Transport for EmptyStep {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            let mut response = self.0.call(method, path, query, body, binary)?;
+            if path.contains("/externaldata/") {
+                response.text.clear();
+            }
+            Ok(response)
+        }
+    }
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let mut fake = EmptyStep(Fake {
+        limited: false,
+        missing_configuration: false,
+        step: true,
+        downloaded: false,
+    });
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let result = export_with_transport(
+        &[link()],
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(result.saved, 0);
+    assert_eq!(result.failed, 1);
+    assert!(!std::fs::read_dir(&p).unwrap().flatten().any(|e| matches!(
+        e.path().extension().and_then(|e| e.to_str()),
+        Some("step" | "onshape-bundle")
+    )));
+    std::fs::remove_dir_all(p).unwrap();
+}
