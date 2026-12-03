@@ -1,26 +1,40 @@
+'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
+const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
 function app(invoke = async () => ({}), listen = async () => () => {}, history = { request: null, events: [] }) {
+  let active;
+  const handlers = {};
   const elements = new Map();
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
-      hidden: false, disabled: false, value: '', style: {}, textContent: '',
+      id, attrs: {}, hidden: ['fusion', 'onshape'].includes(id), disabled: false, value: '', style: {}, textContent: '',
       classList: { add() {}, remove() {}, toggle() {} },
       addEventListener(type, fn) { this[type] = fn; },
       querySelector(s) { return el(id + s); },
-      prepend() {}, appendChild() {}, focus() {}, scrollIntoView() {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      removeAttribute(k) { delete this.attrs[k]; },
+      prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
   }
   const context = vm.createContext({
     window: { __TAURI__: { core: { invoke: (cmd, args) => cmd === "onshape_history" ? Promise.resolve(history) : invoke(cmd, args) }, event: { listen } }, scrollTo() {} },
-    document: { addEventListener() {}, getElementById: el, querySelectorAll: () => [], createElement: () => el(Symbol()) },
+    document: { get activeElement() { return elements.get(active); },
+      addEventListener(name, fn) {
+        (handlers[name] ||= []).push(fn);
+      },
+      getElementById: el,
+      querySelectorAll: selector => selector === '.screen' ? ['home', 'fusion', 'onshape'].map(el) : [],
+      createElement: () => el(Symbol()),
+    },
     setInterval: () => 1, clearInterval, console,
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-  return { el, run: code => vm.runInContext(code, context) };
+  return { el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
 test('double submit starts one export', async () => {
   let starts = 0;
@@ -68,7 +82,7 @@ test('Stop failure restores the Stop button', async () => {
   const a = app(async cmd => { if (cmd === 'onshape_stop') throw Error('Try again'); return {}; });
   await a.el('o-stop').click();
   assert.equal(a.el('o-stop').disabled, false);
-  assert.match(a.el('o-step-text').textContent, /Try again/);
+  assert.equal(a.el('o-step-text').textContent, 'Error: Try again');
 });
 
 test('snapshot restores the request once and rebuilds completed controls', async () => {
@@ -99,4 +113,84 @@ test('latest terminal job snapshot rebuilds the run panel', async () => {
   assert.equal(a.el('o-stop').hidden, true);
   assert.equal(a.el('o-resume').hidden, true);
   assert.equal(a.run('runFolder'), '/exports');
+});
+test('progress exposes a named bounded value and omits unknown values', () => {
+  const h = app();
+  vm.runInContext("setProgress($('o-run'), 3, 4, '3 of 4')", h.context);
+  const bar = h.element('o-run.bar');
+  assert.equal(bar.attrs.role, 'progressbar');
+  assert.equal(bar.attrs['aria-valuenow'], '75');
+  assert.equal(bar.attrs['aria-valuemax'], '100');
+  assert.ok(bar.attrs['aria-label']);
+  vm.runInContext("setProgress($('o-run'), 0, 0, 'Starting')", h.context);
+  assert.equal(bar.attrs['aria-valuenow'], undefined);
+});
+test('navigation and run transitions focus visible controls', () => {
+  const h = app();
+  vm.runInContext("show('home')", h.context);
+  assert.equal(h.active(), 'go-fusion');
+  vm.runInContext("show('onshape'); beginRun(null)", h.context);
+  assert.equal(h.active(), 'o-stop');
+  vm.runInContext("endRun('done')", h.context);
+  assert.equal(h.active(), 'o-open');
+});
+test('errors say Error in words', () => {
+  const h = app();
+  vm.runInContext("message($('o-message'), 'Unavailable', true)", h.context);
+  assert.equal(h.element('o-message').textContent, 'Error: Unavailable');
+  vm.runInContext("handleEvent({type: 'error', plain: 'Unavailable'})", h.context);
+  assert.equal(h.element('o-step-text').textContent, 'Error: Unavailable');
+});
+test('dynamic feedback has live semantics and fields have explicit names', () => {
+  for (const id of ['f-done', 'f-live', 'o-paused', 'o-step-text', 'o-forget-msg']) {
+    assert.match(html, new RegExp('id="' + id + '"[^>]*role="status"'));
+  }
+  assert.match(html, /for="o-folder"/);
+  assert.match(html, /id="o-links"[^>]*aria-describedby="o-links-hint"/);
+});
+function luminance(hex) {
+  const rgb = hex.match(/\w\w/g).map(v => parseInt(v, 16) / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
+  return rgb[0] * .2126 + rgb[1] * .7152 + rgb[2] * .0722;
+}
+test('theme text and waiting indicator meet contrast thresholds', () => {
+  for (const block of css.matchAll(/:root\s*\{([^}]+)\}/g)) {
+    const vars = Object.fromEntries([...block[1].matchAll(/--([\w-]+):\s*#([a-f0-9]{6})/g)].map(m => [m[1], m[2]]));
+    const ratio = (a, b) => { const x = luminance(vars[a]), y = luminance(vars[b]); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
+    assert.ok(ratio('accent', 'accent-text') >= 4.5, 'primary text');
+    for (const bg of ['bg', 'panel']) for (const fg of ['text', 'muted', 'accent']) assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
+    assert.ok(ratio('navy', 'panel') >= 3, 'waiting dot');
+  }
+  assert.doesNotMatch(css, /opacity:\s*\.25/);
+});
+test('large text can wrap folder, progress and status rows', () => {
+  for (const selector of ['.folder-row', '.progress', '.row']) {
+    assert.ok(css.includes(selector + ' { flex-wrap: wrap; }'), selector);
+  }
+  assert.match(css, /\.folder-row input \{[^}]*min-width: 0/);
+  assert.match(css, /overflow-wrap: anywhere/);
+});
+
+test('Escape returns home and leaves the export running', () => {
+  const h = app();
+  vm.runInContext("show('onshape'); beginRun(null)", h.context);
+  h.element('home').hidden = true;
+  let prevented = false;
+  h.handlers.keydown[0]({ key: 'Escape', preventDefault() { prevented = true; } });
+  assert.ok(prevented);
+  assert.equal(h.active(), 'go-onshape');
+  assert.equal(h.handlers.keydown.length, 1);
+  assert.equal(vm.runInContext('onshapeRunning', h.context), true);
+});
+
+test('page focus follows navigation and background completion keeps home focus', () => {
+  const a = app();
+  a.run("show('onshape')");
+  assert.equal(a.el('home').hidden, true);
+  assert.equal(a.el('onshape').hidden, false);
+  assert.equal(a.active(), 'onshape[data-back]');
+  a.run('beginRun(null)');
+  assert.equal(a.active(), 'o-stop');
+  a.run("show('home'); endRun('done')");
+  assert.equal(a.active(), 'go-onshape');
+  assert.equal(a.el('onshape').hidden, true);
 });

@@ -8,15 +8,25 @@ const $ = (id) => document.getElementById(id);
 // ---------------------------------------------------------------------------------------------
 // Screens
 
+let previousScreen = 'fusion';
+
 function show(id) {
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
   window.scrollTo(0, 0);
-  const target = $(id).querySelector('button, input, textarea');
-  if (target) target.focus();
+  if (id === 'home') $('go-' + previousScreen).focus();
+  else $(id).querySelector('[data-back]').focus();
+  previousScreen = id === 'home' ? previousScreen : id;
   if (id === 'fusion') fusionOpen();
   else fusionStopWatching();
   if (id === 'onshape') onshapeOpen();
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !e.defaultPrevented && $('home').hidden) {
+    e.preventDefault();
+    show('home');
+  }
+});
 
 $('go-fusion').addEventListener('click', () => show('fusion'));
 $('go-onshape').addEventListener('click', () => show('onshape'));
@@ -27,10 +37,17 @@ invoke('app_info').then((info) => { $('version').textContent = 'Version ' + info
 function setProgress(root, done, total, text) {
   const bar = root.querySelector('.bar');
   const fill = root.querySelector('.fill');
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', root.id === 'f-progress' ? 'Installation progress' : 'Export progress');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', '100');
+  bar.setAttribute('aria-valuetext', text || 'In progress');
   if (total) {
+    bar.setAttribute('aria-valuenow', Math.max(0, Math.min(100, Math.round(100 * done / total))));
     bar.classList.remove('indeterminate');
     fill.style.width = Math.min(100, Math.round((100 * done) / total)) + '%';
   } else {
+    bar.removeAttribute('aria-valuenow');
     bar.classList.add('indeterminate');
     fill.style.width = '';
   }
@@ -38,7 +55,7 @@ function setProgress(root, done, total, text) {
 }
 
 function message(el, text, kind) {
-  el.textContent = text || '';
+  el.textContent = text && (kind === true || kind === 'error') ? 'Error: ' + text : (text || '');
   el.classList.toggle('error', kind === true || kind === 'error');
   el.classList.toggle('ok', kind === 'ok');
 }
@@ -261,6 +278,7 @@ function beginRun(job) {
   $('o-stop').hidden = false;
   $('o-stop').disabled = false;
   for (const id of ['o-resume', 'o-open', 'o-again']) $(id).hidden = true;
+  if (!$('onshape').hidden) $('o-stop').focus();
   const banner = $('o-job');
   if (job) {
     banner.textContent = 'Exporting for ' + (job.requester || 'another program on this computer') + '.';
@@ -271,6 +289,7 @@ function beginRun(job) {
 }
 
 function endRun(state, text) {
+  const moveFocus = document.activeElement === $('o-stop') || document.activeElement === $('o-resume');
   onshapeRunning = false;
   $('o-stop').hidden = true;
   $('o-paused').hidden = true;
@@ -278,7 +297,7 @@ function endRun(state, text) {
   bar.classList.remove('indeterminate');
   if (state === 'done') {
     $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '.');
-    $('o-run').querySelector('.fill').style.width = '100%';
+    setProgress($('o-run'), 1, 1, 'Complete');
   } else {
     $('o-step-text').textContent = text || 'Stopped.';
   }
@@ -286,6 +305,12 @@ function endRun(state, text) {
   $('o-open').hidden = false;
   $('o-again').hidden = false;
   $('o-job').hidden = true;
+  if (state !== 'done') {
+    bar.removeAttribute('aria-valuenow');
+    bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Stopped');
+  }
+  if (state === 'failed') $('o-step-text').textContent = 'Error: ' + (text || 'Export failed.');
+  if (moveFocus) $(lastRequest && state !== 'done' ? 'o-resume' : 'o-open').focus();
 }
 
 function handleEvent(ev) {
@@ -326,7 +351,7 @@ function handleEvent(ev) {
       $('o-step-text').textContent = 'Sign in to Onshape in the browser window CAD Lifeboat opened. CAD Lifeboat carries on when you have.';
       break;
     case 'error':
-      $('o-step-text').textContent = ev.plain;
+      $('o-step-text').textContent = 'Error: ' + ev.plain;
       break;
     case 'ended':
       endRun(ev.state, ev.message);
@@ -401,7 +426,7 @@ $('o-stop').addEventListener('click', async () => {
     if (!await invoke('onshape_stop')) endRun('canceled');
   } catch (e) {
     $('o-stop').disabled = false;
-    $('o-step-text').textContent = String(e);
+    $('o-step-text').textContent = 'Error: ' + (e.message || String(e));
   }
 });
 
@@ -411,6 +436,7 @@ $('o-again').addEventListener('click', () => {
   $('o-run').hidden = true;
   $('o-form').hidden = false;
   $('o-links').value = '';
+  $('o-links').focus();
   onshapeOpen();
 });
 
@@ -419,10 +445,6 @@ $('o-forget').addEventListener('click', async () => {
     const removed = await invoke('onshape_forget_sign_in');
     $('o-forget-msg').textContent = removed ? 'Done. Onshape will ask you to sign in next time.' : 'There was no saved sign-in.';
   } catch (e) {
-    $('o-forget-msg').textContent = String(e);
+    message($('o-forget-msg'), String(e), true);
   }
-});
-
-document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') show('home');
 });

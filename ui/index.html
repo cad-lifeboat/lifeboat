@@ -36,21 +36,21 @@
     <section id="fusion" class="screen" hidden>
       <button class="back" type="button" data-back>← Back</button>
       <h2>Fusion</h2>
-      <div id="fusion-unsupported" class="panel" hidden>
+      <div id="fusion-unsupported" role="status" class="panel" hidden>
         <p>Fusion runs only on macOS and Windows, so there is nothing to set up on this computer.</p>
       </div>
       <div id="fusion-main">
-        <div class="panel status">
+        <div class="panel status" role="status">
           <div class="row"><span class="label">In Fusion now</span><span id="f-installed">Checking…</span></div>
           <div class="row"><span class="label">Available</span><span id="f-offer">Checking…</span></div>
-          <p id="f-note" class="note" hidden></p>
+          <p id="f-note" role="status" class="note" hidden></p>
         </div>
         <div class="actions">
           <button id="f-install" class="primary" type="button" disabled>Install</button>
           <span id="f-message" class="message" role="status"></span>
         </div>
-        <div id="f-progress" class="progress" hidden><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
-        <div id="f-done" class="panel success" hidden></div>
+        <div id="f-progress" class="progress" role="status" hidden><div class="bar" role="progressbar" aria-label="Installation progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text"></span></div>
+        <div id="f-done" role="status" class="panel success" hidden></div>
         <div id="f-steps" class="panel steps" hidden>
           <h3>One step in Fusion</h3>
           <ol>
@@ -59,7 +59,7 @@
             <li>Find <b>FusionBulkExport</b> in the list: type its name in <b>Search</b>, or check <b>Add-ins</b> under <b>Type</b>.</li>
             <li>Check its <b>Run on Startup</b> box first, then switch <b>Run</b> on. The window closes when you do; that is normal.</li>
           </ol>
-          <div id="f-live" class="live waiting"><span class="dot"></span><span class="live-text">Waiting for the add-in to start in Fusion…</span></div>
+          <div id="f-live" role="status" class="live waiting"><span class="dot"></span><span class="live-text">Waiting for the add-in to start in Fusion…</span></div>
         </div>
       </div>
     </section>
@@ -68,21 +68,21 @@
     <section id="onshape" class="screen" hidden>
       <button class="back" type="button" data-back>← Back</button>
       <h2>Onshape</h2>
-      <div id="o-unavailable" class="panel note" hidden>Onshape export is not in this build of CAD Lifeboat yet.</div>
-      <div id="o-job" class="panel info" hidden></div>
+      <div id="o-unavailable" role="status" class="panel note" hidden>Onshape export is not in this build of CAD Lifeboat yet.</div>
+      <div id="o-job" role="status" class="panel info" hidden></div>
 
       <form id="o-form" class="panel form" autocomplete="off">
-        <label class="field">
-          <span class="label">Save into</span>
+        <div class="field">
+          <label class="label" for="o-folder">Save into</label>
           <span class="folder-row">
             <input id="o-folder" type="text" readonly>
             <button id="o-choose" type="button">Change…</button>
           </span>
-        </label>
+        </div>
         <label class="field">
           <span class="label">Documents</span>
-          <textarea id="o-links" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span class="hint">Paste Onshape document links, one per line. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
+          <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
+          <span id="o-links-hint" class="hint">Paste Onshape document links, one per line. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
         </label>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
         <div class="actions">
@@ -93,9 +93,9 @@
       </form>
 
       <div id="o-run" class="panel" hidden>
-        <div id="o-paused" class="paused" hidden></div>
-        <div class="progress"><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
-        <p id="o-step-text" class="step-text"></p>
+        <div id="o-paused" role="status" class="paused" hidden></div>
+        <div class="progress"><div class="bar" role="progressbar" aria-label="Export progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text"></span></div>
+        <p id="o-step-text" role="status" class="step-text"></p>
         <p id="o-requests" class="hint" role="status"></p>
         <ul id="o-saved" class="saved"></ul>
         <div class="actions">
@@ -106,7 +106,7 @@
         </div>
       </div>
 
-      <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg"></span></p>
+      <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg" role="status"></span></p>
     </section>
   </main>
   <script src="app.js"></script>
