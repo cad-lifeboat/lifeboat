@@ -31,9 +31,16 @@
     "category": "Utility",
     "shortDescription": "Get your designs out of your cloud CAD, onto your own disk.",
     "longDescription": "CAD Lifeboat installs the Fusion Bulk Export add-in into Fusion, and exports your Onshape documents through your own browser. It only reads from your accounts.",
-    "copyright": "Copyright (c) 2026 The CAD Lifeboat contributors",
+    "publisher": "CAD Lifeboat contributors",
+    "copyright": "(c) 2026 contributors",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": { "minimumSystemVersion": "11.0" },
-    "windows": { "nsis": { "installMode": "currentUser" } }
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English"],
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
   }
 }
