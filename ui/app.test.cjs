@@ -253,3 +253,23 @@ test('Escape in a text field preserves the page and draft', () => {
   assert.equal(a.el('onshape').hidden, false);
   assert.equal(a.el('o-links').value, 'unfinished link');
 });
+
+test('installer metadata is shared across desktop bundles', () => {
+  const { bundle } = JSON.parse(fs.readFileSync(__dirname + '/../app/tauri.conf.json', 'utf8'));
+  assert.equal(bundle.publisher, 'CAD Lifeboat contributors');
+  assert.equal(bundle.copyright, '(c) 2026 contributors');
+  assert.equal(bundle.macOS.minimumSystemVersion, '11.0');
+  assert.ok(bundle.targets.includes('deb'));
+  assert.ok(bundle.targets.includes('appimage'));
+});
+
+test('per-user installer uses plain wording and an optional desktop shortcut', () => {
+  const { nsis } = JSON.parse(fs.readFileSync(__dirname + '/../app/tauri.conf.json', 'utf8')).bundle.windows;
+  assert.equal(nsis.installMode, 'currentUser');
+  assert.deepEqual(nsis.languages, ['English']);
+  assert.equal(nsis.installerHooks, 'installer/hooks.nsh');
+  const hooks = fs.readFileSync(__dirname + '/../app/' + nsis.installerHooks, 'utf8');
+  assert.match(hooks, /!define MUI_WELCOMEPAGE_TEXT "This installs CAD Lifeboat for your Windows account\./);
+  assert.match(hooks, /!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);
+  assert.doesNotMatch(hooks, /RequestExecutionLevel admin/);
+});

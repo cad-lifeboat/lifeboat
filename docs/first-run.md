@@ -26,6 +26,7 @@ The warning and button names can vary by system version and security settings.
 1. Double-click `CAD.Lifeboat_<version>_x64-setup.exe`.
 2. If a blue **Windows protected your PC** box appears, click **More info**, then **Run anyway**.
 3. The `.exe` installer installs for your user and adds CAD Lifeboat to the Start menu.
+   A desktop shortcut is optional and starts unchecked. Apps lists the publisher as CAD Lifeboat contributors.
    It normally needs no administrator rights. If **Run anyway** is unavailable, your computer’s
    policy may require an administrator’s help.
 
