@@ -804,17 +804,57 @@ pub struct NetHttp {
 #[cfg(feature = "net")]
 impl NetHttp {
     pub fn new() -> NetHttp {
-        let agent = ureq::AgentBuilder::new()
-            .redirects(0)
-            // The whole download, slow links included; stalls are caught by the read timeout.
-            .timeout(Duration::from_secs(1800))
-            .try_proxy_from_env(true)
-            .timeout_connect(Duration::from_secs(15))
-            .timeout_read(Duration::from_secs(60))
-            .user_agent(concat!("Lifeboat/", env!("CARGO_PKG_VERSION")))
-            .build();
+        let agent = download_agent(true);
         NetHttp { agent }
     }
+}
+
+// Keep redirects and error responses visible so the application can validate them.
+#[cfg(feature = "net")]
+fn download_agent(environment_proxy: bool) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .proxy(if environment_proxy {
+            ureq::Proxy::try_from_env()
+        } else {
+            None
+        })
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(1800)))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .user_agent(concat!("Lifeboat/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
+}
+
+#[cfg(feature = "net")]
+fn checked_status(
+    response: ureq::http::Response<ureq::Body>,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let code = response.status().as_u16();
+    if code >= 400 {
+        Err(status_error(code, &response))
+    } else {
+        Ok(response)
+    }
+}
+
+#[cfg(feature = "net")]
+fn connection_error(error: ureq::Error) -> String {
+    let kind = match error {
+        ureq::Error::HostNotFound => "Dns Failed",
+        ureq::Error::ConnectionFailed => "Connection Failed",
+        ureq::Error::Io(ref e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
+            "Connection Failed"
+        }
+        ureq::Error::BadUri(_) | ureq::Error::Http(_) => "Bad URL",
+        ureq::Error::InvalidProxyUrl => "Malformed proxy",
+        ureq::Error::ConnectProxyFailed(_) => "Proxy failed to connect",
+        _ => "Network Error",
+    };
+    format!("no connection ({kind})")
 }
 
 #[cfg(feature = "net")]
@@ -847,13 +887,7 @@ impl Http for NetHttp {
             let exclusions = std::env::var("NO_PROXY")
                 .or_else(|_| std::env::var("no_proxy"))
                 .unwrap_or_default();
-            let direct = ureq::AgentBuilder::new()
-                .redirects(0)
-                .timeout_connect(Duration::from_secs(15))
-                .timeout_read(Duration::from_secs(60))
-                // GitHub's API refuses requests without a User-Agent.
-                .user_agent(concat!("Lifeboat/", env!("CARGO_PKG_VERSION")))
-                .build();
+            let direct = download_agent(false);
             let agent = if bypass_proxy(host, &exclusions) {
                 &direct
             } else {
@@ -861,9 +895,11 @@ impl Http for NetHttp {
             };
             let reply = agent
                 .get(&current)
-                .timeout(remaining)
-                .set("Accept-Encoding", "identity")
-                .set(
+                .config()
+                .timeout_global(Some(remaining))
+                .build()
+                .header("Accept-Encoding", "identity")
+                .header(
                     "Accept",
                     if current.starts_with("https://api.github.com/") {
                         "application/vnd.github+json"
@@ -872,16 +908,16 @@ impl Http for NetHttp {
                     },
                 )
                 .call()
-                .map_err(|e| match e {
-                    ureq::Error::Status(code, reply) => status_error(code, &reply),
-                    ureq::Error::Transport(t) => format!("no connection ({})", t.kind()),
-                })?;
-            if matches!(reply.status(), 301 | 302 | 303 | 307 | 308) {
+                .map_err(connection_error)?;
+            let reply = checked_status(reply)?;
+            if matches!(reply.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if hop == 5 {
                     return Err("too many GitHub redirects".into());
                 }
                 let location = reply
-                    .header("Location")
+                    .headers()
+                    .get("Location")
+                    .and_then(|v| v.to_str().ok())
                     .ok_or("GitHub redirect has no location")?;
                 let next = if location.starts_with('/') && !location.starts_with("//") {
                     let authority = current[8..].split('/').next().unwrap_or_default();
@@ -933,10 +969,19 @@ fn github_url(url: &str) -> bool {
 }
 
 #[cfg(feature = "net")]
-fn status_error(code: u16, response: &ureq::Response) -> String {
-    if code == 429 || (code == 403 && response.header("X-RateLimit-Remaining") == Some("0")) {
+fn status_error(code: u16, response: &ureq::http::Response<ureq::Body>) -> String {
+    if code == 429
+        || (code == 403
+            && response
+                .headers()
+                .get("X-RateLimit-Remaining")
+                .and_then(|v| v.to_str().ok())
+                == Some("0"))
+    {
         let retry = response
-            .header("Retry-After")
+            .headers()
+            .get("Retry-After")
+            .and_then(|v| v.to_str().ok())
             .map(|s| format!(" Retry after {s}."))
             .unwrap_or_default();
         return format!("GitHub rate limit reached.{retry} Try again later.");
@@ -946,23 +991,27 @@ fn status_error(code: u16, response: &ureq::Response) -> String {
 
 #[cfg(feature = "net")]
 fn read_download(
-    response: ureq::Response,
+    response: ureq::http::Response<ureq::Body>,
     limit: usize,
     progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<Vec<u8>, String> {
     if response
-        .header("Content-Encoding")
+        .headers()
+        .get("Content-Encoding")
+        .and_then(|v| v.to_str().ok())
         .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
     {
         return Err("GitHub sent an unsupported content encoding".into());
     }
     let total = response
-        .header("Content-Length")
+        .headers()
+        .get("Content-Length")
+        .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
     if total.map(|t| t > limit as u64).unwrap_or(false) {
         return Err("the file is larger than expected".into());
     }
-    let mut reader = response.into_reader().take(limit as u64 + 1);
+    let mut reader = response.into_body().into_reader().take(limit as u64 + 1);
     let mut data = Vec::new();
     let mut chunk = [0u8; 64 * 1024];
     loop {
@@ -988,13 +1037,68 @@ fn read_download(
 mod regression_tests {
     use super::*;
     #[cfg(feature = "net")]
+    fn local_response(wire: &str) -> ureq::http::Response<ureq::Body> {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let wire = wire.to_owned();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            stream.write_all(wire.as_bytes()).unwrap();
+        });
+        let response = download_agent(false)
+            .get(format!("http://{address}/"))
+            .call()
+            .unwrap();
+        server.join().unwrap();
+        response
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn download_body_preserves_bytes_and_progress() {
+        let response = local_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        let mut progress = Vec::new();
+        assert_eq!(read_download(response, 5, &mut |n, total| progress.push((n, total))).unwrap(), b"hello");
+        assert_eq!(progress.last(), Some(&(5, Some(5))));
+        assert_eq!(connection_error(ureq::Error::HostNotFound), "no connection (Dns Failed)");
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn download_status_and_redirects_remain_visible() {
+        for code in [403, 404, 429, 500] {
+            let response = local_response(&format!(
+                "HTTP/1.1 {code} Error\r\nContent-Length: 0\r\n\r\n"
+            ));
+            let expected = if code == 429 {
+                "GitHub rate limit reached. Try again later.".to_owned()
+            } else {
+                format!("GitHub answered {code}")
+            };
+            assert_eq!(checked_status(response).unwrap_err(), expected);
+        }
+        let response =
+            local_response("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(checked_status(response).unwrap().status().as_u16(), 302);
+    }
+
+    #[cfg(feature = "net")]
     #[test]
     fn download_response_limits_encoding_and_rate_limits() {
         let read = |headers: &str, body: &str, limit| {
-            let response = ureq::Response::new(200, "OK", body).unwrap();
-            // Parse a wire response to exercise headers as well as the body.
-            let wire = format!("HTTP/1.1 200 OK\r\n{headers}\r\n{body}");
-            let response = wire.parse::<ureq::Response>().unwrap_or(response);
+            let response = local_response(&format!(
+                "HTTP/1.1 200 OK\r\n{headers}Connection: close\r\n\r\n{body}"
+            ));
             read_download(response, limit, &mut |_, _| {})
         };
         assert!(read("Content-Encoding: gzip\r\n", "compressed", 100)
@@ -1003,9 +1107,9 @@ mod regression_tests {
         assert!(read("Content-Length: 20\r\n", "short", 100).is_err());
         assert!(read("", "12345", 4).is_err());
         for (code, header) in [(403, "X-RateLimit-Remaining: 0"), (429, "Retry-After: 60")] {
-            let response: ureq::Response = format!("HTTP/1.1 {code} Error\r\n{header}\r\n\r\n")
-                .parse()
-                .unwrap();
+            let response = local_response(&format!(
+                "HTTP/1.1 {code} Error\r\n{header}\r\nContent-Length: 0\r\n\r\n"
+            ));
             assert!(status_error(code, &response).contains("rate limit"));
         }
         assert!(bypass_proxy("api.github.com", ".github.com:443"));
