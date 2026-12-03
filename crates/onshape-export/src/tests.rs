@@ -23,10 +23,8 @@ fn zip_central_directory_follows_the_format() {
     // Walks the archive the way unzip does: from the end record through every central entry
     // to its local header. Each central entry is 46 bytes plus its name.
     let names = ["manifest.json", "partstudios/p/export.step", "x.json"];
-    let entries: Vec<(String, Vec<u8>)> = names
-        .iter()
-        .map(|n| (n.to_string(), format!("data of {n}").into_bytes()))
-        .collect();
+    let entries: Vec<(String, Vec<u8>)> =
+        names.iter().map(|n| (n.to_string(), format!("data of {n}").into_bytes())).collect();
     let z = bundle::zip(&entries);
     let u16_at = |i: usize| u16::from_le_bytes([z[i], z[i + 1]]) as usize;
     let u32_at = |i: usize| u32::from_le_bytes(z[i..i + 4].try_into().unwrap()) as usize;
@@ -44,10 +42,7 @@ fn zip_central_directory_follows_the_format() {
         assert_eq!(u32_at(at + 20), data.len());
         let local = u32_at(at + 42);
         assert_eq!(u32_at(local), 0x04034b50);
-        assert_eq!(
-            &z[local + 30..local + 30 + u16_at(local + 26)],
-            name.as_bytes()
-        );
+        assert_eq!(&z[local + 30..local + 30 + u16_at(local + 26)], name.as_bytes());
         assert_eq!(&z[local + 30 + n..local + 30 + n + data.len()], &data[..]);
         at += 46 + n + x + c;
     }
