@@ -41,6 +41,11 @@ jobs:
       - run: cargo test -p lifeboat-core -p onshape-export
       - name: UI tests
         run: node --test ui/app.test.cjs
+      - name: Real browser tests (Chrome on the Linux runner)
+        if: runner.os == 'Linux'
+        run: |
+          export LIFEBOAT_TEST_BROWSER="$(command -v google-chrome || command -v google-chrome-stable)"
+          cargo test -p onshape-export -- --ignored real_browser_stream browser_profile_reuse_and_origin_guard --test-threads=1
 
   build:
     uses: ./.github/workflows/installers.yml
