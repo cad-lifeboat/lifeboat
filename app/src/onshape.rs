@@ -20,6 +20,7 @@ pub struct OnshapeState {
     running: Mutex<Option<Running>>,
     history: Mutex<History>,
     quitting: AtomicBool,
+    browser: Arc<onshape_export::BrowserCleanup>,
 }
 
 struct Running {
@@ -34,7 +35,10 @@ pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
 pub const STATE_FILE: &str = ".onshape-export-state.json";
 
 fn exporter(app: &AppHandle) -> Result<Box<dyn Exporter>, String> {
-    Ok(Box::new(Library { profile_dir: profile_dir(app)? }))
+    Ok(Box::new(Library {
+        profile_dir: profile_dir(app)?,
+        browser: app.state::<OnshapeState>().browser.clone(),
+    }))
 }
 
 pub fn available() -> bool {
@@ -43,11 +47,19 @@ pub fn available() -> bool {
 
 struct Library {
     profile_dir: PathBuf,
+    browser: Arc<onshape_export::BrowserCleanup>,
 }
 
 impl Exporter for Library {
-    fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String> {
-        let mut options = onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
+    fn export(
+        &self,
+        request: &Request,
+        events: &dyn Fn(Value),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let mut options =
+            onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
+        options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
         let forward = |event: onshape_export::Event| {
@@ -355,10 +367,31 @@ fn keep_waiting(elapsed: Duration, busy: bool) -> bool {
     busy && elapsed < EXIT_TIMEOUT
 }
 
-/// Stop once, allow cleanup for at most ten seconds, and honor a second close.
+pub fn stop_browser(app: &AppHandle) {
+    app.state::<OnshapeState>().browser.stop();
+}
+
+/// ExitRequested covers window close and the macOS application Quit command.
+/// Keep the event loop available while the export worker drops its browser.
 pub fn request_exit(app: &AppHandle) -> bool {
     let state = app.state::<OnshapeState>();
     if !begin_exit(&state.quitting) {
+        stop_browser(app);
+        return false;
+    }
+    let busy = match state.running.try_lock() {
+        Ok(running) => {
+            if let Some(running) = running.as_ref() {
+                running.cancel.store(true, Ordering::SeqCst);
+                true
+            } else {
+                false
+            }
+        }
+        Err(_) => true,
+    };
+    if !busy {
+        stop_browser(app);
         return false;
     }
     let app = app.clone();
@@ -366,7 +399,6 @@ pub fn request_exit(app: &AppHandle) -> bool {
         let started = Instant::now();
         loop {
             let state = app.state::<OnshapeState>();
-            // Do not let a worker holding the slot lock defeat the deadline.
             let busy = match state.running.try_lock() {
                 Ok(running) => {
                     if let Some(running) = running.as_ref() {
@@ -383,6 +415,7 @@ pub fn request_exit(app: &AppHandle) -> bool {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        stop_browser(&app);
         app.exit(0);
     });
     true
@@ -446,7 +479,7 @@ mod tests {
     }
 
     #[test]
-    fn second_close_skips_cleanup_wait() {
+    fn second_quit_exits_immediately() {
         let quitting = AtomicBool::new(false);
         assert!(begin_exit(&quitting));
         assert!(!begin_exit(&quitting));

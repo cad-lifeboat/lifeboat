@@ -496,22 +496,22 @@ fn detached_tab_with_live_window_is_reopened() {
                     let reply = if index == 1 {
                         json!({"method":"Inspector.detached"})
                     } else {
+                        assert_eq!(request["method"], "Page.navigate");
                         json!({"id":request["id"], "result":{}})
                     };
                     ws.send(tungstenite::Message::text(reply.to_string()))
                         .unwrap();
                     if index == 4 {
-                        let request = ws.read().unwrap();
-                        let request: Value =
-                            serde_json::from_str(request.to_text().unwrap()).unwrap();
-                        ws.send(tungstenite::Message::text(
-                            json!({"id":request["id"],"result":{"result":{"value":"complete"}}})
-                                .to_string(),
-                        ))
-                        .unwrap();
-                        if let Ok(request) = ws.read() {
+                        // Navigation returns without waiting for every page resource.
+                        // The next command must retry the interrupted fetch, not poll readyState.
+                        {
+                            let request = ws.read().unwrap();
                             let request: Value =
                                 serde_json::from_str(request.to_text().unwrap()).unwrap();
+                            assert_eq!(request["method"], "Runtime.evaluate");
+                            let expression = request["params"]["expression"].as_str().unwrap();
+                            assert!(expression.contains("fetch(path"));
+                            assert!(!expression.contains("document.readyState"));
                             let value = if binary {
                                 json!({"status":200,"stream":"download"})
                             } else {

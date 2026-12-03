@@ -187,6 +187,7 @@ fn main() {
                 }
             }
             if let tauri::RunEvent::Exit = event {
+                onshape::stop_browser(app);
                 onshape::remove_agent(app);
             }
         });

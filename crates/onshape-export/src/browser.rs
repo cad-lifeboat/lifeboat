@@ -262,10 +262,50 @@ pub(crate) fn prepare_profile(profile: &Path) -> Result<(), String> {
     })
 }
 
+/// Independent emergency cleanup for an app that must exit before its export worker returns.
+#[derive(Default)]
+pub struct BrowserCleanup {
+    state: Mutex<CleanupState>,
+}
+
+#[derive(Default)]
+struct CleanupState {
+    closing: bool,
+    process: Option<(PathBuf, Option<u32>)>,
+}
+
+impl BrowserCleanup {
+    /// Permanently prevent further launches and stop only the browser this export started.
+    pub fn stop(&self) {
+        self.stop_with(|profile, pid| {
+            let pid = pid.or_else(|| main_pid(profile));
+            if let Some(pid) = pid {
+                #[cfg(windows)]
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/T", "/F"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                #[cfg(not(windows))]
+                signal(pid, "-KILL");
+            }
+        });
+    }
+
+    fn stop_with(&self, stop: impl FnOnce(&Path, Option<u32>)) {
+        let mut state = self.state.lock().unwrap();
+        state.closing = true;
+        if let Some((profile, pid)) = state.process.take() {
+            stop(&profile, pid);
+        }
+    }
+}
+
 // ---------- the browser ----------
 pub(crate) struct Browser {
     process: Process,
     port: u16,
+    cleanup: Option<Arc<BrowserCleanup>>,
 }
 
 /// How the browser was started, and so how it is stopped.
@@ -294,6 +334,8 @@ pub(crate) fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
         "--no-first-run",
         "--no-default-browser-check",
         "--new-window",
+        "--window-size=800,650",
+        "--window-position=780,40",
         "about:blank",
     ] {
         args.push(a.to_string());
@@ -386,24 +428,56 @@ fn existing_port(profile: &Path) -> Option<u16> {
     (version["webSocketDebuggerUrl"].as_str() == Some(expected.as_str())).then_some(port)
 }
 
+#[cfg(test)]
 pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> {
+    launch_tracked(profile, headless, None)
+}
+
+pub(crate) fn launch_tracked(
+    profile: &Path,
+    headless: bool,
+    cleanup: Option<Arc<BrowserCleanup>>,
+) -> Result<Browser, String> {
+    if cleanup
+        .as_ref()
+        .is_some_and(|c| c.state.lock().unwrap().closing)
+    {
+        return Err("Export stopped.".into());
+    }
     if let Some(port) = existing_port(profile) {
         return Ok(Browser {
             process: Process::Reused,
             port,
+            cleanup: None,
         });
     }
     let exe = find_browser().ok_or_else(install_browser_message)?;
-    launch_executable(profile, &exe, headless, Duration::from_secs(30))
+    launch_executable_tracked(profile, &exe, headless, Duration::from_secs(30), cleanup)
 }
 
+#[cfg(test)]
 pub(crate) fn launch_executable(
     profile: &Path,
     exe: &Path,
     headless: bool,
     timeout: Duration,
 ) -> Result<Browser, String> {
+    launch_executable_tracked(profile, exe, headless, timeout, None)
+}
+
+fn launch_executable_tracked(
+    profile: &Path,
+    exe: &Path,
+    headless: bool,
+    timeout: Duration,
+    cleanup: Option<Arc<BrowserCleanup>>,
+) -> Result<Browser, String> {
     prepare_profile(profile)?;
+    // Serialize launch and emergency stop so a quit during startup cannot miss the process.
+    let mut record = cleanup.as_ref().map(|c| c.state.lock().unwrap());
+    if record.as_ref().is_some_and(|r| r.closing) {
+        return Err("Export stopped.".into());
+    }
     let port_file = profile.join("DevToolsActivePort");
     let args = browser_args(profile, headless);
     let mut process = match app_bundle(exe).filter(|_| cfg!(target_os = "macos")) {
@@ -439,14 +513,35 @@ pub(crate) fn launch_executable(
             )
         }
     };
+    if let Some(record) = record.as_mut() {
+        record.process = Some((
+            profile.to_path_buf(),
+            match &process {
+                Process::Child(child) => Some(child.id()),
+                _ => None,
+            },
+        ));
+    }
+    drop(record);
     let start = Instant::now();
     loop {
+        if cleanup
+            .as_ref()
+            .is_some_and(|c| c.state.lock().unwrap().closing)
+        {
+            process.stop();
+            return Err("Export stopped.".into());
+        }
         if let Ok(text) = std::fs::read_to_string(&port_file) {
             if let Some(port) = text.lines().next().and_then(|l| l.trim().parse().ok()) {
                 if let Process::Opened { profile, pid } = &mut process {
                     *pid = main_pid(profile);
                 }
-                return Ok(Browser { process, port });
+                return Ok(Browser {
+                    process,
+                    port,
+                    cleanup,
+                });
             }
         }
         if let Process::Child(child) = &mut process {
@@ -463,6 +558,9 @@ pub(crate) fn launch_executable(
         }
         if start.elapsed() >= timeout {
             process.stop();
+            if let Some(cleanup) = &cleanup {
+                cleanup.state.lock().unwrap().process = None;
+            }
             return Err("The browser did not open its control port within 30 seconds. Check that its profile folder is writable, close the browser using this profile, and try again.".into());
         }
         thread::sleep(Duration::from_millis(200));
@@ -651,25 +749,18 @@ impl Tab {
 
     pub(crate) fn goto(&mut self, url: &str) -> Result<(), String> {
         self.call("Page.navigate", json!({"url": url}))?;
-        let start = Instant::now();
-        thread::sleep(Duration::from_millis(500));
-        while start.elapsed() < Duration::from_secs(60) {
-            match self.eval("document.readyState") {
-                Ok(v) if v.as_str() == Some("complete") => return Ok(()),
-                Ok(_) => {}
-                // Redirects (a company's single sign-on) replace the page while we ask.
-                Err(e) if e.starts_with(BROWSER_ERROR) => {}
-                Err(e) => return Err(e),
-            }
-            thread::sleep(Duration::from_millis(300));
-        }
-        Err("Onshape did not finish loading. Check your connection and click Export again.".into())
+        // Session probes already tolerate redirects and a page that is still loading.
+        // Waiting for readyState=complete also waits for unrelated page resources.
+        Ok(())
     }
 }
 
 impl Drop for Browser {
     fn drop(&mut self) {
         self.process.stop();
+        if let Some(cleanup) = &self.cleanup {
+            cleanup.state.lock().unwrap().process = None;
+        }
     }
 }
 impl Browser {
@@ -875,5 +966,66 @@ impl Tab {
             text,
             retry_after: r["retry_after"].as_str().map(str::to_owned),
         })
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::*;
+
+    #[test]
+    fn recorded_browser_is_stopped_once() {
+        let cleanup = BrowserCleanup::default();
+        cleanup.state.lock().unwrap().process = Some((PathBuf::from("profile"), Some(42)));
+        let mut stopped = false;
+        cleanup.stop_with(|profile, pid| {
+            assert_eq!(profile, Path::new("profile"));
+            assert_eq!(pid, Some(42));
+            stopped = true;
+        });
+        assert!(stopped);
+        assert!(cleanup.state.lock().unwrap().closing);
+        cleanup.stop_with(|_, _| panic!("already stopped"));
+    }
+
+    #[test]
+    fn quit_prevents_a_late_browser_launch() {
+        let cleanup = Arc::new(BrowserCleanup::default());
+        cleanup.stop();
+        assert!(launch_tracked(Path::new("unused-profile"), false, Some(cleanup)).is_err());
+    }
+
+    #[test]
+    fn navigation_does_not_wait_for_page_resources() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let message = ws.read().unwrap();
+            let request: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            assert_eq!(request["method"], "Page.navigate");
+            ws.send(Message::text(
+                json!({"id": request["id"], "result": {}}).to_string(),
+            ))
+            .unwrap();
+            // No readyState reply: navigation must return after the command.
+        });
+        let (ws, _) = tungstenite::connect(format!("ws://{address}").as_str()).unwrap();
+        let mut tab = Tab {
+            port: address.port(),
+            ws,
+            next: 1,
+            cancel: None,
+        };
+        tab.goto("https://cad.onshape.com").unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn browser_window_has_bounded_size_and_separate_position() {
+        let args = browser_args(Path::new("profile"), false);
+        assert!(args.iter().any(|a| a == "--window-size=800,650"));
+        assert!(args.iter().any(|a| a == "--window-position=780,40"));
     }
 }

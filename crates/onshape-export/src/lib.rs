@@ -16,7 +16,7 @@ mod fetch;
 mod links;
 mod resume;
 mod time;
-pub use browser::find_browser;
+pub use browser::{find_browser, BrowserCleanup};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport};
 pub use links::{parse_link, valid_host, Link};
 use time::utc_now;
@@ -74,6 +74,7 @@ pub struct Options {
     pub min_interval: Duration,
     pub headless: bool,
     pub save_step: bool,
+    pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
     pub fn new(profile_dir: PathBuf, out_dir: PathBuf) -> Self {
@@ -84,6 +85,7 @@ impl Options {
             min_interval: Duration::from_secs(2),
             headless: false,
             save_step: true,
+            browser_cleanup: None,
         }
     }
 }
@@ -140,7 +142,11 @@ pub fn export(
         events(Event::Step {
             text: "Opening Onshape in the browser…".into(),
         });
-        let browser = browser::launch(&opts.profile_dir, opts.headless)?;
+        let browser = browser::launch_tracked(
+            &opts.profile_dir,
+            opts.headless,
+            opts.browser_cleanup.clone(),
+        )?;
         let mut tab = browser.tab()?;
         export_with_transport(links, opts, events, cancel, &mut tab, &SystemClock)
     })();
@@ -170,6 +176,7 @@ pub fn export_with_transport(
         min_interval: opts.min_interval,
         headless: opts.headless,
         save_step: opts.save_step,
+        browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
     let mut summary = Summary::default();
@@ -257,6 +264,9 @@ pub fn export_with_transport(
                     }
                     Err(e) => {
                         f.check()?;
+                        if e.starts_with("The browser window was closed.") {
+                            return Err(e);
+                        }
                         summary.failed += 1;
                         events(Event::Error { plain: e });
                     }
@@ -343,6 +353,9 @@ pub fn export_with_transport(
                         }
                         Err(e) => {
                             f.check()?;
+                            if e.starts_with("The browser window was closed.") {
+                                return Err(e);
+                            }
                             summary.failed += 1;
                             events(Event::Error { plain: e });
                         }
@@ -356,6 +369,10 @@ pub fn export_with_transport(
     summary.stopped = cancel.load(Ordering::Relaxed);
     if let Err(e) = run {
         if !summary.stopped {
+            if e.starts_with("The browser window was closed.") {
+                events(Event::Error { plain: e.clone() });
+                return Err(e);
+            }
             summary.failed += 1;
             events(Event::Error { plain: e });
         }
@@ -569,6 +586,33 @@ mod listing_tests {
             })
         }
     }
+    #[test]
+    fn closed_browser_is_returned_to_the_app() {
+        struct Closed;
+        impl Transport for Closed {
+            fn call(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<Value>,
+                _: bool,
+            ) -> Result<Response, String> {
+                Err("The browser window was closed. Click Export to open it again.".into())
+            }
+        }
+        let out = std::env::temp_dir().join(format!("onshape-closed-{}", std::process::id()));
+        let opts = Options::new(out.join("profile"), out.clone());
+        let result = export_with_transport(
+            &["https://cad.onshape.com/documents/0123456789abcdef01234567/m/0123456789abcdef01234568".into()],
+            &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut Closed, &SystemClock,
+        );
+        assert!(result
+            .unwrap_err()
+            .contains("The browser window was closed"));
+        let _ = std::fs::remove_dir_all(out);
+    }
+
     #[test]
     fn microversion_links_do_not_resolve_a_workspace() {
         struct Revision;
