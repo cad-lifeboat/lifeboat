@@ -153,3 +153,8 @@ textarea { resize: vertical; }
 .panel, .message, .card, .brand { overflow-wrap: anywhere; }
 .live .dot, .brand img { flex-shrink: 0; }
 .bar { min-width: 4em; }
+
+.folder-row button { white-space: nowrap; flex-shrink: 0; }
+.folder-full { display: none; overflow-wrap: anywhere; }
+.field:focus-within .folder-full { display: block; }
+#o-forget-msg:not(:empty) { display: block; margin-top: 8px; }
