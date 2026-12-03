@@ -1667,3 +1667,257 @@ fn save_error_explains_volume_file_size_limit() {
         PathBuf::from(r"\\server\share\a.step")
     );
 }
+
+#[test]
+fn bundle_manifest_matches_documented_contract() {
+    let doc = include_str!("../../../docs/onshape-bundle.md");
+    let fields: std::collections::BTreeMap<_, _> = doc
+        .lines()
+        .filter(|line| line.starts_with("| "))
+        .map(|line| line.split('|').map(str::trim).collect::<Vec<_>>())
+        .filter(|cells| cells[1] != "Field" && cells[1] != "---")
+        .map(|cells| (cells[1], (cells[2], cells[3])))
+        .collect();
+    assert!(!fields.is_empty());
+    fn check(
+        value: &Value,
+        path: &str,
+        fields: &std::collections::BTreeMap<&str, (&str, &str)>,
+        seen: &mut std::collections::BTreeSet<String>,
+    ) {
+        if !path.is_empty() {
+            let (kind, _) = fields
+                .get(path)
+                .unwrap_or_else(|| panic!("undocumented field: {path}"));
+            assert!(
+                match *kind {
+                    "string" => value.is_string(),
+                    "integer" => value.as_u64().is_some(),
+                    "boolean" => value.is_boolean(),
+                    "object" => value.is_object(),
+                    "array" => value.is_array(),
+                    "any" => true,
+                    _ => panic!("unknown documented type: {kind}"),
+                },
+                "wrong type for {path}"
+            );
+            seen.insert(path.to_owned());
+        }
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    let child_path = if path.is_empty() {
+                        key.clone()
+                    } else if path == "file_sources" {
+                        format!("{path}.*")
+                    } else {
+                        format!("{path}.{key}")
+                    };
+                    check(child, &child_path, fields, seen);
+                }
+                let prefix = if path.is_empty() {
+                    String::new()
+                } else {
+                    format!("{path}.")
+                };
+                for (field, (_, presence)) in fields {
+                    if let Some(key) = field.strip_prefix(&prefix) {
+                        if !key.contains('.')
+                            && !key.contains('[')
+                            && key != "*"
+                            && *presence == "required"
+                        {
+                            assert!(map.contains_key(key), "missing required field {field}");
+                        }
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    check(item, &format!("{path}[]"), fields, seen);
+                }
+            }
+            _ => {}
+        }
+    }
+    struct ContractTransport {
+        fake: Fake,
+        no_parts: bool,
+    }
+    impl Transport for ContractTransport {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            if path.starts_with("/parts/") || path.starts_with("/variables/") {
+                let (status, text) = if self.fake.missing_configuration {
+                    (404, String::new())
+                } else if path.starts_with("/parts/") {
+                    (
+                        200,
+                        if self.no_parts {
+                            "[]"
+                        } else {
+                            "[{\"partId\":\"p\"}]"
+                        }
+                        .into(),
+                    )
+                } else {
+                    (200, "[]".into())
+                };
+                return Ok(Response {
+                    status,
+                    text,
+                    retry_after: None,
+                });
+            }
+            self.fake.call(method, path, query, body, binary)
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for step in [false, true] {
+        for (missing_configuration, no_parts) in [(false, false), (true, false), (false, true)] {
+            let p = dir();
+            let opts = Options::new(p.join("profile"), p.clone());
+            let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+            let sink = |_: Event| {};
+            let mut fake = ContractTransport {
+                no_parts,
+                fake: Fake {
+                    limited: false,
+                    missing_configuration,
+                    step,
+                    downloaded: false,
+                },
+            };
+            let mut fetcher = Fetcher::new(
+                &mut fake,
+                &clock,
+                &sink,
+                Arc::new(AtomicBool::new(false)),
+                Duration::ZERO,
+            );
+            let link = parse_link(&link()).unwrap();
+            let (path, sidecar, _, _) = bundle::save(
+                &mut fetcher,
+                &link,
+                "mid",
+                "Document",
+                &json!({"id": ID, "name": "Part Studio"}),
+                &opts,
+            )
+            .unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let manifest: Value = serde_json::from_slice(
+                bundle::stored_member(&bytes, "manifest.json")
+                    .unwrap()
+                    .unwrap(),
+            )
+            .unwrap();
+            check(&manifest, "", &fields, &mut seen);
+            let mut offset = 0;
+            let mut names = Vec::new();
+            while bytes[offset..offset + 4] == 0x04034b50u32.to_le_bytes() {
+                let u16_at = |i| u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap()) as usize;
+                let u32_at = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
+                assert_eq!(u16_at(offset + 8), 0);
+                let start = offset + 30 + u16_at(offset + 26);
+                assert_eq!(u16_at(offset + 28), 0);
+                let name = std::str::from_utf8(&bytes[offset + 30..start]).unwrap();
+                assert!(bundle::stored_member(&bytes, name).unwrap().is_some());
+                let provenance = &manifest["file_sources"][name];
+                assert!(provenance.is_object());
+                let payload = bundle::stored_member(&bytes, name).unwrap().unwrap();
+                if name == "manifest.json" {
+                    assert_eq!(provenance["source"], "generated");
+                    assert!(provenance.get("size").is_none());
+                    assert!(provenance.get("crc32").is_none());
+                } else {
+                    assert_eq!(provenance["size"].as_u64(), Some(payload.len() as u64));
+                    assert_eq!(
+                        provenance["crc32"].as_u64(),
+                        Some(u64::from(bundle::crc32(payload)))
+                    );
+                    assert!(provenance["source"].as_str().unwrap().starts_with('/'));
+                }
+                names.push(name.to_owned());
+                offset = start + u32_at(offset + 18);
+            }
+            let mut expected = vec!["manifest.json".to_owned()];
+            for suffix in [
+                "features.json",
+                "bodydetails/index.json",
+                "configuration.json",
+                "variables.json",
+                "parts.json",
+                "sketches.json",
+                "featurescript-final.json",
+                "export.step",
+            ] {
+                if (matches!(
+                    suffix,
+                    "configuration.json" | "variables.json" | "parts.json"
+                ) && missing_configuration)
+                    || (suffix == "export.step" && (!step || no_parts))
+                {
+                    continue;
+                }
+                expected.push(format!("partstudios/{ID}/{suffix}"));
+            }
+            assert_eq!(names, expected);
+            assert_eq!(
+                manifest["file_sources"].as_object().unwrap().len(),
+                names.len()
+            );
+            for pointer in manifest["elements"][0]["files"]
+                .as_object()
+                .unwrap()
+                .values()
+            {
+                assert!(names
+                    .iter()
+                    .any(|name| Some(name.as_str()) == pointer.as_str()));
+            }
+            if let Some(ref sidecar) = sidecar {
+                assert_eq!(
+                    std::fs::read(sidecar).unwrap(),
+                    bundle::stored_member(&bytes, &format!("partstudios/{ID}/export.step"))
+                        .unwrap()
+                        .unwrap()
+                );
+            }
+
+            assert_eq!(manifest["schema"], BUNDLE_SCHEMA);
+            assert!(doc.contains(&format!("`{BUNDLE_SCHEMA}`")));
+            assert_eq!(
+                manifest["elements"][0]["files"]
+                    .get("configuration")
+                    .is_none(),
+                missing_configuration
+            );
+            assert_eq!(sidecar.is_some(), step && !no_parts);
+            assert_eq!(manifest["document"]["host"], link.host);
+            assert_eq!(
+                manifest["omitted"].as_array().unwrap().len(),
+                if missing_configuration { 3 } else { 0 }
+            );
+            for omission in manifest["omitted"].as_array().unwrap() {
+                assert_eq!(omission["status"], 404);
+                assert!(!names
+                    .iter()
+                    .any(|name| Some(name.as_str()) == omission["member"].as_str()));
+            }
+            std::fs::remove_dir_all(p).unwrap();
+        }
+    }
+    for field in fields.keys() {
+        assert!(
+            seen.contains(*field),
+            "documented field never exercised: {field}"
+        );
+    }
+}
