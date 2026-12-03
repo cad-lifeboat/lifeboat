@@ -17,8 +17,8 @@ jobs:
   release-metadata:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: python scripts/release.py check
@@ -35,17 +35,41 @@ jobs:
         os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test -p lifeboat-core -p onshape-export
       - name: UI tests
         run: node --test ui/app.test.cjs
-      - name: Real browser tests (Chrome on the Linux runner)
-        if: runner.os == 'Linux'
+      - name: Real browser tests (Chrome on all platforms)
+        shell: bash
+        timeout-minutes: 5
         run: |
-          export LIFEBOAT_TEST_BROWSER="$(command -v google-chrome || command -v google-chrome-stable)"
-          cargo test -p onshape-export -- --ignored real_browser_stream browser_profile_reuse_and_origin_guard --test-threads=1
+          case "$RUNNER_OS" in
+            Linux)
+              export LIFEBOAT_TEST_BROWSER="$(command -v google-chrome || command -v google-chrome-stable)"
+              ;;
+            macOS)
+              export LIFEBOAT_TEST_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+              # Keep Chromium's temporary Unix socket paths below the platform limit.
+              export TMPDIR=/tmp
+              ;;
+            Windows)
+              export LIFEBOAT_TEST_BROWSER="C:/Program Files/Google/Chrome/Application/chrome.exe"
+              ;;
+            *) exit 1 ;;
+          esac
+          test -f "$LIFEBOAT_TEST_BROWSER"
+          cargo test -p onshape-export -- --ignored real_browser_stream browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+      - name: Real browser tests (Edge on Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        timeout-minutes: 5
+        env:
+          LIFEBOAT_TEST_BROWSER: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
+        run: |
+          test -f "$LIFEBOAT_TEST_BROWSER"
+          cargo test -p onshape-export -- --ignored real_browser_stream browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
 
   build:
     uses: ./.github/workflows/installers.yml

@@ -88,6 +88,8 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). A Part Studio with only sketches has no STEP; the status `message` says so. |
 | `x-*` | any | | The requester's own fields; ignored. |
 
+Job files must be regular files (not links) of at most 1 MiB, in UTF-8 with or without a byte-order mark; duplicate JSON keys are rejected. `output_dir` must be an absolute path without `..` steps; network folders and folders reached through links are fine.
+
 Any other field, a wrong type, or a link that is not an Onshape document link fails the job at
 once (`failed`, reason `invalid_job`, the message saying what is wrong). An integer `protocol` other than
 `1` fails it with `unsupported_protocol`; a missing or wrongly typed value is `invalid_job`.

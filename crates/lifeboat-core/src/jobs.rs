@@ -13,7 +13,7 @@
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,6 +24,121 @@ pub const AGENT_ID: &str = "lifeboat-onshape";
 pub const JOBS_FOLDER: &str = "onshape-jobs";
 pub const FEATURES: &[&str] = &["export", "documents", "step", "cancel", "canceled", "paused_until", "saved"];
 const MAX_DOCUMENTS: usize = 500;
+
+// Bound both queue scanning and execution, including ignored extension fields.
+const MAX_JOB_BYTES: usize = 1024 * 1024;
+
+fn read_job(path: &Path) -> Result<Value, String> {
+    let read = || -> std::io::Result<Vec<u8>> {
+        if !fs::symlink_metadata(path)?.file_type().is_file() {
+            return Err(std::io::Error::other("Not a regular file"));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.custom_flags(0x00200000); // Open the reparse point itself.
+        }
+        let file = options.open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+            return Err(std::io::Error::other("Not a regular file"));
+        }
+        let mut bytes = Vec::new();
+        file.take((MAX_JOB_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    };
+    let bytes = read()
+        .map_err(|_| "The job file must be a readable regular file, not a link.".to_string())?;
+    if bytes.len() > MAX_JOB_BYTES {
+        return Err("The job file exceeds the 1 MiB limit.".into());
+    }
+    // Value normally keeps the last duplicate key. Reject ambiguity instead, at every depth.
+    // Windows PowerShell 5 writes UTF-8 with a byte-order mark: accept it.
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let mut deserializer = serde_json::Deserializer::from_slice(json);
+    let value = <UniqueValue as serde::Deserialize>::deserialize(&mut deserializer)
+        .map_err(|_| "The job file must be valid UTF-8 JSON without duplicate keys.".to_string())?;
+    deserializer
+        .end()
+        .map_err(|_| "The job file has data after the JSON value.".to_string())?;
+    Ok(value.0)
+}
+
+struct UniqueValue(Value);
+
+impl<'de> serde::Deserialize<'de> for UniqueValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = UniqueValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("JSON without duplicate keys")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<UniqueValue, A::Error> {
+                let mut object = Map::new();
+                while let Some((key, value)) = map.next_entry::<String, UniqueValue>()? {
+                    if object.insert(key, value.0).is_some() {
+                        return Err(serde::de::Error::custom("Duplicate key"));
+                    }
+                }
+                Ok(UniqueValue(Value::Object(object)))
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<UniqueValue, A::Error> {
+                let mut values = Vec::new();
+                while let Some(value) = seq.next_element::<UniqueValue>()? {
+                    values.push(value.0);
+                }
+                Ok(UniqueValue(Value::Array(values)))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<UniqueValue, E> {
+                Ok(UniqueValue(json!(v)))
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<UniqueValue, E> {
+                Ok(UniqueValue(json!(v)))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<UniqueValue, E> {
+                Ok(UniqueValue(json!(v)))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<UniqueValue, E> {
+                Ok(UniqueValue(json!(v)))
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<UniqueValue, E> {
+                Ok(UniqueValue(json!(v)))
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<UniqueValue, E> {
+                Ok(UniqueValue(Value::Null))
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
+}
+
+fn safe_output(path: &Path) -> bool {
+    // The requester runs as the same person, so the system's own permissions guard system
+    // folders. What is refused here is what cannot mean a real folder: a relative path, a
+    // `..` step that walks out of the folder it names, a NUL, or the root itself. Network
+    // folders and folders reached through links (a NAS, /home on some systems) are allowed.
+    !path.to_string_lossy().contains('\0')
+        && path.is_absolute()
+        && path.parent().is_some()
+        && !path
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+}
 
 pub fn root(home: &Path) -> PathBuf {
     home.join(".cad-export")
@@ -174,7 +289,12 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
     if object.get("id").and_then(Value::as_str) != Some(id) {
         return Err("\"id\" must equal the file name without .json.".into());
     }
-    let requested = text("requested").ok_or("\"requested\" is missing.")?.to_owned();
+    let requested = text("requested")
+        .ok_or("\"requested\" is missing.")?
+        .to_owned();
+    if value.to_string().len() > MAX_JOB_BYTES {
+        return Err("The job contains too much text.".into());
+    }
     let requester = match object.get("requester") {
         None => String::new(),
         Some(Value::String(s)) if s.chars().count() <= 200 => s.clone(),
@@ -186,8 +306,8 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
         Some(_) => return Err("\"action\" must be \"export\".".into()),
     }
     let output_dir = PathBuf::from(text("output_dir").ok_or("\"output_dir\" is missing.")?);
-    if !output_dir.is_absolute() {
-        return Err("\"output_dir\" must be an absolute path.".into());
+    if !safe_output(&output_dir) {
+        return Err("\"output_dir\" must be an absolute folder path without \"..\" steps.".into());
     }
     let documents: Vec<String> = match object.get("documents") {
         Some(Value::Array(items)) if !items.is_empty() && items.len() <= MAX_DOCUMENTS => items
@@ -222,10 +342,13 @@ pub fn pending(home: &Path) -> Vec<(String, PathBuf)> {
             continue;
         }
         let path = entry.path();
-        let requested = fs::read_to_string(&path)
+        let requested = read_job(&path)
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            .and_then(|v| v.get("requested").and_then(Value::as_str).map(str::to_owned))
+            .and_then(|v| {
+                v.get("requested")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .unwrap_or_default();
         let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
         found.push((requested, modified, id.to_owned(), path));
@@ -513,9 +636,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     if !create_exclusive(&status.path, &status.value()).unwrap_or(false) {
         return None;
     }
-    let parsed = fs::read_to_string(&path)
-        .map_err(|_| "The job file could not be read.".to_string())
-        .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|_| "The job file is not valid JSON.".to_string()));
+    let parsed = read_job(&path);
     let job = match parsed {
         Ok(value) => {
             if !value.is_object() {
@@ -561,8 +682,12 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
         status.finish(State::Canceled, Some("canceled"), "Canceled. The documents saved so far are kept.");
         return Some(status.value());
     }
-    if fs::create_dir_all(&job.output_dir).is_err() {
-        status.finish(State::Failed, Some("output_unwritable"), "CAD Lifeboat cannot create or write the output folder.");
+    if !safe_output(&job.output_dir) || fs::create_dir_all(&job.output_dir).is_err() {
+        status.finish(
+            State::Failed,
+            Some("output_unwritable"),
+            "CAD Lifeboat cannot create or write the output folder.",
+        );
         return Some(status.value());
     }
 
@@ -752,5 +877,36 @@ mod link_regressions {
         assert!(parse_job("limit", &job).is_ok());
         job["documents"].as_array_mut().unwrap().push(link.into());
         assert!(parse_job("limit", &job).unwrap_err().contains("500"));
+    }
+}
+
+#[cfg(test)]
+mod input_races {
+    use super::*;
+
+    #[test]
+    fn deleted_or_replaced_listed_jobs_are_read_safely() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = jobs_dir(temp.path());
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("race.json");
+        fs::write(&path, "{}").unwrap();
+        assert_eq!(pending(temp.path()).len(), 1);
+        fs::remove_file(&path).unwrap();
+        assert!(read_job(&path).is_err());
+        fs::create_dir(&path).unwrap();
+        assert!(read_job(&path).is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::write(&path, r#"{"protocol":1,"protocol":1}"#).unwrap();
+        assert!(read_job(&path).is_err());
+    }
+
+    #[test]
+    fn oversized_sparse_files_are_rejected_before_parsing() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("huge.json");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(64 * 1024 * 1024).unwrap();
+        assert!(read_job(&path).unwrap_err().contains("1 MiB"));
     }
 }

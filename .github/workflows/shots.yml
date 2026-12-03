@@ -15,13 +15,13 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Build the installer (with the DevTools port, for the tour only)
@@ -47,7 +47,7 @@ jobs:
         run: |
           pip install websocket-client==1.8.0
           python scripts/shots/windows_tour.py "$env:LIFEBOAT_EXE" shots
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: Lifeboat-windows-shots
