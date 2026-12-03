@@ -145,3 +145,11 @@ requester ignores status fields it does not know. Anything else is protocol 2.
 
 One app holds an OS lock for the agent file and job queue; other open instances wait for ownership.
 After a crash, the next owner finishes queued, running or paused claims as `failed` with reason `interrupted`, keeping saved paths and never exporting those ids again.
+
+## Reference requester
+
+[request-export.py](examples/request-export.py) uses Python 3.9+ and only the standard library:
+`python docs/examples/request-export.py --output /absolute/export/folder <Onshape-link>`.
+It checks the agent, submits atomically, prints progress, and requests cancellation on Ctrl-C
+while waiting for acknowledgment. Exit codes: `0` done, `1` failed, `130` canceled,
+`2` discovery, input or file error. Use `--no-step` for bundles only or `--root` for a different protocol folder.
