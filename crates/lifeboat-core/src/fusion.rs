@@ -654,6 +654,12 @@ fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
         if entry.is_dir() {
             continue;
         }
+        // zip resolves `..` (with either slash) inside the archive, so a name that climbs out of
+        // the add-in folder would come back as a harmless-looking path; refuse it outright.
+        let name = entry.name().map_err(|_| bad("unreadable entry"))?;
+        if name.split(['/', '\\']).any(|part| part == "..") {
+            return Err(bad("a path outside its folder"));
+        }
         let Some(path) = entry.enclosed_name() else { return Err(bad("a path outside its folder")) };
         let parts: Vec<Component> = path.components().collect();
         // <top>/FusionBulkExport/<rest...>

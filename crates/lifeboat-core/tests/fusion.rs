@@ -283,9 +283,10 @@ fn the_built_in_zip_matches_its_published_checksum_and_version() {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(BUILTIN_ZIP)).unwrap();
     let manifest_name = archive
         .file_names()
+        .filter_map(Result::ok)
         .find(|name| name.ends_with("/FusionBulkExport/FusionBulkExport.manifest"))
         .expect("built-in add-in manifest")
-        .to_owned();
+        .into_owned();
     let manifest: serde_json::Value =
         serde_json::from_reader(archive.by_name(&manifest_name).unwrap()).unwrap();
     assert_eq!(manifest["version"].as_str(), Some(BUILTIN_VERSION));
@@ -726,4 +727,72 @@ fn rate_limit_failure_keeps_builtin_fallback_and_explanation() {
     let offer = choose_offer(&http);
     assert_eq!(offer.source, Source::BuiltIn);
     assert!(offer.note.unwrap().contains("rate limit"));
+}
+
+#[test]
+fn backslash_traversal_in_an_archive_keeps_old_copy() {
+    let d = dirs();
+    d.put_installed("0.4.2");
+    let mut buffer = std::io::Cursor::new(addin_zip("0.5.0"));
+    {
+        let mut archive = zip::ZipWriter::new_append(&mut buffer).unwrap();
+        archive
+            .start_file(
+                "release/FusionBulkExport/..\\..\\outside.py",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(b"# unexpected file").unwrap();
+        archive.finish().unwrap();
+    }
+    let bytes = buffer.into_inner();
+    assert!(install_zip(
+        &bytes,
+        &sha(&bytes),
+        "0.5.0",
+        &d.target(),
+        &mut no_progress()
+    )
+    .is_err());
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.4.2")
+    );
+}
+
+#[test]
+fn zip_entries_preserve_unix_modes_and_check_crc() {
+    use std::io::Read;
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut archive = zip::ZipWriter::new(&mut buffer);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .unix_permissions(0o755)
+            .system(zip::System::Unix);
+        archive
+            .start_file("release/FusionBulkExport/tool.py", options)
+            .unwrap();
+        archive.write_all(b"payload").unwrap();
+        archive.finish().unwrap();
+    }
+    let mut bytes = buffer.into_inner();
+    let offset;
+    {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(&bytes)).unwrap();
+        let mut entry = archive.by_index(0).unwrap();
+        assert_eq!(entry.unix_mode().unwrap() & 0o777, 0o755);
+        assert!(entry.enclosed_name().is_some());
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        assert_eq!(data, b"payload");
+        offset = entry.data_start().expect("known once the entry is read") as usize;
+    }
+    bytes[offset] ^= 1;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    assert!(archive
+        .by_index(0)
+        .unwrap()
+        .read_to_end(&mut Vec::new())
+        .is_err());
 }
