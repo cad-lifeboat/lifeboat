@@ -80,6 +80,9 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 Other programs on the same computer can ask CAD Lifeboat for an Onshape export with a job file, and
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
+For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
+or `--links-file FILE` (one link per line). `onshape-export --help` lists its options and exit codes.
+
 ## Building
 
 - Rust (stable) and Node.js 22 (for the Tauri command-line tool only; the window itself has no

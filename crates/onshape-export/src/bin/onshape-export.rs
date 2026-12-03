@@ -63,86 +63,316 @@ fn profile() -> Result<PathBuf, String> {
     };
     Ok(base.join("onshape-export/profile"))
 }
-fn run() -> Result<(), String> {
-    let (mut out, mut prof, mut state, mut json, mut links) = (None, None, None, false, Vec::new());
-    let mut save_step = true;
-    let mut args = std::env::args().skip(1);
+
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
+FILE contains one Onshape document link per line; blank lines are ignored.
+Missing output folders are created. --help and --version exit successfully.
+Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
+3 sign-in did not complete, 4 browser not found, 5 other export error, 130 stopped.
+Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
+--json prints library events as JSON lines. Output is intended for your own terminal.";
+
+#[derive(Debug)]
+enum Command {
+    Help,
+    Version,
+    Export {
+        out: PathBuf,
+        profile: Option<PathBuf>,
+        state: Option<PathBuf>,
+        json: bool,
+        save_step: bool,
+        links: Vec<String>,
+    },
+}
+fn validate_lines(input: &str, links: &mut Vec<String>) -> Result<(), String> {
+    for (n, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        if onshape_export::parse_link(line).is_none() {
+            return Err(format!("Invalid Onshape document link on line {}.", n + 1));
+        }
+        links.push(line.trim().to_owned());
+    }
+    Ok(())
+}
+fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
+    let (mut json, mut save_step, mut links) = (false, true, Vec::new());
+    let mut args = args.peekable();
     while let Some(a) = args.next() {
         match a.as_str() {
-            "--out" | "--profile" | "--state" => {
-                let v = PathBuf::from(args.next().ok_or("An option needs a path.")?);
-                match a.as_str() {
-                    "--out" => out = Some(v),
-                    "--profile" => prof = Some(v),
-                    _ => state = Some(v),
+            "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
+            "--out" | "--profile" | "--state" | "--links-file" => {
+                let value = args
+                    .next()
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or_else(|| format!("{a} needs a path."))?;
+                let slot = match a.as_str() {
+                    "--out" => &mut out,
+                    "--profile" => &mut profile,
+                    "--state" => &mut state,
+                    _ => &mut file,
+                };
+                if slot.replace(PathBuf::from(value)).is_some() {
+                    return Err(format!("{a} was given more than once."));
                 }
             }
-            "--no-step" => save_step = false,
             "--json" => json = true,
-            _ if a.starts_with('-') => return Err(
-                "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] LINK..."
-                    .into(),
-            ),
+            "--no-step" => save_step = false,
+            _ if a.starts_with('-') => return Err(format!("Unknown option: {a}. Use --help.")),
             _ => links.push(a),
         }
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
+    if let Some(file) = file {
+        if !links.is_empty() {
+            return Err("Use either --links-file or command-line links.".into());
+        }
+        let input = std::fs::read_to_string(file).map_err(|_| "Could not read the links file.")?;
+        validate_lines(&input, &mut links)?;
+    } else {
+        let mut validated = Vec::new();
+        validate_lines(&links.join("\n"), &mut validated)?;
+        links = validated;
+    }
     if links.is_empty() {
         return Err("Provide at least one Onshape document link.".into());
     }
-    let mut opts = Options::new(
-        match prof {
-            Some(p) => p,
-            None => profile()?,
-        },
+    Ok(Command::Export {
         out,
-    );
+        profile,
+        state,
+        json,
+        save_step,
+        links,
+    })
+}
+fn prepare_output(out: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(out).map_err(|_| "Could not open the chosen output folder.".into())
+}
+fn plain_event(e: &Event) -> String {
+    match e {
+        Event::Step { text } => text.clone(),
+        Event::Progress { n, total } => format!("{n}/{total} Part Studios done"),
+        Event::Request { count } => format!("Request {count}"),
+        Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
+        Event::Paused { until } => format!("Paused until {until}"),
+        Event::Saved { path } => format!("Saved {}", path.display()),
+        Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
+        Event::Error { plain } => plain.clone(),
+        Event::Finished {
+            saved,
+            failed,
+            stopped,
+        } => format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}"),
+    }
+}
+fn exit_code(
+    failed: bool,
+    stopped: bool,
+    sign_in: bool,
+    browser_missing: bool,
+    error: bool,
+) -> i32 {
+    if stopped {
+        130
+    } else if browser_missing {
+        4
+    } else if sign_in {
+        3
+    } else if error {
+        5
+    } else if failed {
+        1
+    } else {
+        0
+    }
+}
+fn run() -> Result<i32, String> {
+    let command = parse_args(std::env::args().skip(1))?;
+    let Command::Export {
+        out,
+        profile: prof,
+        state,
+        json,
+        save_step,
+        links,
+    } = command
+    else {
+        match command {
+            Command::Help => println!("{HELP}"),
+            Command::Version => println!("onshape-export {}", env!("CARGO_PKG_VERSION")),
+            _ => unreachable!(),
+        }
+        return Ok(0);
+    };
+    prepare_output(&out)?;
+    let mut opts = Options::new(prof.map(Ok).unwrap_or_else(profile)?, out);
     opts.state_file = state;
     opts.save_step = save_step;
     let cancel = Arc::new(AtomicBool::new(false));
     install();
     let flag = cancel.clone();
-    std::thread::spawn(move || loop {
-        if STOP.load(Ordering::Relaxed) {
-            flag.store(true, Ordering::Relaxed);
-            break;
+    let finished = Arc::new(AtomicBool::new(false));
+    let done = finished.clone();
+    let watcher = std::thread::spawn(move || {
+        while !done.load(Ordering::Relaxed) {
+            if STOP.load(Ordering::Relaxed) {
+                flag.store(true, Ordering::Relaxed);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
     });
+    let sign_in = std::cell::Cell::new(false);
     let result = onshape_export::export(
         &links,
         &opts,
         &|e| {
+            match &e {
+                Event::SignInNeeded => sign_in.set(true),
+                Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),
+                _ => {}
+            }
             if json {
                 println!("{}", serde_json::to_string(&e).unwrap());
             } else {
-                match e {
-                    Event::Step { text } => println!("{text}"),
-                    Event::Progress { n, total } => println!("{n}/{total} Part Studios done"),
-                    Event::Request { count } => println!("Request {count}"),
-                    Event::SignInNeeded => println!("Sign in to Onshape in the browser window."),
-                    Event::Paused { until } => println!("Paused until {until}"),
-                    Event::Saved { path } => println!("Saved {}", path.display()),
-                    Event::NoStep { .. } => {}
-                    Event::Error { plain } => println!("{plain}"),
-                    Event::Finished {
-                        saved,
-                        failed,
-                        stopped,
-                    } => println!("Finished: {saved} saved, {failed} failed, stopped: {stopped}"),
-                }
+                println!("{}", plain_event(&e));
             }
         },
         cancel,
-    )?;
-    if result.failed > 0 {
-        return Err("Some Part Studios could not be saved.".into());
-    }
-    Ok(())
+    );
+    finished.store(true, Ordering::Relaxed);
+    let _ = watcher.join();
+    let stopped = STOP.load(Ordering::Relaxed) || result.as_ref().is_ok_and(|s| s.stopped);
+    // The library exposes startup failures as plain strings.
+    let browser_missing = result.as_ref().err().is_some_and(|e| {
+        e == "Install Google Chrome, or use Microsoft Edge, then open this app again."
+    });
+    let failed = result.as_ref().is_ok_and(|s| s.failed > 0);
+    Ok(exit_code(
+        failed,
+        stopped,
+        sign_in.get() && (failed || result.is_err()),
+        browser_missing,
+        result.is_err(),
+    ))
 }
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("{e}");
-        std::process::exit(1);
+    let code = match run() {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{error}");
+            2
+        }
+    };
+    std::process::exit(code);
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn args(values: &[&str]) -> Result<Command, String> {
+        parse_args(values.iter().map(|v| v.to_string()))
+    }
+    const LINK: &str =
+        "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn help_and_version_without_export_arguments() {
+        assert!(matches!(args(&["--help"]).unwrap(), Command::Help));
+        assert!(matches!(args(&["--version"]).unwrap(), Command::Version));
+    }
+    #[test]
+    fn missing_and_unknown_options_are_errors() {
+        for values in [
+            vec![],
+            vec!["--out"],
+            vec!["--out", "--json"],
+            vec!["--unknown"],
+        ] {
+            assert!(args(&values).is_err());
+        }
+    }
+    #[test]
+    fn invalid_links_report_line_without_echoing_input() {
+        let error = validate_lines("\nsecret\n", &mut Vec::new()).unwrap_err();
+        assert!(error.contains("line 2"));
+        assert!(!error.contains("secret"));
+        assert!(args(&["--out", "exports", "invalid"])
+            .unwrap_err()
+            .contains("line 1"));
+    }
+    #[test]
+    fn links_file_and_inline_links_are_exclusive() {
+        assert!(args(&["--out", "exports", "--links-file", "links.txt", LINK]).is_err());
+        let mut links = Vec::new();
+        validate_lines(&format!("\n{LINK}\n\n{LINK}\n"), &mut links).unwrap();
+        assert_eq!(links.len(), 2);
+    }
+    #[test]
+    fn output_folder_is_created_and_files_are_rejected() {
+        let root = std::env::temp_dir().join(format!(
+            "onshape-cli-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let folder = root.join("nested");
+        prepare_output(&folder).unwrap();
+        assert!(folder.is_dir());
+        let file = root.join("file");
+        std::fs::write(&file, b"keep").unwrap();
+        assert!(prepare_output(&file).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"keep");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn exit_codes_distinguish_outcomes() {
+        assert_eq!(exit_code(false, false, false, false, false), 0);
+        assert_eq!(exit_code(true, false, false, false, false), 1);
+        assert_eq!(exit_code(true, true, false, false, false), 130);
+        assert_eq!(exit_code(true, false, true, false, false), 3);
+        assert_eq!(exit_code(true, false, false, true, false), 4);
+        assert_eq!(exit_code(true, false, false, false, true), 5);
+    }
+    #[test]
+    fn all_events_have_plain_output() {
+        let events = [
+            Event::Step {
+                text: "Reading documents".into(),
+            },
+            Event::Progress { n: 1, total: 2 },
+            Event::Request { count: 3 },
+            Event::SignInNeeded,
+            Event::Paused {
+                until: "later".into(),
+            },
+            Event::Saved {
+                path: PathBuf::from("part.step"),
+            },
+            Event::NoStep {
+                part_studio: "Sketch".into(),
+            },
+            Event::Error {
+                plain: "Could not save".into(),
+            },
+            Event::Finished {
+                saved: 1,
+                failed: 0,
+                stopped: false,
+            },
+        ];
+        for event in events {
+            assert!(!plain_event(&event).is_empty());
+        }
+        assert!(plain_event(&Event::Request { count: 3 }).contains('3'));
+        assert!(plain_event(&Event::Paused {
+            until: "later".into()
+        })
+        .contains("later"));
     }
 }
