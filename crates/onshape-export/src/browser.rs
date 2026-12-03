@@ -612,8 +612,8 @@ fn http(port: u16, method: &str, path: &str) -> Result<String, String> {
 /// Prefix of a DevTools protocol error, such as "Execution context was destroyed" while a
 /// sign-in page redirects. A closed window or a failing page script reads differently.
 const BROWSER_ERROR: &str = "browser: ";
-const TAB_DISCONNECTED: &str = "The Onshape tab was closed. Click Export to open it again.";
-const WINDOW_CLOSED: &str = "The browser window was closed. Click Export to open it again.";
+const TAB_DISCONNECTED: &str = "The Onshape tab was closed. Click Resume to open it again.";
+const WINDOW_CLOSED: &str = "The browser window was closed. Click Resume to open it again.";
 
 pub(crate) struct Tab {
     port: u16,
@@ -701,7 +701,7 @@ impl Tab {
             let Message::Text(text) = msg else { continue };
             let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
             if v["method"] == "Inspector.targetCrashed" {
-                return Err("The browser tab crashed. Click Export to try again.".into());
+                return Err("The browser tab crashed. Click Resume to try again.".into());
             }
             if v["method"] == "Inspector.detached" {
                 return Err(TAB_DISCONNECTED.into());
@@ -911,7 +911,7 @@ impl Tab {
             Ok(r) => r,
             // The page navigated away mid-call (sign-in redirects): not on the site yet.
             Err(e) if e.contains("Target crashed") => {
-                return Err("The browser tab crashed. Click Export to try again.".into());
+                return Err("The browser tab crashed. Click Resume to try again.".into());
             }
             Err(e)
                 if e.contains("Object reference chain is too long")
