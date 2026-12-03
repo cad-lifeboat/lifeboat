@@ -212,6 +212,7 @@ pub fn process_alive(pid: u32) -> bool {
 
 #[cfg(windows)]
 pub fn process_alive(pid: u32) -> bool {
+    use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     if pid == 0 {
@@ -223,9 +224,9 @@ pub fn process_alive(pid: u32) -> bool {
             return false;
         }
         let mut code: u32 = 0;
-        let ok = GetExitCodeProcess(handle, &mut code) != 0;
+        let ok: BOOL = GetExitCodeProcess(handle, &mut code);
         CloseHandle(handle);
-        ok && code == STILL_ACTIVE as u32
+        ok != 0 && code == STILL_ACTIVE as u32
     }
 }
 
@@ -1200,5 +1201,32 @@ mod regression_tests {
         assert!(!backup.exists());
         assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("9.0.0"));
         assert_eq!(fs::read_dir(target.previous_dir).unwrap().count(), 1);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_process_tests {
+    use super::process_alive;
+
+    #[test]
+    fn current_process_is_alive() {
+        assert!(process_alive(std::process::id()));
+    }
+
+    #[test]
+    fn invalid_process_is_not_alive() {
+        assert!(!process_alive(0));
+        assert!(!process_alive(u32::MAX));
+    }
+
+    #[test]
+    fn exited_process_is_not_alive() {
+        let mut child = std::process::Command::new("cmd")
+            .args(["/D", "/C", "exit 0"])
+            .spawn()
+            .expect("start child process");
+        let pid = child.id();
+        assert!(child.wait().expect("wait for child process").success());
+        assert!(!process_alive(pid));
     }
 }
