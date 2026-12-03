@@ -283,9 +283,10 @@ fn the_built_in_zip_matches_its_published_checksum_and_version() {
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(BUILTIN_ZIP)).unwrap();
     let manifest_name = archive
         .file_names()
+        .filter_map(Result::ok)
         .find(|name| name.ends_with("/FusionBulkExport/FusionBulkExport.manifest"))
         .expect("built-in add-in manifest")
-        .to_owned();
+        .into_owned();
     let manifest: serde_json::Value =
         serde_json::from_reader(archive.by_name(&manifest_name).unwrap()).unwrap();
     assert_eq!(manifest["version"].as_str(), Some(BUILTIN_VERSION));
@@ -784,7 +785,7 @@ fn zip_entries_preserve_unix_modes_and_check_crc() {
         let mut data = Vec::new();
         entry.read_to_end(&mut data).unwrap();
         assert_eq!(data, b"payload");
-        offset = entry.data_start() as usize;
+        offset = entry.data_start().expect("known once the entry is read") as usize;
     }
     bytes[offset] ^= 1;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
