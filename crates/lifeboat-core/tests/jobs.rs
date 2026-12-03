@@ -696,3 +696,197 @@ fn explicit_null_fields_are_not_defaults() {
         assert_eq!(result["reason"], "invalid_job", "{field}");
     }
 }
+
+#[test]
+fn hostile_bytes_fail_and_later_jobs_still_run() {
+    let cases = vec![
+        Vec::new(),
+        b"{\"id\":".to_vec(),
+        b"[]".to_vec(),
+        b"42".to_vec(),
+        vec![0xff],
+        b"{\"protocol\":1,\"protocol\":2}".to_vec(),
+        vec![b' '; 1024 * 1024 + 1],
+    ];
+    for bytes in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let path = job(temp.path(), "bad", "", json!({}));
+        fs::write(path, bytes).unwrap();
+        let agent = Agent::new(temp.path(), "1");
+        let fake = Fake::ok(vec![]);
+        let result = run_next(temp.path(), &agent, &fake, &|_, _| {}).unwrap();
+        assert_eq!(result["state"], "failed");
+        assert_eq!(result["reason"], "invalid_job");
+        assert!(!result["message"].as_str().unwrap().is_empty());
+        assert!(fake.seen.lock().unwrap().is_empty());
+        assert!(!temp.path().join("out").exists());
+        job(temp.path(), "later", "", json!({}));
+        assert_eq!(
+            run_next(temp.path(), &agent, &fake, &|_, _| {}).unwrap()["state"],
+            "done"
+        );
+    }
+}
+
+#[test]
+fn unsafe_output_paths_and_large_strings_are_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = json!({"id":"safe", "requested":"", "documents":[DOC], "output_dir":temp.path().join("out")});
+    for path in [
+        "relative/out".to_owned(),
+        temp.path()
+            .join("out/../escape")
+            .to_string_lossy()
+            .into_owned(),
+        "/".into(),
+    ] {
+        let mut value = base.clone();
+        value["output_dir"] = json!(path);
+        assert!(parse_job("safe", &value).is_err(), "{path}");
+    }
+    let mut value = base;
+    value["requested"] = json!("x".repeat(1024 * 1024));
+    assert!(parse_job("safe", &value).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_job_files_are_rejected_and_linked_folders_are_not() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let path = job(temp.path(), "linked", "", json!({}));
+    let target = temp.path().join("target");
+    fs::rename(&path, &target).unwrap();
+    symlink(&target, &path).unwrap();
+    let fake = Fake::ok(vec![]);
+    let result = run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &fake,
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(result["reason"], "invalid_job");
+    assert!(fake.seen.lock().unwrap().is_empty());
+    // A folder reached through a link is a real folder (/home is one on some systems).
+    let output = temp.path().join("redirect");
+    symlink(temp.path(), &output).unwrap();
+    let value =
+        json!({"id":"safe", "requested":"", "documents":[DOC], "output_dir":output.join("out")});
+    assert!(parse_job("safe", &value).is_ok());
+}
+
+#[test]
+fn network_folders_and_a_byte_order_mark_are_accepted() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = json!({"id":"safe", "requested":"", "documents":[DOC], "output_dir":temp.path().join("out")});
+    let share = if cfg!(windows) {
+        r"\\server\share\out"
+    } else {
+        "//server/share/out"
+    };
+    let mut value = base;
+    value["output_dir"] = json!(share);
+    assert!(parse_job("safe", &value).is_ok(), "{share}");
+
+    let path = job(temp.path(), "bom", "", json!({}));
+    let mut bytes = b"\xef\xbb\xbf".to_vec();
+    bytes.extend(fs::read(&path).unwrap());
+    fs::write(&path, bytes).unwrap();
+    let fake = Fake::ok(vec![]);
+    let result = run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &fake,
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(result["state"], "done");
+}
+
+#[test]
+fn directory_jobs_fail_without_exporting() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = job(temp.path(), "directory", "", json!({}));
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let fake = Fake::ok(vec![]);
+    let result = run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &fake,
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(result["reason"], "invalid_job");
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn two_instances_export_one_job_once() {
+    let temp = tempfile::tempdir().unwrap();
+    job(temp.path(), "race", "", json!({}));
+    let first = Agent::new(temp.path(), "1");
+    let second = Agent::new(temp.path(), "1");
+    let fake = Fake::ok(vec![]);
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for agent in [&first, &second] {
+            let fake = &fake;
+            let barrier = &barrier;
+            let home = temp.path();
+            scope.spawn(move || {
+                barrier.wait();
+                run_next(home, agent, fake, &|_, _| {});
+            });
+        }
+    });
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+    assert_eq!(status(temp.path(), "race")["state"], "done");
+}
+
+#[test]
+fn missing_and_wrong_typed_fields_fail_without_creating_output() {
+    for field in [
+        "protocol",
+        "id",
+        "requested",
+        "output_dir",
+        "documents",
+        "requester",
+        "action",
+        "step",
+    ] {
+        for replacement in [None, Some(json!({})), Some(json!(42))] {
+            if replacement.is_none() && ["requester", "action", "step"].contains(&field) {
+                continue;
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let path = job(temp.path(), "schema", "", json!({}));
+            let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            if let Some(value_for_field) = replacement {
+                value[field] = value_for_field;
+            } else {
+                value.as_object_mut().unwrap().remove(field);
+            }
+            fs::write(path, value.to_string()).unwrap();
+            let fake = Fake::ok(vec![]);
+            let result = run_next(
+                temp.path(),
+                &Agent::new(temp.path(), "1"),
+                &fake,
+                &|_, _| {},
+            )
+            .unwrap();
+            assert_eq!(result["state"], "failed", "{field}");
+            let expected = if field == "protocol" && value[field] == 42 {
+                "unsupported_protocol"
+            } else {
+                "invalid_job"
+            };
+            assert_eq!(result["reason"], expected, "{field}");
+            assert!(fake.seen.lock().unwrap().is_empty());
+            assert!(!temp.path().join("out").exists());
+        }
+    }
+}
