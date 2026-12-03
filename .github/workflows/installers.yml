@@ -42,7 +42,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf desktop-file-utils
       - name: Clippy (app)
         run: cargo clippy -p lifeboat --all-targets -- -D warnings
       - name: Tests (app)
@@ -56,6 +56,81 @@ jobs:
           mkdir -p out
           find target -path '*/release/bundle/*' -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.msi' -o -name '*.AppImage' -o -name '*.deb' \) -exec cp {} out/ \;
           ls -la out
+      - name: Inspect Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 - <<'PYTHON'
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import tempfile
+
+          def run(*args, **kwargs):
+              return subprocess.check_output(args, text=True, **kwargs)
+
+          def require(condition, message):
+              if not condition:
+                  raise SystemExit(message)
+
+          config = json.loads(Path("app/tauri.conf.json").read_text())
+          bundle = config["bundle"]
+          # These metadata checks fail before the packaging configuration fix.
+          require(bundle.get("homepage"), "Missing bundle homepage")
+          require(bundle.get("publisher"),
+                  "Missing bundle publisher for Debian maintainer")
+          binary = config["mainBinaryName"]
+          packages = list(Path("out").glob("*.deb"))
+          images = list(Path("out").glob("*.AppImage"))
+          require(len(packages) == 1 and len(images) == 1,
+                  "Expected one Debian package and one AppImage")
+          deb = str(packages[0].resolve())
+          print(run("dpkg-deb", "--info", deb), flush=True)
+          print(run("dpkg-deb", "--contents", deb), flush=True)
+          fields = {name: run("dpkg-deb", "--field", deb, name).strip()
+                    for name in ("Package", "Version", "Depends", "Maintainer", "Homepage")}
+          require(re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", fields["Package"]),
+                  "Invalid Debian package name")
+          require(fields["Version"] == config["version"], "Debian version differs from app")
+          require(fields["Maintainer"] == bundle["publisher"],
+                  "Debian maintainer differs from config")
+          require(fields["Homepage"] == bundle["homepage"], "Debian homepage differs from config")
+          dependencies = set(re.findall(r"(?:^|[,|])\s*([a-z0-9+.-]+)", fields["Depends"]))
+          require({"libwebkit2gtk-4.1-0", "libgtk-3-0"} <= dependencies,
+                  "Missing WebKit or GTK runtime dependency")
+
+          def check_desktop(root):
+              desktops = list(root.glob("*.desktop"))
+              require(desktops, f"Missing desktop entry in {root}")
+              for desktop in desktops:
+                  run("desktop-file-validate", str(desktop))
+                  text = desktop.read_text()
+                  require(re.search(r"^Type=Application$", text, re.M), "Wrong desktop type")
+                  require(re.search(r"^Name=.+$", text, re.M), "Missing desktop name")
+                  require(re.search(r"^Exec=(?:[^\n]*/)?" + re.escape(binary) + r"(?:\s|$)", text, re.M),
+                          "Desktop entry does not launch the app")
+                  require(re.search(r"^Icon=.+$", text, re.M), "Missing desktop icon")
+
+          with tempfile.TemporaryDirectory() as temporary:
+              root = Path(temporary)
+              unpacked = root / "deb"
+              run("dpkg-deb", "--extract", deb, str(unpacked))
+              require(os.access(unpacked / "usr/bin" / binary, os.X_OK),
+                      "Missing executable in Debian package")
+              check_desktop(unpacked / "usr/share/applications")
+              require(list((unpacked / "usr/share/icons").rglob("*.png")),
+                      "Missing installed icons")
+              appimage = images[0].resolve()
+              appimage.chmod(appimage.stat().st_mode | 0o111)
+              run(str(appimage), "--appimage-extract", cwd=root)
+              appdir = root / "squashfs-root"
+              require(os.access(appdir / "AppRun", os.X_OK), "Missing AppImage launcher")
+              require(os.access(appdir / "usr/bin" / binary, os.X_OK),
+                      "Missing AppImage executable")
+              check_desktop(appdir)
+          PYTHON
       - uses: actions/upload-artifact@v4
         with:
           name: Lifeboat-${{ runner.os }}
