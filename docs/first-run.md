@@ -32,10 +32,13 @@ The warning and button names can vary by system version and security settings.
 
 ## Linux
 
-- **AppImage**: allow the file to run as a program in its properties (the menu names vary),
-  or run `chmod +x CAD.Lifeboat_*.AppImage`, then double-click it.
-- **.deb** (Ubuntu, Debian): double-click it to open it in your software installer, or
-  `sudo apt install ./CAD.Lifeboat_*.deb`.
+- **.deb** (Ubuntu, Debian): in the download folder, run `sudo apt install ./<file>.deb`,
+  replacing `<file>` with the downloaded filename. This installs the required WebKit and GTK
+  libraries. Open **CAD Lifeboat** from your applications menu, or run `lifeboat`.
+- **AppImage**: in the download folder, run `chmod +x <file>.AppImage`, then
+  `./<file>.AppImage`, replacing `<file>` with the downloaded filename.
+  If FUSE is unavailable, run `./<file>.AppImage --appimage-extract`, then
+  `./squashfs-root/AppRun` from that folder. Extraction does not install a menu entry.
 
 Fusion runs only on macOS and Windows, so on Linux the **Fusion** button only says so.
 
