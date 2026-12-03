@@ -1,6 +1,48 @@
 use super::*;
 use std::cell::RefCell;
 
+// Accepted sockets can inherit the listener's nonblocking mode on some systems.
+// Body writes must wait for the browser to consume the response.
+fn browser_server_socket(socket: &std::net::TcpStream) {
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+}
+
+fn finish_browser_response(socket: &mut std::net::TcpStream) {
+    // Send FIN after the complete body, then let the peer close its side before drop.
+    // Interrupted downloads may already have closed the connection.
+    let _ = socket.shutdown(std::net::Shutdown::Write);
+    let _ = std::io::copy(socket, &mut std::io::sink());
+}
+
+#[test]
+fn browser_server_completes_body_before_eof() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let client = thread::spawn(move || {
+        let mut socket = std::net::TcpStream::connect(address).unwrap();
+        // Hold the reader back so a nonblocking writer cannot send the whole body.
+        thread::sleep(Duration::from_millis(100));
+        let mut received = Vec::new();
+        socket.read_to_end(&mut received).unwrap();
+        assert_eq!(received.len(), 40 * 1024 * 1024);
+        assert!(received.iter().all(|byte| *byte == 123));
+    });
+    let (mut socket, _) = listener.accept().unwrap();
+    // Reproduce inherited nonblocking mode on every platform.
+    socket.set_nonblocking(true).unwrap();
+    browser_server_socket(&socket);
+    let block = [123; 65536];
+    for _ in 0..640 {
+        socket.write_all(&block).unwrap();
+    }
+    finish_browser_response(&mut socket);
+    client.join().unwrap();
+}
+
 const ID: &str = "0123456789abcdef01234567";
 
 struct Fake {
@@ -652,9 +694,8 @@ fn browser_profile_reuse_and_origin_guard() {
         0
     );
     let mut control = browser::Tab::onshape(port).unwrap();
-    let target = control
-        .test_command("Target.getTargetInfo", json!({}))
-        .unwrap()["targetInfo"]["targetId"]
+    let target = tab.test_command("Target.getTargetInfo", json!({})).unwrap()["targetInfo"]
+        ["targetId"]
         .clone();
     control
         .test_command("Target.createTarget", json!({"url":"data:text/html,keep"}))
@@ -679,6 +720,7 @@ fn browser_profile_reuse_and_origin_guard() {
                 }
                 Err(e) => panic!("{e}"),
             };
+            browser_server_socket(&socket);
             let mut request = Vec::new();
             while !request.ends_with(b"\r\n\r\n") {
                 let mut byte = [0];
@@ -708,6 +750,7 @@ fn browser_profile_reuse_and_origin_guard() {
             } else {
                 let _ = write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n<title></title>");
             }
+            finish_browser_response(&mut socket);
         }
         downloads
     });
@@ -1141,9 +1184,7 @@ fn real_browser_stream() {
             match listener.accept() {
                 Ok((mut socket, _)) => {
                     thread::spawn(move || {
-                        socket
-                            .set_read_timeout(Some(Duration::from_secs(5)))
-                            .unwrap();
+                        browser_server_socket(&socket);
                         let mut request = Vec::new();
                         while !request.ends_with(b"\r\n\r\n") {
                             let mut byte = [0];
@@ -1173,6 +1214,7 @@ fn real_browser_stream() {
                             };
                             let _ = write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
                         }
+                        finish_browser_response(&mut socket);
                     });
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
