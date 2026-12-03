@@ -289,7 +289,7 @@ function beginRun(job) {
   $('o-run').hidden = false;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
-  $('o-step-text').textContent = 'Opening the browser…';
+  $('o-step-text').textContent = 'Opening Onshape in the browser…';
   setProgress($('o-run'), 0, 0, '');
   $('o-stop').hidden = false;
   $('o-stop').disabled = false;
