@@ -768,7 +768,8 @@ fn zip_entries_preserve_unix_modes_and_check_crc() {
         let mut archive = zip::ZipWriter::new(&mut buffer);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Stored)
-            .unix_permissions(0o755);
+            .unix_permissions(0o755)
+            .system(zip::System::Unix);
         archive
             .start_file("release/FusionBulkExport/tool.py", options)
             .unwrap();
