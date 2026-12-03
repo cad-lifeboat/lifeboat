@@ -217,6 +217,42 @@ fn github_down_means_the_built_in_copy() {
 }
 
 #[test]
+fn offline_fallback_uses_plain_words() {
+    for error in [
+        "no connection",
+        "no connection (Connection Failed)",
+        "the GitHub download timed out",
+    ] {
+        let mut http = FakeHttp::new();
+        http.pages
+            .insert(LATEST_RELEASE_INFO_URL.into(), Err(error.into()));
+        let offer = choose_offer(&http);
+        assert_eq!(offer.source, Source::BuiltIn);
+        assert_eq!(
+            offer.note.as_deref(),
+            Some("GitHub could not be reached, so CAD Lifeboat offers the copy built into it.")
+        );
+    }
+}
+
+#[test]
+fn offline_release_list_uses_plain_words() {
+    let zip = addin_zip("0.6.0");
+    let mut http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, info("0.6.0", 2, &zip));
+    http.pages.insert(
+        RELEASES_API_URL.into(),
+        Err("no connection (Connection Failed)".into()),
+    );
+    let offer = choose_offer(&http);
+    assert_eq!(offer.source, Source::BuiltIn);
+    let note = offer.note.unwrap();
+    assert!(note
+        .contains("GitHub could not be reached, so CAD Lifeboat offers the copy built into it."));
+    assert!(!note.contains("Connection Failed"));
+    assert!(note.contains("0.6.0"));
+}
+
+#[test]
 fn no_compatible_release_means_the_built_in_copy() {
     let new = addin_zip("0.6.0");
     let http = FakeHttp::new()
@@ -244,6 +280,15 @@ fn a_download_from_elsewhere_is_never_offered() {
 #[test]
 fn the_built_in_zip_matches_its_published_checksum_and_version() {
     assert_eq!(sha(BUILTIN_ZIP), BUILTIN_SHA256);
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(BUILTIN_ZIP)).unwrap();
+    let manifest_name = archive
+        .file_names()
+        .find(|name| name.ends_with("/FusionBulkExport/FusionBulkExport.manifest"))
+        .expect("built-in add-in manifest")
+        .to_owned();
+    let manifest: serde_json::Value =
+        serde_json::from_reader(archive.by_name(&manifest_name).unwrap()).unwrap();
+    assert_eq!(manifest["version"].as_str(), Some(BUILTIN_VERSION));
     let d = dirs();
     let done = install_offer(&FakeHttp::new(), &Offer::built_in(None), &d.target(), &mut no_progress()).unwrap();
     assert_eq!(done.version, BUILTIN_VERSION);

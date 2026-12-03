@@ -40,7 +40,8 @@ CAD Lifeboat confirms when the add-in is on. To export, open the **Utilities** t
 in Fusion and click **Fusion Bulk Export**.
 
 - CAD Lifeboat installs the newest release of the add-in that it knows how to work with. Without an
-  internet connection it installs the copy built into it.
+  internet connection it installs the copy built into it. The Fusion page explains that GitHub
+  could not be reached.
 - It never replaces the add-in while it is exporting, and never puts an older version over a
   newer one. The version that was there before is kept in CAD Lifeboat's own folder.
 
