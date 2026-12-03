@@ -29,9 +29,9 @@ pub const DOWNLOAD_PREFIX: &str = "https://github.com/cad-lifeboat/fusion-bulk-e
 pub const SUPPORTED_PROTOCOLS: &[u32] = &[1];
 
 /// The release built into Lifeboat, used when the network or GitHub is not there.
-pub const BUILTIN_VERSION: &str = "0.4.3";
-pub const BUILTIN_SHA256: &str = "06f48cccdf0be90c081c512d15826d836291d957477c7289f2b81d4c122b7487";
-pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.4.3.zip");
+pub const BUILTIN_VERSION: &str = "0.4.4";
+pub const BUILTIN_SHA256: &str = "52d6e8b4e69c287e34b03acd976c2e643543ebaba78a9603b8a339d84b59cd6f";
+pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.4.4.zip");
 
 const MANIFEST: &str = "FusionBulkExport.manifest";
 const STAMP: &str = "install-stamp.json";
@@ -348,6 +348,13 @@ struct ApiAsset {
     browser_download_url: String,
 }
 
+const OFFLINE_NOTE: &str =
+    "GitHub could not be reached, so CAD Lifeboat offers the copy built into it.";
+
+fn is_connection_failure(error: &str) -> bool {
+    error.starts_with("no connection") || error == "the GitHub download timed out"
+}
+
 /// What to install: the latest release Lifeboat can use, else the newest older one, else the
 /// built-in copy. Never newer than what the project published; never a draft or pre-release.
 pub fn choose_offer(http: &dyn Http) -> Offer {
@@ -357,6 +364,7 @@ pub fn choose_offer(http: &dyn Http) -> Offer {
             None => Offer::from_release(info, Source::Latest, None),
             Some(problem) => older_offer(http, info, &problem),
         },
+        Err(error) if is_connection_failure(error) => Offer::built_in(Some(OFFLINE_NOTE.into())),
         Err(error) => Offer::built_in(Some(format!(
             "Could not read the release from GitHub: {error}. Using the built-in copy."
         ))),
@@ -375,6 +383,9 @@ fn older_offer(http: &dyn Http, latest: &ReleaseInfo, problem: &str) -> Offer {
     );
     let releases = match get_json::<Vec<ApiRelease>>(http, RELEASES_API_URL) {
         Ok(releases) => releases,
+        Err(error) if is_connection_failure(&error) => {
+            return Offer::built_in(Some(format!("{note} {OFFLINE_NOTE}")))
+        }
         Err(error) => {
             return Offer::built_in(Some(format!(
                 "{note} Could not read the release list: {error}. Using the built-in copy."
