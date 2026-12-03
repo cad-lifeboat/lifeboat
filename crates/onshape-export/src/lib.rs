@@ -54,6 +54,18 @@ pub enum Event {
         stopped: bool,
     },
 }
+/// Prepare a selected output folder for filesystem operations.
+pub fn output_folder(path: &Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    {
+        bundle::windows_output_path(&path.to_string_lossy()).map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(path.to_path_buf())
+    }
+}
+
 pub struct Options {
     pub profile_dir: PathBuf,
     pub out_dir: PathBuf,
@@ -151,6 +163,15 @@ pub fn export_with_transport(
     transport: &mut dyn Transport,
     clock: &dyn Clock,
 ) -> Result<Summary, String> {
+    let normalized = Options {
+        profile_dir: opts.profile_dir.clone(),
+        out_dir: output_folder(&opts.out_dir)?,
+        state_file: opts.state_file.as_deref().map(output_folder).transpose()?,
+        min_interval: opts.min_interval,
+        headless: opts.headless,
+        save_step: opts.save_step,
+    };
+    let opts = &normalized;
     let mut summary = Summary::default();
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
     let run = (|| -> Result<(), String> {
@@ -264,7 +285,9 @@ pub fn export_with_transport(
                             })
                             .unwrap();
                         if let Some(path) = resume::restore_step(record)? {
-                            events(Event::Saved { path });
+                            events(Event::Saved {
+                                path: bundle::display_path(&path),
+                            });
                         }
                         resume::store(opts.state_file.as_deref(), &state)?;
                     }
@@ -303,9 +326,13 @@ pub fn export_with_transport(
                             );
                             resume::store(opts.state_file.as_deref(), &state)?;
                             summary.saved += 1;
-                            events(Event::Saved { path });
+                            events(Event::Saved {
+                                path: bundle::display_path(&path),
+                            });
                             if let Some(path) = step_path {
-                                events(Event::Saved { path });
+                                events(Event::Saved {
+                                    path: bundle::display_path(&path),
+                                });
                             }
                             if sketch_only {
                                 let part_studio =

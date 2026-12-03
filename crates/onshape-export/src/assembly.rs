@@ -55,7 +55,8 @@ fn translate(
     f.download(
         &format!("/documents/d/{}/externaldata/{}", link.document_id, id),
         file,
-    )?;
+    )
+    .map_err(bundle::save_error)?;
     if file
         .metadata()
         .map_err(|_| " Could not check the STEP file.")?
@@ -77,12 +78,7 @@ pub(crate) fn save(
 ) -> Result<PathBuf, String> {
     let tab_name = tab["name"].as_str().unwrap_or("Assembly");
     let stem = bundle::safe_name(&format!("{name} - {tab_name}"));
-    let mut path = opts.out_dir.join(format!("{stem}.step"));
-    let mut n = 2;
-    while path.exists() || path.with_extension("onshape-bundle").exists() {
-        path = opts.out_dir.join(format!("{stem} ({n}).step"));
-        n += 1;
-    }
+    let path = bundle::output_path(&opts.out_dir, &stem, "step")?;
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the STEP file: {e}"))?;
     translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file(), clock)
@@ -91,8 +87,6 @@ pub(crate) fn save(
     // A workspace edited during the export is not a failure: the record keeps the revision the export
     // started from, so the next run sees the newer one and exports again.
     f.check()?;
-    pending
-        .commit(&path)
-        .map_err(|_| "Could not save the STEP file in the chosen folder.")?;
+    pending.commit(&path).map_err(bundle::save_error)?;
     Ok(path)
 }

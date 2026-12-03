@@ -1589,3 +1589,59 @@ fn bundle_preserves_sketch_variable_surface_and_derived_features() {
         std::fs::remove_dir_all(p).unwrap();
     }
 }
+
+#[test]
+fn windows_output_paths_preserve_selected_folders() {
+    for (input, expected) in [
+        ("Z:/deep/folder. /export", r"\\?\Z:\deep\folder. \export"),
+        (r"\\server\share\folder. ", r"\\?\UNC\server\share\folder. "),
+        (r"\\?\Z:\folder", r"\\?\Z:\folder"),
+    ] {
+        assert_eq!(bundle::windows_output_path(input).unwrap(), expected);
+    }
+    assert!(bundle::windows_output_path("Z:relative").is_err());
+    let deep = format!("Z:/{}", "folder/".repeat(50));
+    let path = bundle::windows_output_path(&deep).unwrap();
+    for suffix in [
+        "design.onshape-bundle",
+        "design.step",
+        "design.onshape-bundle.tmp-12345-999",
+    ] {
+        assert!(format!("{path}{suffix}").starts_with(r"\\?\Z:\"));
+    }
+}
+
+#[test]
+fn unicode_output_names_leave_room_for_temporary_suffix() {
+    let name = bundle::safe_name(&"界".repeat(80));
+    assert!(name.len() + ".onshape-bundle.tmp-4294967295-18446744073709551615".len() <= 255);
+}
+
+#[test]
+fn output_collision_matches_case_for_both_extensions() {
+    let names = ["Design - Base.onshape-bundle", "other.step"];
+    assert!(bundle::output_collision(
+        "design - base",
+        names.iter().copied()
+    ));
+    assert!(bundle::output_collision("OTHER", names.iter().copied()));
+    assert!(!bundle::output_collision("new", names.iter().copied()));
+}
+
+#[test]
+fn save_error_explains_volume_file_size_limit() {
+    let message = bundle::save_error("File too large");
+    assert!(message.contains("FAT32"));
+    assert!(message.contains("4 GB"));
+    assert!(message.contains("exFAT"));
+    assert!(message.contains("File too large"));
+    assert!(!bundle::save_error("Permission denied (os error 13)").contains("FAT32"));
+    assert_eq!(
+        bundle::display_path(Path::new(r"\\?\C:\Exports\a.step")),
+        PathBuf::from(r"C:\Exports\a.step")
+    );
+    assert_eq!(
+        bundle::display_path(Path::new(r"\\?\UNC\server\share\a.step")),
+        PathBuf::from(r"\\server\share\a.step")
+    );
+}

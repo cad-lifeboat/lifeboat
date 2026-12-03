@@ -171,7 +171,7 @@ pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<
     if let Some(bad) = documents.iter().position(|l| !jobs::valid_document_link(l)) {
         return Err(format!("Line {} is not an Onshape document link. Open the document in Onshape and copy the address bar.", bad + 1));
     }
-    let output_dir = PathBuf::from(output_dir);
+    let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
