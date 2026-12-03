@@ -16,7 +16,7 @@ serde_json = "1"
 onshape-export = { path = "../onshape-export" }
 sha2 = "0.11"
 zip = { version = "2", default-features = false, features = ["deflate"] }
-ureq = { version = "2", optional = true, default-features = false, features = ["tls", "json"] }
+ureq = { version = "3", optional = true, default-features = false, features = ["rustls", "json"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
