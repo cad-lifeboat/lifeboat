@@ -322,7 +322,75 @@ enum Process {
     Opened { profile: PathBuf, pid: Option<u32> },
 }
 
-pub(crate) fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
+/// A rectangle in physical pixels.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Desktop geometry captured on the app window's monitor.
+#[derive(Clone, Copy, Debug)]
+pub struct WindowGeometry {
+    pub app: WindowRect,
+    pub work_area: WindowRect,
+    pub scale_factor: f64,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) struct Placement {
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+}
+
+/// Convert all coordinates together, then fit the browser within the work area.
+fn browser_placement(geometry: WindowGeometry) -> Placement {
+    let scale = geometry.scale_factor;
+    let area = geometry.work_area;
+    let app = geometry.app;
+    let left = (area.x / scale).ceil() as i32;
+    let top = (area.y / scale).ceil() as i32;
+    let right = ((area.x + area.width) / scale).floor() as i32;
+    let bottom = ((area.y + area.height) / scale).floor() as i32;
+    let app_left = (app.x / scale).floor() as i32;
+    let app_right = ((app.x + app.width) / scale).ceil() as i32;
+    let left_room = (app_left - left).clamp(0, right - left);
+    let right_room = (right - app_right).clamp(0, right - left);
+    let room = left_room.max(right_room);
+    // Beside the app at up to 800 wide; if neither side has 640, overlap at 640 (enough for
+    // Onshape's sign-in) so more of the app stays visible.
+    let width = if room >= 640 {
+        room.min(800)
+    } else {
+        640.min(right - left)
+    };
+    let height = 650.min(bottom - top);
+    // If neither side fits, preserve as much of the app's left side as possible.
+    let x = if room >= 640 && left_room > right_room {
+        left
+    } else if room >= 640 {
+        app_right.max(left).min(right - width)
+    } else {
+        right - width
+    };
+    let y = ((app.y / scale).round() as i32).clamp(top, bottom - height);
+    Placement {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+pub(crate) fn browser_args(
+    profile: &Path,
+    headless: bool,
+    geometry: Option<WindowGeometry>,
+) -> Vec<String> {
     let mut args = Vec::new();
     if headless {
         args.push("--headless=new".to_string());
@@ -334,12 +402,24 @@ pub(crate) fn browser_args(profile: &Path, headless: bool) -> Vec<String> {
         "--no-first-run",
         "--no-default-browser-check",
         "--new-window",
-        "--window-size=800,650",
-        "--window-position=780,40",
         "about:blank",
     ] {
         args.push(a.to_string());
     }
+    let placement = geometry.map(browser_placement).unwrap_or(Placement {
+        x: 780,
+        y: 40,
+        width: 800,
+        height: 650,
+    });
+    args.insert(
+        args.len() - 1,
+        format!("--window-size={},{}", placement.width, placement.height),
+    );
+    args.insert(
+        args.len() - 1,
+        format!("--window-position={},{}", placement.x, placement.y),
+    );
     args
 }
 
@@ -430,13 +510,14 @@ fn existing_port(profile: &Path) -> Option<u16> {
 
 #[cfg(test)]
 pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> {
-    launch_tracked(profile, headless, None)
+    launch_tracked(profile, headless, None, None)
 }
 
 pub(crate) fn launch_tracked(
     profile: &Path,
     headless: bool,
     cleanup: Option<Arc<BrowserCleanup>>,
+    geometry: Option<WindowGeometry>,
 ) -> Result<Browser, String> {
     if cleanup
         .as_ref()
@@ -452,7 +533,14 @@ pub(crate) fn launch_tracked(
         });
     }
     let exe = find_browser().ok_or_else(install_browser_message)?;
-    launch_executable_tracked(profile, &exe, headless, Duration::from_secs(30), cleanup)
+    launch_executable_tracked(
+        profile,
+        &exe,
+        headless,
+        Duration::from_secs(30),
+        cleanup,
+        geometry,
+    )
 }
 
 #[cfg(test)]
@@ -462,7 +550,7 @@ pub(crate) fn launch_executable(
     headless: bool,
     timeout: Duration,
 ) -> Result<Browser, String> {
-    launch_executable_tracked(profile, exe, headless, timeout, None)
+    launch_executable_tracked(profile, exe, headless, timeout, None, None)
 }
 
 fn launch_executable_tracked(
@@ -471,6 +559,7 @@ fn launch_executable_tracked(
     headless: bool,
     timeout: Duration,
     cleanup: Option<Arc<BrowserCleanup>>,
+    geometry: Option<WindowGeometry>,
 ) -> Result<Browser, String> {
     prepare_profile(profile)?;
     // Serialize launch and emergency stop so a quit during startup cannot miss the process.
@@ -479,7 +568,7 @@ fn launch_executable_tracked(
         return Err("Export stopped.".into());
     }
     let port_file = profile.join("DevToolsActivePort");
-    let args = browser_args(profile, headless);
+    let args = browser_args(profile, headless, geometry);
     let mut process = match app_bundle(exe).filter(|_| cfg!(target_os = "macos")) {
         Some(app) => {
             // -n: a new instance even when the person's own Chrome is open (ours has its own
@@ -992,7 +1081,7 @@ mod launch_tests {
     fn quit_prevents_a_late_browser_launch() {
         let cleanup = Arc::new(BrowserCleanup::default());
         cleanup.stop();
-        assert!(launch_tracked(Path::new("unused-profile"), false, Some(cleanup)).is_err());
+        assert!(launch_tracked(Path::new("unused-profile"), false, Some(cleanup), None).is_err());
     }
 
     #[test]
@@ -1022,9 +1111,108 @@ mod launch_tests {
         server.join().unwrap();
     }
 
+    fn geometry(
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        app_x: f64,
+        app_y: f64,
+        scale: f64,
+    ) -> WindowGeometry {
+        WindowGeometry {
+            app: WindowRect {
+                x: app_x * scale,
+                y: app_y * scale,
+                width: 760.0 * scale,
+                height: 720.0 * scale,
+            },
+            work_area: WindowRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            scale_factor: scale,
+        }
+    }
+
+    #[test]
+    fn narrow_screen_keeps_browser_on_screen_and_app_left_visible() {
+        let g = geometry(0.0, 0.0, 1280.0, 800.0, 252.0, 40.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 640,
+                y: 40,
+                width: 640,
+                height: 650
+            }
+        );
+        let args = browser_args(Path::new("profile"), false, Some(g));
+        assert!(args.iter().any(|a| a == "--window-position=640,40"));
+        assert!(args.iter().any(|a| a == "--window-size=640,650"));
+    }
+
+    #[test]
+    fn scaled_screen_prefers_the_larger_side() {
+        let g = geometry(0.0, 0.0, 5120.0, 2880.0, 900.0, 330.0, 2.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 1660,
+                y: 330,
+                width: 800,
+                height: 650
+            }
+        );
+    }
+
+    #[test]
+    fn small_work_area_shrinks_below_minimum_only_to_fit() {
+        let g = geometry(0.0, 24.0, 600.0, 500.0, 0.0, 0.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 0,
+                y: 24,
+                width: 600,
+                height: 500
+            }
+        );
+    }
+
+    #[test]
+    fn negative_monitor_origin_and_left_side_fit() {
+        let g = geometry(-1920.0, 30.0, 1920.0, 1050.0, -900.0, 80.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: -1920,
+                y: 80,
+                width: 800,
+                height: 650
+            }
+        );
+    }
+
+    #[test]
+    fn side_space_shrinks_browser_before_overlapping() {
+        let g = geometry(0.0, 0.0, 1500.0, 900.0, 0.0, 0.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 760,
+                y: 0,
+                width: 740,
+                height: 650
+            }
+        );
+    }
+
     #[test]
     fn browser_window_has_bounded_size_and_separate_position() {
-        let args = browser_args(Path::new("profile"), false);
+        let args = browser_args(Path::new("profile"), false, None);
         assert!(args.iter().any(|a| a == "--window-size=800,650"));
         assert!(args.iter().any(|a| a == "--window-position=780,40"));
     }

@@ -37,6 +37,7 @@ pub const STATE_FILE: &str = ".onshape-export-state.json";
 fn exporter(app: &AppHandle) -> Result<Box<dyn Exporter>, String> {
     Ok(Box::new(Library {
         profile_dir: profile_dir(app)?,
+        app: app.clone(),
         browser: app.state::<OnshapeState>().browser.clone(),
     }))
 }
@@ -46,8 +47,32 @@ pub fn available() -> bool {
 }
 
 struct Library {
+    app: AppHandle,
     profile_dir: PathBuf,
     browser: Arc<onshape_export::BrowserCleanup>,
+}
+
+fn window_geometry(app: &AppHandle) -> Option<onshape_export::WindowGeometry> {
+    let window = app.get_webview_window("main")?;
+    let position = window.outer_position().ok()?;
+    let size = window.outer_size().ok()?;
+    let monitor = window.current_monitor().ok()??;
+    let area = monitor.work_area();
+    Some(onshape_export::WindowGeometry {
+        app: onshape_export::WindowRect {
+            x: position.x as f64,
+            y: position.y as f64,
+            width: size.width as f64,
+            height: size.height as f64,
+        },
+        work_area: onshape_export::WindowRect {
+            x: area.position.x as f64,
+            y: area.position.y as f64,
+            width: area.size.width as f64,
+            height: area.size.height as f64,
+        },
+        scale_factor: monitor.scale_factor(),
+    })
 }
 
 impl Exporter for Library {
@@ -59,6 +84,7 @@ impl Exporter for Library {
     ) -> Result<(), String> {
         let mut options =
             onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
+        options.window_geometry = window_geometry(&self.app);
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
