@@ -369,9 +369,12 @@ pub fn export_with_transport(
     summary.stopped = cancel.load(Ordering::Relaxed);
     if let Err(e) = run {
         if !summary.stopped {
+            if e.starts_with("The browser window was closed.") {
+                events(Event::Error { plain: e.clone() });
+                return Err(e);
+            }
             summary.failed += 1;
-            events(Event::Error { plain: e.clone() });
-            return Err(e);
+            events(Event::Error { plain: e });
         }
     }
     events(Event::Finished {
