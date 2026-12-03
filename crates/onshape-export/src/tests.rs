@@ -66,15 +66,46 @@ fn retries() {
         assert_eq!(fetch::retry_after(None, n as u32, UNIX_EPOCH).as_secs(), *v);
     }
 }
-fn dir() -> PathBuf {
+pub(super) fn dir() -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let p = std::env::current_dir().unwrap().join(".lane").join(format!(
-        "onshape-export-{}-{}",
-        std::process::id(),
-        N.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&p).unwrap();
-    p
+    fresh_dir(&std::env::temp_dir(), &N)
+}
+
+fn fresh_dir(base: &Path, counter: &std::sync::atomic::AtomicUsize) -> PathBuf {
+    loop {
+        let path = base.join(format!(
+            "onshape-export-{}-{}",
+            std::process::id(),
+            counter.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Reserve the directory atomically. A previous process may have reused this PID.
+        match std::fs::create_dir(&path) {
+            Ok(()) => return path,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("cannot create test directory: {e}"),
+        }
+    }
+}
+
+#[test]
+fn test_directories_use_system_temp() {
+    let path = dir();
+    assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn test_directories_do_not_reuse_stale_contents() {
+    let base = dir();
+    let counter = std::sync::atomic::AtomicUsize::new(0);
+    let stale = fresh_dir(&base, &counter);
+    std::fs::write(stale.join("keep"), b"old").unwrap();
+    counter.store(0, Ordering::Relaxed);
+    let fresh = fresh_dir(&base, &counter);
+    assert_ne!(fresh, stale);
+    assert_eq!(std::fs::read_dir(fresh).unwrap().count(), 0);
+    assert_eq!(std::fs::read(stale.join("keep")).unwrap(), b"old");
+    std::fs::remove_dir_all(base).unwrap();
 }
 #[test]
 fn resume_and_atomic() {
@@ -1510,16 +1541,7 @@ fn bundle_empty_configured_studio_and_required_failures() {
 }
 
 fn bundle_case_dir() -> PathBuf {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../.lane")
-        .join(format!(
-            "bundle-tests-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-    std::fs::create_dir_all(&path).unwrap();
-    path
+    dir()
 }
 
 #[test]
