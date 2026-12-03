@@ -75,9 +75,10 @@
         <div class="field">
           <label class="label" for="o-folder">Save into</label>
           <span class="folder-row">
-            <input id="o-folder" type="text" readonly>
+            <input id="o-folder" type="text" aria-describedby="o-folder-full" readonly>
             <button id="o-choose" type="button">Change…</button>
           </span>
+          <span id="o-folder-full" class="hint folder-full"></span>
         </div>
         <label class="field">
           <span class="label">Documents</span>
@@ -96,7 +97,6 @@
         <div id="o-paused" role="status" class="paused" hidden></div>
         <div class="progress"><div class="bar" role="progressbar" aria-label="Export progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text"></span></div>
         <p id="o-step-text" role="status" class="step-text"></p>
-        <p id="o-requests" class="hint" role="status"></p>
         <ul id="o-saved" class="saved"></ul>
         <div class="actions">
           <button id="o-stop" type="button">Stop</button>

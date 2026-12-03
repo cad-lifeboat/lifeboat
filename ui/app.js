@@ -22,6 +22,7 @@ function show(id) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (e.target?.closest?.('input, textarea, [contenteditable]')) return;
   if (e.key === 'Escape' && !e.defaultPrevented && $('home').hidden) {
     e.preventDefault();
     show('home');
@@ -222,6 +223,7 @@ function fusionStopWatching() {
 
 let onshapeRunning = false;
 let onshapeSaved = 0;
+let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
 
@@ -231,12 +233,21 @@ async function onshapeOpen() {
   $('o-start').disabled = !available || onshapeRunning;
   if (!$('o-folder').value) {
     $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
+    updateFolderText();
   }
+}
+
+function updateFolderText() {
+  $('o-folder').title = $('o-folder').value;
+  $('o-folder-full').textContent = $('o-folder').value;
 }
 
 $('o-choose').addEventListener('click', async () => {
   const folder = await invoke('choose_folder', { start: $('o-folder').value });
-  if (folder) $('o-folder').value = folder;
+  if (folder) {
+    $('o-folder').value = folder;
+    updateFolderText();
+  }
 });
 
 // An error about the links goes away as soon as they are edited.
@@ -261,18 +272,23 @@ async function startOnshape(request) {
     await eventsReady;
     await invoke('onshape_start', request);
   } catch (e) {
-    endRun('failed', String(e));
+    onshapeRunning = false;
+    $('o-run').hidden = true;
+    $('o-form').hidden = false;
+    message($('o-message'), e?.message || String(e), true);
+    if (!$('onshape').hidden) $('o-links').focus();
   }
 }
 
 function beginRun(job) {
   onshapeRunning = true;
   onshapeSaved = 0;
+  hasSavedFiles = false;
+  $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
   $('o-run').hidden = false;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
-  $('o-requests').textContent = '';
   $('o-step-text').textContent = 'Opening the browser…';
   setProgress($('o-run'), 0, 0, '');
   $('o-stop').hidden = false;
@@ -289,6 +305,7 @@ function beginRun(job) {
 }
 
 function endRun(state, text) {
+  if (state === 'canceled') text = hasSavedFiles ? 'Stopped. The documents saved so far are kept.' : 'Stopped.';
   const moveFocus = document.activeElement === $('o-stop') || document.activeElement === $('o-resume');
   onshapeRunning = false;
   $('o-stop').hidden = true;
@@ -316,12 +333,13 @@ function endRun(state, text) {
 function handleEvent(ev) {
   switch (ev.type) {
     case 'request':
-      $('o-requests').textContent = ev.count + ' requests';
+      // Request counts remain in the export log.
       break;
     case 'step':
       $('o-step-text').textContent = ev.text;
       break;
     case 'progress':
+      $('o-run').querySelector('.progress').hidden = false;
       $('o-paused').hidden = true;
       setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' Part Studios');
       break;
@@ -333,6 +351,7 @@ function handleEvent(ev) {
       $('o-paused').hidden = true;
       break;
     case 'saved': {
+      hasSavedFiles = true;
       const li = document.createElement('li');
       const name = String(ev.path).split(/[\\/]/).pop();
       li.textContent = name;
@@ -348,6 +367,7 @@ function handleEvent(ev) {
       break;
     }
     case 'sign_in_needed':
+      $('o-run').querySelector('.progress').hidden = true;
       $('o-step-text').textContent = 'Sign in to Onshape in the browser window CAD Lifeboat opened. CAD Lifeboat carries on when you have.';
       break;
     case 'error':
@@ -381,6 +401,7 @@ function receiveEvent(payload) {
         li.textContent = String(path).split(/[\\/]/).pop();
         $('o-saved').appendChild(li);
       }
+      hasSavedFiles = (s.saved || []).length > 0;
       onshapeSaved = (s.saved || []).filter(isBundle).length;
       if (['done', 'failed', 'canceled'].includes(s.state)) endRun(s.state, s.message);
     }

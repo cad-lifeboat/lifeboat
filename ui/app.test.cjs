@@ -56,10 +56,11 @@ test('completion before start reply stays completed', async () => {
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-stop').hidden, true);
 });
-test('request events display the count', () => {
+test('request events stay out of the interface', () => {
   const a = app();
   a.run("handleEvent({type:'request',count:42})");
-  assert.match(a.el('o-requests').textContent, /42/);
+  assert.equal(a.el('o-requests').textContent, '');
+  assert.doesNotMatch(html, /id="o-requests"/);
 });
 test('failed Fusion subscription releases busy state', async () => {
   const a = app(async () => ({}), async name => { if (name === 'fusion-progress') throw Error('Cannot listen'); return () => {}; });
@@ -74,7 +75,7 @@ test('retained events restore completion and ignore live duplicates', () => {
   a.run("receiveOrdered({sequence:1,output_dir:'/exports',event:{type:'step',text:'Saving'}})");
   a.run("receiveOrdered({sequence:2,event:{type:'ended',state:'canceled',message:'Stopped'}})");
   a.run("receiveOrdered({sequence:1,event:{type:'step',text:'Old'}})");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped');
+  assert.equal(a.el('o-step-text').textContent, 'Stopped.');
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-run').hidden, false);
 });
@@ -99,7 +100,7 @@ test('snapshot restores the request once and rebuilds completed controls', async
   assert.equal(a.run('lastRequest.outputDir'), '/exports');
   assert.equal(a.el('o-resume').hidden, false);
   assert.equal(a.el('o-stop').hidden, true);
-  assert.match(a.el('o-requests').textContent, /19999/);
+  assert.equal(a.el('o-requests').textContent, '');
 });
 test('latest terminal job snapshot rebuilds the run panel', async () => {
   const a = app(undefined, undefined, {
@@ -193,4 +194,62 @@ test('page focus follows navigation and background completion keeps home focus',
   a.run("show('home'); endRun('done')");
   assert.equal(a.active(), 'go-onshape');
   assert.equal(a.el('onshape').hidden, true);
+});
+
+for (const links of ['', 'https://example.com/foo']) {
+  test('rejected links keep the form and typed text: ' + (links ? 'bad' : 'empty'), async () => {
+    const a = app(async cmd => {
+      if (cmd === 'onshape_start') throw Error('Check the document link.');
+      return {};
+    });
+    a.el('o-links').value = links;
+    await a.run("startOnshape({links:[$('o-links').value],outputDir:'/exports'})");
+    assert.equal(a.el('o-form').hidden, false);
+    assert.equal(a.el('o-run').hidden, true);
+    assert.equal(a.el('o-links').value, links);
+    assert.equal(a.el('o-message').textContent, 'Error: Check the document link.');
+    assert.equal(a.run('onshapeRunning'), false);
+  });
+}
+test('webview enables zoom shortcuts', () => {
+  const config = JSON.parse(fs.readFileSync(__dirname + '/../app/tauri.conf.json', 'utf8'));
+  assert.equal(config.app.windows[0].zoomHotkeysEnabled, true);
+});
+test('folder control stays on one line and exposes the full path on focus', () => {
+  const a = app();
+  a.el('o-folder').value = '/exports/a long folder/designs';
+  a.run('updateFolderText()');
+  assert.equal(a.el('o-folder').title, a.el('o-folder').value);
+  assert.equal(a.el('o-folder-full').textContent, a.el('o-folder').value);
+  assert.match(html, /aria-describedby="o-folder-full"/);
+  assert.match(css, /\.folder-row button \{[^}]*white-space: nowrap/);
+  assert.match(css, /\.field:focus-within \.folder-full \{ display: block/);
+});
+test('sign-in wait hides animated progress until export progress arrives', () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'sign_in_needed'})");
+  assert.equal(a.el('o-run.progress').hidden, true);
+  a.run("handleEvent({type:'request',count:12})");
+  assert.equal(a.el('o-run.progress').hidden, true);
+  a.run("handleEvent({type:'progress',n:1,total:2})");
+  assert.equal(a.el('o-run.progress').hidden, false);
+});
+test('stopping mentions kept files only when a file was saved', () => {
+  const a = app();
+  a.run("beginRun(null); endRun('canceled', 'Stopped. The documents saved so far are kept.')");
+  assert.equal(a.el('o-step-text').textContent, 'Stopped.');
+  a.run("beginRun(null); handleEvent({type:'saved',path:'/exports/part.step'}); endRun('canceled')");
+  assert.equal(a.el('o-step-text').textContent, 'Stopped. The documents saved so far are kept.');
+});
+test('forget sign-in feedback has its own spaced line', () => {
+  assert.match(css, /#o-forget-msg:not\(:empty\) \{[^}]*display: block;[^}]*margin-top: 8px/);
+});
+test('Escape in a text field preserves the page and draft', () => {
+  const a = app();
+  a.run("show('onshape')");
+  a.el('o-links').value = 'unfinished link';
+  a.handlers.keydown[0]({key:'Escape', target:{closest: () => a.el('o-links')},
+    preventDefault() { assert.fail('Escape in text must stay in the field'); }});
+  assert.equal(a.el('onshape').hidden, false);
+  assert.equal(a.el('o-links').value, 'unfinished link');
 });
