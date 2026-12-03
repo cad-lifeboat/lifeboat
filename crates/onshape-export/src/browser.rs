@@ -438,9 +438,10 @@ pub(crate) fn launch_tracked(
     headless: bool,
     cleanup: Option<Arc<BrowserCleanup>>,
 ) -> Result<Browser, String> {
-    // Serialize launch and emergency stop so a quit during startup cannot miss the process.
-    let mut record = cleanup.as_ref().map(|c| c.state.lock().unwrap());
-    if record.as_ref().is_some_and(|r| r.closing) {
+    if cleanup
+        .as_ref()
+        .is_some_and(|c| c.state.lock().unwrap().closing)
+    {
         return Err("Export stopped.".into());
     }
     if let Some(port) = existing_port(profile) {
@@ -451,16 +452,32 @@ pub(crate) fn launch_tracked(
         });
     }
     let exe = find_browser().ok_or_else(install_browser_message)?;
-    launch_executable(profile, &exe, headless, Duration::from_secs(30))
+    launch_executable_tracked(profile, &exe, headless, Duration::from_secs(30), cleanup)
 }
 
+#[cfg(test)]
 pub(crate) fn launch_executable(
     profile: &Path,
     exe: &Path,
     headless: bool,
     timeout: Duration,
 ) -> Result<Browser, String> {
+    launch_executable_tracked(profile, exe, headless, timeout, None)
+}
+
+fn launch_executable_tracked(
+    profile: &Path,
+    exe: &Path,
+    headless: bool,
+    timeout: Duration,
+    cleanup: Option<Arc<BrowserCleanup>>,
+) -> Result<Browser, String> {
     prepare_profile(profile)?;
+    // Serialize launch and emergency stop so a quit during startup cannot miss the process.
+    let mut record = cleanup.as_ref().map(|c| c.state.lock().unwrap());
+    if record.as_ref().is_some_and(|r| r.closing) {
+        return Err("Export stopped.".into());
+    }
     let port_file = profile.join("DevToolsActivePort");
     let args = browser_args(profile, headless);
     let mut process = match app_bundle(exe).filter(|_| cfg!(target_os = "macos")) {
