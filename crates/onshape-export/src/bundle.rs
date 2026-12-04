@@ -371,7 +371,10 @@ pub(crate) fn save(
     )?["microversion"]
         .clone();
     if final_mid != mid {
-        return Err("The document changed while it was being exported. Click Export again.".into());
+        return Err(
+            "The document changed while it was being exported. Click Resume to export it again."
+                .into(),
+        );
     }
 
     let mut sources = serde_json::Map::new();

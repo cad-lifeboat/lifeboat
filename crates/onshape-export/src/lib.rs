@@ -602,7 +602,7 @@ mod listing_tests {
                 _: Option<Value>,
                 _: bool,
             ) -> Result<Response, String> {
-                Err("The browser window was closed. Click Export to open it again.".into())
+                Err("The browser window was closed. Click Resume to open it again.".into())
             }
         }
         let out = std::env::temp_dir().join(format!("onshape-closed-{}", std::process::id()));

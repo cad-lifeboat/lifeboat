@@ -158,3 +158,6 @@ textarea { resize: vertical; }
 .folder-full { display: none; overflow-wrap: anywhere; }
 .field:focus-within .folder-full { display: block; }
 #o-forget-msg:not(:empty) { display: block; margin-top: 8px; }
+
+.step-text.error { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

@@ -21,7 +21,21 @@ function show(id) {
   if (id === 'onshape') onshapeOpen();
 }
 
+let sessionZoom = 1;
 document.addEventListener('keydown', (e) => {
+  if (e.metaKey && !e.ctrlKey && !e.altKey && ['=', '+', '-', '0'].includes(e.key)) {
+    e.preventDefault();
+    sessionZoom = e.key === '0' ? 1 : Math.max(0.5, Math.min(3, Math.round((sessionZoom + (e.key === '-' ? -0.1 : 0.1)) * 10) / 10));
+    invoke('set_zoom', { scale: sessionZoom }).catch(console.error);
+    return;
+  }
+  if (e.key === 'Tab' && !$('home').hidden) {
+    const first = $('go-fusion'), last = $('go-onshape');
+    if ((!e.shiftKey && document.activeElement === last) || (e.shiftKey && document.activeElement === first)) {
+      e.preventDefault();
+      (e.shiftKey ? last : first).focus();
+    }
+  }
   if (e.target?.closest?.('input, textarea, [contenteditable]')) return;
   if (e.key === 'Escape' && !e.defaultPrevented && $('home').hidden) {
     e.preventDefault();
@@ -57,6 +71,7 @@ function setProgress(root, done, total, text) {
 
 function message(el, text, kind) {
   el.textContent = text && (kind === true || kind === 'error') ? 'Error: ' + text : (text || '');
+  el.setAttribute('role', kind === true || kind === 'error' ? 'alert' : 'status');
   el.classList.toggle('error', kind === true || kind === 'error');
   el.classList.toggle('ok', kind === 'ok');
 }
@@ -280,8 +295,10 @@ async function startOnshape(request) {
   }
 }
 
+let countedProgress = false;
 function beginRun(job) {
   onshapeRunning = true;
+  countedProgress = false;
   onshapeSaved = 0;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
@@ -289,7 +306,7 @@ function beginRun(job) {
   $('o-run').hidden = false;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
-  $('o-step-text').textContent = 'Opening Onshape in the browser…';
+  message($('o-step-text'), 'Opening Onshape in the browser…');
   setProgress($('o-run'), 0, 0, '');
   $('o-stop').hidden = false;
   $('o-stop').disabled = false;
@@ -310,6 +327,7 @@ function endRun(state, text) {
   onshapeRunning = false;
   $('o-stop').hidden = true;
   $('o-paused').hidden = true;
+  $('o-run').querySelector('.progress').hidden = state !== 'done' && !hasSavedFiles && !countedProgress;
   const bar = $('o-run').querySelector('.bar');
   bar.classList.remove('indeterminate');
   if (state === 'done') {
@@ -326,7 +344,7 @@ function endRun(state, text) {
     bar.removeAttribute('aria-valuenow');
     bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Stopped');
   }
-  if (state === 'failed') $('o-step-text').textContent = 'Error: ' + (text || 'Export failed.');
+  if (state === 'failed') message($('o-step-text'), text || 'Export failed.', true);
   if (moveFocus) $(lastRequest && state !== 'done' ? 'o-resume' : 'o-open').focus();
 }
 
@@ -336,9 +354,10 @@ function handleEvent(ev) {
       // Request counts remain in the export log.
       break;
     case 'step':
-      $('o-step-text').textContent = ev.text;
+      message($('o-step-text'), ev.text);
       break;
     case 'progress':
+      countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
       $('o-paused').hidden = true;
       setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' Part Studios');
@@ -371,7 +390,7 @@ function handleEvent(ev) {
       $('o-step-text').textContent = 'Sign in to Onshape in the browser window CAD Lifeboat opened. CAD Lifeboat carries on when you have.';
       break;
     case 'error':
-      $('o-step-text').textContent = 'Error: ' + ev.plain;
+      message($('o-step-text'), ev.plain, true);
       break;
     case 'ended':
       endRun(ev.state, ev.message);
@@ -391,6 +410,7 @@ function receiveEvent(payload) {
         runFolder = payload.output_dir;
         beginRun({ requester: payload.requester });
       }
+      if (s.progress && s.progress.total) countedProgress = true;
       if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' Part Studios');
       if (s.message) $('o-step-text').textContent = s.message;
       $('o-paused').hidden = !s.paused_until;
@@ -442,12 +462,12 @@ const eventsReady = listen('onshape-event', payload => {
 
 $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
-  $('o-step-text').textContent = 'Stopping…';
+  message($('o-step-text'), 'Stopping…');
   try {
     if (!await invoke('onshape_stop')) endRun('canceled');
   } catch (e) {
     $('o-stop').disabled = false;
-    $('o-step-text').textContent = 'Error: ' + (e.message || String(e));
+    message($('o-step-text'), e.message || String(e), true);
   }
 });
 
