@@ -1151,6 +1151,9 @@ mod launch_tests {
                 loop {
                     match listener.accept() {
                         Ok((stream, _)) => {
+                            // macOS and Windows hand back accepted sockets in the listener's
+                            // non-blocking mode.
+                            stream.set_nonblocking(false).unwrap();
                             stream
                                 .set_read_timeout(Some(Duration::from_secs(3)))
                                 .unwrap();
