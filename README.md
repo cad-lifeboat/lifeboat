@@ -54,6 +54,7 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
+  It opens beside the CAD Lifeboat window when there is room, and always fully on the screen.
 - Links from a company's Onshape (`https://<company>.onshape.com/documents/…`) work too: the window
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.

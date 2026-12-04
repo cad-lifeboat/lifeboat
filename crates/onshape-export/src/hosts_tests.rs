@@ -1667,7 +1667,7 @@ fn browser_discovery_skips_unrunnable_files() {
 fn browser_profile_arguments_preserve_spaces_and_unicode() {
     let profile = Path::new("profile space é");
     assert!(
-        browser::browser_args(profile, false).contains(&"--user-data-dir=profile space é".into())
+        browser::browser_args(profile, false, None).contains(&"--user-data-dir=profile space é".into())
     );
 }
 

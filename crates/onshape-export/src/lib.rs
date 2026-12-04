@@ -16,7 +16,7 @@ mod fetch;
 mod links;
 mod resume;
 mod time;
-pub use browser::{find_browser, BrowserCleanup};
+pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport};
 pub use links::{parse_link, valid_host, Link};
 use time::utc_now;
@@ -73,6 +73,7 @@ pub struct Options {
     /// Minimum time between transport attempt starts, including retries and downloads.
     pub min_interval: Duration,
     pub headless: bool,
+    pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
@@ -84,6 +85,7 @@ impl Options {
             state_file: None,
             min_interval: Duration::from_secs(2),
             headless: false,
+            window_geometry: None,
             save_step: true,
             browser_cleanup: None,
         }
@@ -146,6 +148,7 @@ pub fn export(
             &opts.profile_dir,
             opts.headless,
             opts.browser_cleanup.clone(),
+            opts.window_geometry,
         )?;
         let mut tab = browser.tab()?;
         export_with_transport(links, opts, events, cancel, &mut tab, &SystemClock)
@@ -175,6 +178,7 @@ pub fn export_with_transport(
         state_file: opts.state_file.as_deref().map(output_folder).transpose()?,
         min_interval: opts.min_interval,
         headless: opts.headless,
+        window_geometry: opts.window_geometry,
         save_step: opts.save_step,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
