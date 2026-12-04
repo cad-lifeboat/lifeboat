@@ -349,31 +349,39 @@ pub(crate) struct Placement {
 
 /// Convert all coordinates together, then fit the browser within the work area.
 fn browser_placement(geometry: WindowGeometry) -> Placement {
+    browser_placement_for_platform(geometry, cfg!(windows))
+}
+
+fn browser_placement_for_platform(geometry: WindowGeometry, windows: bool) -> Placement {
     let scale = geometry.scale_factor;
     let area = geometry.work_area;
     let app = geometry.app;
     let left = (area.x / scale).ceil() as i32;
     let top = (area.y / scale).ceil() as i32;
-    let right = ((area.x + area.width) / scale).floor() as i32;
-    let bottom = ((area.y + area.height) / scale).floor() as i32;
+    // Windows has a 7 px invisible resize border. Reserve it at the right and bottom.
+    // Use 520 px rather than 500 so Edge's minimum width cannot enlarge the window.
+    let border = if windows { 7 } else { 0 };
+    let minimum_width = if windows { 520 } else { 500 };
+    let right = ((area.x + area.width) / scale).floor() as i32 - border;
+    let bottom = ((area.y + area.height) / scale).floor() as i32 - border;
     let app_left = (app.x / scale).floor() as i32;
     let app_right = ((app.x + app.width) / scale).ceil() as i32;
     let left_room = (app_left - left).clamp(0, right - left);
-    let right_room = (right - app_right).clamp(0, right - left);
+    // Choose the side using the work area before the border allowance.
+    let right_room = (right + border - app_right).clamp(0, right + border - left);
     // The side with more room; on a tie the right, which keeps the app's left part (its
     // status text and Stop) uncovered if the browser has to overlap.
     let on_left = left_room > right_room;
     let room = left_room.max(right_room);
-    // Beside the app at up to 800 wide when that side has at least 500 (still enough for
-    // Onshape's sign-in). Otherwise 500 wide at that screen edge, so as little of the app as
-    // possible is covered.
-    let width = if room >= 500 {
+    // Beside the app at up to 800 wide when that side fits the minimum width.
+    // Otherwise overlap at the screen edge, covering as little of the app as possible.
+    let width = if room >= minimum_width {
         room.min(800)
     } else {
-        500.min(right - left)
+        minimum_width.min(right - left)
     };
     let height = 650.min(bottom - top);
-    let x = match (room >= 500, on_left) {
+    let x = match (room >= minimum_width, on_left) {
         (true, true) => app_left - width,
         (true, false) => app_right,
         (false, true) => left,
@@ -717,6 +725,7 @@ pub(crate) struct Tab {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     next: u64,
     cancel: Option<Arc<AtomicBool>>,
+    activate_after_navigation: Option<String>,
 }
 
 impl Tab {
@@ -754,11 +763,19 @@ impl Tab {
         if let MaybeTlsStream::Plain(s) = ws.get_ref() {
             s.set_read_timeout(Some(Duration::from_millis(100))).ok();
         }
+        let target_id = target
+            .as_ref()
+            .and_then(|t| t["id"].as_str())
+            .map(str::to_owned);
+        if let Some(id) = &target_id {
+            let _ = http(port, "GET", &format!("/json/activate/{id}"));
+        }
         Ok(Tab {
             port,
             ws,
             next: 1,
             cancel: None,
+            activate_after_navigation: target_id,
         })
     }
 
@@ -846,6 +863,9 @@ impl Tab {
 
     pub(crate) fn goto(&mut self, url: &str) -> Result<(), String> {
         self.call("Page.navigate", json!({"url": url}))?;
+        if let Some(id) = self.activate_after_navigation.take() {
+            let _ = http(self.port, "GET", &format!("/json/activate/{id}"));
+        }
         // Session probes already tolerate redirects and a page that is still loading.
         // Waiting for readyState=complete also waits for unrelated page resources.
         Ok(())
@@ -1114,7 +1134,87 @@ mod launch_tests {
             ws,
             next: 1,
             cancel: None,
+            activate_after_navigation: None,
         };
+        tab.goto("https://cad.onshape.com").unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn chosen_onshape_target_is_activated_and_reactivated_after_navigation() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            let accept = || {
+                let start = Instant::now();
+                loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => {
+                            // macOS and Windows hand back accepted sockets in the listener's
+                            // non-blocking mode.
+                            stream.set_nonblocking(false).unwrap();
+                            stream
+                                .set_read_timeout(Some(Duration::from_secs(3)))
+                                .unwrap();
+                            return stream;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                start.elapsed() < Duration::from_secs(3),
+                                "missing DevTools request"
+                            );
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(e) => panic!("{e}"),
+                    }
+                }
+            };
+            let request = |stream: &mut TcpStream| {
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") {
+                    let mut byte = [0];
+                    stream.read_exact(&mut byte).unwrap();
+                    bytes.push(byte[0]);
+                }
+                String::from_utf8(bytes).unwrap()
+            };
+            let reply = |stream: &mut TcpStream, body: &str| {
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            };
+            let mut stream = accept();
+            assert!(request(&mut stream).starts_with("GET /json/list "));
+            reply(
+                &mut stream,
+                &json!([
+                    {"id": "promo", "type": "page", "url": "https://example.org"},
+                    {"id": "chosen", "type": "page", "url": "about:blank",
+                     "webSocketDebuggerUrl": format!("ws://{address}/chosen")}
+                ])
+                .to_string(),
+            );
+            let mut ws = tungstenite::accept(accept()).unwrap();
+            let mut stream = accept();
+            assert!(request(&mut stream).starts_with("GET /json/activate/chosen "));
+            // An activation failure must not prevent navigation.
+            drop(stream);
+            let message = ws.read().unwrap();
+            let navigation: Value = serde_json::from_str(message.to_text().unwrap()).unwrap();
+            assert_eq!(navigation["method"], "Page.navigate");
+            ws.send(Message::text(
+                json!({"id": navigation["id"], "result": {}}).to_string(),
+            ))
+            .unwrap();
+            let mut stream = accept();
+            assert!(request(&mut stream).starts_with("GET /json/activate/chosen "));
+            reply(&mut stream, "Target activated");
+        });
+        let mut tab = Tab::onshape(address.port()).unwrap();
         tab.goto("https://cad.onshape.com").unwrap();
         server.join().unwrap();
     }
@@ -1149,7 +1249,7 @@ mod launch_tests {
     fn narrow_screen_keeps_browser_on_screen_and_app_left_visible() {
         let g = geometry(0.0, 0.0, 1280.0, 800.0, 252.0, 40.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 780,
                 y: 40,
@@ -1158,15 +1258,45 @@ mod launch_tests {
             }
         );
         let args = browser_args(Path::new("profile"), false, Some(g));
-        assert!(args.iter().any(|a| a == "--window-position=780,40"));
-        assert!(args.iter().any(|a| a == "--window-size=500,650"));
+        let expected = if cfg!(windows) {
+            Placement {
+                x: 753,
+                y: 40,
+                width: 520,
+                height: 650,
+            }
+        } else {
+            Placement {
+                x: 780,
+                y: 40,
+                width: 500,
+                height: 650,
+            }
+        };
+        assert!(args
+            .iter()
+            .any(|a| a == &format!("--window-position={},{}", expected.x, expected.y)));
+        assert!(args
+            .iter()
+            .any(|a| a == &format!("--window-size={},{}", expected.width, expected.height)));
+    }
+
+    #[test]
+    fn windows_narrow_screen_reserves_border_and_minimum_width() {
+        let mut g = geometry(0.0, 0.0, 1280.0, 800.0, 259.0, 0.0, 1.0);
+        g.app.width = 762.0;
+        let p = browser_placement_for_platform(g, true);
+        assert_eq!(p.width, 520);
+        assert_eq!(p.x, 753);
+        assert!(p.x + p.width.max(502) + 7 <= 1280);
+        assert!(p.y + p.height + 7 <= 800);
     }
 
     #[test]
     fn narrow_screen_app_at_right_edge_puts_browser_beside_it_on_the_left() {
         let g = geometry(0.0, 0.0, 1280.0, 800.0, 511.0, 0.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 0,
                 y: 0,
@@ -1180,7 +1310,7 @@ mod launch_tests {
     fn narrow_screen_app_near_right_edge_overlaps_from_the_left() {
         let g = geometry(0.0, 0.0, 1280.0, 800.0, 450.0, 0.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 0,
                 y: 0,
@@ -1194,7 +1324,7 @@ mod launch_tests {
     fn left_side_browser_sits_against_the_app() {
         let g = geometry(0.0, 0.0, 2560.0, 1440.0, 1800.0, 330.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 1000,
                 y: 330,
@@ -1207,10 +1337,10 @@ mod launch_tests {
     #[test]
     fn app_partly_off_screen_keeps_browser_on_screen() {
         let g = geometry(0.0, 0.0, 1280.0, 800.0, 1100.0, 0.0, 1.0);
-        let p = browser_placement(g);
+        let p = browser_placement_for_platform(g, false);
         assert_eq!((p.x, p.width), (300, 800));
         let g = geometry(0.0, 0.0, 1280.0, 800.0, -600.0, 0.0, 1.0);
-        let p = browser_placement(g);
+        let p = browser_placement_for_platform(g, false);
         assert_eq!((p.x, p.width), (160, 800));
     }
 
@@ -1218,7 +1348,7 @@ mod launch_tests {
     fn scaled_screen_prefers_the_larger_side() {
         let g = geometry(0.0, 0.0, 5120.0, 2880.0, 900.0, 330.0, 2.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 1660,
                 y: 330,
@@ -1232,7 +1362,7 @@ mod launch_tests {
     fn small_work_area_shrinks_below_minimum_only_to_fit() {
         let g = geometry(0.0, 24.0, 600.0, 500.0, 0.0, 0.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 100,
                 y: 24,
@@ -1246,7 +1376,7 @@ mod launch_tests {
     fn negative_monitor_origin_and_left_side_fit() {
         let g = geometry(-1920.0, 30.0, 1920.0, 1050.0, -900.0, 80.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: -1700,
                 y: 80,
@@ -1260,7 +1390,7 @@ mod launch_tests {
     fn side_space_shrinks_browser_before_overlapping() {
         let g = geometry(0.0, 0.0, 1500.0, 900.0, 0.0, 0.0, 1.0);
         assert_eq!(
-            browser_placement(g),
+            browser_placement_for_platform(g, false),
             Placement {
                 x: 760,
                 y: 0,
