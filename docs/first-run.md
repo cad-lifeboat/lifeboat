@@ -44,3 +44,5 @@ Fusion runs only on macOS and Windows, so on Linux the **Fusion** button only sa
 
 The app opens with **Fusion** and **Onshape** buttons. Nothing exports until you start it.
 For Onshape, install Google Chrome or Microsoft Edge (on Linux also Chromium, including Snap and Flatpak) and follow [Using it](../README.md#using-it).
+
+To make the window's text bigger or smaller, press Ctrl+= or Ctrl+- (Cmd+= or Cmd+- on a Mac); Ctrl+0 or Cmd+0 resets it.

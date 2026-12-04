@@ -12,7 +12,13 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
   function el(id) {
     if (!elements.has(id)) elements.set(id, {
       id, attrs: {}, hidden: ['fusion', 'onshape'].includes(id), disabled: false, value: '', style: {}, textContent: '',
-      classList: { add() {}, remove() {}, toggle() {} },
+      classList: {
+        values: new Set(),
+        add(name) { this.values.add(name); },
+        remove(name) { this.values.delete(name); },
+        toggle(name, on) { if (on) this.values.add(name); else this.values.delete(name); },
+        contains(name) { return this.values.has(name); },
+      },
       addEventListener(type, fn) { this[type] = fn; },
       querySelector(s) { return el(id + s); },
       setAttribute(k, v) { this.attrs[k] = String(v); },
@@ -272,4 +278,62 @@ test('per-user installer uses plain wording and an optional desktop shortcut', (
   assert.match(hooks, /!define MUI_WELCOMEPAGE_TEXT "This installs CAD Lifeboat for your Windows account\./);
   assert.match(hooks, /!define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED/);
   assert.doesNotMatch(hooks, /RequestExecutionLevel admin/);
+});
+
+
+test('Command zoom shortcuts change the webview and reset the session level', () => {
+  const calls = [];
+  const a = app(async (cmd, args) => { if (cmd === 'set_zoom') calls.push(args.scale); return {}; });
+  for (const key of ['=', '+', '-', '0']) {
+    let prevented = false;
+    a.handlers.keydown[0]({key, metaKey:true, preventDefault() { prevented = true; }});
+    assert.ok(prevented);
+  }
+  assert.deepEqual(calls, [1.1, 1.2, 1.1, 1]);
+  const rust = fs.readFileSync(__dirname + '/../app/src/main.rs', 'utf8');
+  assert.match(rust, /window\.set_zoom\(scale\)/);
+  assert.match(rust, /generate_handler!\[[\s\S]*set_zoom,/);
+});
+
+test('stopping before counted progress hides the bar and later progress keeps it', () => {
+  const a = app();
+  a.run("beginRun(null); endRun('canceled')");
+  assert.equal(a.el('o-run.progress').hidden, true);
+  a.run("beginRun(null); handleEvent({type:'progress',n:1,total:2}); endRun('canceled')");
+  assert.equal(a.el('o-run.progress').hidden, false);
+});
+
+test('run failures share form error colour and alert semantics and clear on retry', async () => {
+  const a = app(async cmd => { if (cmd === 'onshape_stop') throw Error('Unavailable'); return {}; });
+  for (const code of ["handleEvent({type:'error',plain:'Unavailable'})", "endRun('failed', 'Unavailable')"]) {
+    a.run(code);
+    assert.ok(a.el('o-step-text').classList.contains('error'));
+    assert.equal(a.el('o-step-text').attrs.role, 'alert');
+  }
+  await a.el('o-stop').click();
+  assert.ok(a.el('o-step-text').classList.contains('error'));
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-step-text').classList.contains('error'), false);
+  assert.equal(a.el('o-step-text').attrs.role, 'status');
+  assert.match(css, /\.step-text\.error \{ color: var\(--accent\)/);
+});
+
+test('home Tab boundaries keep focus on a visible card in both directions', () => {
+  const a = app();
+  for (const shiftKey of [false, true]) {
+    a.el(shiftKey ? 'go-fusion' : 'go-onshape').focus();
+    let prevented = false;
+    a.handlers.keydown[0]({key:'Tab', shiftKey, preventDefault() { prevented = true; }});
+    assert.ok(prevented);
+    assert.equal(a.active(), shiftKey ? 'go-onshape' : 'go-fusion');
+  }
+  assert.match(css, /(?:^|\n):focus-visible \{ outline: 2px solid var\(--focus\)/);
+});
+
+test('directory page uses the native Install caption', () => {
+  const hooks = fs.readFileSync(__dirname + '/../app/installer/hooks.nsh', 'utf8');
+  assert.match(hooks, /!define MUI_CUSTOMFUNCTION_GUIINIT LifeboatInstallerInit/);
+  assert.match(hooks, /nsDialogs::CreateTimer LifeboatDirectoryCaption 100/);
+  assert.match(hooks, /GetDlgItem \$1 \$0 1019/);
+  assert.match(hooks, /SendMessage \$1 \$\{WM_SETTEXT\} 0 "STR:\$\(\^InstallBtn\)"/);
 });
