@@ -306,6 +306,8 @@ function beginRun(job) {
   $('o-run').hidden = false;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
+  // A "Forget my sign-in" result belongs to the form, not to the run that replaces it.
+  $('o-forget-msg').textContent = '';
   message($('o-step-text'), 'Opening Onshape in the browser…');
   setProgress($('o-run'), 0, 0, '');
   $('o-stop').hidden = false;

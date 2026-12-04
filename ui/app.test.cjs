@@ -337,3 +337,11 @@ test('directory page uses the native Install caption', () => {
   assert.match(hooks, /GetDlgItem \$1 \$0 1019/);
   assert.match(hooks, /SendMessage \$1 \$\{WM_SETTEXT\} 0 "STR:\$\(\^InstallBtn\)"/);
 });
+test('a new export clears the forget-sign-in result', async () => {
+  const a = app(cmd => cmd === 'onshape_start' ? new Promise(() => {}) : Promise.resolve({}));
+  a.el('o-forget-msg').textContent = 'Done. Onshape will ask you to sign in next time.';
+  a.run("startOnshape({outputDir:'/exports'})");
+  await a.run("eventsReady");
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-forget-msg').textContent, '');
+});
