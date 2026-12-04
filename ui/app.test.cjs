@@ -332,7 +332,7 @@ test('home Tab boundaries keep focus on a visible card in both directions', () =
 
 test('directory page uses the native Install caption', () => {
   const hooks = fs.readFileSync(__dirname + '/../app/installer/hooks.nsh', 'utf8');
-  assert.match(hooks, /Function \.onVerifyInstDir\n/);
+  assert.match(hooks, /^Function \.onVerifyInstDir\r?$/m);
   assert.match(hooks, /GetDlgItem \$0 \$HWNDPARENT 1/);
   assert.match(hooks, /SendMessage \$0 \$\{WM_SETTEXT\} 0 "STR:\$\(\^InstallBtn\)"/);
   assert.match(hooks, /!define MUI_DIRECTORYPAGE_TEXT_TOP "[^"]*Click Install/);
