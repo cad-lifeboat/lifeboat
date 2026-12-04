@@ -332,8 +332,17 @@ test('home Tab boundaries keep focus on a visible card in both directions', () =
 
 test('directory page uses the native Install caption', () => {
   const hooks = fs.readFileSync(__dirname + '/../app/installer/hooks.nsh', 'utf8');
-  assert.match(hooks, /!define MUI_CUSTOMFUNCTION_GUIINIT LifeboatInstallerInit/);
-  assert.match(hooks, /nsDialogs::CreateTimer LifeboatDirectoryCaption 100/);
-  assert.match(hooks, /GetDlgItem \$1 \$0 1019/);
-  assert.match(hooks, /SendMessage \$1 \$\{WM_SETTEXT\} 0 "STR:\$\(\^InstallBtn\)"/);
+  assert.match(hooks, /^Function \.onVerifyInstDir\r?$/m);
+  assert.match(hooks, /GetDlgItem \$0 \$HWNDPARENT 1/);
+  assert.match(hooks, /SendMessage \$0 \$\{WM_SETTEXT\} 0 "STR:\$\(\^InstallBtn\)"/);
+  assert.match(hooks, /!define MUI_DIRECTORYPAGE_TEXT_TOP "[^"]*Click Install/);
+  assert.doesNotMatch(hooks, /CreateTimer/);
+});
+test('a new export clears the forget-sign-in result', async () => {
+  const a = app(cmd => cmd === 'onshape_start' ? new Promise(() => {}) : Promise.resolve({}));
+  a.el('o-forget-msg').textContent = 'Done. Onshape will ask you to sign in next time.';
+  a.run("startOnshape({outputDir:'/exports'})");
+  await a.run("eventsReady");
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-forget-msg').textContent, '');
 });

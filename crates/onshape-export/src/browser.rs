@@ -360,23 +360,28 @@ fn browser_placement(geometry: WindowGeometry) -> Placement {
     let app_right = ((app.x + app.width) / scale).ceil() as i32;
     let left_room = (app_left - left).clamp(0, right - left);
     let right_room = (right - app_right).clamp(0, right - left);
+    // The side with more room; on a tie the right, which keeps the app's left part (its
+    // status text and Stop) uncovered if the browser has to overlap.
+    let on_left = left_room > right_room;
     let room = left_room.max(right_room);
-    // Beside the app at up to 800 wide; if neither side has 640, overlap at 640 (enough for
-    // Onshape's sign-in) so more of the app stays visible.
-    let width = if room >= 640 {
+    // Beside the app at up to 800 wide when that side has at least 500 (still enough for
+    // Onshape's sign-in). Otherwise 500 wide at that screen edge, so as little of the app as
+    // possible is covered.
+    let width = if room >= 500 {
         room.min(800)
     } else {
-        640.min(right - left)
+        500.min(right - left)
     };
     let height = 650.min(bottom - top);
-    // If neither side fits, preserve as much of the app's left side as possible.
-    let x = if room >= 640 && left_room > right_room {
-        left
-    } else if room >= 640 {
-        app_right.max(left).min(right - width)
-    } else {
-        right - width
-    };
+    let x = match (room >= 500, on_left) {
+        (true, true) => app_left - width,
+        (true, false) => app_right,
+        (false, true) => left,
+        (false, false) => right - width,
+    }
+    // An app window partly off the screen must not push the browser off it too.
+    .min(right - width)
+    .max(left);
     let y = ((app.y / scale).round() as i32).clamp(top, bottom - height);
     Placement {
         x,
@@ -401,6 +406,9 @@ pub(crate) fn browser_args(
         "--remote-allow-origins=http://127.0.0.1",
         "--no-first-run",
         "--no-default-browser-check",
+        // Stop ends the browser at once, which it counts as a crash; without this the next
+        // export opens with a "Restore pages" bubble over the sign-in page.
+        "--hide-crash-restore-bubble",
         "--new-window",
         "about:blank",
     ] {
@@ -1143,15 +1151,67 @@ mod launch_tests {
         assert_eq!(
             browser_placement(g),
             Placement {
-                x: 640,
+                x: 780,
                 y: 40,
-                width: 640,
+                width: 500,
                 height: 650
             }
         );
         let args = browser_args(Path::new("profile"), false, Some(g));
-        assert!(args.iter().any(|a| a == "--window-position=640,40"));
-        assert!(args.iter().any(|a| a == "--window-size=640,650"));
+        assert!(args.iter().any(|a| a == "--window-position=780,40"));
+        assert!(args.iter().any(|a| a == "--window-size=500,650"));
+    }
+
+    #[test]
+    fn narrow_screen_app_at_right_edge_puts_browser_beside_it_on_the_left() {
+        let g = geometry(0.0, 0.0, 1280.0, 800.0, 511.0, 0.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 0,
+                y: 0,
+                width: 511,
+                height: 650
+            }
+        );
+    }
+
+    #[test]
+    fn narrow_screen_app_near_right_edge_overlaps_from_the_left() {
+        let g = geometry(0.0, 0.0, 1280.0, 800.0, 450.0, 0.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 0,
+                y: 0,
+                width: 500,
+                height: 650
+            }
+        );
+    }
+
+    #[test]
+    fn left_side_browser_sits_against_the_app() {
+        let g = geometry(0.0, 0.0, 2560.0, 1440.0, 1800.0, 330.0, 1.0);
+        assert_eq!(
+            browser_placement(g),
+            Placement {
+                x: 1000,
+                y: 330,
+                width: 800,
+                height: 650
+            }
+        );
+    }
+
+    #[test]
+    fn app_partly_off_screen_keeps_browser_on_screen() {
+        let g = geometry(0.0, 0.0, 1280.0, 800.0, 1100.0, 0.0, 1.0);
+        let p = browser_placement(g);
+        assert_eq!((p.x, p.width), (300, 800));
+        let g = geometry(0.0, 0.0, 1280.0, 800.0, -600.0, 0.0, 1.0);
+        let p = browser_placement(g);
+        assert_eq!((p.x, p.width), (160, 800));
     }
 
     #[test]
@@ -1174,9 +1234,9 @@ mod launch_tests {
         assert_eq!(
             browser_placement(g),
             Placement {
-                x: 0,
+                x: 100,
                 y: 24,
-                width: 600,
+                width: 500,
                 height: 500
             }
         );
@@ -1188,7 +1248,7 @@ mod launch_tests {
         assert_eq!(
             browser_placement(g),
             Placement {
-                x: -1920,
+                x: -1700,
                 y: 80,
                 width: 800,
                 height: 650
@@ -1213,6 +1273,7 @@ mod launch_tests {
     #[test]
     fn browser_window_has_bounded_size_and_separate_position() {
         let args = browser_args(Path::new("profile"), false, None);
+        assert!(args.iter().any(|a| a == "--hide-crash-restore-bubble"));
         assert!(args.iter().any(|a| a == "--window-size=800,650"));
         assert!(args.iter().any(|a| a == "--window-position=780,40"));
     }
