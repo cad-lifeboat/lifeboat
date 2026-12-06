@@ -2061,7 +2061,7 @@ fn refusal_run(statuses: Vec<u16>) -> (Summary, usize, Vec<Event>) {
             binary: bool,
         ) -> Result<Response, String> {
             if path.ends_with("/elements") {
-                return Ok(Response { status: 200, text: Value::Array((0..self.statuses.len()).map(|n| json!({"id":format!("{n:024x}"),"name":format!("Studio {n}"),"elementType":"PARTSTUDIO"})).collect()).to_string(), retry_after: None });
+                return Ok(Response { status: 200, text: Value::Array((0..self.statuses.len()).map(|n| json!({"id":format!("{n:024x}"),"name":format!("Studio {n}"),"elementType":"PARTSTUDIO"})).collect()).to_string(), retry_after: None, remaining: None });
             }
             if path.ends_with("/features") {
                 let status = self.statuses[self.tried];
