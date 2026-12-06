@@ -17,7 +17,7 @@ mod links;
 mod resume;
 mod time;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
-pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport};
+pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use links::{parse_link, valid_host, Link};
 use time::utc_now;
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
@@ -93,6 +93,7 @@ impl Options {
 }
 #[derive(Default, Debug)]
 pub struct Summary {
+    pub halted: Option<String>,
     pub saved: usize,
     pub failed: usize,
     pub skipped: usize,
@@ -183,7 +184,15 @@ pub fn export_with_transport(
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
+    std::fs::create_dir_all(&opts.out_dir)
+        .map_err(|_| "Could not open the chosen output folder.")?;
+    let mut log = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(opts.out_dir.join("lifeboat-onshape.log"))
+        .map_err(|_| "Could not open lifeboat-onshape.log.")?;
     let mut summary = Summary::default();
+    let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
@@ -243,6 +252,7 @@ pub fn export_with_transport(
                 })();
                 match found {
                     Ok((mid, name, tabs)) => {
+                        refusal = None;
                         for tab in tabs {
                             if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
                                 if !skipped_assemblies {
@@ -271,12 +281,36 @@ pub fn export_with_transport(
                         if e.starts_with("The browser window was closed.") {
                             return Err(e);
                         }
+                        if e.starts_with(fetch::LIMIT_REACHED) {
+                            return Err(e);
+                        }
+                        item_log(
+                            &mut log,
+                            clock,
+                            &link.document_id,
+                            "document listing",
+                            &format!("failed: {}", e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)),
+                        )?;
                         summary.failed += 1;
+                        if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
+                            refusal.as_mut().unwrap().1 += 1;
+                        } else {
+                            refusal = Some((e.clone(), 1));
+                        }
+                        if refusal.as_ref().unwrap().1 == 5 {
+                            let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {e}. What was saved is kept; run it again later to carry on from here.");
+                            summary.halted = Some(plain.clone());
+                            events(Event::Error { plain });
+                            return Ok(());
+                        }
                         events(Event::Error { plain: e });
                     }
                 }
             }
             let total = work.len();
+            if total > 200 {
+                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
+            }
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
                 f.check()?;
                 let eid = tab["id"].as_str().unwrap_or("");
@@ -305,7 +339,15 @@ pub fn export_with_transport(
                         }
                         resume::store(opts.state_file.as_deref(), &state)?;
                     }
+                    item_log(
+                        &mut log,
+                        clock,
+                        &name,
+                        tab["name"].as_str().unwrap_or("Part Studio"),
+                        "saved (already on disk)",
+                    )?;
                     summary.skipped += 1;
+                    refusal = None;
                 } else {
                     events(Event::Step {
                         text: format!(
@@ -339,7 +381,15 @@ pub fn export_with_transport(
                                 file_size,
                             );
                             resume::store(opts.state_file.as_deref(), &state)?;
+                            item_log(
+                                &mut log,
+                                clock,
+                                &name,
+                                tab["name"].as_str().unwrap_or("Part Studio"),
+                                "saved",
+                            )?;
                             summary.saved += 1;
+                            refusal = None;
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
                             });
@@ -360,7 +410,28 @@ pub fn export_with_transport(
                             if e.starts_with("The browser window was closed.") {
                                 return Err(e);
                             }
+                            item_log(
+                                &mut log,
+                                clock,
+                                &name,
+                                tab["name"].as_str().unwrap_or("Part Studio"),
+                                &format!("failed: {}", e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)),
+                            )?;
+                            if e.starts_with(fetch::LIMIT_REACHED) {
+                                return Err(e);
+                            }
                             summary.failed += 1;
+                            if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
+                                refusal.as_mut().unwrap().1 += 1;
+                            } else {
+                                refusal = Some((e.clone(), 1));
+                            }
+                            if refusal.as_ref().unwrap().1 == 5 {
+                                let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {e}. What was saved is kept; run it again later to carry on from here.");
+                                summary.halted = Some(plain.clone());
+                                events(Event::Error { plain });
+                                return Ok(());
+                            }
                             events(Event::Error { plain: e });
                         }
                     }
@@ -377,16 +448,67 @@ pub fn export_with_transport(
                 events(Event::Error { plain: e.clone() });
                 return Err(e);
             }
-            summary.failed += 1;
-            events(Event::Error { plain: e });
+            if let Some(reason) = e.strip_prefix(fetch::LIMIT_REACHED) {
+                let continuation = if reason.contains("nearly used up") {
+                    "run it again tomorrow"
+                } else if reason.contains("until ") {
+                    "run it again after that"
+                } else {
+                    "run it again later"
+                };
+                let saved = if summary.saved == 1 { "1 Part Studio".to_owned() } else { format!("{} Part Studios", summary.saved) };
+                let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
+                summary.halted = Some(message.clone());
+                events(Event::Error { plain: message });
+            } else {
+                summary.failed += 1;
+                events(Event::Error { plain: e });
+            }
         }
     }
+    item_log(
+        &mut log,
+        clock,
+        "Export",
+        "summary",
+        &format!(
+            "saved {}; failed {}; skipped {}; {}",
+            summary.saved,
+            summary.failed,
+            summary.skipped,
+            summary.halted.as_deref().unwrap_or(if summary.stopped {
+                "stopped"
+            } else {
+                "finished"
+            })
+        ),
+    )?;
     events(Event::Finished {
         saved: summary.saved,
         failed: summary.failed,
         stopped: summary.stopped,
     });
     Ok(summary)
+}
+fn item_log(
+    log: &mut std::fs::File,
+    clock: &dyn Clock,
+    document: &str,
+    tab: &str,
+    result: &str,
+) -> Result<(), String> {
+    use std::io::Write;
+    let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
+    writeln!(
+        log,
+        "{}\t{} / {}\t{}",
+        time::iso(clock.now()),
+        clean(document),
+        clean(tab),
+        clean(result)
+    )
+    .and_then(|_| log.flush())
+    .map_err(|_| "Could not write lifeboat-onshape.log.".into())
 }
 /// Lists selected Part Studios at an immutable document revision.
 pub fn list_part_studios(
@@ -587,6 +709,7 @@ mod listing_tests {
                 ])
                 .to_string(),
                 retry_after: None,
+                remaining: None,
             })
         }
     }
@@ -639,6 +762,7 @@ mod listing_tests {
                     }
                     .into(),
                     retry_after: None,
+                    remaining: None,
                 })
             }
         }

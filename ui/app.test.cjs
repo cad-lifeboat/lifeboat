@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
 const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
-function app(invoke = async () => ({}), listen = async () => () => {}, history = { request: null, events: [] }) {
+function app(invoke = async () => ({}), listen = async () => () => {}, history = { request: null, events: [] }, storage = new Map()) {
   let active;
   const handlers = {};
   const elements = new Map();
@@ -37,6 +37,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       querySelectorAll: selector => selector === '.screen' ? ['home', 'fusion', 'onshape'].map(el) : [],
       createElement: () => el(Symbol()),
     },
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     setInterval: () => 1, clearInterval, console,
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
@@ -345,4 +346,29 @@ test('a new export clears the forget-sign-in result', async () => {
   await a.run("eventsReady");
   await new Promise(setImmediate);
   assert.equal(a.el('o-forget-msg').textContent, '');
+});
+
+test('pace defaults to normal and sends the selected slower pace', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  assert.match(html, /value="normal" selected/);
+  assert.equal(a.el('o-pace').value, 'normal');
+  await a.el('o-form').submit({ preventDefault() {} });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(requests[0].slow, false);
+  a.run("endRun('done')");
+  a.el('o-pace').value = 'slow';
+  a.el('o-form').submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(requests[1].slow, true);
+});
+
+test('pace is remembered across reloads', () => {
+  const storage = new Map();
+  const a = app(undefined, undefined, undefined, storage);
+  a.el('o-pace').value = 'slow';
+  a.el('o-pace').change();
+  const b = app(undefined, undefined, undefined, storage);
+  assert.equal(b.el('o-pace').value, 'slow');
 });

@@ -23,8 +23,10 @@ fn zip_central_directory_follows_the_format() {
     // Walks the archive the way unzip does: from the end record through every central entry
     // to its local header. Each central entry is 46 bytes plus its name.
     let names = ["manifest.json", "partstudios/p/export.step", "x.json"];
-    let entries: Vec<(String, Vec<u8>)> =
-        names.iter().map(|n| (n.to_string(), format!("data of {n}").into_bytes())).collect();
+    let entries: Vec<(String, Vec<u8>)> = names
+        .iter()
+        .map(|n| (n.to_string(), format!("data of {n}").into_bytes()))
+        .collect();
     let z = bundle::zip(&entries);
     let u16_at = |i: usize| u16::from_le_bytes([z[i], z[i + 1]]) as usize;
     let u32_at = |i: usize| u32::from_le_bytes(z[i..i + 4].try_into().unwrap()) as usize;
@@ -42,7 +44,10 @@ fn zip_central_directory_follows_the_format() {
         assert_eq!(u32_at(at + 20), data.len());
         let local = u32_at(at + 42);
         assert_eq!(u32_at(local), 0x04034b50);
-        assert_eq!(&z[local + 30..local + 30 + u16_at(local + 26)], name.as_bytes());
+        assert_eq!(
+            &z[local + 30..local + 30 + u16_at(local + 26)],
+            name.as_bytes()
+        );
         assert_eq!(&z[local + 30 + n..local + 30 + n + data.len()], &data[..]);
         at += 46 + n + x + c;
     }
@@ -162,6 +167,7 @@ impl Transport for Fake {
                 status: 429,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             });
         }
         if self.missing_configuration && p.ends_with("configuration") {
@@ -169,6 +175,7 @@ impl Transport for Fake {
                 status: 404,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             });
         }
         if p.contains("/externaldata/") {
@@ -198,6 +205,7 @@ impl Transport for Fake {
             status: 200,
             text,
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -422,6 +430,7 @@ impl Transport for Scripted {
             status,
             text: text.into(),
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -685,6 +694,7 @@ impl Transport for AssemblyFake {
             status: 200,
             text,
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -922,7 +932,7 @@ fn assembly_without_progress_is_reexported_without_sidecars() {
     assert_eq!(run(&mut fake).failed, 1);
     let path = p.join("onshape - Assembly.step");
     assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
-    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 1);
+    assert_eq!(saved_entries(&p), 1);
     std::fs::create_dir(p.join("progress")).unwrap();
     assert_eq!(run(&mut fake).saved, 1);
     assert_eq!(fake.translations, 2);
@@ -1074,6 +1084,7 @@ impl Transport for AssemblyScenario {
                     status: 403,
                     text: String::new(),
                     retry_after: None,
+                    remaining: None,
                 });
             }
             if self.pinned {
@@ -1101,6 +1112,7 @@ impl Transport for AssemblyScenario {
                 status: 200,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             });
         } else {
             return self.inner.call(method, path, query, body, binary);
@@ -1109,6 +1121,7 @@ impl Transport for AssemblyScenario {
             status: 200,
             text: value.to_string(),
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -1192,7 +1205,7 @@ fn assembly_scenario(case: &str) {
         "{case}"
     );
     if result.failed > 0 {
-        assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0, "{case}");
+        assert_eq!(saved_entries(&p), 0, "{case}");
     }
     if case == "long" {
         assert!(clock.now().duration_since(UNIX_EPOCH).unwrap() >= Duration::from_secs(50));
@@ -1280,7 +1293,7 @@ fn assembly_poll_wait_stops_promptly() {
     .unwrap();
     assert!(result.stopped);
     assert!(*clock.elapsed.borrow() <= Duration::from_millis(100));
-    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0);
+    assert_eq!(saved_entries(&p), 0);
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -1300,6 +1313,7 @@ fn assembly_same_names_keep_distinct_files_and_resume() {
                 return Ok(Response {
                     status: 200,
                     retry_after: None,
+                    remaining: None,
                     text: json!([
                         {"id":ASM,"name":"Shared","elementType":"ASSEMBLY"},
                         {"id":"second","name":"Shared","elementType":"ASSEMBLY"},
@@ -1471,6 +1485,7 @@ impl Transport for BundleCases {
                 status: 404,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             });
         }
         if let Some(text) = text {
@@ -1478,6 +1493,7 @@ impl Transport for BundleCases {
                 status: 200,
                 text,
                 retry_after: None,
+                remaining: None,
             });
         }
         self.inner.call(method, path, query, body, binary)
@@ -1773,6 +1789,7 @@ fn bundle_manifest_matches_documented_contract() {
                     status,
                     text,
                     retry_after: None,
+                    remaining: None,
                 });
             }
             self.fake.call(method, path, query, body, binary)
@@ -1967,4 +1984,317 @@ fn empty_part_studio_download_is_not_published() {
         Some("step" | "onshape-bundle")
     )));
     std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn limit_body_phrases() {
+    for body in ["Too many requests", "RATE LIMIT", "Limit exceeded"] {
+        assert!(fetch::limit_message(body));
+    }
+    assert!(!fetch::limit_message("Access denied"));
+}
+
+#[test]
+fn non_429_limits_pause_then_succeed() {
+    for status in [400, 403] {
+        struct Limited(u16);
+        impl Transport for Limited {
+            fn call(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<Value>,
+                _: bool,
+            ) -> Result<Response, String> {
+                let status = std::mem::replace(&mut self.0, 200);
+                Ok(Response {
+                    status,
+                    text: if status == 200 {
+                        "{}"
+                    } else {
+                        "Too many requests"
+                    }
+                    .into(),
+                    retry_after: Some("3".into()),
+                    remaining: None,
+                })
+            }
+        }
+        let mut transport = Limited(status);
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let events = RefCell::new(Vec::new());
+        let sink = |e| events.borrow_mut().push(e);
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &sink,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.json("GET", "/test", "", None).unwrap();
+        assert!(events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::Paused { .. })));
+        assert!(!events
+            .borrow()
+            .iter()
+            .any(|e| matches!(e, Event::SignInNeeded)));
+        assert_eq!(clock.now(), UNIX_EPOCH + Duration::from_secs(3));
+    }
+}
+
+fn refusal_run(statuses: Vec<u16>) -> (Summary, usize, Vec<Event>) {
+    struct Refusals {
+        fake: Fake,
+        statuses: Vec<u16>,
+        tried: usize,
+    }
+    impl Transport for Refusals {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            if path.ends_with("/elements") {
+                return Ok(Response { status: 200, text: Value::Array((0..self.statuses.len()).map(|n| json!({"id":format!("{n:024x}"),"name":format!("Studio {n}"),"elementType":"PARTSTUDIO"})).collect()).to_string(), retry_after: None, remaining: None });
+            }
+            if path.ends_with("/features") {
+                let status = self.statuses[self.tried];
+                self.tried += 1;
+                if status != 200 {
+                    return Ok(Response {
+                        status,
+                        text: "Refused".into(),
+                        retry_after: None,
+                        remaining: None,
+                    });
+                }
+            }
+            self.fake.call(method, path, query, body, binary)
+        }
+    }
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.save_step = false;
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let events = RefCell::new(Vec::new());
+    let mut transport = Refusals {
+        fake: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: false,
+            downloaded: false,
+        },
+        statuses,
+        tried: 0,
+    };
+    let summary = export_with_transport(
+        &[link()],
+        &opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        &mut transport,
+        &clock,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(p).unwrap();
+    (summary, transport.tried, events.into_inner())
+}
+
+#[test]
+fn five_identical_refusals_leave_remaining_untried() {
+    let (summary, tried, events) = refusal_run(vec![400; 9]);
+    assert_eq!(tried, 5);
+    assert_eq!(summary.failed, 5);
+    assert!(summary.halted.is_some());
+    assert_eq!(
+        events
+            .iter()
+            .filter(
+                |e| matches!(e, Event::Error { plain } if plain.contains("export stopped here"))
+            )
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn alternating_refusals_do_not_halt() {
+    let (summary, tried, _) = refusal_run(vec![400, 404, 400, 404, 400, 404]);
+    assert_eq!(tried, 6);
+    assert_eq!(summary.failed, 6);
+    assert!(summary.halted.is_none());
+}
+
+#[test]
+fn successful_item_resets_refusals() {
+    let (summary, tried, _) = refusal_run(vec![400, 400, 400, 400, 200, 400, 400, 400, 400]);
+    assert_eq!(tried, 9);
+    assert_eq!(summary.saved, 1);
+    assert!(summary.halted.is_none());
+}
+
+#[test]
+fn allowance_stops_and_short_retry_holds() {
+    struct Replies(std::collections::VecDeque<Response>);
+    impl Transport for Replies {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            Ok(self.0.pop_front().expect("unexpected request"))
+        }
+    }
+    let response = |status, retry: Option<&str>, remaining| Response {
+        status,
+        text: "{}".into(),
+        retry_after: retry.map(str::to_owned),
+        remaining,
+    };
+    for (responses, expected, elapsed) in [
+        (
+            vec![response(429, Some("83959"), None)],
+            "1970-01-01T23:19:19Z",
+            0,
+        ),
+        (
+            vec![response(429, Some("30"), None), response(200, None, None)],
+            "",
+            30,
+        ),
+        (
+            vec![
+                response(200, None, Some(500)),
+                response(200, None, None),
+                response(200, None, Some(49)),
+            ],
+            "nearly used up",
+            0,
+        ),
+    ] {
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let mut transport = Replies(responses.into());
+        let count = transport.0.len();
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        // The answer that reports a low allowance is still used; the next request is not sent.
+        let calls = if expected == "nearly used up" {
+            count + 1
+        } else {
+            1
+        };
+        for n in 0..calls {
+            let result = f.text("GET", "/partstudios/d/one/w/two/e/three/features", "", None);
+            if n + 1 == calls && !expected.is_empty() {
+                let error = result.unwrap_err();
+                assert!(error.starts_with(LIMIT_REACHED));
+                assert!(error.contains(expected));
+            } else {
+                result.unwrap();
+            }
+        }
+        assert_eq!(
+            clock.now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
+            elapsed
+        );
+    }
+}
+
+#[test]
+fn translation_failures_preserve_reason_and_stop_on_limits() {
+    let error = fetch::translation_failure(
+        &json!({"requestState":"FAILED", "failureReason":"Daily limit exceeded"}),
+    );
+    assert!(error.starts_with(LIMIT_REACHED));
+    assert!(error.contains("within a day"));
+    let error = fetch::translation_failure(
+        &json!({"requestState":"FAILED", "failureReason":"Invalid geometry"}),
+    );
+    assert!(error.contains("Invalid geometry"));
+    assert!(!error.starts_with(LIMIT_REACHED));
+}
+
+#[test]
+fn log_keeps_item_names_status_and_one_line_per_item() {
+    let out = dir();
+    let path = out.join("lifeboat-onshape.log");
+    let mut log = std::fs::File::create(&path).unwrap();
+    item_log(
+        &mut log,
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+        "Document",
+        "Tab",
+        "failed: refusal\n(Onshape answered 400)",
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.contains("1970-01-01T00:00:00Z\tDocument / Tab\tfailed:"));
+    assert!(text.contains("Onshape answered 400"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn long_limit_halts_export_without_counting_untried_items() {
+    struct Limited;
+    impl Transport for Limited {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            Ok(Response {
+                status: 429,
+                text: "Too many requests".into(),
+                retry_after: Some("83959".into()),
+                remaining: Some(0),
+            })
+        }
+    }
+    let out = dir();
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let result = export_with_transport(
+        &[link()],
+        &Options::new(out.join("profile"), out.clone()),
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut Limited,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(result.failed, 0);
+    assert!(result.halted.unwrap().contains("1970-01-01T23:19:19Z"));
+    assert_eq!(clock.now(), UNIX_EPOCH);
+    assert!(std::fs::read_to_string(out.join("lifeboat-onshape.log"))
+        .unwrap()
+        .contains("summary"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+/// Entries in an output folder other than the run log (`lifeboat-onshape.log`, written by every
+/// run): what an export saved.
+fn saved_entries(folder: &std::path::Path) -> usize {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name() != "lifeboat-onshape.log")
+        .count()
 }

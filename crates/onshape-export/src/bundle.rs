@@ -56,6 +56,9 @@ pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<Pat
 
 pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     let error = error.to_string();
+    if error.starts_with(fetch::LIMIT_REACHED) {
+        return error;
+    }
     // "File too large" (os error 27) on Unix, ERROR_FILE_TOO_LARGE (os error 223) on Windows.
     let too_large = error.to_ascii_lowercase().contains("too large")
         || error.contains("os error 27)")
@@ -296,7 +299,11 @@ pub(crate) fn save(
             .cloned()
             .unwrap_or_default();
         if job["requestState"] != "DONE" || ids.len() != 1 {
-            return Err("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again.".into());
+            let reason = fetch::translation_failure(&job);
+            if reason.starts_with(fetch::LIMIT_REACHED) {
+                return Err(reason);
+            }
+            return Err(format!("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again. {reason}"));
         }
         let mut pending =
             PendingFile::new(&out).map_err(|e| format!("Could not save download: {e}"))?;

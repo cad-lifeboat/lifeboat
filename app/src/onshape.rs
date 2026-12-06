@@ -28,14 +28,19 @@ struct Running {
 }
 
 pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("onshape-browser-profile"))
+    Ok(app
+        .path()
+        .app_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("onshape-browser-profile"))
 }
 
 /// Where a folder's progress is kept, so a rerun into it skips the Part Studios already saved.
 pub const STATE_FILE: &str = ".onshape-export-state.json";
 
-fn exporter(app: &AppHandle) -> Result<Box<dyn Exporter>, String> {
+fn exporter(app: &AppHandle, slow: bool) -> Result<Box<dyn Exporter>, String> {
     Ok(Box::new(Library {
+        slow,
         profile_dir: profile_dir(app)?,
         app: app.clone(),
         browser: app.state::<OnshapeState>().browser.clone(),
@@ -47,6 +52,7 @@ pub fn available() -> bool {
 }
 
 struct Library {
+    slow: bool,
     app: AppHandle,
     profile_dir: PathBuf,
     browser: Arc<onshape_export::BrowserCleanup>,
@@ -88,15 +94,23 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.min_interval = Duration::from_secs(if self.slow { 6 } else { 2 });
         let forward = |event: onshape_export::Event| {
             if let Ok(value) = serde_json::to_value(&event) {
                 events(value);
             }
         };
-        let summary = onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
+        let summary =
+            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
+        if let Some(reason) = &summary.halted {
+            if reason.starts_with("Onshape's request allowance") {
+                return Err(reason.clone());
+            }
+            return Err(format!("Saved {}; Onshape kept refusing, so the export stopped. Run it again later to carry on. See lifeboat-onshape.log for details.", plural(summary.saved, "Part Studio")));
+        }
         if summary.failed > 0 && !summary.stopped {
             return Err(format!(
-                "Saved {}; {} could not be saved. Run it again to retry them.",
+                "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
                 plural(summary.saved, "Part Studio"),
                 summary.failed
             ));
@@ -201,8 +215,19 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
 
 /// Start an export from the window. Events arrive as "onshape-event".
 #[tauri::command]
-pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<String>, output_dir: String, step: bool) -> Result<(), String> {
-    let documents: Vec<String> = links.iter().map(|l| l.trim().to_owned()).filter(|l| !l.is_empty()).collect();
+pub fn onshape_start(
+    app: AppHandle,
+    state: State<'_, OnshapeState>,
+    links: Vec<String>,
+    output_dir: String,
+    step: bool,
+    slow: Option<bool>,
+) -> Result<(), String> {
+    let documents: Vec<String> = links
+        .iter()
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
     if documents.is_empty() {
         return Err("Paste at least one Onshape document link.".into());
     }
@@ -213,14 +238,16 @@ pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
-    let exporter = exporter(&app)?;
+    let exporter = exporter(&app, slow.unwrap_or(false))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut running = state.running.lock().unwrap();
         if running.is_some() || state.quitting.load(Ordering::SeqCst) {
             return Err("An export is already running. Wait for it to finish, or stop it.".into());
         }
-        *running = Some(Running { cancel: cancel.clone() });
+        *running = Some(Running {
+            cancel: cancel.clone(),
+        });
     }
     let request = Request {
         documents,
@@ -253,7 +280,9 @@ pub fn onshape_start(app: AppHandle, state: State<'_, OnshapeState>, links: Vec<
         let mut running = state.running.lock().unwrap();
         *running = None;
         emit(match result {
-            _ if stopped => json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."}),
+            _ if stopped => {
+                json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."})
+            }
             Ok(()) => json!({"type": "ended", "state": "done"}),
             Err(message) => json!({"type": "ended", "state": "failed", "message": message}),
         });
@@ -280,7 +309,10 @@ pub fn onshape_stop(state: State<'_, OnshapeState>) -> bool {
 
 /// Delete Lifeboat's own browser profile: Onshape asks to sign in again next time.
 #[tauri::command]
-pub fn onshape_forget_sign_in(app: AppHandle, state: State<'_, OnshapeState>) -> Result<bool, String> {
+pub fn onshape_forget_sign_in(
+    app: AppHandle,
+    state: State<'_, OnshapeState>,
+) -> Result<bool, String> {
     if state.running.lock().unwrap().is_some() {
         return Err("Stop the export first.".into());
     }
@@ -299,7 +331,9 @@ pub fn start_job_watcher(app: AppHandle) {
     if !available() {
         return; // Never announce an exporter this build does not have.
     }
-    let Some(home) = lifeboat_core::fusion::home_dir() else { return };
+    let Some(home) = lifeboat_core::fusion::home_dir() else {
+        return;
+    };
     let agent = Arc::new(jobs::Agent::new(&home, env!("CARGO_PKG_VERSION")));
     let _ = agent.write();
     app.manage(agent.clone());
@@ -308,9 +342,14 @@ pub fn start_job_watcher(app: AppHandle) {
             break;
         }
         let _ = agent.write(); // the heartbeat
-        let idle = app.state::<OnshapeState>().running.lock().unwrap().is_none();
+        let idle = app
+            .state::<OnshapeState>()
+            .running
+            .lock()
+            .unwrap()
+            .is_none();
         if idle && !jobs::pending(&home).is_empty() {
-            if let Ok(exporter) = exporter(&app) {
+            if let Ok(exporter) = exporter(&app, false) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
                 let claimed = {
                     let state = app.state::<OnshapeState>();
@@ -358,7 +397,12 @@ struct Bridged {
 }
 
 impl Exporter for Bridged {
-    fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    fn export(
+        &self,
+        request: &Request,
+        events: &dyn Fn(Value),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
         let (stop, job_cancel) = (self.stop.clone(), cancel.clone());
         let done = Arc::new(AtomicBool::new(false));
         let done_watch = done.clone();

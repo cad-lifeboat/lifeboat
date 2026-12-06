@@ -40,10 +40,7 @@ fn translate(
     }
     let ids = job["resultExternalDataIds"].as_array();
     if job["requestState"] != "DONE" {
-        return Err(job["requestState"]
-            .as_str()
-            .map(|s| format!(" (Onshape answered {s})"))
-            .unwrap_or_default());
+        return Err(fetch::translation_failure(&job));
     }
     if ids.is_none_or(|ids| ids.len() != 1) {
         return Err(" Onshape did not provide one STEP result.".into());
@@ -82,7 +79,7 @@ pub(crate) fn save(
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the STEP file: {e}"))?;
     translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file(), clock)
-        .map_err(|e| format!("Onshape could not export the assembly {tab_name} to STEP. Check that the assembly has no errors and that you can open all referenced documents, then try again. {}", e.trim()))?;
+        .map_err(|e| if e.starts_with(fetch::LIMIT_REACHED) { e } else { format!("Onshape could not export the assembly {tab_name} to STEP. Check that the assembly has no errors and that you can open all referenced documents, then try again. {}", e.trim()) })?;
 
     // A workspace edited during the export is not a failure: the record keeps the revision the export
     // started from, so the next run sees the newer one and exports again.
