@@ -932,7 +932,7 @@ fn assembly_without_progress_is_reexported_without_sidecars() {
     assert_eq!(run(&mut fake).failed, 1);
     let path = p.join("onshape - Assembly.step");
     assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
-    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 1);
+    assert_eq!(saved_entries(&p), 1);
     std::fs::create_dir(p.join("progress")).unwrap();
     assert_eq!(run(&mut fake).saved, 1);
     assert_eq!(fake.translations, 2);
@@ -1205,7 +1205,7 @@ fn assembly_scenario(case: &str) {
         "{case}"
     );
     if result.failed > 0 {
-        assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0, "{case}");
+        assert_eq!(saved_entries(&p), 0, "{case}");
     }
     if case == "long" {
         assert!(clock.now().duration_since(UNIX_EPOCH).unwrap() >= Duration::from_secs(50));
@@ -1293,7 +1293,7 @@ fn assembly_poll_wait_stops_promptly() {
     .unwrap();
     assert!(result.stopped);
     assert!(*clock.elapsed.borrow() <= Duration::from_millis(100));
-    assert_eq!(std::fs::read_dir(&p).unwrap().count(), 0);
+    assert_eq!(saved_entries(&p), 0);
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -2287,4 +2287,14 @@ fn long_limit_halts_export_without_counting_untried_items() {
         .unwrap()
         .contains("summary"));
     std::fs::remove_dir_all(out).unwrap();
+}
+
+/// Entries in an output folder other than the run log (`lifeboat-onshape.log`, written by every
+/// run): what an export saved.
+fn saved_entries(folder: &std::path::Path) -> usize {
+    std::fs::read_dir(folder)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name() != "lifeboat-onshape.log")
+        .count()
 }
