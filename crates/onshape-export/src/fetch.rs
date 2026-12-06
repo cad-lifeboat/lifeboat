@@ -4,6 +4,7 @@ pub struct Response {
     pub status: u16,
     pub text: String,
     pub retry_after: Option<String>,
+    pub remaining: Option<u64>,
 }
 /// A download destination that can discard an interrupted attempt.
 pub trait Sink: std::io::Write {
@@ -96,6 +97,8 @@ pub struct Fetcher<'a> {
     interval: Duration,
     last: Option<Duration>,
     pub(crate) requests: u32,
+    allowances: std::collections::HashMap<String, (u64, u64)>,
+    holds: std::collections::HashMap<String, SystemTime>,
 }
 impl<'a> Fetcher<'a> {
     pub fn new(
@@ -115,6 +118,8 @@ impl<'a> Fetcher<'a> {
             interval,
             last: None,
             requests: 0,
+            allowances: Default::default(),
+            holds: Default::default(),
         }
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
@@ -172,8 +177,19 @@ impl<'a> Fetcher<'a> {
     ) -> Result<Option<String>, String> {
         let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
         let mut signed_in_again = false;
+        let group = format!("{}{}", self.host, endpoint_group(path));
         loop {
             self.check()?;
+            if let Some(until) = self.holds.get(&group) {
+                self.sleep(until.duration_since(self.clock.now()).unwrap_or_default())?;
+            }
+            // Keep a reserve of the account's allowance for the person's own work in Onshape:
+            // below min(100, a tenth of the highest seen) nothing more is asked of this endpoint.
+            if let Some((remaining, highest)) = self.allowances.get(&group) {
+                if *remaining == 0 || *remaining < 100.min(highest / 10) {
+                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape."));
+                }
+            }
             if let Some(last) = self.last {
                 let elapsed = self.clock.monotonic().saturating_sub(last);
                 self.sleep(self.interval.saturating_sub(elapsed))?;
@@ -217,6 +233,22 @@ impl<'a> Fetcher<'a> {
                 }
                 Err(e) => return Err(e),
             };
+            if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
+                let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
+                if let Some(delay) = raw.filter(|d| *d > Duration::from_secs(900)) {
+                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
+                }
+            }
+            // Recorded here, checked before the next request to this endpoint group: the answer
+            // just received is still used.
+            if let Some(remaining) = r.remaining {
+                let allowance = self
+                    .allowances
+                    .entry(group.clone())
+                    .or_insert((remaining, remaining));
+                allowance.0 = remaining;
+                allowance.1 = allowance.1.max(remaining);
+            }
             if r.status == 0 {
                 // The window is on another site (a company's single sign-on page) or between
                 // pages: the person is signing in. Wait for it; this is not a refusal.
@@ -229,7 +261,8 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 && optional {
                 return Ok(None);
             }
-            if matches!(r.status, 401 | 403) {
+            let over_limit = (400..500).contains(&r.status) && limit_message(&r.text);
+            if matches!(r.status, 401 | 403) && !over_limit {
                 // Session probes report signed-out state without recursively waiting.
                 if path == "/users/sessioninfo" {
                     return Ok(Some(String::new()));
@@ -242,8 +275,9 @@ impl<'a> Fetcher<'a> {
                 self.wait_for_sign_in(true)?;
                 continue;
             }
-            if r.status == 429 {
+            if r.status == 429 || over_limit {
                 let delay = retry_after(r.retry_after.as_deref(), limited, self.clock.now());
+                self.holds.insert(group.clone(), self.clock.now() + delay);
                 limited = limited.saturating_add(1);
                 (self.events)(Event::Paused {
                     until: time::iso(self.clock.now() + delay),
@@ -342,4 +376,49 @@ fn http_date(s: &str) -> Option<SystemTime> {
         return None;
     }
     Some(UNIX_EPOCH + Duration::from_secs(seconds as u64))
+}
+
+pub(crate) fn limit_message(body: &str) -> bool {
+    let body = body.to_lowercase();
+    ["too many", "rate limit", "limit exceeded"]
+        .iter()
+        .any(|phrase| body.contains(phrase))
+}
+
+pub const LIMIT_REACHED: &str = "LIMIT_REACHED: ";
+pub(crate) fn raw_retry_after(value: Option<&str>, now: SystemTime) -> Option<Duration> {
+    let s = value?.trim();
+    s.parse::<u64>()
+        .ok()
+        .map(Duration::from_secs)
+        .or_else(|| http_date(s).map(|t| t.duration_since(now).unwrap_or_default()))
+}
+pub(crate) fn endpoint_group(path: &str) -> String {
+    let mut previous = "";
+    path.split('/')
+        .map(|part| {
+            let id = matches!(
+                previous,
+                "d" | "w" | "v" | "m" | "e" | "documents" | "translations" | "externaldata"
+            );
+            previous = part;
+            if id {
+                "*"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+pub(crate) fn translation_failure(job: &Value) -> String {
+    let reason = job["failureReason"].as_str().unwrap_or("");
+    if limit_message(reason) || reason.to_lowercase().contains("limit") {
+        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; Onshape resets it within a day. {reason}")
+    } else {
+        format!(
+            "{reason} (Onshape answered {})",
+            job["requestState"].as_str().unwrap_or("unknown")
+        )
+    }
 }

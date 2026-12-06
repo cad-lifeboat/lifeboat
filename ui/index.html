@@ -85,6 +85,12 @@
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
           <span id="o-links-hint" class="hint">Paste Onshape document links, one per line. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
         </label>
+        <label>Pace
+          <select id="o-pace">
+            <option value="normal" selected>Normal (one request every 2 seconds)</option>
+            <option value="slow">Slower, for very large exports (one every 6 seconds)</option>
+          </select>
+        </label>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>

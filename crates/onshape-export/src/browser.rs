@@ -26,10 +26,10 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
   }
   if (binary && r.ok && r.body) {
     downloads.set(request_id, {controller, reader: r.body.getReader(), pending: null, offset: 0});
-    return {status: r.status, stream: request_id, retry_after: r.headers.get("Retry-After")};
+    return {status: r.status, stream: request_id, remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
   }
   downloads.delete(request_id);
-  return {status: r.status, text: await r.text(), retry_after: r.headers.get("Retry-After")};
+  return {status: r.status, text: await r.text(), remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
 }"#;
 
 // One evaluation returns at most 1 MiB of raw bytes.
@@ -1046,6 +1046,7 @@ impl Tab {
                     status: 0,
                     text: String::new(),
                     retry_after: None,
+                    remaining: None,
                 })
             }
             Err(e) => return Err(e),
@@ -1071,6 +1072,7 @@ impl Tab {
                     status: r["status"].as_u64().unwrap_or(0) as u16,
                     text: String::new(),
                     retry_after: r["retry_after"].as_str().map(str::to_owned),
+                    remaining: r["remaining"].as_str().and_then(|s| s.parse().ok()),
                 });
             }
             String::from_utf8(bytes)
@@ -1082,6 +1084,7 @@ impl Tab {
             status: r["status"].as_u64().unwrap_or(0) as u16,
             text,
             retry_after: r["retry_after"].as_str().map(str::to_owned),
+            remaining: r["remaining"].as_str().and_then(|s| s.parse().ok()),
         })
     }
 }

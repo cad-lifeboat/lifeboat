@@ -91,6 +91,7 @@ impl Transport for Fake {
             status: 200,
             text,
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -229,6 +230,7 @@ impl Transport for SingleSignOn {
                 status: 0,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             });
         }
         let text = if path == "/users/sessioninfo" {
@@ -246,6 +248,7 @@ impl Transport for SingleSignOn {
             status: 200,
             text,
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -318,6 +321,7 @@ impl Transport for NetworkDrop {
             status: 200,
             text: "ready".into(),
             retry_after: None,
+            remaining: None,
         })
     }
 }
@@ -376,6 +380,7 @@ fn stop_during_request_discards_success() {
                 status: 200,
                 text: "partial".into(),
                 retry_after: None,
+                remaining: None,
             })
         }
     }
@@ -480,6 +485,7 @@ fn exhausted_server_retries_report_service_failure() {
                 status: 503,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             })
         }
     }
@@ -1008,6 +1014,7 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
                 status: 200,
                 text: value.to_string(),
                 retry_after: None,
+                remaining: None,
             })
         }
         fn download_origin(
@@ -1033,6 +1040,7 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
                 status: 200,
                 text: String::new(),
                 retry_after: None,
+                remaining: None,
             })
         }
     }
@@ -1431,6 +1439,7 @@ impl Transport for PacedTransport<'_> {
             status,
             text: "{}".into(),
             retry_after: Some("1".into()),
+            remaining: None,
         })
     }
 }
@@ -1666,9 +1675,8 @@ fn browser_discovery_skips_unrunnable_files() {
 #[test]
 fn browser_profile_arguments_preserve_spaces_and_unicode() {
     let profile = Path::new("profile space é");
-    assert!(
-        browser::browser_args(profile, false, None).contains(&"--user-data-dir=profile space é".into())
-    );
+    assert!(browser::browser_args(profile, false, None)
+        .contains(&"--user-data-dir=profile space é".into()));
 }
 
 #[test]

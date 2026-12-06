@@ -70,6 +70,7 @@ function setProgress(root, done, total, text) {
 }
 
 function message(el, text, kind) {
+  text = text && text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g, value => new Date(value).toLocaleString());
   el.textContent = text && (kind === true || kind === 'error') ? 'Error: ' + text : (text || '');
   el.setAttribute('role', kind === true || kind === 'error' ? 'alert' : 'status');
   el.classList.toggle('error', kind === true || kind === 'error');
@@ -241,6 +242,11 @@ let onshapeSaved = 0;
 let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
+$('o-pace').value = 'normal';
+try { $('o-pace').value = localStorage.getItem('onshape-pace') === 'slow' ? 'slow' : 'normal'; } catch (_) {}
+$('o-pace').addEventListener('change', () => {
+  try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {}
+});
 
 async function onshapeOpen() {
   const available = await invoke('onshape_available');
@@ -274,6 +280,7 @@ $('o-form').addEventListener('submit', (e) => {
     links: $('o-links').value.split(/\r?\n/),
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
+    slow: $('o-pace').value === 'slow',
   });
 });
 

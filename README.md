@@ -60,6 +60,7 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.
 - For a network fetch failure, CAD Lifeboat says it is waiting and retries up to three times.
+- Choose **Slower** for very large exports to space requests six seconds apart instead of two. After five identical refusals in a row, the export stops and keeps saved files; run it again later to carry on.
 - If Onshape asks it to slow down, CAD Lifeboat pauses and says until when, then carries on by
   itself. **Stop** stops the export.
   **Resume** retries the same request and skips unchanged items already saved.
@@ -109,3 +110,5 @@ installers and `SHA256SUMS` into a draft release; check it, then publish it and 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+**Large Onshape accounts.** Onshape has a daily request allowance. Lifeboat watches each endpoint's remaining allowance and stops with a reserve for your own work; long waits and translation limits also stop the run so you can carry on later. Choose **Slower** for six-second pacing; runs over 200 items show a notice, and `lifeboat-onshape.log` keeps item results and failure reasons.
