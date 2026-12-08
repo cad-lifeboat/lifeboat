@@ -1511,6 +1511,19 @@ mod helper_tests {
         assert_eq!(win.len(), 2);
         assert!(win[0].ends_with("Google/Chrome/Application/chrome.exe"));
         assert!(win[1].ends_with("Microsoft/Edge/Application/msedge.exe"));
+    }
+
+    // PATH splitting and absolute paths are Unix rules, so this part runs on Unix only.
+    #[cfg(unix)]
+    #[test]
+    fn linux_candidates_follow_path_then_fixed_dirs() {
+        let env = |home: bool| {
+            move |k: &str| match k {
+                "HOME" if home => Some("/home/u".into()),
+                "PATH" => Some("/opt/bin:rel/bin::/usr/bin".into()),
+                _ => None,
+            }
+        };
         let linux = browser_candidates("linux", &env(true));
         // Relative and empty PATH entries are ignored; fixed dirs come after PATH.
         assert_eq!(linux[0], Path::new("/opt/bin/google-chrome"));
