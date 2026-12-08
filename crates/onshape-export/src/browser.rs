@@ -1411,3 +1411,277 @@ mod launch_tests {
         assert!(args.iter().any(|a| a == "--window-position=780,40"));
     }
 }
+
+#[cfg(test)]
+mod helper_tests {
+    use super::*;
+    use crate::test_support::tmp_dir;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    fn encode(data: &[u8]) -> String {
+        let mut out = String::new();
+        for c in data.chunks(3) {
+            let n = (u32::from(c[0]) << 16)
+                | (u32::from(*c.get(1).unwrap_or(&0)) << 8)
+                | u32::from(*c.get(2).unwrap_or(&0));
+            for i in 0..4 {
+                if i <= c.len() {
+                    out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn decode_chunk_round_trips_every_padding_length() {
+        assert_eq!(decode_chunk("").unwrap(), b"");
+        assert_eq!(decode_chunk("TWFu").unwrap(), b"Man");
+        assert_eq!(decode_chunk("TWE=").unwrap(), b"Ma");
+        assert_eq!(decode_chunk("TQ==").unwrap(), b"M");
+        let all: Vec<u8> = (0..=255).collect();
+        for len in 0..=all.len() {
+            let data = &all[..len];
+            assert_eq!(decode_chunk(&encode(data)).unwrap(), data, "len {len}");
+        }
+        assert_eq!(decode_chunk("+/+/").unwrap(), [0xfb, 0xff, 0xbf]);
+    }
+
+    #[test]
+    fn decode_chunk_rejects_malformed_text() {
+        let invalid = "Invalid base64 download chunk.";
+        for bad in [
+            "T", "TQ=", "TWFuT", "T!==", "TW!u", "TWF!", "TWF=\n", "TR==",     // spare bits set
+            "TWF=",     // spare bits set
+            "TQ==TWFu", // padding before the end
+            "TWE=TWFu", "TW=u", "T===", "====", "TQ=A", "TWFu ", "TW Fu", "TWFé", "-_-_",
+        ] {
+            assert_eq!(decode_chunk(bad).unwrap_err(), invalid, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn decode_chunk_enforces_the_one_megabyte_limit() {
+        let limit = 1048576;
+        let at = vec![0x5a; limit];
+        assert_eq!(decode_chunk(&encode(&at)).unwrap().len(), limit);
+        let over = vec![0x5a; limit + 1];
+        assert_eq!(
+            decode_chunk(&encode(&over)).unwrap_err(),
+            "Download chunk is too large."
+        );
+        let way_over = "A".repeat(1398104 + 4);
+        assert_eq!(
+            decode_chunk(&way_over).unwrap_err(),
+            "Download chunk is too large."
+        );
+    }
+
+    #[test]
+    fn install_message_names_the_browsers_and_the_next_step() {
+        let m = install_browser_message();
+        assert!(m.starts_with("Install "));
+        assert!(m.ends_with("then open this app again."));
+        assert!(m.contains("Chrome"));
+    }
+
+    #[test]
+    fn candidates_for_each_platform() {
+        let env = |home: bool| {
+            move |k: &str| match k {
+                "HOME" if home => Some("/home/u".into()),
+                "PATH" => Some("/opt/bin:rel/bin::/usr/bin".into()),
+                "ProgramFiles" => Some(r"C:\PF".into()),
+                _ => None,
+            }
+        };
+        let mac = browser_candidates("macos", &env(true));
+        assert_eq!(mac.len(), 4);
+        assert_eq!(
+            mac[0],
+            Path::new("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        );
+        assert!(mac[1].starts_with("/home/u/Applications"));
+        assert_eq!(browser_candidates("macos", &env(false)).len(), 2);
+        let win = browser_candidates("windows", &env(false));
+        assert_eq!(win.len(), 2);
+        assert!(win[0].ends_with("Google/Chrome/Application/chrome.exe"));
+        assert!(win[1].ends_with("Microsoft/Edge/Application/msedge.exe"));
+        let linux = browser_candidates("linux", &env(true));
+        // Relative and empty PATH entries are ignored; fixed dirs come after PATH.
+        assert_eq!(linux[0], Path::new("/opt/bin/google-chrome"));
+        assert!(linux.iter().all(|p| p.is_absolute()));
+        assert!(!linux.iter().any(|p| p.starts_with("rel")));
+        assert!(linux.contains(&PathBuf::from("/snap/bin/chromium")));
+        assert!(linux.contains(&PathBuf::from(
+            "/home/u/.local/share/flatpak/exports/bin/org.chromium.Chromium"
+        )));
+        assert!(linux.contains(&PathBuf::from(
+            "/var/lib/flatpak/exports/bin/com.microsoft.Edge"
+        )));
+        let no_env = browser_candidates("linux", &|_| None);
+        assert!(no_env.contains(&PathBuf::from("/usr/bin/microsoft-edge")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runnable_needs_an_executable_regular_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp_dir("runnable");
+        let file = dir.join("browser");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!runnable(&file));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(runnable(&file));
+        assert!(!runnable(&dir));
+        assert!(!runnable(&dir.join("missing")));
+    }
+
+    #[test]
+    fn find_browser_only_returns_something_that_runs() {
+        if let Some(path) = find_browser() {
+            assert!(runnable(&path));
+        }
+    }
+
+    #[test]
+    fn app_bundle_is_found_three_levels_up() {
+        assert_eq!(
+            app_bundle(Path::new("/Applications/X.app/Contents/MacOS/X")),
+            Some(PathBuf::from("/Applications/X.app"))
+        );
+        assert_eq!(app_bundle(Path::new("/usr/bin/chromium")), None);
+        assert_eq!(app_bundle(Path::new("chromium")), None);
+        assert_eq!(app_bundle(Path::new("/X.app")), None);
+    }
+
+    #[test]
+    fn main_pid_skips_helpers_and_other_profiles() {
+        let profile = Path::new("/tmp/prof");
+        let ps = "  10 /bin/sh -c x\n\
+                  11 /b/chrome --type=renderer --user-data-dir=/tmp/prof\n\
+                  12 /b/chrome --user-data-dir=/tmp/prof2 --x\n\
+                  13 /b/chrome --user-data-dir=/tmp/prof --remote-debugging-port=0\n\
+                  14 /b/chrome --user-data-dir=/tmp/prof\n";
+        assert_eq!(main_pid_in(ps, profile), Some(13));
+        assert_eq!(
+            main_pid_in("14 /b/chrome --user-data-dir=/tmp/prof", profile),
+            Some(14)
+        );
+        assert_eq!(
+            main_pid_in("x /b/chrome --user-data-dir=/tmp/prof", profile),
+            None
+        );
+        assert_eq!(
+            main_pid_in("15 /b/chrome xx--user-data-dir=/tmp/prof", profile),
+            None
+        );
+        assert_eq!(main_pid_in("", profile), None);
+    }
+
+    /// Read the whole request head, so closing the socket afterwards cannot reset the client.
+    fn read_request(s: &mut std::net::TcpStream) {
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 256];
+        while !seen.windows(4).any(|w| w == b"\r\n\r\n") {
+            match s.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => seen.extend_from_slice(&buf[..n]),
+            }
+        }
+    }
+
+    /// Answer every connection with the same JSON body. Returns the port.
+    fn serve(body: &'static str) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                read_request(&mut s);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port
+    }
+    fn port_file(dir: &Path, text: &str) {
+        std::fs::write(dir.join("DevToolsActivePort"), text).unwrap();
+    }
+
+    #[test]
+    fn http_reads_exactly_the_content_length_body() {
+        let port = serve(r#"{"a":1}"#);
+        assert_eq!(http(port, "GET", "/json/version").unwrap(), r#"{"a":1}"#);
+    }
+
+    #[test]
+    fn http_reports_a_closed_port() {
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        assert!(http(port, "GET", "/")
+            .unwrap_err()
+            .starts_with("browser control port:"));
+    }
+
+    #[test]
+    fn existing_port_needs_the_matching_endpoint_token() {
+        let dir = tmp_dir("port");
+        assert_eq!(existing_port(&dir), None);
+        let listener_body = |port_hint: u16, token: &str| -> &'static str {
+            Box::leak(
+                format!(r#"{{"webSocketDebuggerUrl":"ws://127.0.0.1:{port_hint}/devtools/browser/{token}"}}"#)
+                    .into_boxed_str(),
+            )
+        };
+        // Reserve a port, then serve on it with the right body.
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = probe.local_addr().unwrap().port();
+        let body = listener_body(p, "tok-1");
+        std::thread::spawn(move || {
+            for stream in probe.incoming() {
+                let Ok(mut s) = stream else { break };
+                read_request(&mut s);
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        port_file(&dir, &format!("{p}\n/devtools/browser/tok-1\n"));
+        assert_eq!(existing_port(&dir), Some(p));
+        // A stale token, a foreign path, a bad port and a short file are all refused.
+        port_file(&dir, &format!("{p}\n/devtools/browser/other\n"));
+        assert_eq!(existing_port(&dir), None);
+        port_file(&dir, &format!("{p}\n/somewhere/else\n"));
+        assert_eq!(existing_port(&dir), None);
+        port_file(&dir, "abc\n/devtools/browser/tok-1\n");
+        assert_eq!(existing_port(&dir), None);
+        port_file(&dir, &format!("{p}\n"));
+        assert_eq!(existing_port(&dir), None);
+        port_file(&dir, "");
+        assert_eq!(existing_port(&dir), None);
+    }
+
+    #[test]
+    fn existing_port_ignores_a_program_that_is_not_a_browser() {
+        let dir = tmp_dir("port-foreign");
+        let port = serve("<html>hello</html>");
+        port_file(&dir, &format!("{port}\n/devtools/browser/tok\n"));
+        assert_eq!(existing_port(&dir), None);
+        let port = serve(r#"{"other":true}"#);
+        port_file(&dir, &format!("{port}\n/devtools/browser/tok\n"));
+        assert_eq!(existing_port(&dir), None);
+    }
+}

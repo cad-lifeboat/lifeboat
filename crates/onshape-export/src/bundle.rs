@@ -706,3 +706,238 @@ pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, St
             .map_err(|_| invalid())?;
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::test_support::tmp_dir;
+    use serde_json::json;
+
+    fn entries(list: &[(&str, &[u8])]) -> Vec<(String, Vec<u8>)> {
+        list.iter()
+            .map(|(n, d)| ((*n).to_owned(), d.to_vec()))
+            .collect()
+    }
+
+    #[test]
+    fn topology_is_needed_for_query_parameters_only() {
+        assert!(!needs_topology(
+            &json!({"btType": "BTMParameterQueryList-148"})
+        ));
+        assert!(needs_topology(&json!({"btType": "BTMIndividualQuery-138"})));
+        assert!(needs_topology(
+            &json!({"a": [{"b": {"btType": "BTMIndividualQuery-138"}}]})
+        ));
+        assert!(needs_topology(&json!([1, "x", {"btType": "BTMQuery"}])));
+        assert!(!needs_topology(&json!({"btType": "BTMSketchCurveQuery"})));
+        assert!(!needs_topology(&json!({"btType": "BTMFeature-134"})));
+        assert!(!needs_topology(&json!({"btType": 5, "x": null})));
+        assert!(!needs_topology(&json!("Query")));
+        assert!(!needs_topology(&json!(null)));
+        assert!(!needs_topology(&json!({})));
+        // Parameter and sketch queries never count, even side by side.
+        assert!(!needs_topology(&json!([
+            {"btType": "BTMParameterQueryList-148"},
+            {"btType": "BTMIndividualSketchRegionQuery-140"}
+        ])));
+    }
+
+    #[test]
+    fn crc32_matches_the_standard_check_values() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b"a"), 0xE8B7_BE43);
+        let big = vec![0xA5u8; 100_000];
+        assert_eq!(crc32(&big), !crc32_update(0xffff_ffff, &big));
+    }
+
+    #[test]
+    fn zip_has_the_tail_that_valid_tail_expects() {
+        let dir = tmp_dir("tail");
+        let path = dir.join("a.onshape-bundle");
+        let bytes = zip(&entries(&[("a.txt", b"hello"), ("b/c.txt", b"")]));
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(valid_tail(&path));
+        // Every strict prefix lost its end record.
+        for cut in [0, 10, 21, bytes.len() - 22, bytes.len() - 1] {
+            std::fs::write(&path, &bytes[..cut]).unwrap();
+            assert!(!valid_tail(&path), "cut at {cut}");
+        }
+        // Bytes after the end record move it away from the end.
+        let mut longer = bytes.clone();
+        longer.push(0);
+        std::fs::write(&path, &longer).unwrap();
+        assert!(!valid_tail(&path));
+        // A central directory that does not end where the end record starts.
+        let mut shifted = bytes.clone();
+        let n = shifted.len();
+        shifted[n - 10] ^= 1;
+        std::fs::write(&path, &shifted).unwrap();
+        assert!(!valid_tail(&path));
+        assert!(!valid_tail(&dir.join("missing")));
+        assert!(!valid_tail(&dir));
+    }
+
+    #[test]
+    fn valid_tail_rejects_an_archive_with_no_entries() {
+        let dir = tmp_dir("tail-empty");
+        let path = dir.join("a.onshape-bundle");
+        std::fs::write(&path, zip(&[])).unwrap();
+        assert!(!valid_tail(&path));
+    }
+
+    #[test]
+    fn read_member_finds_each_entry_and_reports_absence() {
+        let dir = tmp_dir("member");
+        let path = dir.join("a.onshape-bundle");
+        std::fs::write(
+            &path,
+            zip(&entries(&[
+                ("one", b"1111"),
+                ("two/x", b""),
+                ("three", b"333"),
+            ])),
+        )
+        .unwrap();
+        assert_eq!(read_member(&path, "one").unwrap().unwrap(), b"1111");
+        assert_eq!(read_member(&path, "two/x").unwrap().unwrap(), b"");
+        assert_eq!(read_member(&path, "three").unwrap().unwrap(), b"333");
+        assert_eq!(read_member(&path, "four").unwrap(), None);
+        // Names match whole, not by prefix.
+        assert_eq!(read_member(&path, "thre").unwrap(), None);
+        let err = read_member(&dir.join("missing"), "one").unwrap_err();
+        assert_eq!(err, "The saved bundle cannot be read.");
+        std::fs::write(&path, b"").unwrap();
+        assert!(read_member(&path, "one").is_err());
+    }
+
+    #[test]
+    fn stored_member_agrees_with_read_member() {
+        let dir = tmp_dir("member-agree");
+        let path = dir.join("a.onshape-bundle");
+        let bytes = zip(&entries(&[("a", b"AAA"), ("b", b"BB")]));
+        std::fs::write(&path, &bytes).unwrap();
+        for name in ["a", "b", "c"] {
+            assert_eq!(
+                stored_member(&bytes, name).unwrap().map(<[u8]>::to_vec),
+                read_member(&path, name).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn output_names_get_numbered_suffixes_without_regard_to_case() {
+        let dir = tmp_dir("names");
+        let name = |ext: &str| output_path(&dir, "Part", ext).unwrap();
+        assert_eq!(name("step"), dir.join("Part.step"));
+        std::fs::write(dir.join("PART.STEP"), b"x").unwrap();
+        assert_eq!(name("step"), dir.join("Part (2).step"));
+        assert_eq!(name("onshape-bundle"), dir.join("Part (2).onshape-bundle"));
+        // A bundle of the same stem blocks the STEP name too.
+        std::fs::write(dir.join("part (2).onshape-bundle"), b"x").unwrap();
+        assert_eq!(name("step"), dir.join("Part (3).step"));
+        // Other extensions and other stems do not collide.
+        std::fs::write(dir.join("Other.txt"), b"x").unwrap();
+        assert_eq!(
+            output_path(&dir, "Other", "step").unwrap(),
+            dir.join("Other.step")
+        );
+        let err = output_path(&dir.join("gone"), "Part", "step").unwrap_err();
+        assert!(err.starts_with("Could not save the export:"), "{err}");
+    }
+
+    #[test]
+    fn collision_check_is_exact_on_stem_and_known_extensions() {
+        assert!(output_collision("A", ["a.step"].into_iter()));
+        assert!(output_collision("A", ["A.ONSHAPE-BUNDLE"].into_iter()));
+        assert!(!output_collision(
+            "A",
+            ["a.txt", "a (2).step", "ab.step"].into_iter()
+        ));
+        assert!(!output_collision("A", std::iter::empty()));
+    }
+
+    #[test]
+    fn safe_name_maps_characters_and_reserved_names() {
+        assert_eq!(safe_name("Bracket v2 - Part_1.5"), "Bracket v2 - Part_1.5");
+        assert_eq!(safe_name("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
+        assert_eq!(safe_name("  .name. "), "name");
+        assert_eq!(safe_name("日本語 部品"), "日本語 部品");
+        assert_eq!(safe_name(""), "onshape");
+        assert_eq!(safe_name(" . . "), "onshape");
+        for (input, want) in [
+            ("CON", "_CON"),
+            ("nul", "_nul"),
+            ("Aux.txt", "_Aux.txt"),
+            ("com1", "_com1"),
+            ("LPT9", "_LPT9"),
+            ("COM0", "COM0"),
+            ("COM10", "COM10"),
+            ("CONSOLE", "CONSOLE"),
+        ] {
+            assert_eq!(safe_name(input), want);
+        }
+        assert_eq!(safe_name(&"x".repeat(200)).len(), 80);
+        // Truncation never leaves a trailing dot or space.
+        let name = format!("{}. . .tail", "x".repeat(78));
+        assert_eq!(safe_name(&name), "x".repeat(78));
+    }
+
+    #[test]
+    fn windows_paths_become_extended_paths() {
+        for (input, want) in [
+            (r"C:\Exports", r"\\?\C:\Exports"),
+            ("C:/Exports/Sub", r"\\?\C:\Exports\Sub"),
+            (r"\\server\share\dir", r"\\?\UNC\server\share\dir"),
+            (r"\\?\C:\Exports", r"\\?\C:\Exports"),
+            (r"\\?\UNC\server\share", r"\\?\UNC\server\share"),
+            (r"D:\trailing. ", r"\\?\D:\trailing. "),
+        ] {
+            assert_eq!(windows_output_path(input).unwrap(), want, "{input}");
+        }
+        for bad in [
+            "",
+            "relative",
+            r"C:",
+            r"C:folder",
+            r"1:\x",
+            r"\\server",
+            r"\\server\",
+            r"\\\share",
+        ] {
+            assert_eq!(
+                windows_output_path(bad).unwrap_err(),
+                "Choose an absolute drive or shared folder path.",
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn save_error_passes_the_limit_message_through_and_classifies_the_rest() {
+        let limit = format!("{} more", fetch::LIMIT_REACHED);
+        assert_eq!(save_error(&limit), limit);
+        for e in [
+            "File too large (os error 27)",
+            "x (os error 27)",
+            "x (os error 223)",
+        ] {
+            assert!(save_error(e).contains("FAT32"), "{e}");
+        }
+        let other = save_error("No space left on device (os error 28)");
+        assert!(!other.contains("FAT32"));
+        assert!(other.contains("free space"));
+        assert!(other.starts_with("Could not save the export: No space"));
+    }
+
+    #[test]
+    fn display_path_strips_only_the_extended_prefix() {
+        assert_eq!(display_path(Path::new("/a/b")), Path::new("/a/b"));
+        assert_eq!(display_path(Path::new(r"\\?\D:\x")), Path::new(r"D:\x"));
+        assert_eq!(
+            display_path(Path::new(r"\\?\UNC\h\s\x")),
+            Path::new(r"\\h\s\x")
+        );
+        assert_eq!(display_path(Path::new(r"\\h\s")), Path::new(r"\\h\s"));
+    }
+}

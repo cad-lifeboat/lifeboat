@@ -15,6 +15,8 @@ mod bundle;
 mod fetch;
 mod links;
 mod resume;
+#[cfg(test)]
+mod test_support;
 mod time;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};

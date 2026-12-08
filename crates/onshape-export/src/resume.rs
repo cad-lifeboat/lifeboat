@@ -271,3 +271,299 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
         }
     }
 }
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+    use crate::test_support::tmp_dir;
+
+    fn bundle_file(dir: &Path, name: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+        let entries: Vec<(String, Vec<u8>)> = entries
+            .iter()
+            .map(|(n, d)| ((*n).to_owned(), d.to_vec()))
+            .collect();
+        let path = dir.join(name);
+        std::fs::write(&path, bundle::zip(&entries)).unwrap();
+        path
+    }
+    fn record(path: &Path) -> HostedRecord {
+        HostedRecord {
+            host: "cad.onshape.com".into(),
+            record: Record {
+                document: "d".into(),
+                element: "e".into(),
+                microversion: "m".into(),
+                path: path.to_path_buf(),
+                step_path: None,
+            },
+        }
+    }
+    const MANIFEST: &[u8] =
+        br#"{"document":{"id":"d1","microversion":"m1","host":"acme.onshape.com"},"root_element":"e1"}"#;
+
+    #[test]
+    fn default_host_is_left_out_of_the_file_and_filled_on_read() {
+        assert!(is_default_host(&default_host()));
+        assert!(!is_default_host(&"acme.onshape.com".to_owned()));
+        let dir = tmp_dir("host");
+        let mut a = record(&dir.join("a"));
+        let mut b = record(&dir.join("b"));
+        b.host = "acme.onshape.com".into();
+        a.step_path = None;
+        let a = serde_json::to_value(&a).unwrap();
+        let b = serde_json::to_value(&b).unwrap();
+        assert!(a.get("host").is_none());
+        assert_eq!(b["host"], "acme.onshape.com");
+        // A progress file written before hosts existed has no host.
+        let old: HostedRecord = serde_json::from_value(serde_json::json!({
+            "document": "d", "element": "e", "microversion": "m", "path": "/x"
+        }))
+        .unwrap();
+        assert_eq!(old.host, "cad.onshape.com");
+        assert!(old.step_path.is_none());
+    }
+
+    #[test]
+    fn push_measures_the_file_and_push_written_trusts_the_caller() {
+        let dir = tmp_dir("push");
+        let file = dir.join("a.step");
+        std::fs::write(&file, b"12345").unwrap();
+        let mut state = State::default();
+        state.push(record(&file));
+        state.push(record(&dir.join("missing.step")));
+        let mut other = record(&dir.join("b.step"));
+        other.element = "e2".into();
+        state.push_written(other, 99);
+        assert_eq!(state.len(), 3);
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json[0]["file_size"], 5);
+        assert!(json[1].get("file_size").is_none());
+        assert_eq!(json[2]["file_size"], 99);
+        assert_eq!(state.size(&file), Some(5));
+    }
+
+    #[test]
+    fn store_without_a_path_is_a_no_op_and_with_one_round_trips() {
+        store(None, &vec![1, 2, 3]).unwrap();
+        let dir = tmp_dir("store");
+        let file = dir.join("a.step");
+        std::fs::write(&file, b"abc").unwrap();
+        let progress = dir.join("progress.json");
+        let mut state = State::default();
+        state.push(record(&file));
+        store(Some(&progress), &state).unwrap();
+        let loaded = load(Some(&progress)).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].path, file);
+        assert_eq!(loaded.size(&file), Some(3));
+        // A folder that does not exist cannot be written.
+        let err = store(Some(&dir.join("no/such/progress.json")), &state).unwrap_err();
+        assert_eq!(err, "Could not save export progress.");
+    }
+
+    #[test]
+    fn load_handles_missing_unreadable_and_empty_files() {
+        assert_eq!(load(None).unwrap().len(), 0);
+        let dir = tmp_dir("load-edge");
+        assert_eq!(load(Some(&dir.join("none.json"))).unwrap().len(), 0);
+        // A folder where the file should be is a read error, not an empty state.
+        assert_eq!(
+            load(Some(&dir)).err().as_deref(),
+            Some("Could not read the saved progress file.")
+        );
+        for text in ["", "{}", "not json", "[", "null"] {
+            let p = dir.join("p.json");
+            std::fs::write(&p, text).unwrap();
+            assert_eq!(load(Some(&p)).unwrap().len(), 0, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn load_drops_rows_that_do_not_match_the_disk() {
+        let dir = tmp_dir("load-rows");
+        let good = dir.join("good.step");
+        let wrong_size = dir.join("wrong.step");
+        let empty = dir.join("empty.step");
+        let bad_bundle = dir.join("bad.onshape-bundle");
+        let no_size = dir.join("nosize.step");
+        for (p, d) in [
+            (&good, &b"1234"[..]),
+            (&wrong_size, b"1234"),
+            (&empty, b""),
+            (&bad_bundle, b"not a zip, but long enough to look real"),
+            (&no_size, b"123456"),
+        ] {
+            std::fs::write(p, d).unwrap();
+        }
+        let row = |p: &Path, size: Option<u64>| {
+            let mut v = serde_json::json!({
+                "document": "d", "element": "e", "microversion": "m", "path": p
+            });
+            if let Some(size) = size {
+                v["file_size"] = size.into();
+            }
+            v
+        };
+        let rows = serde_json::json!([
+            row(&good, Some(4)),
+            row(&wrong_size, Some(5)),
+            row(&empty, Some(0)),
+            row(&bad_bundle, None),
+            row(&no_size, None),
+            row(&dir.join("gone.step"), Some(1)),
+            {"document": "d"},
+            "text"
+        ]);
+        let progress = dir.join("progress.json");
+        std::fs::write(&progress, rows.to_string()).unwrap();
+        let state = load(Some(&progress)).unwrap();
+        let kept: Vec<_> = state.iter().map(|r| r.path.clone()).collect();
+        assert_eq!(kept, vec![good.clone(), no_size.clone()]);
+        assert_eq!(state.size(&no_size), Some(6));
+    }
+
+    #[test]
+    fn valid_file_checks_kind_size_and_bundle_tail() {
+        let dir = tmp_dir("valid");
+        let step = dir.join("a.step");
+        std::fs::write(&step, b"abc").unwrap();
+        assert!(valid_file(&step, None));
+        assert!(valid_file(&step, Some(3)));
+        assert!(!valid_file(&step, Some(4)));
+        assert!(!valid_file(&dir.join("missing.step"), None));
+        assert!(!valid_file(&dir, None));
+        let empty = dir.join("empty.step");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!valid_file(&empty, None));
+        let junk = dir.join("junk.onshape-bundle");
+        std::fs::write(&junk, vec![7u8; 100]).unwrap();
+        assert!(!valid_file(&junk, None));
+        let good = bundle_file(&dir, "good.onshape-bundle", &[("manifest.json", b"{}")]);
+        assert!(valid_file(&good, None));
+        let size = std::fs::metadata(&good).unwrap().len();
+        assert!(valid_file(&good, Some(size)));
+        assert!(!valid_file(&good, Some(size + 1)));
+    }
+
+    #[test]
+    fn saved_host_needs_matching_host_ids_and_a_valid_file() {
+        let dir = tmp_dir("saved");
+        let file = dir.join("a.step");
+        std::fs::write(&file, b"abc").unwrap();
+        let mut state = State::default();
+        state.push(record(&file));
+        assert!(saved_host(&state, "cad.onshape.com", "d", "e", "m"));
+        assert!(!saved_host(&state, "acme.onshape.com", "d", "e", "m"));
+        assert!(!saved_host(&state, "cad.onshape.com", "x", "e", "m"));
+        assert!(!saved_host(&state, "cad.onshape.com", "d", "x", "m"));
+        assert!(!saved_host(&state, "cad.onshape.com", "d", "e", "x"));
+        // A recorded size that no longer matches the file is not a save.
+        std::fs::write(&file, b"abcdef").unwrap();
+        assert!(!saved_host(&state, "cad.onshape.com", "d", "e", "m"));
+        std::fs::remove_file(&file).unwrap();
+        assert!(!saved_host(&state, "cad.onshape.com", "d", "e", "m"));
+    }
+
+    #[test]
+    fn restore_step_branches() {
+        let dir = tmp_dir("restore");
+        // A record that is itself a STEP file has nothing to restore.
+        let mut step_record = record(&dir.join("a.step")).record;
+        assert_eq!(restore_step(&mut step_record).unwrap(), None);
+        assert!(step_record.step_path.is_none());
+
+        // A bundle with the STEP member, and no sidecar yet: written next to the bundle.
+        let bundle = bundle_file(
+            &dir,
+            "one.onshape-bundle",
+            &[("partstudios/e/export.step", b"STEPDATA")],
+        );
+        let mut r = record(&bundle).record;
+        let restored = restore_step(&mut r).unwrap();
+        let sidecar = dir.join("one.step");
+        assert_eq!(restored.as_deref(), Some(sidecar.as_path()));
+        assert_eq!(r.step_path.as_deref(), Some(sidecar.as_path()));
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"STEPDATA");
+
+        // Now the sidecar exists and is trusted: no second restore.
+        assert_eq!(restore_step(&mut r).unwrap(), None);
+
+        // An empty sidecar is replaced from the bundle.
+        std::fs::write(&sidecar, b"").unwrap();
+        r.step_path = None;
+        assert_eq!(restore_step(&mut r).unwrap(), Some(sidecar.clone()));
+        assert_eq!(std::fs::read(&sidecar).unwrap(), b"STEPDATA");
+
+        // A recorded step_path elsewhere is used instead of the default name.
+        let custom = dir.join("custom.step");
+        r.step_path = Some(custom.clone());
+        assert_eq!(restore_step(&mut r).unwrap(), Some(custom.clone()));
+        assert!(custom.is_file());
+
+        // A bundle without the member restores nothing.
+        let plain = bundle_file(&dir, "two.onshape-bundle", &[("manifest.json", b"{}")]);
+        let mut r = record(&plain).record;
+        assert_eq!(restore_step(&mut r).unwrap(), None);
+        assert!(r.step_path.is_none());
+        assert!(!dir.join("two.step").exists());
+
+        // An unreadable bundle is an error.
+        let junk = dir.join("junk.onshape-bundle");
+        std::fs::write(&junk, b"junk").unwrap();
+        let mut r = record(&junk).record;
+        assert_eq!(
+            restore_step(&mut r).unwrap_err(),
+            "The saved bundle cannot be read."
+        );
+    }
+
+    #[test]
+    fn recover_adopts_only_complete_bundles_with_a_manifest() {
+        let dir = tmp_dir("recover");
+        let good = bundle_file(&dir, "good.onshape-bundle", &[("manifest.json", MANIFEST)]);
+        bundle_file(&dir, "no-manifest.onshape-bundle", &[("other", b"x")]);
+        bundle_file(&dir, "bad-json.onshape-bundle", &[("manifest.json", b"{")]);
+        bundle_file(
+            &dir,
+            "missing-field.onshape-bundle",
+            &[("manifest.json", br#"{"document":{"id":"d"}}"#)],
+        );
+        bundle_file(&dir, "wrong-ext.zip", &[("manifest.json", MANIFEST)]);
+        std::fs::write(dir.join("junk.onshape-bundle"), vec![1u8; 64]).unwrap();
+        let mut state = State::default();
+        recover(&dir, &mut state);
+        assert_eq!(state.len(), 1);
+        assert_eq!(state[0].host, "acme.onshape.com");
+        assert_eq!(state[0].document, "d1");
+        assert_eq!(state[0].element, "e1");
+        assert_eq!(state[0].microversion, "m1");
+        assert_eq!(state[0].path, good);
+        // A second pass does not add the same file again.
+        recover(&dir, &mut state);
+        assert_eq!(state.len(), 1);
+        // Nor does a different file for a revision that is already saved.
+        std::fs::copy(&good, dir.join("copy.onshape-bundle")).unwrap();
+        recover(&dir, &mut state);
+        assert_eq!(state.len(), 1);
+        // A folder that cannot be read changes nothing.
+        recover(&dir.join("gone"), &mut state);
+        assert_eq!(state.len(), 1);
+    }
+
+    #[test]
+    fn recover_defaults_the_host_for_old_manifests() {
+        let dir = tmp_dir("recover-host");
+        bundle_file(
+            &dir,
+            "a.onshape-bundle",
+            &[(
+                "manifest.json",
+                br#"{"document":{"id":"d","microversion":"m"},"root_element":"e"}"#,
+            )],
+        );
+        let mut state = State::default();
+        recover(&dir, &mut state);
+        assert_eq!(state.len(), 1);
+        assert_eq!(state[0].host, "cad.onshape.com");
+    }
+}

@@ -127,4 +127,40 @@ mod tests {
             assert!(parse_link(&format!("{scheme}://acme.onshape.com{IDS}")).is_none());
         }
     }
+    #[test]
+    fn link_shapes_that_are_refused() {
+        let id = "0123456789abcdef01234567";
+        let base = format!("https://cad.onshape.com/documents/{id}/w/{id}");
+        assert!(parse_link(&base).is_some());
+        assert!(parse_link(&format!("{base}/")).is_some());
+        for bad in [
+            String::new(),
+            format!("<{base}"),
+            format!("{base}>"),
+            format!("cad.onshape.com/documents/{id}/w/{id}"),
+            format!("https://cad.onshape.com/document/{id}/w/{id}"),
+            format!("https://cad.onshape.com/documents/{id}/x/{id}"),
+            format!("https://cad.onshape.com/documents/{id}/w"),
+            format!("https://cad.onshape.com/documents/{id}/w/{id}/e"),
+            format!("{base}/x/{id}"),
+            format!("{base}/e/{id}/extra"),
+            format!("{base}/e/{}", &id[1..]),
+            format!("https://cad.onshape.com/documents/{}/w/{id}", &id[1..]),
+            format!("https://cad.onshape.com/documents/{}g/w/{id}", &id[1..]),
+            "https://cad.onshape.com".to_owned(),
+        ] {
+            assert!(parse_link(&bad).is_none(), "{bad}");
+        }
+    }
+    #[test]
+    fn link_keeps_kind_and_lowercases_ids() {
+        let link = parse_link(
+            "https://cad.onshape.com/documents/ABCDEF0123456789ABCDEF01/v/ABCDEF0123456789ABCDEF02",
+        )
+        .unwrap();
+        assert_eq!(link.kind, "v");
+        assert_eq!(link.document_id, "abcdef0123456789abcdef01");
+        assert_eq!(link.workspace_or_version_id, "abcdef0123456789abcdef02");
+        assert!(link.element_id.is_none());
+    }
 }
