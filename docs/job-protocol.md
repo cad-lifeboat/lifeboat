@@ -48,7 +48,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
   "busy": null,
   "job": null,
   "jobs_dir": "/Users/someone/.cad-export/onshape-jobs",
-  "features": ["export", "documents", "step", "cancel", "canceled", "paused_until", "saved"]
+  "features": ["export", "documents", "step", "cancel", "canceled", "paused_until", "saved", "pace", "limit"]
 }
 ```
 
@@ -86,6 +86,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
 | `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
 | `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). A Part Studio with only sketches has no STEP; the status `message` says so. |
+| `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
 
 Job files must be regular files (not links) of at most 1 MiB, in UTF-8 with or without a byte-order mark; duplicate JSON keys are rejected. `output_dir` must be an absolute path without `..` steps; network folders and folders reached through links are fine.
@@ -116,6 +117,7 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). An inte
   "finished": null,
   "progress": {"done": 3, "total": 7},
   "paused_until": "2026-11-29T09:38:00Z",
+  "resume_at": null,
   "saved": ["/Users/someone/Onshape export/Bracket.onshape-bundle", "/Users/someone/Onshape export/Bracket.step"]
 }
 ```
@@ -123,11 +125,25 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). An inte
 | Field | Meaning |
 |---|---|
 | `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed` or `canceled`. A requester must not wait for `queued`; it may never be seen. |
-| `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped). An unknown reason means `error`. |
+| `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped), `limit` (see below). An unknown reason means `error`. |
 | `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
 | `progress` | `done` of `total` Part Studios (`total` is `null` until CAD Lifeboat knows it). |
 | `paused_until` | While `paused`: when CAD Lifeboat carries on by itself. |
+| `resume_at` | With reason `limit`: when Onshape's allowance is expected to be available again, if Onshape said (otherwise `null`). Always `null` for other states. |
 | `saved` | Paths of the files written so far (bundles and STEP files), in order. |
+
+### Stopped by Onshape's allowance (`limit`)
+
+Onshape limits how many requests an account can make in a day. When the allowance is nearly used
+up, or Onshape asks for a wait too long to sit out, CAD Lifeboat stops on purpose instead of
+failing the rest one by one. The job ends `failed` with reason `limit` (agents that list `limit` in
+`features`; older ones report `error`). `message` is the plain explanation and says how many Part
+Studios were saved. `resume_at` holds the time to carry on, when known. `saved` lists everything
+written before the stop, and it is all kept.
+
+To carry on, submit the same job again with a new id and the same `output_dir` after `resume_at`
+(or the next day when it is `null`). Part Studios already saved are skipped. A requester that does
+not know `limit` can treat it as `error`.
 
 A job that is canceled or fails keeps the files saved so far. Running the same job again (a new
 id, the same `output_dir`) carries on: Part Studios already saved are not fetched again (CAD Lifeboat

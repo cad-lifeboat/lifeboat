@@ -19,13 +19,15 @@ def read_json(path):
         return json.load(source)
 
 
-def find_agent(root, step):
+def find_agent(root, step, slow=False):
     # Discover the advertised queue and require the features this request uses.
     agent = read_json(root / "agents" / "lifeboat-onshape.json")
     protocols = agent.get("protocols", [agent.get("protocol")])
     required = {"export", "documents", "cancel", "canceled"}
     if step:
         required.add("step")
+    if slow:
+        required.add("pace")
     if 1 not in protocols or not required.issubset(agent.get("features", [])):
         raise ValueError("Agent does not support protocol 1 and the required features.")
     updated = datetime.fromisoformat(agent["updated"].replace("Z", "+00:00"))
@@ -66,13 +68,15 @@ def find_agent(root, step):
 
 
 def request(args):
-    jobs = find_agent(args.root, not args.no_step)
+    jobs = find_agent(args.root, not args.no_step, args.pace == "slow")
     job_id = str(uuid.uuid4())
     job = {"protocol": 1, "id": job_id,
            "requested": datetime.now(timezone.utc).isoformat(),
            "requester": "Example requester", "action": "export",
            "output_dir": str(args.output.resolve()), "documents": args.documents,
            "step": not args.no_step}
+    if args.pace == "slow":
+        job["pace"] = "slow"
     temporary = jobs / ("." + job_id + ".tmp")
     # Publish complete UTF-8 JSON with a same-folder rename. Never reuse an id.
     try:
@@ -111,6 +115,9 @@ def request(args):
                     " (until {})".format(display[4]) if display[4] else ""), flush=True)
                 last = display
             if status.get("state") in FINAL:
+                if status.get("reason") == "limit" and status.get("resume_at"):
+                    print("Onshape's allowance ran out. Run again after {}.".format(
+                        status["resume_at"]), flush=True)
                 return FINAL[status["state"]]
             time.sleep(0.2)
     finally:
@@ -122,6 +129,8 @@ def main():
     parser.add_argument("--root", type=Path, default=Path.home() / ".cad-export")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--no-step", action="store_true")
+    parser.add_argument("--pace", choices=["normal", "slow"], default="normal",
+                        help="slow waits longer between requests to Onshape")
     parser.add_argument("documents", nargs="+")
     args = parser.parse_args()
     if len(args.documents) > 500:
