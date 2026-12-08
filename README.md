@@ -60,10 +60,16 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.
 - For a network fetch failure, CAD Lifeboat says it is waiting and retries up to three times.
-- Choose **Slower** for very large exports to space requests six seconds apart instead of two. After five identical refusals in a row, the export stops and keeps saved files; run it again later to carry on.
-- If Onshape asks it to slow down, CAD Lifeboat pauses and says until when, then carries on by
-  itself. **Stop** stops the export.
-  **Resume** retries the same request and skips unchanged items already saved.
+- Choose **Slower** for very large exports to space requests six seconds apart instead of two. Runs of more than 200 items show a notice first.
+- Onshape gives each account a daily allowance of requests, shared with your own work. CAD Lifeboat
+  stops before it runs out, keeps a reserve for you, and says when to carry on. Saved files are kept;
+  run it again later and it carries on where it stopped.
+- If Onshape asks for a wait of more than 15 minutes, the export stops and says until when. After five
+  identical refusals in a row it also stops.
+- For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
+  stops the export. **Resume** retries the same request and skips unchanged items already saved.
+- `lifeboat-onshape.log` in the output folder lists every Part Studio and assembly with its result,
+  and the reason when it failed.
 - An assembly's STEP is waited for up to ten minutes. If one fails, check that you can open every document it uses.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
@@ -110,5 +116,3 @@ installers and `SHA256SUMS` into a draft release; check it, then publish it and 
 ## License
 
 MIT. See [LICENSE](LICENSE).
-
-**Large Onshape accounts.** Onshape has a daily request allowance. Lifeboat watches each endpoint's remaining allowance and stops with a reserve for your own work; long waits and translation limits also stop the run so you can carry on later. Choose **Slower** for six-second pacing; runs over 200 items show a notice, and `lifeboat-onshape.log` keeps item results and failure reasons.
