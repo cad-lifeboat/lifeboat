@@ -113,6 +113,14 @@ Put the same version in `Cargo.toml`, `app/tauri.conf.json` and `crates/onshape-
 commit the notes as `docs/release-notes/v<x.y.z>.md`, and push the tag `v<x.y.z>`. GitHub builds the five
 installers and `SHA256SUMS` into a draft release; check it, then publish it and mark it latest.
 
+`python3 scripts/release.py check --tag v<x.y.z>` checks the versions and notes before you tag.
+`prepare --tag v<x.y.z> --source <dir> --output <dir>` names the five installers and writes `SHA256SUMS`.
+After publishing, `python3 scripts/release.py verify --tag v<x.y.z> [--download]` checks the public
+release without a token. It prints one OK or FAIL line per check and exits non-zero on any FAIL. It checks
+that the tag is the latest release (not a draft or prerelease), that the assets are exactly the five dotted
+installer names plus `SHA256SUMS`, that `SHA256SUMS` lists those five, and that the release body's first line
+matches the first line of the notes file. With `--download` it also checks each installer's hash.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

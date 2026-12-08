@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release import check, prepare
+from release import LATEST_URL, check, installer_names, prepare, verify
 
 
 class ReleaseTests(unittest.TestCase):
@@ -83,3 +83,56 @@ class ReleaseTests(unittest.TestCase):
         next(source.glob('*.dmg')).unlink()
         with self.assertRaises(ValueError):
             prepare(source, self.root / 'release', '1.2.3')
+
+
+class VerifyTests(unittest.TestCase):
+    setUp = ReleaseTests.setUp
+
+    def canned(self, tag='v1.2.3', names=None, body='Release notes\nmore', sums=None, draft=False):
+        names = installer_names('1.2.3') if names is None else names
+        files = {n: n.encode() for n in names}
+        if sums is None:
+            sums = ''.join(f'{hashlib.sha256(c).hexdigest()}  {n}\n' for n, c in files.items())
+        base = 'https://example.test/'
+        assets = [{'name': n, 'browser_download_url': base + n} for n in files]
+        assets.append({'name': 'SHA256SUMS', 'browser_download_url': base + 'SHA256SUMS'})
+        files['SHA256SUMS'] = sums.encode()
+        api = {'tag_name': tag, 'draft': draft, 'prerelease': False, 'body': body, 'assets': assets}
+        table = {LATEST_URL: json.dumps(api).encode()}
+        table.update({base + n: c for n, c in files.items()})
+        return table.__getitem__
+
+    def failed(self, get, download=True):
+        return [m for ok, m in verify(self.root, 'v1.2.3', download, get) if not ok]
+
+    def test_good_release(self):
+        results = verify(self.root, 'v1.2.3', True, self.canned())
+        self.assertTrue(all(ok for ok, _ in results), results)
+        self.assertEqual(len(results), 5 + 5)
+
+    def test_wrong_latest_tag(self):
+        self.assertTrue(self.failed(self.canned(tag='v1.2.2')))
+
+    def test_draft_is_rejected(self):
+        self.assertTrue(self.failed(self.canned(draft=True)))
+
+    def test_missing_asset(self):
+        self.assertTrue(self.failed(self.canned(names=installer_names('1.2.3')[:4])))
+
+    def test_undotted_name(self):
+        names = installer_names('1.2.3')
+        names[0] = names[0].replace('CAD.Lifeboat', 'CAD Lifeboat')
+        self.assertTrue(self.failed(self.canned(names=names)))
+
+    def test_bad_hash(self):
+        sums = ''.join(f'{"0" * 64}  {n}\n' for n in installer_names('1.2.3'))
+        self.assertEqual(len(self.failed(self.canned(sums=sums))), 5)
+        self.assertEqual(self.failed(self.canned(sums=sums), download=False), [])
+
+    def test_wrong_first_line(self):
+        self.assertTrue(self.failed(self.canned(body='Other\nmore')))
+
+    def test_fetch_error_fails(self):
+        def boom(url):
+            raise OSError('offline')
+        self.assertTrue(self.failed(boom))
