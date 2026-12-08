@@ -94,7 +94,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
-        options.min_interval = Duration::from_secs(if self.slow || request.slow { 6 } else { 2 });
+        options.min_interval = min_interval(self.slow || request.slow);
         let forward = |event: onshape_export::Event| {
             if let Ok(value) = serde_json::to_value(&event) {
                 events(value);
@@ -102,20 +102,67 @@ impl Exporter for Library {
         };
         let summary =
             onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
-        if let Some(reason) = &summary.halted {
-            if reason.starts_with("Onshape's request allowance") {
-                return Err(format!("{}{reason}", onshape_export::LIMIT_REACHED));
-            }
-            return Err(format!("Saved {}; Onshape kept refusing, so the export stopped. Run it again later to carry on. See lifeboat-onshape.log for details.", plural(summary.saved, "Part Studio")));
+        export_outcome(summary.saved, summary.failed, summary.stopped, summary.halted.as_deref())
+    }
+}
+
+/// Seconds to wait between requests: longer when the person chose the slow pace.
+fn min_interval(slow: bool) -> Duration {
+    Duration::from_secs(if slow { 6 } else { 2 })
+}
+
+/// Turns the export summary into the result the window shows. A stop the person asked for is fine.
+fn export_outcome(
+    saved: usize,
+    failed: usize,
+    stopped: bool,
+    halted: Option<&str>,
+) -> Result<(), String> {
+    if let Some(reason) = halted {
+        if reason.starts_with("Onshape's request allowance") {
+            return Err(format!("{}{reason}", onshape_export::LIMIT_REACHED));
         }
-        if summary.failed > 0 && !summary.stopped {
-            return Err(format!(
-                "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
-                plural(summary.saved, "Part Studio"),
-                summary.failed
-            ));
+        return Err(format!("Saved {}; Onshape kept refusing, so the export stopped. Run it again later to carry on. See lifeboat-onshape.log for details.", plural(saved, "Part Studio")));
+    }
+    if failed > 0 && !stopped {
+        return Err(format!(
+            "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
+            plural(saved, "Part Studio"),
+            failed
+        ));
+    }
+    Ok(())
+}
+
+/// Trims the pasted lines and drops the empty ones, then checks each is an Onshape document link.
+fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
+    let documents: Vec<String> = links
+        .iter()
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if documents.is_empty() {
+        return Err("Paste at least one Onshape document link.".into());
+    }
+    if let Some(bad) = documents.iter().position(|l| !jobs::valid_document_link(l)) {
+        return Err(format!("Line {} is not an Onshape document link. Open the document in Onshape and copy the address bar.", bad + 1));
+    }
+    Ok(documents)
+}
+
+/// The last event of a window export: stopped, done or failed. The limit tag the job queue reads is not shown.
+fn ended_event(result: Result<(), String>, stopped: bool) -> Value {
+    match result {
+        _ if stopped => {
+            json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."})
         }
-        Ok(())
+        Ok(()) => json!({"type": "ended", "state": "done"}),
+        Err(message) => {
+            let message = message
+                .strip_prefix(onshape_export::LIMIT_REACHED)
+                .unwrap_or(&message);
+            json!({"type": "ended", "state": "failed", "message": message})
+        }
     }
 }
 
@@ -223,17 +270,7 @@ pub fn onshape_start(
     step: bool,
     slow: Option<bool>,
 ) -> Result<(), String> {
-    let documents: Vec<String> = links
-        .iter()
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .collect();
-    if documents.is_empty() {
-        return Err("Paste at least one Onshape document link.".into());
-    }
-    if let Some(bad) = documents.iter().position(|l| !jobs::valid_document_link(l)) {
-        return Err(format!("Line {} is not an Onshape document link. Open the document in Onshape and copy the address bar.", bad + 1));
-    }
+    let documents = clean_links(&links)?;
     let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
@@ -280,18 +317,7 @@ pub fn onshape_start(
         let state = app.state::<OnshapeState>();
         let mut running = state.running.lock().unwrap();
         *running = None;
-        emit(match result {
-            _ if stopped => {
-                json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."})
-            }
-            Ok(()) => json!({"type": "ended", "state": "done"}),
-            Err(message) => {
-                let message = message
-                    .strip_prefix(onshape_export::LIMIT_REACHED)
-                    .unwrap_or(&message);
-                json!({"type": "ended", "state": "failed", "message": message})
-            }
-        });
+        emit(ended_event(result, stopped));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = None;
             let _ = agent.write();
@@ -580,6 +606,91 @@ mod tests {
         }
         history.start(None);
         assert!(history.snapshot().request.is_none());
+    }
+
+    #[test]
+    fn pace_option() {
+        assert_eq!(min_interval(false), Duration::from_secs(2));
+        assert_eq!(min_interval(true), Duration::from_secs(6));
+        // Either the app setting or the job's pace makes it slow.
+        let cases = [(false, false, 2), (true, false, 6), (false, true, 6), (true, true, 6)];
+        for (app, job, secs) in cases {
+            assert_eq!(min_interval(app || job), Duration::from_secs(secs));
+        }
+    }
+
+    #[test]
+    fn plural_words() {
+        assert_eq!(plural(0, "Part Studio"), "0 Part Studios");
+        assert_eq!(plural(1, "Part Studio"), "1 Part Studio");
+        assert_eq!(plural(2, "Part Studio"), "2 Part Studios");
+    }
+
+    #[test]
+    fn outcome_clean_run_and_stop_are_ok() {
+        assert!(export_outcome(3, 0, false, None).is_ok());
+        assert!(export_outcome(3, 2, true, None).is_ok());
+    }
+
+    #[test]
+    fn outcome_failures_ask_for_a_rerun() {
+        let e = export_outcome(1, 2, false, None).unwrap_err();
+        assert!(e.starts_with("Saved 1 Part Studio; 2 could not be saved."));
+        assert!(e.contains("lifeboat-onshape.log"));
+    }
+
+    #[test]
+    fn outcome_allowance_halt_is_tagged_for_the_job_queue() {
+        let reason = "Onshape's request allowance is used up.";
+        assert_eq!(
+            export_outcome(5, 0, false, Some(reason)),
+            Err(format!("{}{reason}", onshape_export::LIMIT_REACHED))
+        );
+    }
+
+    #[test]
+    fn outcome_other_halt_uses_standard_text() {
+        let e = export_outcome(2, 0, true, Some("refused")).unwrap_err();
+        assert!(e.starts_with("Saved 2 Part Studios; Onshape kept refusing"));
+        assert!(!e.contains("refused;"));
+        assert!(!e.starts_with(onshape_export::LIMIT_REACHED));
+    }
+
+    #[test]
+    fn links_are_trimmed_and_blank_lines_dropped() {
+        let good = "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/0123456789abcdef01234567";
+        let got = clean_links(&["".into(), format!("  {good}  "), "   ".into()]).unwrap();
+        assert_eq!(got, vec![good.to_owned()]);
+    }
+
+    #[test]
+    fn links_need_one_and_name_the_bad_line() {
+        assert_eq!(
+            clean_links(&["  ".into()]),
+            Err("Paste at least one Onshape document link.".into())
+        );
+        let e = clean_links(&["not a link".into()]).unwrap_err();
+        assert!(e.starts_with("Line 1 is not an Onshape document link."));
+    }
+
+    #[test]
+    fn ended_event_states() {
+        let v = ended_event(Ok(()), false);
+        assert_eq!(v, json!({"type": "ended", "state": "done"}));
+        let v = ended_event(Err("boom".into()), false);
+        assert_eq!(v["state"], "failed");
+        assert_eq!(v["message"], "boom");
+        // The limit tag is for the job queue; the window shows the plain message.
+        let reason = "Onshape's request allowance is used up.";
+        let v = ended_event(Err(format!("{}{reason}", onshape_export::LIMIT_REACHED)), false);
+        assert_eq!(v["state"], "failed");
+        assert_eq!(v["message"], reason);
+        // A stop wins over both a result and an error.
+        for result in [Ok(()), Err("boom".to_string())] {
+            let v = ended_event(result, true);
+            assert_eq!(v["state"], "canceled");
+            assert!(v["message"].as_str().unwrap().starts_with("Stopped."));
+        }
     }
 
     #[test]
