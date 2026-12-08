@@ -372,3 +372,382 @@ test('pace is remembered across reloads', () => {
   const b = app(undefined, undefined, undefined, storage);
   assert.equal(b.el('o-pace').value, 'slow');
 });
+
+// ---- Added coverage: message(), halts, Fusion offer, folder defaults, button states ----
+const plain = v => JSON.parse(JSON.stringify(v));
+const ISO = '2026-12-08T10:30:00Z';
+const local = new Date(ISO).toLocaleString();
+
+test('message() turns every ISO time in the text into local time', () => {
+  const a = app();
+  a.run("message($('o-message'), 'Allowance used up. Try again after 2026-12-08T10:30:00Z, or on 2026-12-09T01:02:03Z.')");
+  const text = a.el('o-message').textContent;
+  assert.ok(text.includes('after ' + local + ','));
+  assert.ok(text.includes('on ' + new Date('2026-12-09T01:02:03Z').toLocaleString() + '.'));
+  assert.doesNotMatch(text, /T\d\d:\d\d:\d\dZ/);
+});
+test('message() kinds set text, role and classes; empty text clears', () => {
+  const a = app();
+  const m = a.el('o-message');
+  a.run("message($('o-message'), 'Saved', 'ok')");
+  assert.equal(m.textContent, 'Saved');
+  assert.ok(m.classList.contains('ok'));
+  assert.equal(m.classList.contains('error'), false);
+  assert.equal(m.attrs.role, 'status');
+  a.run("message($('o-message'), 'Bad', 'error')");
+  assert.equal(m.textContent, 'Error: Bad');
+  assert.ok(m.classList.contains('error'));
+  assert.equal(m.classList.contains('ok'), false);
+  assert.equal(m.attrs.role, 'alert');
+  a.run("message($('o-message'), '', true)");
+  assert.equal(m.textContent, '');
+  a.run("message($('o-message'), undefined)");
+  assert.equal(m.textContent, '');
+  assert.equal(m.attrs.role, 'status');
+});
+test('message() leaves text without a time alone', () => {
+  const a = app();
+  a.run("message($('o-message'), 'Not a time: 2026-12-08 10:30')");
+  assert.equal(a.el('o-message').textContent, 'Not a time: 2026-12-08 10:30');
+});
+
+test('pause banner shows the local clock time and hides on resume or progress', () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'paused', until:'" + ISO + "'})");
+  const shown = a.el('o-paused');
+  assert.equal(shown.hidden, false);
+  const clock = new Date(ISO).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  assert.equal(shown.textContent, 'Onshape asked us to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
+  a.run("handleEvent({type:'resumed'})");
+  assert.equal(shown.hidden, true);
+  a.run("handleEvent({type:'paused', until:'" + ISO + "'}); handleEvent({type:'progress', n:1, total:3})");
+  assert.equal(shown.hidden, true);
+  assert.equal(a.run("clock('not a time')"), 'not a time');
+});
+
+test('halted and limit messages reach the run panel with local times and the Resume button', () => {
+  const a = app();
+  const text = 'Onshape allowance is used up. CAD Lifeboat stopped. You can continue after ' + ISO + '.';
+  a.run("beginRun(null); handleEvent({type:'ended', state:'failed', message:" + JSON.stringify(text) + "})");
+  const step = a.el('o-step-text');
+  assert.equal(step.textContent, 'Error: Onshape allowance is used up. CAD Lifeboat stopped. You can continue after ' + local + '.');
+  assert.equal(step.attrs.role, 'alert');
+  assert.equal(a.run('onshapeRunning'), false);
+  assert.equal(a.el('o-stop').hidden, true);
+  assert.equal(a.el('o-open').hidden, false);
+  assert.equal(a.el('o-again').hidden, false);
+  assert.equal(a.el('o-job').hidden, true);
+  assert.equal(a.el('o-run.bar').attrs['aria-valuetext'], 'Failed');
+  assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], undefined);
+  // Without a request to repeat (a job from another program) there is nothing to resume.
+  assert.equal(a.el('o-resume').hidden, true);
+  a.run("lastRequest = {outputDir:'/x'}; beginRun(null); endRun('failed', 'Limit reached')");
+  assert.equal(a.el('o-resume').hidden, false);
+  assert.equal(a.el('o-step-text').textContent, 'Error: Limit reached');
+  a.run("beginRun(null); endRun('failed')");
+  assert.equal(a.el('o-step-text').textContent, 'Error: Export failed.');
+});
+
+test('a notice about more than 200 items is shown as step text with no error styling', () => {
+  const a = app();
+  const notice = 'This folder has more than 200 items. CAD Lifeboat exports the first 200; run it again for the rest.';
+  a.run("beginRun(null); handleEvent({type:'step', text:" + JSON.stringify(notice) + "})");
+  assert.equal(a.el('o-step-text').textContent, notice);
+  assert.equal(a.el('o-step-text').classList.contains('error'), false);
+  assert.equal(a.el('o-step-text').attrs.role, 'status');
+  a.run("endRun('done', " + JSON.stringify(notice) + ")");
+  assert.equal(a.el('o-step-text').textContent, notice);
+  assert.equal(a.el('o-resume').hidden, true);
+});
+
+test('finished export reports the number of Part Studios saved', () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'saved', path:'C:\\\\out\\\\a.onshape-bundle'}); handleEvent({type:'saved', path:'/out/a.step'}); endRun('done')");
+  assert.equal(a.el('o-step-text').textContent, 'Saved 1 Part Studio.');
+  assert.equal(a.el('o-run.bar').attrs['aria-valuetext'], 'Complete');
+  a.run("beginRun(null); handleEvent({type:'saved', path:'/o/a.onshape-bundle'}); handleEvent({type:'saved', path:'/o/b.ONSHAPE-BUNDLE'}); endRun('done')");
+  assert.equal(a.el('o-step-text').textContent, 'Saved 2 Part Studios.');
+  a.run("beginRun(null); endRun('done')");
+  assert.equal(a.el('o-step-text').textContent, 'Saved 0 Part Studios.');
+});
+
+test('a Part Studio with only sketches is listed as skipped', () => {
+  const a = app();
+  const added = [];
+  a.el('o-saved').prepend = li => added.push(li);
+  a.run("handleEvent({type:'no_step', part_studio:'Sketches'})");
+  assert.equal(added[0].textContent, 'Sketches: only sketches, so no STEP file');
+  assert.equal(added[0].className, 'skip');
+});
+
+test('a job from another program shows who asked, its progress, and ends on a terminal state', () => {
+  const a = app();
+  a.run("receiveEvent({job:'j', requester:'Other tool', output_dir:'/jobs', event:{type:'job_status', status:{state:'running', message:'Working', progress:{done:1,total:4}, paused_until:'" + ISO + "', saved:['/jobs/a.onshape-bundle','/jobs/b.step']}}})");
+  assert.equal(a.el('o-job').textContent, 'Exporting for Other tool.');
+  assert.equal(a.el('o-job').hidden, false);
+  assert.equal(a.el('onshape').hidden, false);
+  assert.equal(a.el('o-step-text').textContent, 'Working');
+  assert.equal(a.el('o-run.progress-text').textContent, '1 of 4 Part Studios');
+  assert.equal(a.el('o-paused').hidden, false);
+  assert.match(a.el('o-paused').textContent, /^Onshape asked us to slow down\. Paused until /);
+  assert.equal(a.run('onshapeSaved'), 1);
+  assert.equal(a.run('runFolder'), '/jobs');
+  a.run("receiveEvent({job:'j', event:{type:'job_status', status:{state:'failed', message:'Allowance used up', saved:[]}}})");
+  assert.equal(a.el('o-paused').hidden, true);
+  assert.equal(a.run('onshapeRunning'), false);
+  assert.equal(a.el('o-step-text').textContent, 'Error: Allowance used up');
+  a.run("beginRun({})");
+  assert.equal(a.el('o-job').textContent, 'Exporting for another program on this computer.');
+});
+
+function fusionStatus(over = {}) {
+  return {
+    supported: true, installed: null, offer: { source: 'latest', version: '1.2.0' },
+    plan: { action: 'install' }, agent: { busy: false, state: 'stopped' }, ...over,
+  };
+}
+async function openFusion(status, throws) {
+  const calls = [];
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'fusion_status') { if (throws) throw throws; return status; }
+    return {};
+  });
+  a.run("show('fusion')");
+  await new Promise(setImmediate);
+  return { a, calls };
+}
+
+test('Fusion offer text names where the add-in comes from', async () => {
+  for (const [source, words] of [['latest', 'latest release'], ['older', 'older release'], ['built_in', 'built into CAD Lifeboat']]) {
+    const { a, calls } = await openFusion(fusionStatus({ offer: { source, version: '1.2.0' } }));
+    assert.equal(a.el('f-offer').textContent, '1.2.0 (' + words + ')');
+    assert.deepEqual(plain(calls.find(c => c[0] === 'fusion_status')), ['fusion_status', { checkOnline: true }]);
+  }
+});
+
+test('Fusion note shows only when the offer has one', async () => {
+  let r = await openFusion(fusionStatus({ offer: { source: 'older', version: '1.0.0', note: 'The latest release could not be reached.' } }));
+  assert.equal(r.a.el('f-note').textContent, 'The latest release could not be reached.');
+  assert.equal(r.a.el('f-note').hidden, false);
+  r = await openFusion(fusionStatus());
+  assert.equal(r.a.el('f-note').hidden, true);
+});
+
+test('Fusion installed line covers not installed, version known and unknown', async () => {
+  let r = await openFusion(fusionStatus());
+  assert.equal(r.a.el('f-installed').textContent, 'Not installed');
+  r = await openFusion(fusionStatus({ installed: { version: '1.1.0' } }));
+  assert.equal(r.a.el('f-installed').textContent, 'Fusion Bulk Export 1.1.0');
+  r = await openFusion(fusionStatus({ installed: {} }));
+  assert.equal(r.a.el('f-installed').textContent, 'Fusion Bulk Export (version unknown)');
+});
+
+test('Fusion install button follows the plan', async () => {
+  let { a } = await openFusion(fusionStatus());
+  assert.equal(a.el('f-install').textContent, 'Install');
+  assert.equal(a.el('f-install').disabled, false);
+  assert.equal(a.el('f-install').hidden, false);
+  assert.equal(a.el('f-steps').hidden, true);
+
+  ({ a } = await openFusion(fusionStatus({ installed: { version: '1.0.0' }, plan: { action: 'update' } })));
+  assert.equal(a.el('f-install').textContent, 'Update to 1.2.0');
+  assert.equal(a.el('f-install').disabled, false);
+
+  ({ a } = await openFusion(fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } })));
+  assert.equal(a.el('f-install').hidden, true);
+  assert.equal(a.el('f-message').textContent, '✓ Fusion has the newest exporter.');
+  assert.ok(a.el('f-message').classList.contains('ok'));
+  assert.equal(a.el('f-steps').hidden, false);
+
+  ({ a } = await openFusion(fusionStatus({ installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } })));
+  assert.equal(a.el('f-install').hidden, true);
+  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0).');
+  assert.equal(a.el('f-steps').hidden, false);
+
+  ({ a } = await openFusion(fusionStatus({ plan: { action: 'developer_link' } })));
+  assert.equal(a.el('f-install').hidden, true);
+  assert.match(a.el('f-message').textContent, /linked to a developer's copy/);
+  assert.equal(a.el('f-steps').hidden, true);
+});
+
+test('Fusion busy exporting disables the button and says why', async () => {
+  const { a } = await openFusion(fusionStatus({ plan: { action: 'update' }, installed: { version: '1.0.0' }, agent: { busy: true } }));
+  assert.equal(a.el('f-install').disabled, true);
+  assert.equal(a.el('f-message').textContent, 'Fusion is exporting right now. Update after the export has finished.');
+});
+
+test('Fusion unsupported shows the unsupported panel; a status error shows as an error', async () => {
+  let r = await openFusion(fusionStatus({ supported: false }));
+  assert.equal(r.a.el('fusion-unsupported').hidden, false);
+  assert.equal(r.a.el('fusion-main').hidden, true);
+  r = await openFusion(null, Error('No answer'));
+  assert.equal(r.a.el('f-message').textContent, 'Error: Error: No answer');
+  assert.equal(r.a.el('f-install').disabled, true);
+  assert.equal(r.a.el('f-offer').textContent, 'Checking…');
+});
+
+test('Fusion install shows the result, notes a kept older version and re-enables on failure', async () => {
+  const run = async (result) => {
+    const a = app(async cmd => {
+      if (cmd === 'fusion_install') { if (result instanceof Error) throw result; return result; }
+      if (cmd === 'fusion_agent') return { state: 'stopped' };
+      return {};
+    });
+    await a.el('f-install').click();
+    return a;
+  };
+  let a = await run({ version: '1.2.0', previous: '1.0.0', restart_fusion: true });
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export 1.2.0');
+  assert.equal(a.el('f-done').hidden, false);
+  assert.equal(a.el('f-install').hidden, true);
+  assert.equal(a.el('f-progress').hidden, true);
+  assert.match(a.el('f-step-open').innerHTML, /Quit Fusion and open it again/);
+  assert.equal(a.run('fusionBusy'), false);
+  a = await run({ version: '1.2.0', restart_fusion: false });
+  assert.equal(a.el('f-step-open').innerHTML, 'Open Fusion.');
+  a = await run(Error('Disk full'));
+  assert.equal(a.el('f-message').textContent, 'Error: Error: Disk full');
+  assert.equal(a.el('f-install').disabled, false);
+  assert.equal(a.el('f-progress').hidden, true);
+});
+
+test('Fusion progress events describe download, check and install phases', async () => {
+  let handler;
+  const a = app(async cmd => cmd === 'fusion_install' ? new Promise(() => {}) : {}, async (name, fn) => { if (name === 'fusion-progress') handler = p => fn({ payload: p }); return () => {}; });
+  a.el('f-install').click();
+  await new Promise(setImmediate);
+  const text = () => a.el('f-progress.progress-text').textContent;
+  handler({ phase: 'download', done: 512, total: 2097152 });
+  assert.equal(text(), 'Downloading 1 KB of 2.0 MB');
+  handler({ phase: 'download', done: 2048, total: 0 });
+  assert.equal(text(), 'Downloading 2 KB');
+  handler({ phase: 'check' });
+  assert.equal(text(), 'Checking the download…');
+  handler({ phase: 'install', done: 2, total: 7 });
+  assert.equal(text(), 'Installing file 2 of 7');
+  handler({ phase: 'install', done: 1, total: 0 });
+  assert.equal(text(), 'Installing file 1 of ?');
+  assert.equal(a.el('f-install').disabled, true);
+});
+
+test('size() picks KB, one-decimal MB and whole MB', () => {
+  const a = app();
+  assert.equal(a.run('size(0)'), '1 KB');
+  assert.equal(a.run('size(1536)'), '2 KB');
+  assert.equal(a.run('size(1048576)'), '1.0 MB');
+  assert.equal(a.run('size(10485760)'), '10 MB');
+});
+
+test('Onshape folder defaults once, keeps a typed folder, and Choose updates it', async () => {
+  const calls = [];
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, args]);
+    if (cmd === 'onshape_available') return true;
+    if (cmd === 'default_folder') return '/home/me/Onshape';
+    if (cmd === 'choose_folder') return calls.chosen;
+    return {};
+  });
+  await a.run('onshapeOpen()');
+  assert.equal(a.el('o-folder').value, '/home/me/Onshape');
+  assert.equal(a.el('o-folder-full').textContent, '/home/me/Onshape');
+  assert.deepEqual(plain(calls.find(c => c[0] === 'default_folder')[1]), { name: 'Onshape' });
+  await a.run('onshapeOpen()');
+  assert.equal(calls.filter(c => c[0] === 'default_folder').length, 1);
+  calls.chosen = '/data/designs';
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folder').value, '/data/designs');
+  assert.equal(a.el('o-folder').title, '/data/designs');
+  assert.deepEqual(plain(calls.filter(c => c[0] === 'choose_folder').pop()[1]), { start: '/home/me/Onshape' });
+  calls.chosen = null;
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folder').value, '/data/designs');
+});
+
+test('Start is disabled when Onshape export is unavailable or already running', async () => {
+  let available = false;
+  const a = app(async cmd => cmd === 'onshape_available' ? available : cmd === 'default_folder' ? '/f' : {});
+  await a.run('onshapeOpen()');
+  assert.equal(a.el('o-unavailable').hidden, false);
+  assert.equal(a.el('o-start').disabled, true);
+  available = true;
+  await a.run('onshapeOpen()');
+  assert.equal(a.el('o-unavailable').hidden, true);
+  assert.equal(a.el('o-start').disabled, false);
+  a.run('beginRun(null)');
+  await a.run('onshapeOpen()');
+  assert.equal(a.el('o-start').disabled, true);
+});
+
+test('submit sends links split by line, the folder and the STEP choice', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-links').value = 'https://a\r\nhttps://b\nhttps://c';
+  a.el('o-folder').value = '/out';
+  a.el('o-step').checked = true;
+  a.el('o-form').submit({ preventDefault() {} });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.deepEqual(plain(requests[0].links), ['https://a', 'https://b', 'https://c']);
+  assert.equal(requests[0].outputDir, '/out');
+  assert.equal(requests[0].step, true);
+  assert.equal(requests[0].slow, false);
+});
+
+test('an unknown stored pace falls back to normal', () => {
+  const a = app(undefined, undefined, undefined, new Map([['onshape-pace', 'turbo']]));
+  assert.equal(a.el('o-pace').value, 'normal');
+});
+
+test('Start errors show as an error and a link edit clears them', async () => {
+  const a = app(async cmd => { if (cmd === 'onshape_start') throw 'Plain string failure'; return {}; });
+  await a.run("startOnshape({outputDir:'/x'})");
+  assert.equal(a.el('o-message').textContent, 'Error: Plain string failure');
+  assert.equal(a.el('o-message').attrs.role, 'alert');
+  a.el('o-links').input();
+  assert.equal(a.el('o-message').textContent, '');
+});
+
+test('Stop shows Stopping, and ends the run itself when nothing was running', async () => {
+  const a = app(async cmd => cmd === 'onshape_stop' ? false : {});
+  a.run('beginRun(null)');
+  await a.el('o-stop').click();
+  assert.equal(a.el('o-step-text').textContent, 'Stopped.');
+  assert.equal(a.run('onshapeRunning'), false);
+});
+
+test('Resume repeats the last request; Again returns to a clean form; Open uses the run folder', async () => {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_available' ? true : cmd === 'default_folder' ? '/d' : {}; });
+  a.run("lastRequest = {links:['x'], outputDir:'/r'}; runFolder = '/r'");
+  a.el('o-resume').click();
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.deepEqual(plain(calls.find(c => c[0] === 'onshape_start')[1].links), ['x']);
+  a.el('o-open').click();
+  assert.deepEqual(plain(calls.find(c => c[0] === 'open_folder')[1]), { path: '/r' });
+  a.el('o-links').value = 'old';
+  a.run("endRun('failed','x')");
+  a.el('o-again').click();
+  assert.equal(a.el('o-links').value, '');
+  assert.equal(a.el('o-form').hidden, false);
+  assert.equal(a.el('o-run').hidden, true);
+  assert.equal(a.active(), 'o-links');
+});
+
+test('Forget sign-in reports removal, nothing saved, and failure', async () => {
+  for (const [result, expected] of [[true, 'Done. Onshape will ask you to sign in next time.'], [false, 'There was no saved sign-in.'], [Error('Locked'), 'Error: Error: Locked']]) {
+    const a = app(async cmd => { if (cmd === 'onshape_forget_sign_in') { if (result instanceof Error) throw result; return result; } return {}; });
+    await a.el('o-forget').click();
+    assert.equal(a.el('o-forget-msg').textContent, expected);
+  }
+});
+
+test('sign-in needed text, history failure shows an error', async () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'sign_in_needed'})");
+  assert.match(a.el('o-step-text').textContent, /^Sign in to Onshape in the browser window/);
+  const bad = app(async () => ({}), async () => () => {}, { get events() { throw Error('No history'); }, request: null });
+  await bad.run('eventsReady');
+  assert.equal(bad.el('o-message').textContent, 'Error: Error: No history');
+});
