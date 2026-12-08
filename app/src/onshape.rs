@@ -94,7 +94,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
-        options.min_interval = Duration::from_secs(if self.slow { 6 } else { 2 });
+        options.min_interval = Duration::from_secs(if self.slow || request.slow { 6 } else { 2 });
         let forward = |event: onshape_export::Event| {
             if let Ok(value) = serde_json::to_value(&event) {
                 events(value);
@@ -104,7 +104,7 @@ impl Exporter for Library {
             onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
         if let Some(reason) = &summary.halted {
             if reason.starts_with("Onshape's request allowance") {
-                return Err(reason.clone());
+                return Err(format!("{}{reason}", onshape_export::LIMIT_REACHED));
             }
             return Err(format!("Saved {}; Onshape kept refusing, so the export stopped. Run it again later to carry on. See lifeboat-onshape.log for details.", plural(summary.saved, "Part Studio")));
         }
@@ -253,6 +253,7 @@ pub fn onshape_start(
         documents,
         output_dir,
         step,
+        slow: slow.unwrap_or(false),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     std::thread::spawn(move || {
@@ -284,7 +285,12 @@ pub fn onshape_start(
                 json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."})
             }
             Ok(()) => json!({"type": "ended", "state": "done"}),
-            Err(message) => json!({"type": "ended", "state": "failed", "message": message}),
+            Err(message) => {
+                let message = message
+                    .strip_prefix(onshape_export::LIMIT_REACHED)
+                    .unwrap_or(&message);
+                json!({"type": "ended", "state": "failed", "message": message})
+            }
         });
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = None;
@@ -562,6 +568,7 @@ mod tests {
             documents: vec!["document".into(); 500],
             output_dir: PathBuf::from("exports"),
             step: true,
+            slow: false,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));

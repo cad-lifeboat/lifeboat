@@ -14,11 +14,12 @@ struct Fake {
     result: Result<(), String>,
     seen: Mutex<Vec<String>>,
     step: Mutex<Option<bool>>,
+    slow: Mutex<Option<bool>>,
 }
 
 impl Fake {
     fn ok(events: Vec<Value>) -> Fake {
-        Fake { events, result: Ok(()), seen: Mutex::new(Vec::new()), step: Mutex::new(None) }
+        Fake { events, result: Ok(()), seen: Mutex::new(Vec::new()), step: Mutex::new(None), slow: Mutex::new(None) }
     }
 }
 
@@ -26,6 +27,7 @@ impl Exporter for Fake {
     fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String> {
         self.seen.lock().unwrap().extend(request.documents.iter().cloned());
         *self.step.lock().unwrap() = Some(request.step);
+        *self.slow.lock().unwrap() = Some(request.slow);
         for event in self.events.iter() {
             if cancel.load(Ordering::SeqCst) {
                 return Err("stopped".into());
@@ -477,7 +479,9 @@ fn agent_schema_features_busy_and_permissions() {
                 "cancel",
                 "canceled",
                 "paused_until",
-                "saved"
+                "saved",
+                "pace",
+                "limit"
             ])
         );
         for key in ["started", "updated"] {
@@ -889,4 +893,82 @@ fn missing_and_wrong_typed_fields_fail_without_creating_output() {
             assert!(!temp.path().join("out").exists());
         }
     }
+}
+
+#[test]
+fn pace_is_normal_by_default_and_slow_on_request() {
+    for (pace, slow) in [(json!(null), false), (json!("normal"), false), (json!("slow"), true)] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        job(home, "p", "2026-11-29T10:00:00+00:00", json!({"pace": pace}));
+        let fake = Fake::ok(vec![]);
+        let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
+        assert_eq!(result["state"], "done", "{pace}");
+        assert_eq!(*fake.slow.lock().unwrap(), Some(slow), "{pace}");
+    }
+}
+
+#[test]
+fn a_bad_pace_is_refused_with_a_clear_message() {
+    for pace in [json!("fast"), json!("Slow"), json!(true), json!(6), json!(null_value())] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        job(home, "p", "2026-11-29T10:00:00+00:00", json!({}));
+        let path = jobs_dir(home).join("p.json");
+        let mut value: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        value["pace"] = pace.clone();
+        fs::write(&path, value.to_string()).unwrap();
+        let fake = Fake::ok(vec![]);
+        let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
+        assert_eq!(result["state"], "failed", "{pace}");
+        assert_eq!(result["reason"], "invalid_job", "{pace}");
+        assert_eq!(result["message"], "\"pace\" must be \"normal\" or \"slow\".", "{pace}");
+        assert!(fake.seen.lock().unwrap().is_empty());
+    }
+}
+
+fn null_value() -> Value {
+    Value::Null
+}
+
+#[test]
+fn an_allowance_halt_is_reason_limit_with_the_time_and_saved_items() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    job(home, "l", "2026-11-29T10:00:00+00:00", json!({}));
+    let mut fake = Fake::ok(vec![json!({"type": "saved", "path": "/o/A.onshape-bundle"}), json!({"type": "saved", "path": "/o/A.step"})]);
+    let plain = "Onshape's request allowance for this account is used up until 2026-11-30T08:15:00Z. (Onshape answered 429) Saved 1 Part Studio; run it again after that and it carries on where it stopped.";
+    fake.result = Err(format!("{}{plain}", onshape_export::LIMIT_REACHED));
+    let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
+    assert_eq!(result["state"], "failed");
+    assert_eq!(result["reason"], "limit");
+    assert_eq!(result["message"], plain);
+    assert_eq!(result["resume_at"], "2026-11-30T08:15:00Z");
+    assert_eq!(result["saved"], json!(["/o/A.onshape-bundle", "/o/A.step"]));
+    assert_eq!(status(home, "l")["reason"], "limit");
+}
+
+#[test]
+fn an_allowance_halt_without_a_time_has_a_null_resume_at() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    job(home, "n", "2026-11-29T10:00:00+00:00", json!({}));
+    let mut fake = Fake::ok(vec![]);
+    fake.result = Err(format!("{}Onshape's request allowance for this account is nearly used up. Saved 0 Part Studios; run it again tomorrow.", onshape_export::LIMIT_REACHED));
+    let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
+    assert_eq!(result["reason"], "limit");
+    assert!(result["resume_at"].is_null());
+    assert!(!result["message"].as_str().unwrap().starts_with("LIMIT_REACHED"));
+}
+
+#[test]
+fn a_plain_failure_is_still_reason_error_with_no_resume_at() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    job(home, "f", "2026-11-29T10:00:00+00:00", json!({}));
+    let mut fake = Fake::ok(vec![]);
+    fake.result = Err("boom".into());
+    let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
+    assert_eq!(result["reason"], "error");
+    assert!(result["resume_at"].is_null());
 }

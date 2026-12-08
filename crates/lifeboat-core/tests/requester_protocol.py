@@ -111,6 +111,39 @@ class RequesterProtocol(unittest.TestCase):
         self.assertEqual(process.returncode, 130, error)
         self.assertIn("Cancel requested", output)
 
+    def test_slow_pace_is_requested_and_needs_the_pace_feature(self):
+        def run():
+            return subprocess.Popen(
+                [sys.executable, str(SCRIPT), "--root", str(self.root), "--pace", "slow",
+                 "--output", str(self.root / "output"), LINK],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        process = run()
+        self.addCleanup(self.stop, process)
+        _, error = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 2, error)
+        self.assertEqual(list(self.jobs.iterdir()), [])
+        self.agent["features"].append("pace")
+        self.publish_agent()
+        process = run()
+        self.addCleanup(self.stop, process)
+        job, path = self.claim()
+        self.assertEqual(job["pace"], "slow")
+        self.status(job, path, "done")
+        process.communicate(timeout=10)
+
+    def test_limit_stop_prints_the_carry_on_time(self):
+        process = self.start()
+        job, path = self.claim()
+        value = {"protocol": 1, "id": job["id"], "state": "failed", "reason": "limit",
+                 "message": "Allowance used up.", "progress": {"done": 1, "total": 2},
+                 "resume_at": "2030-01-01T00:00:00Z", "saved": []}
+        temporary = self.jobs / ".status.tmp"
+        temporary.write_text(json.dumps(value), encoding="utf-8")
+        temporary.replace(path)
+        output, error = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 1, error)
+        self.assertIn("after 2030-01-01T00:00:00Z", output)
+
     def test_unsupported_agent_creates_no_job(self):
         for field, value in [("protocols", [2]), ("features", ["export"])]:
             with self.subTest(field=field):

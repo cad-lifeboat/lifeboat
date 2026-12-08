@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const PROTOCOL: u32 = 1;
 pub const AGENT_ID: &str = "lifeboat-onshape";
 pub const JOBS_FOLDER: &str = "onshape-jobs";
-pub const FEATURES: &[&str] = &["export", "documents", "step", "cancel", "canceled", "paused_until", "saved"];
+pub const FEATURES: &[&str] = &["export", "documents", "step", "cancel", "canceled", "paused_until", "saved", "pace", "limit"];
 const MAX_DOCUMENTS: usize = 500;
 
 // Bound both queue scanning and execution, including ignored extension fields.
@@ -251,11 +251,13 @@ pub struct Job {
     pub output_dir: PathBuf,
     pub documents: Vec<String>,
     pub step: bool,
+    /// Slower pace (a longer wait between requests to Onshape): the job's `"pace": "slow"`.
+    pub slow: bool,
 }
 
 impl Job {
     pub fn request(&self) -> Request {
-        Request { documents: self.documents.clone(), output_dir: self.output_dir.clone(), step: self.step }
+        Request { documents: self.documents.clone(), output_dir: self.output_dir.clone(), step: self.step, slow: self.slow }
     }
 }
 
@@ -280,7 +282,7 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
     let Some(object) = value.as_object() else { return Err("The job is not a JSON object.".into()) };
     for key in object.keys() {
         if !key.starts_with("x-")
-            && !["protocol", "id", "requested", "requester", "action", "output_dir", "documents", "step"].contains(&key.as_str())
+            && !["protocol", "id", "requested", "requester", "action", "output_dir", "documents", "step", "pace"].contains(&key.as_str())
         {
             return Err(format!("Unknown field \"{key}\"."));
         }
@@ -324,7 +326,13 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("\"step\" must be true or false.".into()),
     };
-    Ok(Job { id: id.to_owned(), requested, requester, output_dir, documents, step })
+    let slow = match object.get("pace") {
+        None => false,
+        Some(Value::String(s)) if s == "normal" => false,
+        Some(Value::String(s)) if s == "slow" => true,
+        Some(_) => return Err("\"pace\" must be \"normal\" or \"slow\".".into()),
+    };
+    Ok(Job { id: id.to_owned(), requested, requester, output_dir, documents, step, slow })
 }
 
 /// Unclaimed jobs, oldest first (by `requested`, then file time, then id).
@@ -397,6 +405,7 @@ impl Status {
         value.insert("finished".into(), Value::Null);
         value.insert("progress".into(), json!({"done": 0, "total": null}));
         value.insert("paused_until".into(), Value::Null);
+        value.insert("resume_at".into(), Value::Null);
         value.insert("saved".into(), json!([]));
         Status { path: dir.join(format!("{id}.status.json")), value }
     }
@@ -483,6 +492,14 @@ impl Status {
         self.write();
     }
 
+    /// The export stopped because Onshape's allowance (or a long wait) ran out: a failed job
+    /// with reason "limit", the plain message, and `resume_at` when Onshape said when.
+    fn finish_limit(&mut self, plain: &str) {
+        let resume_at = limit_resume_at(plain);
+        self.set("resume_at", resume_at.map(|t| json!(t)).unwrap_or(Value::Null));
+        self.finish(State::Failed, Some("limit"), plain);
+    }
+
     pub fn finish(&mut self, state: State, reason: Option<&str>, message: &str) {
         self.set("state", json!(state));
         self.set("reason", reason.map(|r| json!(r)).unwrap_or(Value::Null));
@@ -491,6 +508,13 @@ impl Status {
         self.set("finished", json!(now_iso()));
         self.write();
     }
+}
+
+/// The time after "until " in an allowance message, when it is a real UTC time.
+fn limit_resume_at(message: &str) -> Option<String> {
+    let (_, rest) = message.split_once("until ")?;
+    let word = rest.split_whitespace().next()?.trim_end_matches(['.', ',', ')', ';']);
+    crate::fusion::parse_utc(word).map(|_| word.to_owned())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -602,7 +626,8 @@ impl Agent {
 // ---------------------------------------------------------------------------------------------
 // Running jobs
 
-/// Runs one Onshape export. Events are JSON objects with a "type" (step, progress, paused,
+/// Runs one Onshape export. An error that starts with `onshape_export::LIMIT_REACHED` means the
+/// export halted for Onshape's allowance or a long wait: the job ends with reason "limit". Events are JSON objects with a "type" (step, progress, paused,
 /// resumed, saved, sign_in_needed, error, finished); the exporter stops soon after `cancel`.
 pub trait Exporter: Send + Sync {
     fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String>;
@@ -615,6 +640,8 @@ pub struct Request {
     pub output_dir: PathBuf,
     /// Also write <name>.step beside each <name>.onshape-bundle (taken from the bundle).
     pub step: bool,
+    /// Wait longer between requests to Onshape (6 s instead of 2 s).
+    pub slow: bool,
 }
 
 /// Claim the oldest pending job and run it. Returns the finished status, or None when there was
@@ -742,7 +769,10 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
                 .unwrap_or(0);
             status.finish(State::Done, None, &format!("Saved {n} Part Studio{}.", if n == 1 { "" } else { "s" }));
         }
-        Err(message) => status.finish(State::Failed, Some("error"), &message),
+        Err(message) => match message.strip_prefix(onshape_export::LIMIT_REACHED) {
+            Some(plain) => status.finish_limit(plain),
+            None => status.finish(State::Failed, Some("error"), &message),
+        },
     }
     *agent.busy.lock().unwrap() = None;
     let _ = agent.write();
