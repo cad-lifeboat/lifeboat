@@ -354,12 +354,12 @@ fn a_zip_with_another_version_inside_is_refused() {
 #[test]
 fn a_newer_installed_add_in_is_never_downgraded() {
     let d = dirs();
-    d.put_installed("0.9.0");
+    d.put_installed("99.0.0");
     let zip = addin_zip("9.5.0");
     let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
     assert!(matches!(&error, InstallError::Refused(t) if t.contains("newer")), "{error}");
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.9.0"));
-    assert_eq!(plan(installed(&d.addins).as_ref(), "9.5.0"), Plan::InstalledIsNewer { installed: "0.9.0".into() });
+    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
+    assert_eq!(plan(installed(&d.addins).as_ref(), "9.5.0"), Plan::InstalledIsNewer { installed: "99.0.0".into() });
 }
 
 #[test]
