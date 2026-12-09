@@ -180,31 +180,31 @@ fn no_progress() -> impl FnMut(&str, u64, Option<u64>) {
 
 #[test]
 fn a_newer_compatible_release_is_offered() {
-    let zip = addin_zip("0.5.0");
-    let http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, info("0.5.0", 1, &zip));
+    let zip = addin_zip("9.5.0");
+    let http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &zip));
     let offer = choose_offer(&http);
-    assert_eq!(offer.version, "0.5.0");
+    assert_eq!(offer.version, "9.5.0");
     assert_eq!(offer.source, Source::Latest);
-    assert_eq!(offer.zip_url.as_deref(), Some(zip_url("0.5.0").as_str()));
+    assert_eq!(offer.zip_url.as_deref(), Some(zip_url("9.5.0").as_str()));
     assert!(offer.note.is_none());
 }
 
 #[test]
 fn an_unknown_protocol_falls_back_to_the_newest_older_compatible_release() {
-    let new = addin_zip("0.6.0");
-    let old = addin_zip("0.5.1");
+    let new = addin_zip("9.6.0");
+    let old = addin_zip("9.5.1");
     let http = FakeHttp::new()
-        .page(LATEST_RELEASE_INFO_URL, info("0.6.0", 2, &new))
-        .page(RELEASES_API_URL, api_list(&[("0.7.0", true, false), ("0.6.1", false, true), ("0.6.0", false, false), ("0.5.1", false, false), ("0.5.0", false, false)]))
-        .page(&info_url("0.6.0"), info("0.6.0", 2, &new))
-        .page(&info_url("0.5.1"), info("0.5.1", 1, &old));
+        .page(LATEST_RELEASE_INFO_URL, info("9.6.0", 2, &new))
+        .page(RELEASES_API_URL, api_list(&[("9.7.0", true, false), ("9.6.1", false, true), ("9.6.0", false, false), ("9.5.1", false, false), ("9.5.0", false, false)]))
+        .page(&info_url("9.6.0"), info("9.6.0", 2, &new))
+        .page(&info_url("9.5.1"), info("9.5.1", 1, &old));
     let offer = choose_offer(&http);
-    assert_eq!(offer.version, "0.5.1");
+    assert_eq!(offer.version, "9.5.1");
     assert_eq!(offer.source, Source::Older);
-    assert!(offer.note.unwrap().contains("0.6.0"));
+    assert!(offer.note.unwrap().contains("9.6.0"));
     // Drafts and pre-releases were never read.
     let asked = http.asked.borrow();
-    assert!(!asked.iter().any(|u| u.contains("0.7.0") || u.contains("0.6.1")));
+    assert!(!asked.iter().any(|u| u.contains("9.7.0") || u.contains("9.6.1")));
 }
 
 #[test]
@@ -237,8 +237,8 @@ fn offline_fallback_uses_plain_words() {
 
 #[test]
 fn offline_release_list_uses_plain_words() {
-    let zip = addin_zip("0.6.0");
-    let mut http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, info("0.6.0", 2, &zip));
+    let zip = addin_zip("9.6.0");
+    let mut http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, info("9.6.0", 2, &zip));
     http.pages.insert(
         RELEASES_API_URL.into(),
         Err("no connection (Connection Failed)".into()),
@@ -249,16 +249,16 @@ fn offline_release_list_uses_plain_words() {
     assert!(note
         .contains("GitHub could not be reached, so CAD Lifeboat offers the copy built into it."));
     assert!(!note.contains("Connection Failed"));
-    assert!(note.contains("0.6.0"));
+    assert!(note.contains("9.6.0"));
 }
 
 #[test]
 fn no_compatible_release_means_the_built_in_copy() {
-    let new = addin_zip("0.6.0");
+    let new = addin_zip("9.6.0");
     let http = FakeHttp::new()
-        .page(LATEST_RELEASE_INFO_URL, info("0.6.0", 2, &new))
-        .page(RELEASES_API_URL, api_list(&[("0.6.0", false, false)]))
-        .page(&info_url("0.6.0"), info("0.6.0", 2, &new));
+        .page(LATEST_RELEASE_INFO_URL, info("9.6.0", 2, &new))
+        .page(RELEASES_API_URL, api_list(&[("9.6.0", false, false)]))
+        .page(&info_url("9.6.0"), info("9.6.0", 2, &new));
     assert_eq!(choose_offer(&http).source, Source::BuiltIn);
 }
 
@@ -271,8 +271,8 @@ fn a_release_older_than_the_built_in_copy_is_not_offered() {
 
 #[test]
 fn a_download_from_elsewhere_is_never_offered() {
-    let zip = addin_zip("0.5.0");
-    let body = serde_json::json!({"version": "0.5.0", "zip_url": "https://example.com/x.zip", "sha256": sha(&zip), "protocol": 1});
+    let zip = addin_zip("9.5.0");
+    let body = serde_json::json!({"version": "9.5.0", "zip_url": "https://example.com/x.zip", "sha256": sha(&zip), "protocol": 1});
     let http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body.to_string());
     assert_eq!(choose_offer(&http).source, Source::BuiltIn);
 }
@@ -301,8 +301,8 @@ fn the_built_in_zip_matches_its_published_checksum_and_version() {
 #[test]
 fn installs_into_an_empty_addins_folder() {
     let d = dirs();
-    let zip = addin_zip("0.5.0");
-    let http = FakeHttp::new().page(&zip_url("0.5.0"), zip.clone()).page(LATEST_RELEASE_INFO_URL, info("0.5.0", 1, &zip));
+    let zip = addin_zip("9.5.0");
+    let http = FakeHttp::new().page(&zip_url("9.5.0"), zip.clone()).page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &zip));
     let offer = choose_offer(&http);
     let mut phases = Vec::new();
     let done = install_offer(&http, &offer, &d.target(), &mut |phase, _, _| phases.push(phase.to_owned())).unwrap();
@@ -320,12 +320,12 @@ fn installs_into_an_empty_addins_folder() {
 fn an_update_moves_the_old_folder_out_of_addins_and_keeps_it() {
     let d = dirs();
     d.put_installed("0.4.2");
-    let zip = addin_zip("0.5.0");
-    let done = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).unwrap();
+    let zip = addin_zip("9.5.0");
+    let done = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap();
     let previous = done.previous.unwrap();
     assert!(previous.starts_with(&d.previous));
     assert_eq!(fs::read_to_string(previous.join("errors.log")).unwrap(), "old run");
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.5.0"));
+    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("9.5.0"));
     // Only one add-in folder is left in AddIns for Fusion to list.
     let names: Vec<_> = fs::read_dir(&d.addins).unwrap().flatten().map(|e| e.file_name()).collect();
     assert_eq!(names, vec![std::ffi::OsString::from(ADDIN_NAME)]);
@@ -335,8 +335,8 @@ fn an_update_moves_the_old_folder_out_of_addins_and_keeps_it() {
 fn a_bad_checksum_is_refused_and_nothing_is_written() {
     let d = dirs();
     d.put_installed("0.4.2");
-    let zip = addin_zip("0.5.0");
-    let error = install_zip(&zip, &"0".repeat(64), "0.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    let zip = addin_zip("9.5.0");
+    let error = install_zip(&zip, &"0".repeat(64), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
     assert!(matches!(&error, InstallError::Refused(t) if t.contains("checksum")), "{error}");
     assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.4.2"));
     assert!(!d.previous.exists());
@@ -346,7 +346,7 @@ fn a_bad_checksum_is_refused_and_nothing_is_written() {
 fn a_zip_with_another_version_inside_is_refused() {
     let d = dirs();
     let zip = addin_zip("0.4.9");
-    let error = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
     assert!(matches!(error, InstallError::Refused(_)));
     assert!(installed(&d.addins).is_none());
 }
@@ -355,11 +355,11 @@ fn a_zip_with_another_version_inside_is_refused() {
 fn a_newer_installed_add_in_is_never_downgraded() {
     let d = dirs();
     d.put_installed("0.9.0");
-    let zip = addin_zip("0.5.0");
-    let error = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    let zip = addin_zip("9.5.0");
+    let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
     assert!(matches!(&error, InstallError::Refused(t) if t.contains("newer")), "{error}");
     assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.9.0"));
-    assert_eq!(plan(installed(&d.addins).as_ref(), "0.5.0"), Plan::InstalledIsNewer { installed: "0.9.0".into() });
+    assert_eq!(plan(installed(&d.addins).as_ref(), "9.5.0"), Plan::InstalledIsNewer { installed: "0.9.0".into() });
 }
 
 #[test]
@@ -367,8 +367,8 @@ fn nothing_is_replaced_while_fusion_exports() {
     let d = dirs();
     d.put_installed("0.4.2");
     d.agent_file(Some("button"), &now_iso(), std::process::id());
-    let zip = addin_zip("0.5.0");
-    let error = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    let zip = addin_zip("9.5.0");
+    let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
     assert!(matches!(&error, InstallError::Refused(t) if t.contains("exporting")), "{error}");
     assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.4.2"));
 }
@@ -378,8 +378,8 @@ fn installing_while_fusion_runs_idle_asks_for_a_restart() {
     let d = dirs();
     d.put_installed("0.4.2");
     d.agent_file(None, &now_iso(), std::process::id());
-    let zip = addin_zip("0.5.0");
-    let done = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).unwrap();
+    let zip = addin_zip("9.5.0");
+    let done = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap();
     assert!(done.restart_fusion);
 }
 
@@ -392,15 +392,15 @@ fn a_developer_link_is_left_alone() {
     fs::write(checkout.join("FusionBulkExport.manifest"), "{\"version\": \"0.1.0\"}").unwrap();
     fs::create_dir_all(&d.addins).unwrap();
     std::os::unix::fs::symlink(&checkout, d.addins.join(ADDIN_NAME)).unwrap();
-    let zip = addin_zip("0.5.0");
-    assert!(install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).is_err());
+    let zip = addin_zip("9.5.0");
+    assert!(install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).is_err());
     assert!(checkout.join("FusionBulkExport.manifest").is_file());
 }
 
 #[test]
 fn old_copies_are_pruned_to_the_newest_three() {
     let d = dirs();
-    for (i, version) in ["0.4.0", "0.4.1", "0.4.2", "0.4.3", "0.5.0"].iter().enumerate() {
+    for (i, version) in ["0.4.0", "0.4.1", "0.4.2", "0.4.3", "9.5.0"].iter().enumerate() {
         if i > 0 {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -457,10 +457,10 @@ fn github_faults_explain_fallback_and_asset_failure_keeps_old_copy() {
         assert_eq!(offer.source, Source::BuiltIn);
         assert!(offer.note.unwrap().contains(&fault));
 
-        let zip = addin_zip("0.6.0");
+        let zip = addin_zip("9.6.0");
         http.pages.insert(
             LATEST_RELEASE_INFO_URL.into(),
-            Ok(info("0.6.0", 2, &zip).into_bytes()),
+            Ok(info("9.6.0", 2, &zip).into_bytes()),
         );
         http.pages
             .insert(RELEASES_API_URL.into(), Err(fault.clone()));
@@ -468,9 +468,9 @@ fn github_faults_explain_fallback_and_asset_failure_keeps_old_copy() {
 
         http.pages.insert(
             LATEST_RELEASE_INFO_URL.into(),
-            Ok(info("0.6.0", 1, &zip).into_bytes()),
+            Ok(info("9.6.0", 1, &zip).into_bytes()),
         );
-        http.pages.insert(zip_url("0.6.0"), Err(fault.clone()));
+        http.pages.insert(zip_url("9.6.0"), Err(fault.clone()));
         let d = dirs();
         d.put_installed("0.4.2");
         let error = install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress())
@@ -486,8 +486,8 @@ fn github_faults_explain_fallback_and_asset_failure_keeps_old_copy() {
 #[test]
 fn release_url_must_name_the_declared_version() {
     let mut body: serde_json::Value =
-        serde_json::from_str(&info("0.5.0", 1, &addin_zip("0.5.0"))).unwrap();
-    body["zip_url"] = zip_url("0.6.0").into();
+        serde_json::from_str(&info("9.5.0", 1, &addin_zip("9.5.0"))).unwrap();
+    body["zip_url"] = zip_url("9.6.0").into();
     assert_eq!(
         choose_offer(&FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body.to_string())).source,
         Source::BuiltIn
@@ -506,11 +506,11 @@ fn checksum_matching_incomplete_archive_keeps_old_copy() {
             zip::write::SimpleFileOptions::default(),
         )
         .unwrap();
-        zip.write_all(br#"{"version":"0.5.0"}"#).unwrap();
+        zip.write_all(br#"{"version":"9.5.0"}"#).unwrap();
         zip.finish().unwrap();
     }
     let zip = buffer.into_inner();
-    assert!(install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress()).is_err());
+    assert!(install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).is_err());
     assert_eq!(
         installed(&d.addins).unwrap().version.as_deref(),
         Some("0.4.2")
@@ -519,7 +519,7 @@ fn checksum_matching_incomplete_archive_keeps_old_copy() {
 
 #[test]
 fn damaged_downloads_keep_old_copy() {
-    let valid = addin_zip("0.5.0");
+    let valid = addin_zip("9.5.0");
     for bytes in [
         Vec::new(),
         b"<html>error</html>".to_vec(),
@@ -528,8 +528,8 @@ fn damaged_downloads_keep_old_copy() {
         let d = dirs();
         d.put_installed("0.4.2");
         let http = FakeHttp::new()
-            .page(LATEST_RELEASE_INFO_URL, info("0.5.0", 1, &valid))
-            .page(&zip_url("0.5.0"), bytes);
+            .page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &valid))
+            .page(&zip_url("9.5.0"), bytes);
         assert!(
             install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).is_err()
         );
@@ -555,8 +555,8 @@ fn readonly_crash_staging_is_removed() {
     )
     .unwrap();
     fs::set_permissions(staging.join("nested"), fs::Permissions::from_mode(0o500)).unwrap();
-    let zip = addin_zip("0.5.0");
-    let result = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress());
+    let zip = addin_zip("9.5.0");
+    let result = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress());
     // Restore access so a failing test can clean up.
     if staging.join("nested").exists() {
         fs::set_permissions(staging.join("nested"), fs::Permissions::from_mode(0o700)).unwrap();
@@ -568,12 +568,12 @@ fn readonly_crash_staging_is_removed() {
 fn staging_write_failure_keeps_old_copy() {
     let d = dirs();
     d.put_installed("0.4.2");
-    let zip = addin_zip("0.5.0");
+    let zip = addin_zip("9.5.0");
     let mut injected = false;
     let result = install_zip(
         &zip,
         &sha(&zip),
-        "0.5.0",
+        "9.5.0",
         &d.target(),
         &mut |phase, _, _| {
             if phase == "install" && !injected {
@@ -600,14 +600,14 @@ fn missing_or_malformed_release_metadata_uses_builtin_with_reason() {
     for body in [
         b"".to_vec(),
         b"<html>error</html>".to_vec(),
-        br#"{"version":"0.5.0"}"#.to_vec(),
+        br#"{"version":"9.5.0"}"#.to_vec(),
     ] {
         let offer = choose_offer(&FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body));
         assert_eq!(offer.source, Source::BuiltIn);
         assert!(offer.note.unwrap().contains("unreadable"));
     }
     let mut body: serde_json::Value =
-        serde_json::from_str(&info("0.5.0", 1, &addin_zip("0.5.0"))).unwrap();
+        serde_json::from_str(&info("9.5.0", 1, &addin_zip("9.5.0"))).unwrap();
     body["sha256"] = "not a checksum".into();
     let offer = choose_offer(&FakeHttp::new().page(LATEST_RELEASE_INFO_URL, body.to_string()));
     assert_eq!(offer.source, Source::BuiltIn);
@@ -621,8 +621,8 @@ fn readonly_addins_keeps_working_copy() {
     let d = dirs();
     d.put_installed("0.4.2");
     fs::set_permissions(&d.addins, fs::Permissions::from_mode(0o500)).unwrap();
-    let zip = addin_zip("0.5.0");
-    let result = install_zip(&zip, &sha(&zip), "0.5.0", &d.target(), &mut no_progress());
+    let zip = addin_zip("9.5.0");
+    let result = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress());
     fs::set_permissions(&d.addins, fs::Permissions::from_mode(0o700)).unwrap();
     let error = result.unwrap_err().to_string();
     assert!(error.contains("writable"), "{error}");
@@ -733,7 +733,7 @@ fn rate_limit_failure_keeps_builtin_fallback_and_explanation() {
 fn backslash_traversal_in_an_archive_keeps_old_copy() {
     let d = dirs();
     d.put_installed("0.4.2");
-    let mut buffer = std::io::Cursor::new(addin_zip("0.5.0"));
+    let mut buffer = std::io::Cursor::new(addin_zip("9.5.0"));
     {
         let mut archive = zip::ZipWriter::new_append(&mut buffer).unwrap();
         archive
@@ -749,7 +749,7 @@ fn backslash_traversal_in_an_archive_keeps_old_copy() {
     assert!(install_zip(
         &bytes,
         &sha(&bytes),
-        "0.5.0",
+        "9.5.0",
         &d.target(),
         &mut no_progress()
     )
