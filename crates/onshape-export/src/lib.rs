@@ -14,6 +14,8 @@ mod browser;
 mod bundle;
 mod fetch;
 mod links;
+mod text;
+pub use text::join_list;
 mod resume;
 #[cfg(test)]
 mod test_support;
@@ -210,7 +212,7 @@ pub fn export_with_transport(
             let Some(link) = parse_link(raw) else {
                 summary.failed += 1;
                 events(Event::Error {
-                    plain: "Use an Onshape document link: https://cad.onshape.com/documents/… or your company's https://<company>.onshape.com/documents/…".into(),
+                    plain: format!("Use an Onshape document link: {}", join_list(&["https://cad.onshape.com/documents/…", "your company's https://<company>.onshape.com/documents/…"], "or")),
                 });
                 continue;
             };

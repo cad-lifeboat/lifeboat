@@ -21,6 +21,10 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Serial comma check
+        run: |
+          python scripts/check_serial_commas.py
+          python -m unittest discover -s scripts -p "test_serial_commas.py"
       - run: python scripts/release.py check
       - run: python -m unittest discover -s scripts -p "test_release.py"
 

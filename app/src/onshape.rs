@@ -150,7 +150,7 @@ fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
     Ok(documents)
 }
 
-/// The last event of a window export: stopped, done or failed. The limit tag the job queue reads is not shown.
+/// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
 fn ended_event(result: Result<(), String>, stopped: bool) -> Value {
     match result {
         _ if stopped => {

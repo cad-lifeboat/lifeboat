@@ -34,7 +34,7 @@ def prepare(source, output, version):
     suffixes = {'.dmg', '.exe', '.msi', '.AppImage', '.deb'}
     files = sorted(p for p in source.rglob('*') if p.is_file())
     if len(files) != 5 or {p.suffix for p in files} != suffixes:
-        raise ValueError('Expected exactly one dmg, exe, msi, AppImage and deb')
+        raise ValueError('Expected exactly one dmg, exe, msi, AppImage, and deb')
     names = [p.name.replace(' ', '.') for p in files]
     if len(set(names)) != 5 or any(not n.startswith(f'CAD.Lifeboat_{version}_') for n in names):
         raise ValueError('Unexpected installer name or version')
@@ -134,5 +134,5 @@ if __name__ == '__main__':
     version = check(Path.cwd(), args.tag)
     if args.command == 'prepare':
         if not args.tag or args.source is None or args.output is None:
-            parser.error('prepare requires --tag, --source and --output')
+            parser.error('prepare requires --tag, --source, and --output')
         prepare(args.source, args.output, version)

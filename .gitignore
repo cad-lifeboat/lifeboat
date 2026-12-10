@@ -6,3 +6,5 @@ node_modules/
 *.tmp
 __pycache__/
 *.py[cod]
+
+.lane/

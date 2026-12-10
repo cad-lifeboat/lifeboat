@@ -272,7 +272,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// An Onshape link as the address bar shows it with a document open, checked by the export
-/// library itself (cad.onshape.com or a company's <name>.onshape.com; w, v or m; optional tab).
+/// library itself (cad.onshape.com or a company's <name>.onshape.com; w, v, or m; optional tab).
 pub fn valid_document_link(link: &str) -> bool {
     onshape_export::parse_link(link).is_some()
 }
