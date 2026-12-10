@@ -2,7 +2,7 @@
 
 Get your designs out of your cloud CAD, onto your own disk.
 
-CAD Lifeboat is a small desktop app for macOS, Windows and Linux. It has two buttons:
+CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two buttons:
 
 - **Fusion**: puts the [Fusion Bulk Export](https://github.com/cad-lifeboat/fusion-bulk-export)
   add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
@@ -76,13 +76,13 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 
 ## Privacy
 
-- Saved designs stay on your computer. CAD Lifeboat has no account, no server and no analytics.
+- Saved designs stay on your computer. CAD Lifeboat has no account, no server, and no analytics.
 - It connects to GitHub (to check releases and download the Fusion add-in and its checksum) and, for Onshape,
   to Onshape through the browser window it opens. Company sign-in can visit other sites,
   and the browser may make its own background connections.
 - Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer. Stop any export and close the browser window it opened, then click
   **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies
-  and company sign-in data. It keeps your exports, resume file and usual browser profile.
+  and company sign-in data. It keeps your exports, resume file, and usual browser profile.
 - The exported files go only to the folder you choose.
 
 ## For other programs
@@ -97,13 +97,13 @@ or `--links-file FILE` (one link per line). `onshape-export --help` lists its op
 
 - Rust (stable) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
   build step).
-- Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev` and `patchelf`.
+- Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, and `patchelf`.
 - `cargo test -p lifeboat-core -p onshape-export` runs the tests.
 - `cd app && npx @tauri-apps/cli@2.12.5 build` builds the installers into `target/release/bundle/`.
 
 ## Not affiliated
 
-CAD Lifeboat is an independent project. It is not made, endorsed or supported by Autodesk or PTC.
+CAD Lifeboat is an independent project. It is not made, endorsed, or supported by Autodesk or PTC.
 Autodesk and Fusion are trademarks of Autodesk, Inc.; Onshape is a trademark of PTC Inc. They are
 named here only to say what CAD Lifeboat works with.
 
@@ -124,3 +124,10 @@ matches the first line of the notes file. With `--download` it also checks each 
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+English lists use a serial comma. Run `python3 scripts/check_serial_commas.py`
+before submitting text changes. The CI check flags short comma-separated items
+followed by an unpunctuated conjunction. Rewrite ambiguous clauses as short
+sentences. Use `onshape_export::join_list` for generated English lists.
+Released notes stay unchanged. The check's allowlist is empty; any future entry
+must quote third-party text exactly and give a one-line reason.

@@ -84,7 +84,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
-| `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
+| `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
 | `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). A Part Studio with only sketches has no STEP; the status `message` says so. |
 | `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
@@ -124,7 +124,7 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). An inte
 
 | Field | Meaning |
 |---|---|
-| `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed` or `canceled`. A requester must not wait for `queued`; it may never be seen. |
+| `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed`, or `canceled`. A requester must not wait for `queued`; it may never be seen. |
 | `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped), `limit` (see below). An unknown reason means `error`. |
 | `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
 | `progress` | `done` of `total` Part Studios (`total` is `null` until CAD Lifeboat knows it). |
@@ -162,7 +162,7 @@ announced in the agent file's `features` first; new status fields; new `reason` 
 requester ignores status fields it does not know. Anything else is protocol 2.
 
 One app holds an OS lock for the agent file and job queue; other open instances wait for ownership.
-After a crash, the next owner finishes queued, running or paused claims as `failed` with reason `interrupted`, keeping saved paths and never exporting those ids again.
+After a crash, the next owner finishes queued, running, or paused claims as `failed` with reason `interrupted`, keeping saved paths and never exporting those ids again.
 
 ## Reference requester
 
@@ -170,4 +170,4 @@ After a crash, the next owner finishes queued, running or paused claims as `fail
 `python docs/examples/request-export.py --output /absolute/export/folder <Onshape-link>`.
 It checks the agent, submits atomically, prints progress, and requests cancellation on Ctrl-C
 while waiting for acknowledgment. Exit codes: `0` done, `1` failed, `130` canceled,
-`2` discovery, input or file error. Use `--no-step` for bundles only or `--root` for a different protocol folder.
+`2` discovery, input, or file error. Use `--no-step` for bundles only or `--root` for a different protocol folder.
