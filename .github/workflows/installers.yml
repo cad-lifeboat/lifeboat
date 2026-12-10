@@ -2,6 +2,11 @@ name: Build installers
 
 on:
   workflow_call:
+    inputs:
+      macos:
+        description: Build the macOS app too (off on pull requests, where GitHub rarely assigns a macOS runner).
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -15,19 +20,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: macOS universal
-            os: macos-15-intel
-            args: --target universal-apple-darwin --bundles app
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-          - name: Windows x64
-            os: windows-latest
-            args: --bundles nsis,msi
-            targets: ""
-          - name: Linux x64
-            os: ubuntu-22.04
-            args: --bundles appimage,deb
-            targets: ""
+        # The macOS app is a universal build (arm64 and x86_64), cross-compiled on an arm64 runner.
+        include: >-
+          ${{ fromJSON(inputs.macos && '[{"name": "macOS universal", "os": "macos-15", "args": "--target universal-apple-darwin --bundles app", "targets": "aarch64-apple-darwin,x86_64-apple-darwin"}, {"name": "Windows x64", "os": "windows-latest", "args": "--bundles nsis,msi", "targets": ""}, {"name": "Linux x64", "os": "ubuntu-22.04", "args": "--bundles appimage,deb", "targets": ""}]' || '[{"name": "Windows x64", "os": "windows-latest", "args": "--bundles nsis,msi", "targets": ""}, {"name": "Linux x64", "os": "ubuntu-22.04", "args": "--bundles appimage,deb", "targets": ""}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
