@@ -1,0 +1,32 @@
+# Releasing without Mac
+
+Normal releases follow the [Releasing section](../README.md#releasing) and require
+five installers. If the GitHub-hosted macOS job has not acquired a runner within
+2 hours, the release may go out without the Mac installer as an explicit exception:
+
+1. Confirm the macOS job has waited 2 hours without starting. Record the run URL
+   and elapsed wait in the release review.
+2. Cancel the original **Draft release** workflow run and wait for cancellation
+   to finish. This frees the release concurrency group and prevents competing drafts.
+3. Dispatch the workflow on the **same release tag**, with the exception enabled:
+   `gh workflow run release.yml --ref vX.Y.Z -f allow_missing_mac=true`.
+   The tagged revision must contain this workflow support, and the workflow must
+   also be available on the default branch. This is a new run, not “Re-run jobs”:
+   it rebuilds Windows and Linux and never queues a Mac job.
+4. Review the draft: exactly `.exe`, `.msi`, `.AppImage`, `.deb`, and `SHA256SUMS`
+   must be present. The workflow generates notes from `docs/release-notes/vX.Y.Z.md`,
+   replacing the Mac Download row with
+   "Not in this release yet; use the previous release's .dmg".
+   Keep the committed historical notes unchanged; confirm the generated draft
+   table discloses the missing Mac installer before publishing.
+5. Publish the reviewed draft and mark it latest, then run
+   `python3 scripts/release.py verify --tag vX.Y.Z --allow-missing-mac --download`.
+
+For manual preparation, use `python3 scripts/release.py prepare --tag vX.Y.Z
+--source installers --output release --allow-missing-mac --notes-output release-notes.md`
+(on one shell line). Use the generated notes file as the release body. The flag
+permits only the missing `.dmg`: all four other installers and their checksums
+remain mandatory; unexpected files and wrong versions fail validation. Without
+this flag, all five installers are required to prepare and verify. With it,
+a complete five-installer release is still accepted. Verification also requires
+the missing-Mac disclosure when the `.dmg` is absent.

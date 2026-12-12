@@ -1,4 +1,4 @@
-"""Validate release metadata and prepare the five public installers."""
+"""Validate release metadata and prepare the public installers."""
 
 import argparse
 import hashlib
@@ -30,14 +30,14 @@ def check(root, tag=None):
     return version
 
 
-def prepare(source, output, version):
-    suffixes = {'.dmg', '.exe', '.msi', '.AppImage', '.deb'}
+def prepare(source, output, version, allow_missing_mac=False):
     files = sorted(p for p in source.rglob('*') if p.is_file())
-    if len(files) != 5 or {p.suffix for p in files} != suffixes:
-        raise ValueError('Expected exactly one dmg, exe, msi, AppImage, and deb')
     names = [p.name.replace(' ', '.') for p in files]
-    if len(set(names)) != 5 or any(not n.startswith(f'CAD.Lifeboat_{version}_') for n in names):
-        raise ValueError('Unexpected installer name or version')
+    expected = installer_names(version)
+    if allow_missing_mac and not any(p.suffix == '.dmg' for p in files):
+        expected = installer_names(version, allow_missing_mac=True)
+    if sorted(names) != sorted(expected):
+        raise ValueError(f'Expected exactly these installers: {expected}')
     output.mkdir(parents=True, exist_ok=False)
     sums = []
     for path, name in sorted(zip(files, names), key=lambda pair: pair[1]):
@@ -49,9 +49,23 @@ def prepare(source, output, version):
     (output / 'SHA256SUMS').write_text(''.join(sums), encoding='utf-8')
 
 
-def installer_names(version):
+def installer_names(version, allow_missing_mac=False):
     stem = f'CAD.Lifeboat_{version}_'
-    return [stem + tail for tail in ('universal.dmg', 'x64-setup.exe', 'x64_en-US.msi', 'amd64.AppImage', 'amd64.deb')]
+    tails = ['universal.dmg', 'x64-setup.exe', 'x64_en-US.msi', 'amd64.AppImage', 'amd64.deb']
+    return [stem + tail for tail in (tails[1:] if allow_missing_mac else tails)]
+
+
+MAC_UNAVAILABLE = "Not in this release yet; use the previous release's .dmg"
+
+
+def release_notes(notes, missing_mac=False):
+    if not missing_mac:
+        return notes
+    notes, count = re.subn(r"(?m)^(\| Mac[^|]*\|)[^\n]*$",
+                           lambda match: f'{match[1]} {MAC_UNAVAILABLE} |', notes)
+    if count != 1:
+        raise ValueError('Expected one Mac row in the release notes Download table')
+    return notes
 
 
 def fetch(url):
@@ -60,7 +74,7 @@ def fetch(url):
         return response.read()
 
 
-def verify(root, tag, download=False, get=fetch):
+def verify(root, tag, download=False, get=fetch, allow_missing_mac=False):
     """Check the published release anonymously. Returns a list of (ok, message)."""
     results = []
 
@@ -76,10 +90,13 @@ def verify(root, tag, download=False, get=fetch):
     record(release.get('tag_name') == tag, f'latest tag is {tag} (got {release.get("tag_name")})')
     record(not release.get('draft') and not release.get('prerelease'), 'not a draft or prerelease')
     assets = {a.get('name'): a for a in release.get('assets', [])}
-    expected = installer_names(tag.removeprefix('v'))
+    version = tag.removeprefix('v')
+    missing_mac = installer_names(version)[0] not in assets
+    skip_mac = allow_missing_mac and missing_mac
+    expected = installer_names(version, skip_mac)
     missing = [n for n in expected + ['SHA256SUMS'] if n not in assets]
     extra = sorted(n for n in assets if n not in expected + ['SHA256SUMS'])
-    record(not missing and not extra, f'assets are the 5 installers and SHA256SUMS (missing {missing}, unexpected {extra})')
+    record(not missing and not extra, f'assets are {len(expected)} installers and SHA256SUMS (missing {missing}, unexpected {extra})')
 
     sums = {}
     if 'SHA256SUMS' in assets:
@@ -88,11 +105,11 @@ def verify(root, tag, download=False, get=fetch):
             for line in text.splitlines():
                 digest, _, name = line.partition('  ')
                 sums[name] = digest
-            record(sorted(sums) == sorted(expected), f'SHA256SUMS lists exactly the 5 installers (got {sorted(sums)})')
+            record(sorted(sums) == sorted(expected), f'SHA256SUMS lists exactly {len(expected)} installers (got {sorted(sums)})')
         except Exception as error:
             record(False, f'SHA256SUMS fetch: {error}')
     else:
-        record(False, 'SHA256SUMS lists exactly the 5 installers (file missing)')
+        record(False, f'SHA256SUMS lists exactly {len(expected)} installers (file missing)')
 
     if download:
         for name in expected:
@@ -104,6 +121,9 @@ def verify(root, tag, download=False, get=fetch):
                 record(digest == sums[name], f'sha256 of {name} matches SHA256SUMS')
             except Exception as error:
                 record(False, f'sha256 of {name}: {error}')
+
+    if allow_missing_mac and missing_mac:
+        record(MAC_UNAVAILABLE in (release.get('body') or ''), 'release notes disclose missing Mac installer')
 
     notes = root / 'docs/release-notes' / f'{tag}.md'
     try:
@@ -123,11 +143,14 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--download', action='store_true')
+    parser.add_argument('--allow-missing-mac', action='store_true',
+                        help='Explicitly permit the four non-Mac installers')
+    parser.add_argument('--notes-output', type=Path)
     args = parser.parse_args()
     if args.command == 'verify':
         if not args.tag:
             parser.error('verify requires --tag')
-        results = verify(Path.cwd(), args.tag, args.download)
+        results = verify(Path.cwd(), args.tag, args.download, allow_missing_mac=args.allow_missing_mac)
         for ok, message in results:
             print(f'{"OK" if ok else "FAIL"}: {message}')
         sys.exit(0 if all(ok for ok, _ in results) else 1)
@@ -135,4 +158,8 @@ if __name__ == '__main__':
     if args.command == 'prepare':
         if not args.tag or args.source is None or args.output is None:
             parser.error('prepare requires --tag, --source, and --output')
-        prepare(args.source, args.output, version)
+        prepare(args.source, args.output, version, args.allow_missing_mac)
+        if args.notes_output:
+            notes = (Path('docs/release-notes') / f'{args.tag}.md').read_text()
+            missing_mac = not (args.output / installer_names(version)[0]).exists()
+            args.notes_output.write_text(release_notes(notes, missing_mac), encoding='utf-8')
