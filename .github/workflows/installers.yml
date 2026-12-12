@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       macos:
-        description: Build the macOS app too (off on pull requests, where GitHub rarely assigns a macOS runner).
+        description: Build macOS too (false for PRs and explicit release dispatches after the 2-hour runner wait).
         type: boolean
         default: true
 

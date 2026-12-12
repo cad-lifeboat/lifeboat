@@ -121,6 +121,10 @@ that the tag is the latest release (not a draft or prerelease), that the assets 
 installer names plus `SHA256SUMS`, that `SHA256SUMS` lists those five, and that the release body's first line
 matches the first line of the notes file. With `--download` it also checks each installer's hash.
 
+If the GitHub-hosted macOS job has not acquired a runner within **2 hours**, follow
+[Releasing without Mac](docs/releases.md). This requires an explicit
+`allow_missing_mac=true` dispatch on the release tag; ordinary tag releases still require all five installers.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from release import LATEST_URL, check, installer_names, prepare, verify
+from release import LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE
 
 
 class ReleaseTests(unittest.TestCase):
@@ -26,8 +26,8 @@ class ReleaseTests(unittest.TestCase):
     def installers(self):
         source = self.root / 'installers'
         source.mkdir()
-        for suffix in ('dmg', 'exe', 'msi', 'AppImage', 'deb'):
-            (source / f'CAD Lifeboat_1.2.3_test.{suffix}').write_bytes(suffix.encode())
+        for name in installer_names('1.2.3'):
+            (source / name.replace('CAD.Lifeboat', 'CAD Lifeboat')).write_bytes(name.encode())
         return source
 
     def test_versions_and_tag_match(self):
@@ -71,6 +71,30 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn(' ', name)
             self.assertEqual(digest, hashlib.sha256((output / name).read_bytes()).hexdigest())
 
+    def test_explicit_missing_mac(self):
+        source = self.installers()
+        next(source.glob('*.dmg')).unlink()
+        prepare(source, self.root / 'release', '1.2.3', allow_missing_mac=True)
+        self.assertEqual(len((self.root / 'release/SHA256SUMS').read_text().splitlines()), 4)
+        for path in source.iterdir():
+            with self.subTest(name=path.name):
+                content = path.read_bytes()
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    prepare(source, self.root / 'invalid', '1.2.3', allow_missing_mac=True)
+                path.write_bytes(content)
+
+    def test_flag_also_accepts_complete_release(self):
+        prepare(self.installers(), self.root / 'release', '1.2.3', allow_missing_mac=True)
+
+    def test_missing_mac_notes(self):
+        notes = 'Release notes\n| Mac (Apple silicon or Intel) | `installer.dmg` |\n'
+        self.assertEqual(release_notes(notes), notes)
+        self.assertIn(MAC_UNAVAILABLE, release_notes(notes, True))
+        self.assertNotIn('`installer.dmg`', release_notes(notes, True))
+        with self.assertRaises(ValueError):
+            release_notes('No table', True)
+
     def test_missing_extra_or_wrong_version_installer_is_rejected(self):
         source = self.installers()
         extra = source / 'extra.dmg'
@@ -109,6 +133,19 @@ class VerifyTests(unittest.TestCase):
         results = verify(self.root, 'v1.2.3', True, self.canned())
         self.assertTrue(all(ok for ok, _ in results), results)
         self.assertEqual(len(results), 5 + 5)
+
+    def test_explicit_missing_mac_verification(self):
+        names = installer_names('1.2.3', allow_missing_mac=True)
+        get = self.canned(names=names, body='Release notes\n' + MAC_UNAVAILABLE)
+        self.assertTrue(self.failed(get))
+        results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True)
+        self.assertTrue(all(ok for ok, _ in results), results)
+        for remaining in (names[:-1], names + ['unexpected.dmg']):
+            results = verify(self.root, 'v1.2.3', True,
+                             self.canned(names=remaining), allow_missing_mac=True)
+            self.assertTrue(any(not ok for ok, _ in results))
+        results = verify(self.root, 'v1.2.3', get=self.canned(names=names), allow_missing_mac=True)
+        self.assertTrue(any(not ok for ok, _ in results))
 
     def test_wrong_latest_tag(self):
         self.assertTrue(self.failed(self.canned(tag='v1.2.2')))

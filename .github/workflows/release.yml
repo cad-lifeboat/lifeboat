@@ -1,6 +1,12 @@
 name: Draft release
 
 on:
+  workflow_dispatch:
+    inputs:
+      allow_missing_mac:
+        description: Ship without Mac after the hosted macOS job has waited 2 hours
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -26,6 +32,8 @@ jobs:
   build:
     needs: validate
     uses: ./.github/workflows/installers.yml
+    with:
+      macos: ${{ !inputs.allow_missing_mac }}
 
   draft:
     needs: build
@@ -42,13 +50,17 @@ jobs:
           pattern: Lifeboat-*
           path: installers
       - name: Prepare installers and checksums
-        run: python scripts/release.py prepare --tag "$RELEASE_TAG" --source installers --output release
+        run: |
+          flags=()
+          if [[ "$ALLOW_MISSING_MAC" == "true" ]]; then flags+=(--allow-missing-mac); fi
+          python scripts/release.py prepare --tag "$RELEASE_TAG" --source installers --output release --notes-output release-notes.md "${flags[@]}"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          ALLOW_MISSING_MAC: ${{ inputs.allow_missing_mac }}
       - name: Create draft for review
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "CAD Lifeboat ${RELEASE_TAG#v}" --notes-file "docs/release-notes/$RELEASE_TAG.md"
+          gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "CAD Lifeboat ${RELEASE_TAG#v}" --notes-file release-notes.md
