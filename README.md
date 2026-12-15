@@ -74,6 +74,16 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
+### During a Fusion export
+
+Fusion may show **Not Responding** for a few seconds while exporting one design. This is normal.
+The summary after the export shows the time per design and how long Fusion paused.
+
+If a pause lasts over a minute or the export seems stuck, wait a little longer first.
+Then check **FusionBulkExport** in Fusion's **Shift+S** add-in window to see whether it is running.
+If the export still does not move on, restart Fusion. Run the export again. It carries on
+from where it stopped.
+
 ## Privacy
 
 - Saved designs stay on your computer. CAD Lifeboat has no account, no server, and no analytics.
@@ -112,6 +122,17 @@ named here only to say what CAD Lifeboat works with.
 Put the same version in `Cargo.toml`, `app/tauri.conf.json` and `crates/onshape-export/Cargo.toml`,
 commit the notes as `docs/release-notes/v<x.y.z>.md`, and push the tag `v<x.y.z>`. GitHub builds the five
 installers and `SHA256SUMS` into a draft release; check it, then publish it and mark it latest.
+
+To update the built-in Fusion add-in before releasing, run
+`python3 scripts/bump_fusion_addin.py VERSION` (for example, `0.6.2`). It downloads the
+release metadata and zip, verifies SHA256, replaces the embedded archive, and updates
+`fusion.rs`. Add `--dry-run` to verify the download and print the plan without changing
+files. See [Updating the built-in Fusion add-in](docs/releases.md#updating-the-built-in-fusion-add-in).
+
+`python3 scripts/release.py new-notes <x.y.z> [--fbe <a.b.c>]` creates release notes
+with summary and Fusion placeholders plus the latest download and first-run instructions.
+Use `--fbe` to name the built-in Fusion Bulk Export version and link its release.
+Existing notes are never overwritten. Fill in the placeholders before tagging.
 
 `python3 scripts/release.py check --tag v<x.y.z>` checks the versions and notes before you tag.
 `prepare --tag v<x.y.z> --source <dir> --output <dir>` names the five installers and writes `SHA256SUMS`.

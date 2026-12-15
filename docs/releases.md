@@ -30,3 +30,20 @@ remain mandatory; unexpected files and wrong versions fail validation. Without
 this flag, all five installers are required to prepare and verify. With it,
 a complete five-installer release is still accepted. Verification also requires
 the missing-Mac disclosure when the `.dmg` is absent.
+
+## Updating the built-in Fusion add-in
+
+Run `python3 scripts/bump_fusion_addin.py VERSION --dry-run` from the checkout,
+using the published add-in version without a leading `v`. The script downloads
+`FusionBulkExport-release.json` from the project's `vVERSION` GitHub release and
+the zip named by `zip_url`. It requires matching versions and checks the zip's
+SHA256 before changing files. Dry runs also download and verify both assets.
+
+Run the same command without `--dry-run` to replace
+`crates/lifeboat-core/assets/FusionBulkExport-*.zip` and update `BUILTIN_VERSION`,
+`BUILTIN_SHA256` and the `include_bytes!` path in
+`crates/lifeboat-core/src/fusion.rs`. Review the diff and include the new archive,
+the deleted old archive and the Rust changes in the release commit. A failed
+download, invalid metadata, or checksum mismatch leaves the checkout unchanged.
+
+Offline regression checks: `python3 -m unittest discover -s scripts -p 'test_bump_fusion_addin.py'`.
