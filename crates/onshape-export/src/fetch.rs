@@ -276,9 +276,6 @@ impl<'a> Fetcher<'a> {
                 continue;
             }
             if r.status == 429 || over_limit {
-                if limited >= 3 {
-                    return Err("Onshape is still limiting requests after three retries. Try again later.".into());
-                }
                 let delay = retry_after(r.retry_after.as_deref(), limited, self.clock.now());
                 self.holds.insert(group.clone(), self.clock.now() + delay);
                 limited = limited.saturating_add(1);

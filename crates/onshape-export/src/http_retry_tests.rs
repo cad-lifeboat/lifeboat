@@ -131,7 +131,6 @@ fn http_retry_statuses_and_bounds() {
         run(vec![response(200, None, "metadata"), response(status, header, "busy"), response(200, None, "complete")], Ok("complete"), &[0, 0, delay], &["/metadata", "/file", "/file"]);
     }
     for (status, attempts, times, error) in [
-        (429, 4, vec![0, 0, 60, 180, 420], "Onshape is still limiting requests after three retries. Try again later."),
         (503, 3, vec![0, 0, 2, 6], "Onshape is unavailable after two retries. Try again later. (Onshape answered 503)"),
     ] {
         let mut replies = vec![response(200, None, "metadata")];

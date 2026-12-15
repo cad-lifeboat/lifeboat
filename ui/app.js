@@ -233,7 +233,9 @@ function renderFusionJob(job, now = Date.now()) {
   panel.hidden = !job;
   panel.textContent = '';
   if (!job) return;
-  const lines = [`${job.done ?? '?'} of ${job.total ?? '?'} designs done; ${job.failed ?? '?'} failed.`];
+  // A job Fusion never finished writing (it crashed) keeps "running": not shown after a day.
+  if (now - Date.parse(job.updated) > 86400000) { panel.hidden = true; return; }
+  const lines = [`${job.done ?? '?'} of ${job.total ?? '?'} items done; ${job.failed ?? '?'} failed.`];
   const updated = job.updated ? Date.parse(job.updated) : NaN;
   if (Number.isFinite(updated)) {
     const seconds = Math.max(0, Math.floor((now - updated) / 1000));
