@@ -28,7 +28,7 @@ const MAX_DOCUMENTS: usize = 500;
 // Bound both queue scanning and execution, including ignored extension fields.
 const MAX_JOB_BYTES: usize = 1024 * 1024;
 
-fn read_job(path: &Path) -> Result<Value, String> {
+pub(crate) fn read_job(path: &Path) -> Result<Value, String> {
     let read = || -> std::io::Result<Vec<u8>> {
         if !fs::symlink_metadata(path)?.file_type().is_file() {
             return Err(std::io::Error::other("Not a regular file"));
@@ -598,7 +598,7 @@ impl Agent {
                 continue;
             }
             let Some(Value::Object(value)) =
-                fs::read(entry.path()).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                read_job(&entry.path()).ok()
             else {
                 continue;
             };
@@ -938,5 +938,62 @@ mod input_races {
         let file = fs::File::create(&path).unwrap();
         file.set_len(64 * 1024 * 1024).unwrap();
         assert!(read_job(&path).unwrap_err().contains("1 MiB"));
+    }
+}
+
+#[cfg(test)]
+mod malformed_files {
+    use super::*;
+
+    #[test]
+    fn bad_jobs_do_not_hide_a_good_neighbor() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = jobs_dir(temp.path());
+        fs::create_dir_all(&dir).unwrap();
+        let good = json!({
+            "id": "good", "requested": "2026-12-01", "protocol": 1,
+            "output_dir": temp.path().to_str().unwrap(),
+            "documents": ["https://cad.onshape.com/documents/0123456789abcdef01234567/w/abcdef0123456789abcdef01"]
+        });
+        let good_path = dir.join("good.json");
+        fs::write(&good_path, format!("\u{feff}{good}")).unwrap();
+        for bad in ["", "{", r#"{"n":1e9999}"#, "[]", r#"{"step":"yes"}"#] {
+            let path = dir.join("bad.json");
+            fs::write(&path, bad).unwrap();
+            assert!(read_job(&path).and_then(|v| parse_job("bad", &v)).is_err());
+            assert!(pending(temp.path()).iter().any(|(id, _)| id == "good"));
+            assert!(parse_job("good", &read_job(&good_path).unwrap()).is_ok());
+        }
+        let mut unknown = good.clone();
+        unknown["unexpected"] = json!(true);
+        assert!(parse_job("good", &unknown).unwrap_err().contains("Unknown field"));
+        unknown.as_object_mut().unwrap().remove("unexpected");
+        unknown["x-future"] = json!({"anything": [1, null]});
+        assert!(parse_job("good", &unknown).is_ok());
+        for (field, value) in [("documents", json!(42)), ("step", json!("yes")), ("requested", json!([]))] {
+            let mut wrong = good.clone();
+            wrong[field] = value;
+            assert!(parse_job("good", &wrong).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn replacement_during_reads_returns_complete_json_or_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("race.json");
+        write_atomic(&path, &json!({"generation": 0})).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for generation in 1..100 {
+                    write_atomic(&path, &json!({"generation": generation})).unwrap();
+                }
+            });
+            for _ in 0..100 {
+                if let Ok(value) = read_job(&path) {
+                    assert!(value["generation"].as_u64().is_some());
+                }
+            }
+        });
+        assert_eq!(read_job(&path).unwrap()["generation"], 99);
     }
 }

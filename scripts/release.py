@@ -188,7 +188,7 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
     return results
 
 
-if __name__ == '__main__':
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['check', 'prepare', 'verify', 'new-notes'])
     parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
@@ -202,6 +202,11 @@ if __name__ == '__main__':
     parser.add_argument('--allow-missing-mac', action='store_true',
                         help='Explicitly permit the four non-Mac installers')
     parser.add_argument('--notes-output', type=Path)
+    return parser
+
+
+if __name__ == '__main__':
+    parser = build_parser()
     args = parser.parse_args()
     if args.command == 'new-notes':
         if not args.version:

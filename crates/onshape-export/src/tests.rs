@@ -2298,3 +2298,92 @@ fn saved_entries(folder: &std::path::Path) -> usize {
         .filter(|entry| entry.file_name() != "lifeboat-onshape.log")
         .count()
 }
+
+#[test]
+fn injected_disk_space_warns_and_stops_after_finished_files() {
+    for initial in [disk::LOW_SPACE - 1, disk::LOW_SPACE, 0] {
+        let p = dir();
+        let mut opts = Options::new(p.join("profile"), p.clone());
+        opts.min_interval = Duration::ZERO;
+        let events = RefCell::new(Vec::new());
+        let calls = std::cell::Cell::new(0);
+        let probe = |path: &Path| {
+            assert_eq!(path, p);
+            let n = calls.get();
+            calls.set(n + 1);
+            // Initial check and first item succeed; stop before the second item.
+            Ok(if n < 2 { initial } else { 0 })
+        };
+        let mut fake = AssemblyFake {
+            inner: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            status: "DONE",
+            requests: 0,
+            translations: 0,
+        };
+        let result = export_with_free_space(
+            &[link()],
+            &opts,
+            &|e| events.borrow_mut().push(e),
+            Arc::new(AtomicBool::new(false)),
+            &mut fake,
+            &FakeClock(RefCell::new(UNIX_EPOCH)),
+            &probe,
+        );
+        if initial == 0 {
+            assert_eq!(result.unwrap_err(), disk::FULL);
+            assert_eq!(fake.requests, 0);
+        } else {
+            let summary = result.unwrap();
+            assert_eq!(summary.saved, 1);
+            assert_eq!(summary.halted.as_deref(), Some(disk::FULL));
+            assert!(p.join("onshape - Part Studio.onshape-bundle").is_file());
+            assert!(p.join("onshape - Part Studio.step").is_file());
+            assert_eq!(fake.translations, 0);
+            assert!(events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, Event::Finished { saved: 1, .. })));
+        }
+        assert_eq!(
+            events
+                .borrow()
+                .iter()
+                .any(|e| matches!(e, Event::Step { text } if text.contains("less than 1 GiB"))),
+            initial > 0 && initial < disk::LOW_SPACE
+        );
+    }
+}
+
+#[test]
+fn disk_full_save_errors_are_actionable() {
+    let codes: &[i32] = if cfg!(windows) { &[28, 112, 39] } else { &[28] };
+    for &code in codes {
+        let error = std::io::Error::from_raw_os_error(code);
+        assert_eq!(bundle::save_error(error), disk::FULL);
+    }
+    assert!(!disk::is_full(&bundle::save_error("permission denied")));
+    #[cfg(unix)]
+    assert!(!disk::is_full(&bundle::save_error(
+        std::io::Error::from_raw_os_error(39)
+    )));
+}
+
+#[test]
+fn unavailable_space_probe_warns_and_allows_export() {
+    let events = RefCell::new(Vec::new());
+    disk::check(
+        Path::new("."),
+        &|_| Err(std::io::Error::other("probe failed")),
+        &|e| events.borrow_mut().push(e),
+        true,
+    )
+    .unwrap();
+    assert!(
+        matches!(&events.borrow()[0], Event::Step { text } if text.contains("could not check free space"))
+    );
+}

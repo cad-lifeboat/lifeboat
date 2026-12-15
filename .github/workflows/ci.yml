@@ -25,6 +25,7 @@ jobs:
         run: |
           python scripts/check_serial_commas.py
           python -m unittest discover -s scripts -p "test_serial_commas.py"
+      - run: python -m unittest discover -s scripts -p "test_docs_drift.py"
       - run: python scripts/release.py check
       - run: python -m unittest discover -s scripts -p "test_release.py"
 

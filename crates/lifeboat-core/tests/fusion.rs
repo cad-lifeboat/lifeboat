@@ -828,3 +828,24 @@ fn latest_finished_job_result_reaches_command_payload() {
     assert_eq!(parsed.counts["exported"], 1);
     assert_eq!(parsed.seconds_per_step.unwrap()["open"], 2.0);
 }
+
+
+#[test]
+fn unavailable_release_check_plans_against_builtin_without_downgrading() {
+    for error in ["no connection", "GitHub rate limit reached. Try again later."] {
+        let mut http = FakeHttp::new();
+        http.pages.insert(LATEST_RELEASE_INFO_URL.into(), Err(error.into()));
+        let offer = choose_offer(&http);
+        assert_eq!(offer.version, BUILTIN_VERSION);
+        assert!(offer.note.is_some());
+        let installed = Installed {
+            path: "unused".into(), version: Some("99.0.0".into()), is_link: false,
+        };
+        assert_eq!(
+            plan(Some(&installed), &offer.version),
+            Plan::InstalledIsNewer { installed: "99.0.0".into() }
+        );
+        let installed = Installed { version: Some(BUILTIN_VERSION.into()), ..installed };
+        assert_eq!(plan(Some(&installed), &offer.version), Plan::UpToDate);
+    }
+}

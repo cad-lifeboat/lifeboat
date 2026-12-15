@@ -39,8 +39,7 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         if !path.to_string_lossy().ends_with(".status.json") {
             continue;
         }
-        let status: serde_json::Value = match fs::read(&path)
-            .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+        let status: serde_json::Value = match crate::jobs::read_job(&path).ok() {
             Some(status) => status,
             None => continue,
         };
@@ -51,8 +50,10 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         }
     }
     finished.sort();
-    let (_, path) = finished.last()?;
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    finished.into_iter().rev().find_map(|(_, path)| {
+        let value = crate::jobs::read_job(Path::new(&path)).ok()?;
+        serde_json::from_value(value).ok()
+    })
 }
 
 pub const ADDIN_NAME: &str = "FusionBulkExport";
@@ -1266,5 +1267,36 @@ mod windows_process_tests {
         let pid = child.id();
         assert!(child.wait().expect("wait for child process").success());
         assert!(!process_alive(pid));
+    }
+}
+
+#[cfg(test)]
+mod malformed_job_files {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unreadable_statuses_and_results_do_not_hide_good_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let jobs = temp.path().join(".cad-export/jobs");
+        fs::create_dir_all(&jobs).unwrap();
+        let result = temp.path().join("good-result.json");
+        fs::write(&result, "\u{feff}{\"counts\":{\"saved\":3},\"future\":true}").unwrap();
+        let status = json!({"state":"done", "finished":"2026-12-01", "result":result, "future": []});
+        fs::write(jobs.join("good.status.json"), format!("\u{feff}{status}")).unwrap();
+        let bad_result = temp.path().join("bad-result.json");
+        let newest = json!({"state":"done", "finished":"2026-12-02", "result":bad_result});
+        fs::write(jobs.join("newest.status.json"), newest.to_string()).unwrap();
+        for bad in ["", "{", "[]", r#"{"state":42,"result":false}"#, r#"{"counts":{"saved":1e9999}}"#, r#"{"counts":{"saved":-1}}"#, r#"{"counts":[]}"#] {
+            fs::write(jobs.join("bad.status.json"), bad).unwrap();
+            let result_bytes = if bad.contains("state") { r#"{"counts":false}"# } else { bad };
+            fs::write(&bad_result, result_bytes).unwrap();
+            let found = latest_job_result(temp.path()).unwrap();
+            assert_eq!(found.counts.get("saved"), Some(&3), "{bad}");
+        }
+        // A result disappearing after its status was written is skipped too.
+        let missing = json!({"state":"done", "finished":"2026-12-03", "result":temp.path().join("missing.json")});
+        fs::write(jobs.join("missing.status.json"), missing.to_string()).unwrap();
+        assert_eq!(latest_job_result(temp.path()).unwrap().counts.get("saved"), Some(&3));
     }
 }

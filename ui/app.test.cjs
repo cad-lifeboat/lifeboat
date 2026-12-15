@@ -166,7 +166,15 @@ test('theme text and waiting indicator meet contrast thresholds', () => {
     const ratio = (a, b) => { const x = luminance(vars[a]), y = luminance(vars[b]); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
     assert.ok(ratio('accent', 'accent-text') >= 4.5, 'primary text');
     for (const bg of ['bg', 'panel']) for (const fg of ['text', 'muted', 'accent']) assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
-    assert.ok(ratio('navy', 'panel') >= 3, 'waiting dot');
+    for (const bg of ['bg', 'panel', 'ok-bg', 'warn-bg', 'info-bg']) {
+      for (const fg of ['text', 'muted']) assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
+      assert.ok(ratio('focus', bg) >= 3, 'focus on ' + bg);
+    }
+    for (const [fg, bg] of [['navy', 'panel'], ['ok', 'panel'], ['ok', 'bg'], ['warn', 'panel'], ['warn', 'warn-bg']]) {
+      assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
+    }
+    for (const bg of ['bg', 'panel']) assert.ok(ratio('control-border', bg) >= 3, 'control border on ' + bg);
+    assert.ok(ratio('navy', 'line') >= 3, 'progress fill');
   }
   assert.doesNotMatch(css, /opacity:\s*\.25/);
 });
@@ -319,14 +327,14 @@ test('run failures share form error colour and alert semantics and clear on retr
   assert.match(css, /\.step-text\.error \{ color: var\(--accent\)/);
 });
 
-test('home Tab boundaries keep focus on a visible card in both directions', () => {
+test('home Tab boundaries allow native navigation in both directions', () => {
   const a = app();
   for (const shiftKey of [false, true]) {
     a.el(shiftKey ? 'go-fusion' : 'go-onshape').focus();
     let prevented = false;
     a.handlers.keydown[0]({key:'Tab', shiftKey, preventDefault() { prevented = true; }});
-    assert.ok(prevented);
-    assert.equal(a.active(), shiftKey ? 'go-onshape' : 'go-fusion');
+    assert.equal(prevented, false);
+    assert.equal(a.active(), shiftKey ? 'go-fusion' : 'go-onshape');
   }
   assert.match(css, /(?:^|\n):focus-visible \{ outline: 2px solid var\(--focus\)/);
 });
@@ -556,13 +564,13 @@ test('Fusion install button follows the plan', async () => {
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion has the newest exporter.');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion has the version available to install (1.2.0).');
   assert.ok(a.el('f-message').classList.contains('ok'));
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0).');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0) than the available copy (1.2.0). It will be kept.');
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ plan: { action: 'developer_link' } })));
@@ -760,4 +768,68 @@ test('Fusion result shows optional timing and zero stall counts', () => {
   assert.equal(a.el('f-result').textContent, 'exported: 2');
   a.run('renderFusionResult(null)');
   assert.equal(a.el('f-result').hidden, true);
+});
+
+
+test('progress and errors expose explicit live announcements', () => {
+  const a = app();
+  a.run("setProgress($('o-run'), 2, 5, '2 of 5 Part Studios')");
+  assert.equal(a.el('o-run.progress-text').attrs['aria-live'], 'polite');
+  assert.equal(a.el('o-run.progress-text').attrs['aria-atomic'], 'true');
+  a.run("message($('o-message'), 'Unavailable', true)");
+  assert.equal(a.el('o-message').attrs['aria-live'], 'assertive');
+  a.run("message($('o-message'), 'Ready')");
+  assert.equal(a.el('o-message').attrs['aria-live'], 'polite');
+});
+
+test('controls have names and preserve native tab order', () => {
+  for (const match of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    assert.ok(/aria-label="[^"]+"/.test(match[1]) || match[2].replace(/<[^>]*>/g, '').trim());
+  }
+  assert.match(html, /for="o-folder"/);
+  for (const id of ['o-links', 'o-pace', 'o-step']) {
+    assert.ok(new RegExp('<label[^>]*>[\\s\\S]*?id="' + id + '"[\\s\\S]*?<\\/label>').test(html), id);
+  }
+  assert.doesNotMatch(html, /tabindex="[1-9]/);
+  assert.match(css, /prefers-reduced-motion: reduce/);
+});
+
+test('Fusion fallback never claims to know the newest release or offers a downgrade', async () => {
+  for (const note of [
+    'GitHub could not be reached, so CAD Lifeboat offers the copy built into it.',
+    'Could not read the release from GitHub: GitHub rate limit reached. Using the built-in copy.',
+  ]) {
+    for (const [version, action] of [['0.6.1', 'up_to_date'], ['2.0.0', 'installed_is_newer']]) {
+      const { a } = await openFusion(fusionStatus({
+        installed: { version }, offer: { version: '0.6.1', source: 'built_in', note },
+        plan: { action, installed: version },
+      }));
+      assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export ' + version);
+      assert.equal(a.el('f-note').textContent, note);
+      assert.equal(a.el('f-note').hidden, false);
+      assert.equal(a.el('f-install').hidden, true);
+      assert.doesNotMatch(a.el('f-message').textContent, /newest|latest/);
+    }
+  }
+});
+
+test('Fusion newer release explains the next install and uses that checked offer', async () => {
+  const calls = [];
+  const a = app(async cmd => {
+    calls.push(cmd);
+    if (cmd === 'fusion_status') return fusionStatus({
+      installed: { version: '0.6.1' }, plan: { action: 'update' },
+    });
+    if (cmd === 'fusion_install') return { version: '1.2.0', restart_fusion: true };
+    return { state: 'stopped' };
+  });
+  a.run("show('fusion')");
+  await new Promise(setImmediate);
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export 0.6.1');
+  assert.equal(a.el('f-message').textContent, 'Fusion Bulk Export 1.2.0 is available. Click Update to install it now.');
+  assert.equal(calls.includes('fusion_install'), false);
+  await a.el('f-install').click();
+  assert.equal(calls.filter(cmd => cmd === 'fusion_install').length, 1);
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export 1.2.0');
+  assert.match(a.el('f-step-open').innerHTML, /Quit Fusion/);
 });

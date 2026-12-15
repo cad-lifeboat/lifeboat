@@ -59,6 +59,9 @@ pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     if error.starts_with(fetch::LIMIT_REACHED) {
         return error;
     }
+    if disk::is_full(&error) {
+        return disk::FULL.into();
+    }
     // "File too large" (os error 27) on Unix, ERROR_FILE_TOO_LARGE (os error 223) on Windows.
     let too_large = error.to_ascii_lowercase().contains("too large")
         || error.contains("os error 27)")

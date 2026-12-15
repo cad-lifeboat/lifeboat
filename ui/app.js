@@ -29,13 +29,6 @@ document.addEventListener('keydown', (e) => {
     invoke('set_zoom', { scale: sessionZoom }).catch(console.error);
     return;
   }
-  if (e.key === 'Tab' && !$('home').hidden) {
-    const first = $('go-fusion'), last = $('go-onshape');
-    if ((!e.shiftKey && document.activeElement === last) || (e.shiftKey && document.activeElement === first)) {
-      e.preventDefault();
-      (e.shiftKey ? last : first).focus();
-    }
-  }
   if (e.target?.closest?.('input, textarea, [contenteditable]')) return;
   if (e.key === 'Escape' && !e.defaultPrevented && $('home').hidden) {
     e.preventDefault();
@@ -66,13 +59,19 @@ function setProgress(root, done, total, text) {
     bar.classList.add('indeterminate');
     fill.style.width = '';
   }
-  root.querySelector('.progress-text').textContent = text || '';
+  const progressText = root.querySelector('.progress-text');
+  progressText.setAttribute('aria-live', 'polite');
+  progressText.setAttribute('aria-atomic', 'true');
+  progressText.textContent = text || '';
 }
 
 function message(el, text, kind) {
   text = text && text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g, value => new Date(value).toLocaleString());
-  el.textContent = text && (kind === true || kind === 'error') ? 'Error: ' + text : (text || '');
-  el.setAttribute('role', kind === true || kind === 'error' ? 'alert' : 'status');
+  const isError = kind === true || kind === 'error';
+  el.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  el.setAttribute('aria-atomic', 'true');
+  el.setAttribute('role', isError ? 'alert' : 'status');
+  el.textContent = text && isError ? 'Error: ' + text : (text || '');
   el.classList.toggle('error', kind === true || kind === 'error');
   el.classList.toggle('ok', kind === 'ok');
 }
@@ -141,15 +140,16 @@ async function fusionOpen() {
     case 'update':
       button.textContent = 'Update to ' + offer.version;
       button.disabled = false;
+      message($('f-message'), 'Fusion Bulk Export ' + offer.version + ' is available. Click Update to install it now.');
       break;
     case 'up_to_date':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion has the newest exporter.', 'ok');
+      message($('f-message'), '✓ Fusion has the version available to install (' + offer.version + ').', 'ok');
       showSteps(status.agent, false);
       break;
     case 'installed_is_newer':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ').', 'ok');
+      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ') than the available copy (' + offer.version + '). It will be kept.', 'ok');
       showSteps(status.agent, false);
       break;
     case 'developer_link':
