@@ -2456,8 +2456,10 @@ fn resume_after_every_write_and_request_in_three_studios() {
                     let data = bundle::stored_member(&bytes, member).unwrap().unwrap();
                     let data = if member == "manifest.json" {
                         let mut manifest: Value = serde_json::from_slice(data).unwrap();
-                        // This field describes the current run, including discovery requests.
-                        manifest.as_object_mut().unwrap().remove("calls");
+                        // These describe the run (its requests, the time of day), not the design.
+                        for field in ["calls", "fetched_at"] {
+                            manifest.as_object_mut().unwrap().remove(field);
+                        }
                         serde_json::to_vec(&manifest).unwrap()
                     } else {
                         data.to_vec()
