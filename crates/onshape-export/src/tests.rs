@@ -2308,7 +2308,7 @@ fn injected_disk_space_warns_and_stops_after_finished_files() {
         let events = RefCell::new(Vec::new());
         let calls = std::cell::Cell::new(0);
         let probe = |path: &Path| {
-            assert_eq!(display_path(path), p);
+            assert_eq!(bundle::display_path(path), p);
             let n = calls.get();
             calls.set(n + 1);
             // Initial check and first item succeed; stop before the second item.
