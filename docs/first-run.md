@@ -46,3 +46,13 @@ The app opens with **Fusion** and **Onshape** buttons. Nothing exports until you
 For Onshape, install Google Chrome or Microsoft Edge (on Linux also Chromium, including Snap and Flatpak) and follow [Using it](../README.md#using-it).
 
 To make the window's text bigger or smaller, press Ctrl+= or Ctrl+- (Cmd+= or Cmd+- on a Mac); Ctrl+0 or Cmd+0 resets it.
+
+## During a Fusion export
+
+Fusion may show **Not Responding** for a few seconds while exporting one design. This is normal.
+The summary after the export shows the time per design and how long Fusion paused.
+
+If a pause lasts over a minute or the export seems stuck, wait a little longer first.
+Then check **FusionBulkExport** in Fusion's **Shift+S** add-in window to see whether it is running.
+If the export still does not move on, restart Fusion. Run the export again. It carries on
+from where it stopped.

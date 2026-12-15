@@ -682,7 +682,17 @@ fn browser_profile_reuse_and_origin_guard() {
                 break port;
             }
         }
-        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(
+            process.0.try_wait().unwrap().is_none(),
+            "browser exited before publishing DevToolsActivePort"
+        );
+        // Cold browser startup on Windows CI can exceed 20 seconds. This bound
+        // only prevents a hung startup; profile reuse is checked below by the
+        // unchanged port file, not by startup speed.
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "browser did not publish DevToolsActivePort within 120 seconds"
+        );
         thread::sleep(Duration::from_millis(50));
     };
     let port_file = std::fs::read_to_string(profile.join("DevToolsActivePort")).unwrap();
