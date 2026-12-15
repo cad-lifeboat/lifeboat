@@ -5,8 +5,75 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+import subprocess
+import sys
 
-from release import LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE
+from release import LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
+from check_serial_commas import findings
+
+
+class NewNotesTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.notes = self.root / 'docs/release-notes'
+        self.notes.mkdir(parents=True)
+        self.template = (Path(__file__).resolve().parents[1] / 'docs/release-notes/v0.1.7.md').read_text()
+        (self.notes / 'v0.1.9.md').write_text('Older notes\n')
+        (self.notes / 'v0.1.10.md').write_text(self.template.replace('0.1.7', '0.1.10'))
+
+    def test_scaffold_uses_newest_version_and_standard_sections(self):
+        path = new_notes(self.root, '0.2.0', '0.7.0')
+        text = path.read_text()
+        self.assertEqual(path.name, 'v0.2.0.md')
+        self.assertEqual(text.splitlines()[0], 'TODO: Summarize this release.')
+        self.assertIn('## Fusion\n', text)
+        self.assertIn('**Fusion Bulk Export 0.7.0** is the built-in add-in', text)
+        self.assertIn('https://github.com/cad-lifeboat/fusion-bulk-export/releases/tag/v0.7.0', text)
+        self.assertEqual(text[text.index('## Download'):],
+                         self.template[self.template.index('## Download'):].replace('0.1.7', '0.2.0'))
+        self.assertEqual(list(findings(text)), [])
+
+    def test_optional_fbe_has_placeholder_without_stale_version(self):
+        text = new_notes(self.root, '0.2.0').read_text()
+        self.assertIn('## Fusion\n\nTODO:', text)
+        self.assertNotIn('0.6.1', text)
+        self.assertEqual(list(findings(text)), [])
+
+    def test_refuses_overwrite(self):
+        path = new_notes(self.root, '0.2.0')
+        path.write_text('Keep my edits\n')
+        with self.assertRaises(FileExistsError):
+            new_notes(self.root, '0.2.0', '0.7.0')
+        self.assertEqual(path.read_text(), 'Keep my edits\n')
+
+    def test_invalid_versions_leave_no_file(self):
+        before = sorted(self.notes.iterdir())
+        for invalid in ('v1.2.3', '1.2', '../escape', '1.2.3-rc.1'):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    new_notes(self.root, invalid)
+                with self.assertRaises(ValueError):
+                    new_notes(self.root, '0.2.0', invalid)
+        self.assertEqual(sorted(self.notes.iterdir()), before)
+
+    def test_missing_template_sections_leave_no_file(self):
+        (self.notes / 'v0.1.10.md').write_text('Incomplete\n## Download\nTable\n')
+        with self.assertRaises(ValueError):
+            new_notes(self.root, '0.2.0')
+        self.assertFalse((self.notes / 'v0.2.0.md').exists())
+
+    def test_cli_does_not_require_matching_workspace_version(self):
+        script = Path(__file__).with_name('release.py').resolve()
+        result = subprocess.run([sys.executable, str(script), 'new-notes', '0.2.0',
+                                 '--fbe', '0.7.0'], cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.notes / 'v0.2.0.md').is_file())
+        result = subprocess.run([sys.executable, str(script), 'new-notes', '0.2.0'],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Refusing to overwrite', result.stderr)
 
 
 class ReleaseTests(unittest.TestCase):

@@ -13,6 +13,42 @@ import urllib.request
 LATEST_URL = 'https://api.github.com/repos/cad-lifeboat/lifeboat/releases/latest'
 
 
+def new_notes(root, version, fbe=None):
+    """Scaffold notes using the newest release's installation instructions."""
+    for value in (version, fbe):
+        if value is not None and not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
+            raise ValueError('Expected a stable x.y.z version')
+    directory = root / 'docs/release-notes'
+    destination = directory / f'v{version}.md'
+    if destination.exists():
+        raise FileExistsError(f'Refusing to overwrite {destination}')
+    candidates = []
+    for path in directory.glob('v*.md'):
+        match = re.fullmatch(r'v([0-9]+)\.([0-9]+)\.([0-9]+)\.md', path.name)
+        if match:
+            candidates.append((tuple(map(int, match.groups())), path))
+    if not candidates:
+        raise ValueError('No release notes available as a template')
+    previous, template = max(candidates)
+    text = template.read_text(encoding='utf-8')
+    sections = []
+    for heading in ('Download', 'Opening it the first time'):
+        match = re.search(rf'(?m)^## {heading}\n.*?(?=^## |\Z)', text, re.DOTALL)
+        if match is None:
+            raise ValueError(f'Template is missing the {heading} section')
+        sections.append(match.group().strip())
+    instructions = '\n\n'.join(sections).replace('.'.join(map(str, previous)), version)
+    fusion = 'TODO: Describe Fusion changes.'
+    if fbe is not None:
+        fusion = (f'**Fusion Bulk Export {fbe}** is the built-in add-in '
+                  '(CAD Lifeboat still installs a newer release when one is out). '
+                  f'See its [release notes](https://github.com/cad-lifeboat/fusion-bulk-export/releases/tag/v{fbe}).')
+    content = f'TODO: Summarize this release.\n\n## Fusion\n\n{fusion}\n\n{instructions}\n'
+    with destination.open('x', encoding='utf-8') as output:
+        output.write(content)
+    return destination
+
+
 def check(root, tag=None):
     version = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package']['version']
     app = json.loads((root / 'app/tauri.conf.json').read_text())['version']
@@ -138,7 +174,9 @@ def verify(root, tag, download=False, get=fetch, allow_missing_mac=False):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'prepare', 'verify'])
+    parser.add_argument('command', choices=['check', 'prepare', 'verify', 'new-notes'])
+    parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
+    parser.add_argument('--fbe', help='Built-in Fusion Bulk Export version (x.y.z)')
     parser.add_argument('--tag')
     parser.add_argument('--source', type=Path)
     parser.add_argument('--output', type=Path)
@@ -147,6 +185,16 @@ if __name__ == '__main__':
                         help='Explicitly permit the four non-Mac installers')
     parser.add_argument('--notes-output', type=Path)
     args = parser.parse_args()
+    if args.command == 'new-notes':
+        if not args.version:
+            parser.error('new-notes requires a version')
+        try:
+            print(new_notes(Path.cwd(), args.version, args.fbe))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        sys.exit(0)
+    if args.version is not None or args.fbe is not None:
+        parser.error('version and --fbe are only supported for new-notes')
     if args.command == 'verify':
         if not args.tag:
             parser.error('verify requires --tag')

@@ -119,6 +119,11 @@ release metadata and zip, verifies SHA256, replaces the embedded archive, and up
 `fusion.rs`. Add `--dry-run` to verify the download and print the plan without changing
 files. See [Updating the built-in Fusion add-in](docs/releases.md#updating-the-built-in-fusion-add-in).
 
+`python3 scripts/release.py new-notes <x.y.z> [--fbe <a.b.c>]` creates release notes
+with summary and Fusion placeholders plus the latest download and first-run instructions.
+Use `--fbe` to name the built-in Fusion Bulk Export version and link its release.
+Existing notes are never overwritten. Fill in the placeholders before tagging.
+
 `python3 scripts/release.py check --tag v<x.y.z>` checks the versions and notes before you tag.
 `prepare --tag v<x.y.z> --source <dir> --output <dir>` names the five installers and writes `SHA256SUMS`.
 After publishing, `python3 scripts/release.py verify --tag v<x.y.z> [--download]` checks the public
