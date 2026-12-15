@@ -12,6 +12,7 @@ use std::{
 mod assembly;
 mod browser;
 mod bundle;
+mod disk;
 mod fetch;
 mod links;
 mod text;
@@ -177,6 +178,28 @@ pub fn export_with_transport(
     transport: &mut dyn Transport,
     clock: &dyn Clock,
 ) -> Result<Summary, String> {
+    export_with_free_space(
+        links,
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        &disk::available,
+    )
+}
+
+/// Export with an injectable free-space probe, in bytes available to this user.
+#[allow(clippy::too_many_arguments)]
+pub fn export_with_free_space(
+    links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    free_space: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<Summary, String> {
     let normalized = Options {
         profile_dir: opts.profile_dir.clone(),
         out_dir: output_folder(&opts.out_dir)?,
@@ -190,11 +213,12 @@ pub fn export_with_transport(
     let opts = &normalized;
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
+    disk::check(&opts.out_dir, free_space, events, true)?;
     let mut log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(opts.out_dir.join("lifeboat-onshape.log"))
-        .map_err(|_| "Could not open lifeboat-onshape.log.")?;
+        .map_err(bundle::save_error)?;
     let mut summary = Summary::default();
     let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
@@ -212,7 +236,16 @@ pub fn export_with_transport(
             let Some(link) = parse_link(raw) else {
                 summary.failed += 1;
                 events(Event::Error {
-                    plain: format!("Use an Onshape document link: {}", join_list(&["https://cad.onshape.com/documents/…", "your company's https://<company>.onshape.com/documents/…"], "or")),
+                    plain: format!(
+                        "Use an Onshape document link: {}",
+                        join_list(
+                            &[
+                                "https://cad.onshape.com/documents/…",
+                                "your company's https://<company>.onshape.com/documents/…"
+                            ],
+                            "or"
+                        )
+                    ),
                 });
                 continue;
             };
@@ -293,7 +326,10 @@ pub fn export_with_transport(
                             clock,
                             &link.document_id,
                             "document listing",
-                            &format!("failed: {}", e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)),
+                            &format!(
+                                "failed: {}",
+                                e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)
+                            ),
                         )?;
                         summary.failed += 1;
                         if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
@@ -317,6 +353,7 @@ pub fn export_with_transport(
             }
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
                 f.check()?;
+                disk::check(&opts.out_dir, free_space, events, false)?;
                 let eid = tab["id"].as_str().unwrap_or("");
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
                     if opts.save_step {
@@ -384,6 +421,7 @@ pub fn export_with_transport(
                                 },
                                 file_size,
                             );
+                            summary.saved += 1;
                             resume::store(opts.state_file.as_deref(), &state)?;
                             item_log(
                                 &mut log,
@@ -392,7 +430,6 @@ pub fn export_with_transport(
                                 tab["name"].as_str().unwrap_or("Part Studio"),
                                 "saved",
                             )?;
-                            summary.saved += 1;
                             refusal = None;
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
@@ -414,12 +451,18 @@ pub fn export_with_transport(
                             if e.starts_with("The browser window was closed.") {
                                 return Err(e);
                             }
+                            if disk::is_full(&e) {
+                                return Err(e);
+                            }
                             item_log(
                                 &mut log,
                                 clock,
                                 &name,
                                 tab["name"].as_str().unwrap_or("Part Studio"),
-                                &format!("failed: {}", e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)),
+                                &format!(
+                                    "failed: {}",
+                                    e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)
+                                ),
                             )?;
                             if e.starts_with(fetch::LIMIT_REACHED) {
                                 return Err(e);
@@ -452,7 +495,13 @@ pub fn export_with_transport(
                 events(Event::Error { plain: e.clone() });
                 return Err(e);
             }
-            if let Some(reason) = e.strip_prefix(fetch::LIMIT_REACHED) {
+            if disk::is_full(&e) {
+                summary.failed += 1;
+                summary.halted = Some(disk::FULL.into());
+                events(Event::Error {
+                    plain: disk::FULL.into(),
+                });
+            } else if let Some(reason) = e.strip_prefix(fetch::LIMIT_REACHED) {
                 let continuation = if reason.contains("nearly used up") {
                     "run it again tomorrow"
                 } else if reason.contains("until ") {
@@ -460,7 +509,11 @@ pub fn export_with_transport(
                 } else {
                     "run it again later"
                 };
-                let saved = if summary.saved == 1 { "1 Part Studio".to_owned() } else { format!("{} Part Studios", summary.saved) };
+                let saved = if summary.saved == 1 {
+                    "1 Part Studio".to_owned()
+                } else {
+                    format!("{} Part Studios", summary.saved)
+                };
                 let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
                 summary.halted = Some(message.clone());
                 events(Event::Error { plain: message });
@@ -470,7 +523,7 @@ pub fn export_with_transport(
             }
         }
     }
-    item_log(
+    let log_result = item_log(
         &mut log,
         clock,
         "Export",
@@ -486,7 +539,20 @@ pub fn export_with_transport(
                 "finished"
             })
         ),
-    )?;
+    );
+    if let Err(e) = log_result {
+        if disk::is_full(&e) {
+            if summary.halted.as_deref() != Some(disk::FULL) {
+                summary.failed += 1;
+                summary.halted = Some(disk::FULL.into());
+                events(Event::Error {
+                    plain: disk::FULL.into(),
+                });
+            }
+        } else {
+            return Err(e);
+        }
+    }
     events(Event::Finished {
         saved: summary.saved,
         failed: summary.failed,
@@ -512,7 +578,7 @@ fn item_log(
         clean(result)
     )
     .and_then(|_| log.flush())
-    .map_err(|_| "Could not write lifeboat-onshape.log.".into())
+    .map_err(bundle::save_error)
 }
 /// Lists selected Part Studios at an immutable document revision.
 pub fn list_part_studios(
@@ -793,3 +859,6 @@ mod listing_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod http_retry_tests;

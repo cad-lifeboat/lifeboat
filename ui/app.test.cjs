@@ -37,6 +37,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       querySelectorAll: selector => selector === '.screen' ? ['home', 'fusion', 'onshape'].map(el) : [],
       createElement: () => el(Symbol()),
     },
+    navigator: { clipboard: { writeText: async text => { el("clipboard").textContent = text; } } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     setInterval: () => 1, clearInterval, console,
   });
@@ -166,7 +167,15 @@ test('theme text and waiting indicator meet contrast thresholds', () => {
     const ratio = (a, b) => { const x = luminance(vars[a]), y = luminance(vars[b]); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); };
     assert.ok(ratio('accent', 'accent-text') >= 4.5, 'primary text');
     for (const bg of ['bg', 'panel']) for (const fg of ['text', 'muted', 'accent']) assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
-    assert.ok(ratio('navy', 'panel') >= 3, 'waiting dot');
+    for (const bg of ['bg', 'panel', 'ok-bg', 'warn-bg', 'info-bg']) {
+      for (const fg of ['text', 'muted']) assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
+      assert.ok(ratio('focus', bg) >= 3, 'focus on ' + bg);
+    }
+    for (const [fg, bg] of [['navy', 'panel'], ['ok', 'panel'], ['ok', 'bg'], ['warn', 'panel'], ['warn', 'warn-bg']]) {
+      assert.ok(ratio(fg, bg) >= 4.5, fg + ' on ' + bg);
+    }
+    for (const bg of ['bg', 'panel']) assert.ok(ratio('control-border', bg) >= 3, 'control border on ' + bg);
+    assert.ok(ratio('navy', 'line') >= 3, 'progress fill');
   }
   assert.doesNotMatch(css, /opacity:\s*\.25/);
 });
@@ -319,14 +328,14 @@ test('run failures share form error colour and alert semantics and clear on retr
   assert.match(css, /\.step-text\.error \{ color: var\(--accent\)/);
 });
 
-test('home Tab boundaries keep focus on a visible card in both directions', () => {
+test('home Tab boundaries allow native navigation in both directions', () => {
   const a = app();
   for (const shiftKey of [false, true]) {
     a.el(shiftKey ? 'go-fusion' : 'go-onshape').focus();
     let prevented = false;
     a.handlers.keydown[0]({key:'Tab', shiftKey, preventDefault() { prevented = true; }});
-    assert.ok(prevented);
-    assert.equal(a.active(), shiftKey ? 'go-onshape' : 'go-fusion');
+    assert.equal(prevented, false);
+    assert.equal(a.active(), shiftKey ? 'go-fusion' : 'go-onshape');
   }
   assert.match(css, /(?:^|\n):focus-visible \{ outline: 2px solid var\(--focus\)/);
 });
@@ -556,13 +565,13 @@ test('Fusion install button follows the plan', async () => {
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion has the newest exporter.');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion has the version available to install (1.2.0).');
   assert.ok(a.el('f-message').classList.contains('ok'));
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0).');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0) than the available copy (1.2.0). It will be kept.');
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ plan: { action: 'developer_link' } })));
@@ -760,4 +769,151 @@ test('Fusion result shows optional timing and zero stall counts', () => {
   assert.equal(a.el('f-result').textContent, 'exported: 2');
   a.run('renderFusionResult(null)');
   assert.equal(a.el('f-result').hidden, true);
+});
+
+
+test('progress and errors expose explicit live announcements', () => {
+  const a = app();
+  a.run("setProgress($('o-run'), 2, 5, '2 of 5 Part Studios')");
+  assert.equal(a.el('o-run.progress-text').attrs['aria-live'], 'polite');
+  assert.equal(a.el('o-run.progress-text').attrs['aria-atomic'], 'true');
+  a.run("message($('o-message'), 'Unavailable', true)");
+  assert.equal(a.el('o-message').attrs['aria-live'], 'assertive');
+  a.run("message($('o-message'), 'Ready')");
+  assert.equal(a.el('o-message').attrs['aria-live'], 'polite');
+});
+
+test('controls have names and preserve native tab order', () => {
+  for (const match of html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)) {
+    assert.ok(/aria-label="[^"]+"/.test(match[1]) || match[2].replace(/<[^>]*>/g, '').trim());
+  }
+  assert.match(html, /for="o-folder"/);
+  for (const id of ['o-links', 'o-pace', 'o-step']) {
+    assert.ok(new RegExp('<label[^>]*>[\\s\\S]*?id="' + id + '"[\\s\\S]*?<\\/label>').test(html), id);
+  }
+  assert.doesNotMatch(html, /tabindex="[1-9]/);
+  assert.match(css, /prefers-reduced-motion: reduce/);
+});
+
+test('Fusion fallback never claims to know the newest release or offers a downgrade', async () => {
+  for (const note of [
+    'GitHub could not be reached, so CAD Lifeboat offers the copy built into it.',
+    'Could not read the release from GitHub: GitHub rate limit reached. Using the built-in copy.',
+  ]) {
+    for (const [version, action] of [['0.6.1', 'up_to_date'], ['2.0.0', 'installed_is_newer']]) {
+      const { a } = await openFusion(fusionStatus({
+        installed: { version }, offer: { version: '0.6.1', source: 'built_in', note },
+        plan: { action, installed: version },
+      }));
+      assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export ' + version);
+      assert.equal(a.el('f-note').textContent, note);
+      assert.equal(a.el('f-note').hidden, false);
+      assert.equal(a.el('f-install').hidden, true);
+      assert.doesNotMatch(a.el('f-message').textContent, /newest|latest/);
+    }
+  }
+});
+
+test('Fusion newer release explains the next install and uses that checked offer', async () => {
+  const calls = [];
+  const a = app(async cmd => {
+    calls.push(cmd);
+    if (cmd === 'fusion_status') return fusionStatus({
+      installed: { version: '0.6.1' }, plan: { action: 'update' },
+    });
+    if (cmd === 'fusion_install') return { version: '1.2.0', restart_fusion: true };
+    return { state: 'stopped' };
+  });
+  a.run("show('fusion')");
+  await new Promise(setImmediate);
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export 0.6.1');
+  assert.equal(a.el('f-message').textContent, 'Fusion Bulk Export 1.2.0 is available. Click Update to install it now.');
+  assert.equal(calls.includes('fusion_install'), false);
+  await a.el('f-install').click();
+  assert.equal(calls.filter(cmd => cmd === 'fusion_install').length, 1);
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export 1.2.0');
+  assert.match(a.el('f-step-open').innerHTML, /Quit Fusion/);
+});
+
+test('Fusion diagnostics allow only fixed fields and numeric values', () => {
+  const a = app();
+  const text = a.run(`fusionDiagnostics({version:'1.2.3',os:'macos'}, '0.6.1', {
+    counts:{exported:2,failed:0,private_name:999},
+    seconds_per_step:{open:1.5,step:2,f3d:3,formats:4,close:0.5,private_name:99},
+    stall_max_seconds:6,stalls_over_5s:0,stopped_code:'memory'
+  })`);
+  assert.match(text, /app_version: 1.2.3/);
+  assert.match(text, /addin_version: 0.6.1/);
+  assert.match(text, /os: 1/);
+  assert.match(text, /count_exported: 2/);
+  assert.match(text, /seconds_per_design_close: 0.5/);
+  assert.match(text, /longest_pause_seconds: 6/);
+  assert.match(text, /pauses_over_5s: 0/);
+  assert.match(text, /stop_code: 1/);
+  assert.doesNotMatch(text, /private_name|999/);
+  for (const line of text.split('\n')) assert.match(line, /^[a-z0-9_]+: -?[0-9]+(?:\.[0-9]+)*$/);
+});
+
+test('Fusion diagnostics reject planted names in every input field', () => {
+  const a = app();
+  const clean = {version:'1.2.3',os:'windows',addinVersion:'0.6.1',result:{
+    counts:{hubs:1,projects:1,files:1,designs:1,unreadable:0,exported:1,
+      up_to_date:0,files_up_to_date:0,skipped:0,unsupported:0,failed:0},
+    seconds_per_step:{open:1,step:1,f3d:1,formats:1,close:1},
+    stall_max_seconds:1,stalls_over_5s:0,stopped_code:'memory',
+    hub:'',project:'',design:'',user:'',path:'',errors:[{message:''}]
+  }};
+  function plant(value) {
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k,plant(v)]));
+    return 'PLANTED_PRIVATE_NAME';
+  }
+  a.context.poisoned = plant(clean);
+  const text = a.run('fusionDiagnostics(poisoned, poisoned.addinVersion, poisoned.result)');
+  assert.doesNotMatch(text, /PLANTED_PRIVATE_NAME/);
+  assert.doesNotMatch(a.run(`fusionDiagnostics({version:'1.2.3-PLANTED_PRIVATE_NAME',os:'PLANTED_PRIVATE_NAME'}, 'PLANTED_PRIVATE_NAME', null)`), /PLANTED_PRIVATE_NAME/);
+  a.context.bad = {counts:{exported:Infinity,failed:NaN},seconds_per_step:{open:-1}};
+  assert.doesNotMatch(a.run('fusionDiagnostics({}, null, bad)'), /Infinity|NaN/);
+});
+
+test('Copy diagnostics writes plain text and handles clipboard failure', async () => {
+  const a = app(async () => ({version:'1.2.3',os:'windows'}));
+  a.run("fusionAddinVersion = '0.6.1'; renderFusionResult({counts:{exported:3}})");
+  await a.el('f-copy-diagnostics').click();
+  assert.match(a.el('clipboard').textContent, /count_exported: 3/);
+  assert.equal(a.el('f-copy-message').textContent, 'Diagnostics copied.');
+  a.run("navigator.clipboard.writeText = async () => { throw Error('/private/name'); }");
+  await a.el('f-copy-diagnostics').click();
+  assert.equal(a.el('f-copy-diagnostics').disabled, false);
+  assert.equal(a.el('f-copy-message').textContent, 'Error: Could not copy diagnostics. Try again.');
+});
+
+test('Fusion running progress shows counts and quiet time at the five minute boundary', () => {
+  const a = app();
+  const job = { done: 3, total: 7, failed: 0, updated: '2026-12-01T00:00:00Z' };
+  a.context.job = job;
+  a.run("renderFusionJob(job, Date.parse(job.updated) + 299000)");
+  assert.equal(a.el('f-job').hidden, false);
+  assert.match(a.el('f-job').textContent, /3 of 7 items done; 0 failed/);
+  assert.match(a.el('f-job').textContent, /Last update 4 min ago/);
+  assert.doesNotMatch(a.el('f-job').textContent, /large design/);
+  a.run("renderFusionJob(job, Date.parse(job.updated) + 300000)");
+  assert.match(a.el('f-job').textContent, /Fusion may be busy with one large design/);
+  a.run('renderFusionJob({done:0,total:null,failed:2,updated:"invalid"})');
+  assert.match(a.el('f-job').textContent, /0 of \? items done; 2 failed/);
+  assert.match(a.el('f-job').textContent, /time unavailable/);
+  a.run("renderFusionJob(job, Date.parse(job.updated) + 86400001)");
+  assert.equal(a.el('f-job').hidden, true);
+  a.run('renderFusionJob(null)');
+  assert.equal(a.el('f-job').hidden, true);
+  assert.equal(a.el('f-job').textContent, '');
+});
+
+test('Fusion polling refreshes running progress and clears it on completion', async () => {
+  let progress = { done: 1, total: 2, failed: 1, updated: new Date().toISOString() };
+  const a = app(async cmd => cmd === 'fusion_job_progress' ? progress : {});
+  await a.run('pollFusion()');
+  assert.match(a.el('f-job').textContent, /1 of 2 items done; 1 failed/);
+  progress = null;
+  await a.run('pollFusion()');
+  assert.equal(a.el('f-job').hidden, true);
 });

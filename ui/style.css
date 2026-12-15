@@ -4,6 +4,7 @@
   --text: #1c2630;
   --muted: #5b6672;
   --line: #dcd8cf;
+  --control-border: #747d85;
   --navy: #0f3d5e;
   --accent: #b83220;
   --accent-text: #ffffff;
@@ -12,7 +13,7 @@
   --warn-bg: #fff4e0;
   --warn: #8a5a00;
   --info-bg: #e9f1f8;
-  --focus: #2f7fd0;
+  --focus: #2465a5;
   color-scheme: light;
 }
 
@@ -23,6 +24,7 @@
     --text: #e8ecef;
     --muted: #9aa7b2;
     --line: #2e3a45;
+    --control-border: #788894;
     --navy: #8cc3ea;
     --accent: #ff9b87;
     --accent-text: #12181e;
@@ -161,3 +163,12 @@ textarea { resize: vertical; }
 
 .step-text.error { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Control boundaries remain visible in both themes. */
+.actions button, .folder-row button, input[type=text], textarea, select { border-color: var(--control-border); }
+select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
+input[type=checkbox] { accent-color: var(--navy); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

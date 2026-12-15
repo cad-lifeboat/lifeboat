@@ -59,6 +59,9 @@ pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     if error.starts_with(fetch::LIMIT_REACHED) {
         return error;
     }
+    if disk::is_full(&error) {
+        return disk::FULL.into();
+    }
     // "File too large" (os error 27) on Unix, ERROR_FILE_TOO_LARGE (os error 223) on Windows.
     let too_large = error.to_ascii_lowercase().contains("too large")
         || error.contains("os error 27)")
@@ -924,10 +927,14 @@ mod unit_tests {
         ] {
             assert!(save_error(e).contains("FAT32"), "{e}");
         }
-        let other = save_error("No space left on device (os error 28)");
+        assert_eq!(
+            save_error("No space left on device (os error 28)"),
+            disk::FULL
+        );
+        let other = save_error("Permission denied (os error 13)");
         assert!(!other.contains("FAT32"));
         assert!(other.contains("free space"));
-        assert!(other.starts_with("Could not save the export: No space"));
+        assert!(other.starts_with("Could not save the export: Permission"));
     }
 
     #[test]

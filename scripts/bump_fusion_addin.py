@@ -62,10 +62,15 @@ def bump(root, version, *, dry_run=False, fetch=download):
             path.unlink()
 
 
-def main(argv=None):
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('version', metavar='VERSION')
     parser.add_argument('--dry-run', action='store_true', help='download and verify, then print the plan without writing files')
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     try:
         bump(ROOT, args.version, dry_run=args.dry_run)

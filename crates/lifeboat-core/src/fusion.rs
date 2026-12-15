@@ -21,6 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct JobResult {
     #[serde(default)]
+    pub stopped_code: Option<String>,
+    #[serde(default)]
     pub counts: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub seconds_per_step: Option<std::collections::BTreeMap<String, f64>>,
@@ -39,8 +41,7 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         if !path.to_string_lossy().ends_with(".status.json") {
             continue;
         }
-        let status: serde_json::Value = match fs::read(&path)
-            .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+        let status: serde_json::Value = match crate::jobs::read_job(&path).ok() {
             Some(status) => status,
             None => continue,
         };
@@ -51,8 +52,49 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         }
     }
     finished.sort();
-    let (_, path) = finished.last()?;
-    serde_json::from_slice(&fs::read(path).ok()?).ok()
+    finished.into_iter().rev().find_map(|(_, path)| {
+        // An array would deserialize as a result with every field missing.
+        let value = crate::jobs::read_job(Path::new(&path)).ok().filter(|v| v.is_object())?;
+        serde_json::from_value(value).ok()
+    })
+}
+
+/// Progress from the most recently updated running Fusion job.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JobProgress {
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+    pub failed: Option<u64>,
+    pub updated: Option<String>,
+}
+
+pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
+    let jobs = home.join(".cad-export").join("jobs");
+    let mut running = Vec::new();
+    for entry in fs::read_dir(jobs).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || !name.ends_with(".status.json") {
+            continue;
+        }
+        let Some(status) = fs::read(&path).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else {
+            continue;
+        };
+        if status["state"] != "running" {
+            continue;
+        }
+        let updated = status["updated"].as_str().filter(|s| parse_utc(s).is_some());
+        running.push((updated.and_then(parse_utc), path, JobProgress {
+            done: status["progress"]["done"].as_u64(),
+            total: status["progress"]["total"].as_u64(),
+            failed: status["counts"]["failed"].as_u64(),
+            updated: updated.map(str::to_owned),
+        }));
+    }
+    running.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    running.pop().map(|(_, _, progress)| progress)
 }
 
 pub const ADDIN_NAME: &str = "FusionBulkExport";
@@ -1266,5 +1308,36 @@ mod windows_process_tests {
         let pid = child.id();
         assert!(child.wait().expect("wait for child process").success());
         assert!(!process_alive(pid));
+    }
+}
+
+#[cfg(test)]
+mod malformed_job_files {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn unreadable_statuses_and_results_do_not_hide_good_results() {
+        let temp = tempfile::tempdir().unwrap();
+        let jobs = temp.path().join(".cad-export/jobs");
+        fs::create_dir_all(&jobs).unwrap();
+        let result = temp.path().join("good-result.json");
+        fs::write(&result, "\u{feff}{\"counts\":{\"saved\":3},\"future\":true}").unwrap();
+        let status = json!({"state":"done", "finished":"2026-12-01", "result":result, "future": []});
+        fs::write(jobs.join("good.status.json"), format!("\u{feff}{status}")).unwrap();
+        let bad_result = temp.path().join("bad-result.json");
+        let newest = json!({"state":"done", "finished":"2026-12-02", "result":bad_result});
+        fs::write(jobs.join("newest.status.json"), newest.to_string()).unwrap();
+        for bad in ["", "{", "[]", r#"{"state":42,"result":false}"#, r#"{"counts":{"saved":1e9999}}"#, r#"{"counts":{"saved":-1}}"#, r#"{"counts":[]}"#] {
+            fs::write(jobs.join("bad.status.json"), bad).unwrap();
+            let result_bytes = if bad.contains("state") { r#"{"counts":false}"# } else { bad };
+            fs::write(&bad_result, result_bytes).unwrap();
+            let found = latest_job_result(temp.path()).unwrap();
+            assert_eq!(found.counts.get("saved"), Some(&3), "{bad}");
+        }
+        // A result disappearing after its status was written is skipped too.
+        let missing = json!({"state":"done", "finished":"2026-12-03", "result":temp.path().join("missing.json")});
+        fs::write(jobs.join("missing.status.json"), missing.to_string()).unwrap();
+        assert_eq!(latest_job_result(temp.path()).unwrap().counts.get("saved"), Some(&3));
     }
 }

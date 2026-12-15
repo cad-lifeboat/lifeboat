@@ -131,3 +131,12 @@ The built-in `valid_tail` check only checks the fixed end record and directory
 bounds. `read_member` checks the selected payload's size and CRC while seeking
 past others. Neither is a complete archive verifier. ZIP CRC detects accidental
 corruption, not authenticity.
+
+### Output disk space
+
+Before requesting exports, Lifeboat checks the space available to the current user
+on the output folder's disk. Below **1 GiB** it warns that the disk may fill; this
+is a cushion, not a prediction of export size. If the check is unavailable, it
+warns and continues. It checks again before each item and stops when no space
+remains. Disk-full errors while saving also stop the run immediately. Finished
+files are kept; free space or select another folder before trying again.

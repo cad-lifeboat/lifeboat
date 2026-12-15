@@ -801,17 +801,19 @@ fn zip_entries_preserve_unix_modes_and_check_crc() {
 fn job_result_optional_diagnostics() {
     let old: JobResult = serde_json::from_str(r#"{"counts":{"exported":2}}"#).unwrap();
     assert_eq!(old.counts["exported"], 2);
+    assert!(old.stopped_code.is_none());
     assert!(old.seconds_per_step.is_none());
     assert!(old.stall_max_seconds.is_none());
     assert!(old.stalls_over_5s.is_none());
     let new: JobResult = serde_json::from_str(r#"{
         "counts":{"exported":2},
         "seconds_per_step":{"open":1.5,"step":2,"f3d":3,"formats":4,"close":0.5},
-        "stall_max_seconds":6.5,"stalls_over_5s":0
+        "stall_max_seconds":6.5,"stalls_over_5s":0,"stopped_code":"memory"
     }"#).unwrap();
     assert_eq!(new.seconds_per_step.unwrap()["close"], 0.5);
     assert_eq!(new.stall_max_seconds, Some(6.5));
     assert_eq!(new.stalls_over_5s, Some(0));
+    assert_eq!(new.stopped_code.as_deref(), Some("memory"));
 }
 
 #[test]
@@ -827,4 +829,46 @@ fn latest_finished_job_result_reaches_command_payload() {
     let parsed = latest_job_result(home.path()).unwrap();
     assert_eq!(parsed.counts["exported"], 1);
     assert_eq!(parsed.seconds_per_step.unwrap()["open"], 2.0);
+}
+
+
+#[test]
+fn unavailable_release_check_plans_against_builtin_without_downgrading() {
+    for error in ["no connection", "GitHub rate limit reached. Try again later."] {
+        let mut http = FakeHttp::new();
+        http.pages.insert(LATEST_RELEASE_INFO_URL.into(), Err(error.into()));
+        let offer = choose_offer(&http);
+        assert_eq!(offer.version, BUILTIN_VERSION);
+        assert!(offer.note.is_some());
+        let installed = Installed {
+            path: "unused".into(), version: Some("99.0.0".into()), is_link: false,
+        };
+        assert_eq!(
+            plan(Some(&installed), &offer.version),
+            Plan::InstalledIsNewer { installed: "99.0.0".into() }
+        );
+        let installed = Installed { version: Some(BUILTIN_VERSION.into()), ..installed };
+        assert_eq!(plan(Some(&installed), &offer.version), Plan::UpToDate);
+    }
+}
+
+#[test]
+fn running_progress_reads_status_fields_and_ignores_finished_or_partial_files() {
+    let home = tempfile::tempdir().unwrap();
+    let jobs = home.path().join(".cad-export/jobs");
+    fs::create_dir_all(&jobs).unwrap();
+    assert!(running_job_progress(home.path()).is_none());
+    fs::write(jobs.join("partial.status.json"), b"{").unwrap();
+    fs::write(jobs.join("done.status.json"), br#"{"state":"done","updated":"2099-01-01T00:00:00Z"}"#).unwrap();
+    fs::write(jobs.join("old.status.json"), br#"{"state":"running","updated":"2026-12-01T00:00:00Z"}"#).unwrap();
+    fs::write(jobs.join("live.status.json"), br#"{"state":"running","updated":"2026-12-01T00:01:00Z","progress":{"done":3,"total":7},"counts":{"failed":0},"extra":true}"#).unwrap();
+    let progress = running_job_progress(home.path()).unwrap();
+    assert_eq!(progress.done, Some(3));
+    assert_eq!(progress.total, Some(7));
+    assert_eq!(progress.failed, Some(0));
+    assert_eq!(progress.updated.as_deref(), Some("2026-12-01T00:01:00Z"));
+    fs::write(jobs.join("live.status.json"), br#"{"state":"done"}"#).unwrap();
+    let progress = running_job_progress(home.path()).unwrap();
+    assert!(progress.total.is_none());
+    assert!(progress.failed.is_none());
 }

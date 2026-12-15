@@ -185,9 +185,9 @@ pub(crate) fn store<T: Serialize + ?Sized>(p: Option<&Path>, s: &T) -> Result<()
     if let Some(p) = p {
         atomic_write(
             p,
-            &serde_json::to_vec_pretty(s).map_err(|_| "Could not save export progress.")?,
+            &serde_json::to_vec_pretty(s).map_err(bundle::save_error)?,
         )
-        .map_err(|_| "Could not save export progress.")?;
+        .map_err(bundle::save_error)?;
     }
     Ok(())
 }
@@ -210,7 +210,7 @@ pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, Strin
         &record.path,
         &format!("partstudios/{}/export.step", record.element),
     )? {
-        atomic_write(&path, &step).map_err(|_| "Could not restore the STEP file.")?;
+        atomic_write(&path, &step).map_err(bundle::save_error)?;
         record.step_path = Some(path.clone());
         Ok(Some(path))
     } else {
@@ -358,7 +358,7 @@ mod unit_tests {
         assert_eq!(loaded.size(&file), Some(3));
         // A folder that does not exist cannot be written.
         let err = store(Some(&dir.join("no/such/progress.json")), &state).unwrap_err();
-        assert_eq!(err, "Could not save export progress.");
+        assert!(err.starts_with("Could not save the export: "), "{err}");
     }
 
     #[test]

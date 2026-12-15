@@ -29,13 +29,6 @@ document.addEventListener('keydown', (e) => {
     invoke('set_zoom', { scale: sessionZoom }).catch(console.error);
     return;
   }
-  if (e.key === 'Tab' && !$('home').hidden) {
-    const first = $('go-fusion'), last = $('go-onshape');
-    if ((!e.shiftKey && document.activeElement === last) || (e.shiftKey && document.activeElement === first)) {
-      e.preventDefault();
-      (e.shiftKey ? last : first).focus();
-    }
-  }
   if (e.target?.closest?.('input, textarea, [contenteditable]')) return;
   if (e.key === 'Escape' && !e.defaultPrevented && $('home').hidden) {
     e.preventDefault();
@@ -66,13 +59,19 @@ function setProgress(root, done, total, text) {
     bar.classList.add('indeterminate');
     fill.style.width = '';
   }
-  root.querySelector('.progress-text').textContent = text || '';
+  const progressText = root.querySelector('.progress-text');
+  progressText.setAttribute('aria-live', 'polite');
+  progressText.setAttribute('aria-atomic', 'true');
+  progressText.textContent = text || '';
 }
 
 function message(el, text, kind) {
   text = text && text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/g, value => new Date(value).toLocaleString());
-  el.textContent = text && (kind === true || kind === 'error') ? 'Error: ' + text : (text || '');
-  el.setAttribute('role', kind === true || kind === 'error' ? 'alert' : 'status');
+  const isError = kind === true || kind === 'error';
+  el.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+  el.setAttribute('aria-atomic', 'true');
+  el.setAttribute('role', isError ? 'alert' : 'status');
+  el.textContent = text && isError ? 'Error: ' + text : (text || '');
   el.classList.toggle('error', kind === true || kind === 'error');
   el.classList.toggle('ok', kind === 'ok');
 }
@@ -121,7 +120,11 @@ async function fusionOpen() {
     $('fusion-main').hidden = true;
     return;
   }
+  renderFusionJob(await invoke('fusion_job_progress').catch(() => null));
   renderFusionResult(await invoke('fusion_result').catch(() => null));
+  fusionAddinVersion = status.installed?.version;
+  fusionStopWatching();
+  fusionWatch = setInterval(pollFusion, 3000);
   const inst = status.installed;
   $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
   const offer = status.offer;
@@ -141,15 +144,16 @@ async function fusionOpen() {
     case 'update':
       button.textContent = 'Update to ' + offer.version;
       button.disabled = false;
+      message($('f-message'), 'Fusion Bulk Export ' + offer.version + ' is available. Click Update to install it now.');
       break;
     case 'up_to_date':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion has the newest exporter.', 'ok');
+      message($('f-message'), '✓ Fusion has the version available to install (' + offer.version + ').', 'ok');
       showSteps(status.agent, false);
       break;
     case 'installed_is_newer':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ').', 'ok');
+      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ') than the available copy (' + offer.version + '). It will be kept.', 'ok');
       showSteps(status.agent, false);
       break;
     case 'developer_link':
@@ -182,6 +186,7 @@ $('f-install').addEventListener('click', async () => {
     const done = await invoke('fusion_install');
     progress.hidden = true;
     button.hidden = true;
+    fusionAddinVersion = done.version;
     $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
     const panel = $('f-done');
     panel.textContent = '';
@@ -214,12 +219,31 @@ function showSteps(agent, restart) {
     : 'Open Fusion.';
   renderAgent(agent, restart);
   fusionStopWatching();
-  fusionWatch = setInterval(async () => {
-    try {
-      renderAgent(await invoke('fusion_agent'), restart);
-      renderFusionResult(await invoke('fusion_result'));
-    } catch (_) { /* keep waiting */ }
-  }, 3000);
+  fusionWatch = setInterval(() => pollFusion(restart), 3000);
+}
+
+async function pollFusion(restart = false) {
+  try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+  try { renderFusionJob(await invoke('fusion_job_progress')); } catch (_) { /* keep waiting */ }
+  try { renderFusionResult(await invoke('fusion_result')); } catch (_) { /* keep waiting */ }
+}
+
+function renderFusionJob(job, now = Date.now()) {
+  const panel = $('f-job');
+  panel.hidden = !job;
+  panel.textContent = '';
+  if (!job) return;
+  // A job Fusion never finished writing (it crashed) keeps "running": not shown after a day.
+  if (now - Date.parse(job.updated) > 86400000) { panel.hidden = true; return; }
+  const lines = [`${job.done ?? '?'} of ${job.total ?? '?'} items done; ${job.failed ?? '?'} failed.`];
+  const updated = job.updated ? Date.parse(job.updated) : NaN;
+  if (Number.isFinite(updated)) {
+    const seconds = Math.max(0, Math.floor((now - updated) / 1000));
+    lines.push(`Last update ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min'} ago.`);
+    if (seconds >= 300) lines.push('Fusion may be busy with one large design.');
+  } else lines.push('Last update time unavailable.');
+  panel.textContent = lines.join('\n');
+  panel.style.whiteSpace = 'pre-line';
 }
 
 function renderAgent(agent, restart) {
@@ -233,7 +257,48 @@ function renderAgent(agent, restart) {
   if (on) restart = false;
 }
 
+// Only fixed labels and validated numeric values may cross the clipboard boundary.
+// OS: 0 unknown, 1 macOS, 2 Windows, 3 Linux.
+// Stop: 0 none, 1 memory, 2 account changed, 3 failing, 4 output missing,
+// 5 disk full, 6 output unwritable, 7 unknown. Missing measurements use -1.
+let fusionAddinVersion;
+let fusionResult = null;
+function fusionDiagnostics(info, addinVersion, result) {
+  const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : -1;
+  const version = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value) ? value : '-1';
+  const os = new Map([['macos', 1], ['windows', 2], ['linux', 3]]);
+  const stops = new Map([[null, 0], ['memory', 1], ['account_changed', 2],
+    ['failing', 3], ['output_missing', 4], ['disk_full', 5], ['output_unwritable', 6]]);
+  const lines = ['diagnostics: 1', 'app_version: ' + version(info?.version),
+    'addin_version: ' + version(addinVersion), 'os: ' + (os.get(info?.os) ?? 0)];
+  for (const key of ['hubs', 'projects', 'files', 'designs', 'unreadable', 'exported',
+    'up_to_date', 'files_up_to_date', 'skipped', 'unsupported', 'failed']) {
+    lines.push('count_' + key + ': ' + number(result?.counts?.[key]));
+  }
+  for (const key of ['open', 'step', 'f3d', 'formats', 'close']) {
+    lines.push('seconds_per_design_' + key + ': ' + number(result?.seconds_per_step?.[key]));
+  }
+  lines.push('longest_pause_seconds: ' + number(result?.stall_max_seconds),
+    'pauses_over_5s: ' + number(result?.stalls_over_5s),
+    'stop_code: ' + (result == null ? -1 : stops.get(result.stopped_code ?? null) ?? 7));
+  return lines.join('\n');
+}
+$('f-copy-diagnostics').addEventListener('click', async () => {
+  const button = $('f-copy-diagnostics');
+  button.disabled = true;
+  try {
+    const info = await invoke('app_info');
+    await navigator.clipboard.writeText(fusionDiagnostics(info, fusionAddinVersion, fusionResult));
+    message($('f-copy-message'), 'Diagnostics copied.');
+  } catch (_) {
+    message($('f-copy-message'), 'Could not copy diagnostics. Try again.', 'error');
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function renderFusionResult(result) {
+  fusionResult = result;
   const lines = [];
   if (result) {
     if (result.counts) lines.push(Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join('; '));
