@@ -851,3 +851,24 @@ fn unavailable_release_check_plans_against_builtin_without_downgrading() {
         assert_eq!(plan(Some(&installed), &offer.version), Plan::UpToDate);
     }
 }
+
+#[test]
+fn running_progress_reads_status_fields_and_ignores_finished_or_partial_files() {
+    let home = tempfile::tempdir().unwrap();
+    let jobs = home.path().join(".cad-export/jobs");
+    fs::create_dir_all(&jobs).unwrap();
+    assert!(running_job_progress(home.path()).is_none());
+    fs::write(jobs.join("partial.status.json"), b"{").unwrap();
+    fs::write(jobs.join("done.status.json"), br#"{"state":"done","updated":"2099-01-01T00:00:00Z"}"#).unwrap();
+    fs::write(jobs.join("old.status.json"), br#"{"state":"running","updated":"2026-12-01T00:00:00Z"}"#).unwrap();
+    fs::write(jobs.join("live.status.json"), br#"{"state":"running","updated":"2026-12-01T00:01:00Z","progress":{"done":3,"total":7},"counts":{"failed":0},"extra":true}"#).unwrap();
+    let progress = running_job_progress(home.path()).unwrap();
+    assert_eq!(progress.done, Some(3));
+    assert_eq!(progress.total, Some(7));
+    assert_eq!(progress.failed, Some(0));
+    assert_eq!(progress.updated.as_deref(), Some("2026-12-01T00:01:00Z"));
+    fs::write(jobs.join("live.status.json"), br#"{"state":"done"}"#).unwrap();
+    let progress = running_job_progress(home.path()).unwrap();
+    assert!(progress.total.is_none());
+    assert!(progress.failed.is_none());
+}

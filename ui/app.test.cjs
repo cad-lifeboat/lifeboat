@@ -886,3 +886,32 @@ test('Copy diagnostics writes plain text and handles clipboard failure', async (
   assert.equal(a.el('f-copy-diagnostics').disabled, false);
   assert.equal(a.el('f-copy-message').textContent, 'Error: Could not copy diagnostics. Try again.');
 });
+
+test('Fusion running progress shows counts and quiet time at the five minute boundary', () => {
+  const a = app();
+  const job = { done: 3, total: 7, failed: 0, updated: '2026-12-01T00:00:00Z' };
+  a.context.job = job;
+  a.run("renderFusionJob(job, Date.parse(job.updated) + 299000)");
+  assert.equal(a.el('f-job').hidden, false);
+  assert.match(a.el('f-job').textContent, /3 of 7 designs done; 0 failed/);
+  assert.match(a.el('f-job').textContent, /Last update 4 min ago/);
+  assert.doesNotMatch(a.el('f-job').textContent, /large design/);
+  a.run("renderFusionJob(job, Date.parse(job.updated) + 300000)");
+  assert.match(a.el('f-job').textContent, /Fusion may be busy with one large design/);
+  a.run('renderFusionJob({done:0,total:null,failed:2,updated:"invalid"})');
+  assert.match(a.el('f-job').textContent, /0 of \? designs done; 2 failed/);
+  assert.match(a.el('f-job').textContent, /time unavailable/);
+  a.run('renderFusionJob(null)');
+  assert.equal(a.el('f-job').hidden, true);
+  assert.equal(a.el('f-job').textContent, '');
+});
+
+test('Fusion polling refreshes running progress and clears it on completion', async () => {
+  let progress = { done: 1, total: 2, failed: 1, updated: new Date().toISOString() };
+  const a = app(async cmd => cmd === 'fusion_job_progress' ? progress : {});
+  await a.run('pollFusion()');
+  assert.match(a.el('f-job').textContent, /1 of 2 designs done; 1 failed/);
+  progress = null;
+  await a.run('pollFusion()');
+  assert.equal(a.el('f-job').hidden, true);
+});

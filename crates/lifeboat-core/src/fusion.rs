@@ -58,6 +58,44 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
     })
 }
 
+/// Progress from the most recently updated running Fusion job.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JobProgress {
+    pub done: Option<u64>,
+    pub total: Option<u64>,
+    pub failed: Option<u64>,
+    pub updated: Option<String>,
+}
+
+pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
+    let jobs = home.join(".cad-export").join("jobs");
+    let mut running = Vec::new();
+    for entry in fs::read_dir(jobs).ok()?.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with('.') || !name.ends_with(".status.json") {
+            continue;
+        }
+        let Some(status) = fs::read(&path).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else {
+            continue;
+        };
+        if status["state"] != "running" {
+            continue;
+        }
+        let updated = status["updated"].as_str().filter(|s| parse_utc(s).is_some());
+        running.push((updated.and_then(parse_utc), path, JobProgress {
+            done: status["progress"]["done"].as_u64(),
+            total: status["progress"]["total"].as_u64(),
+            failed: status["counts"]["failed"].as_u64(),
+            updated: updated.map(str::to_owned),
+        }));
+    }
+    running.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    running.pop().map(|(_, _, progress)| progress)
+}
+
 pub const ADDIN_NAME: &str = "FusionBulkExport";
 pub const REPO: &str = "cad-lifeboat/fusion-bulk-export";
 pub const RELEASE_INFO_NAME: &str = "FusionBulkExport-release.json";

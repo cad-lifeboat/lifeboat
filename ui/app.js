@@ -120,8 +120,11 @@ async function fusionOpen() {
     $('fusion-main').hidden = true;
     return;
   }
+  renderFusionJob(await invoke('fusion_job_progress').catch(() => null));
   renderFusionResult(await invoke('fusion_result').catch(() => null));
   fusionAddinVersion = status.installed?.version;
+  fusionStopWatching();
+  fusionWatch = setInterval(pollFusion, 3000);
   const inst = status.installed;
   $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
   const offer = status.offer;
@@ -216,12 +219,29 @@ function showSteps(agent, restart) {
     : 'Open Fusion.';
   renderAgent(agent, restart);
   fusionStopWatching();
-  fusionWatch = setInterval(async () => {
-    try {
-      renderAgent(await invoke('fusion_agent'), restart);
-      renderFusionResult(await invoke('fusion_result'));
-    } catch (_) { /* keep waiting */ }
-  }, 3000);
+  fusionWatch = setInterval(() => pollFusion(restart), 3000);
+}
+
+async function pollFusion(restart = false) {
+  try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+  try { renderFusionJob(await invoke('fusion_job_progress')); } catch (_) { /* keep waiting */ }
+  try { renderFusionResult(await invoke('fusion_result')); } catch (_) { /* keep waiting */ }
+}
+
+function renderFusionJob(job, now = Date.now()) {
+  const panel = $('f-job');
+  panel.hidden = !job;
+  panel.textContent = '';
+  if (!job) return;
+  const lines = [`${job.done ?? '?'} of ${job.total ?? '?'} designs done; ${job.failed ?? '?'} failed.`];
+  const updated = job.updated ? Date.parse(job.updated) : NaN;
+  if (Number.isFinite(updated)) {
+    const seconds = Math.max(0, Math.floor((now - updated) / 1000));
+    lines.push(`Last update ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min'} ago.`);
+    if (seconds >= 300) lines.push('Fusion may be busy with one large design.');
+  } else lines.push('Last update time unavailable.');
+  panel.textContent = lines.join('\n');
+  panel.style.whiteSpace = 'pre-line';
 }
 
 function renderAgent(agent, restart) {
