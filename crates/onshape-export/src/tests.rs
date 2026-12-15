@@ -2308,7 +2308,7 @@ fn injected_disk_space_warns_and_stops_after_finished_files() {
         let events = RefCell::new(Vec::new());
         let calls = std::cell::Cell::new(0);
         let probe = |path: &Path| {
-            assert_eq!(path, p);
+            assert_eq!(display_path(path), p);
             let n = calls.get();
             calls.set(n + 1);
             // Initial check and first item succeed; stop before the second item.
@@ -2341,9 +2341,10 @@ fn injected_disk_space_warns_and_stops_after_finished_files() {
             let summary = result.unwrap();
             assert_eq!(summary.saved, 1);
             assert_eq!(summary.halted.as_deref(), Some(disk::FULL));
-            assert!(p.join("onshape - Part Studio.onshape-bundle").is_file());
-            assert!(p.join("onshape - Part Studio.step").is_file());
-            assert_eq!(fake.translations, 0);
+            // The assembly comes first in the document; the Part Studio was not started.
+            assert!(p.join("onshape - Assembly.step").is_file());
+            assert!(!p.join("onshape - Part Studio.onshape-bundle").exists());
+            assert_eq!(fake.translations, 1);
             assert!(events
                 .borrow()
                 .iter()

@@ -927,10 +927,14 @@ mod unit_tests {
         ] {
             assert!(save_error(e).contains("FAT32"), "{e}");
         }
-        let other = save_error("No space left on device (os error 28)");
+        assert_eq!(
+            save_error("No space left on device (os error 28)"),
+            disk::FULL
+        );
+        let other = save_error("Permission denied (os error 13)");
         assert!(!other.contains("FAT32"));
         assert!(other.contains("free space"));
-        assert!(other.starts_with("Could not save the export: No space"));
+        assert!(other.starts_with("Could not save the export: Permission"));
     }
 
     #[test]
