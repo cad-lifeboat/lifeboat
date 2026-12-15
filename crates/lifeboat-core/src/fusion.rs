@@ -66,6 +66,35 @@ pub struct JobProgress {
     pub total: Option<u64>,
     pub failed: Option<u64>,
     pub updated: Option<String>,
+    pub step: Option<JobStep>,
+}
+
+/// Only known step codes and a recent timestamp leave the reader.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JobStep {
+    pub step: String,
+    pub started: f64,
+    /// A rough estimate for the designs still to export (Fusion Bulk Export after 0.7.0).
+    pub minutes_left: Option<u64>,
+}
+
+pub fn read_job_step(output: &Path) -> Option<JobStep> {
+    let value = crate::jobs::read_job(&output.join("progress.json")).ok()?;
+    let mut progress = JobStep {
+        step: value["step"].as_str()?.to_owned(),
+        started: value["started"].as_f64()?,
+        minutes_left: value["minutes_left"].as_u64(),
+    };
+    progress.minutes_left = progress.minutes_left.filter(|m| (1..1_000_000).contains(m));
+    if !matches!(progress.step.as_str(), "references" | "link_tree" | "open" | "inspect"
+        | "f3d" | "step" | "formats" | "close" | "thumbnail") {
+        return None;
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
+    if !progress.started.is_finite() || progress.started < now - 86400.0 || progress.started > now {
+        return None;
+    }
+    Some(progress)
 }
 
 pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
@@ -91,10 +120,20 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
             total: status["progress"]["total"].as_u64(),
             failed: status["counts"]["failed"].as_u64(),
             updated: updated.map(str::to_owned),
+            step: None,
         }));
     }
     running.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-    running.pop().map(|(_, _, progress)| progress)
+    running.pop().map(|(_, path, mut progress)| {
+        // Read only the selected job's output; progress is best effort during writes.
+        if let Some(id) = path.file_name().and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".status.json")) {
+            progress.step = crate::jobs::read_job(&path.with_file_name(format!("{id}.json")))
+                .ok().and_then(|job| job["output_dir"].as_str().map(PathBuf::from))
+                .and_then(|output| read_job_step(&output));
+        }
+        progress
+    })
 }
 
 pub const ADDIN_NAME: &str = "FusionBulkExport";

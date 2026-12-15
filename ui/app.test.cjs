@@ -917,3 +917,30 @@ test('Fusion polling refreshes running progress and clears it on completion', as
   await a.run('pollFusion()');
   assert.equal(a.el('f-job').hidden, true);
 });
+
+test('Fusion live steps use fixed labels and elapsed time and clear between designs', () => {
+  const a = app();
+  const now = Date.now();
+  const job = { updated: new Date(now).toISOString(), done: 1, total: 2 };
+  for (const [step, label] of [['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
+    ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
+    ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
+    ['thumbnail', 'Saving the thumbnail']]) {
+    a.run(`renderFusionJob(${JSON.stringify({...job, step: {step, started: now / 1000 - 65, name: 'private'}})}, ${now})`);
+    assert.ok(a.el('f-job').textContent.includes(label + ', 1 min 5 s.'));
+    assert.ok(!a.el('f-job').textContent.includes('private'));
+  }
+  for (const step of [null, {}, {step:'unknown', started:now / 1000},
+    {step:'open', started:now / 1000 - 86401}, {step:'open', started:'bad'},
+    {step:'open', started:now / 1000 + 1}]) {
+    a.run(`renderFusionJob(${JSON.stringify({...job, step})}, ${now})`);
+    assert.ok(!a.el('f-job').textContent.includes('min 5 s'));
+    assert.equal(a.el('f-job').textContent.split('\n').length, 2);
+  }
+  for (const [left, text] of [[1, 'about 1 minute.'], [20, 'about 20 minutes.'], [125, 'about 2 h 05 min.']]) {
+    a.run(`renderFusionJob(${JSON.stringify({...job, step: {step: 'open', started: now / 1000, minutes_left: left}})}, ${now})`);
+    assert.ok(a.el('f-job').textContent.includes('Time left: ' + text));
+  }
+  a.run('renderFusionJob(null)');
+  assert.equal(a.el('f-job').hidden, true);
+});

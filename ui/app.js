@@ -236,6 +236,22 @@ function renderFusionJob(job, now = Date.now()) {
   // A job Fusion never finished writing (it crashed) keeps "running": not shown after a day.
   if (now - Date.parse(job.updated) > 86400000) { panel.hidden = true; return; }
   const lines = [`${job.done ?? '?'} of ${job.total ?? '?'} items done; ${job.failed ?? '?'} failed.`];
+  const labels = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
+    ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
+    ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
+    ['thumbnail', 'Saving the thumbnail']]);
+  const step = job.step;
+  const elapsed = step && (now / 1000 - step.started);
+  if (labels.has(step?.step) && typeof step.started === 'number' &&
+      Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= 86400) {
+    const seconds = Math.floor(elapsed);
+    lines.push(`${labels.get(step.step)}, ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' s'}.`);
+    const left = step.minutes_left;
+    if (Number.isInteger(left) && left > 0) {
+      lines.push(`Time left: about ${left < 60 ? left + (left === 1 ? ' minute' : ' minutes')
+        : Math.floor(left / 60) + ' h ' + String(left % 60).padStart(2, '0') + ' min'}.`);
+    }
+  }
   const updated = job.updated ? Date.parse(job.updated) : NaN;
   if (Number.isFinite(updated)) {
     const seconds = Math.max(0, Math.floor((now - updated) / 1000));
