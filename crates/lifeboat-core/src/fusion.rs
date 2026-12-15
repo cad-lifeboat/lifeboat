@@ -17,6 +17,44 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+/// Optional diagnostics written by Fusion Bulk Export into autorun-result.json.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct JobResult {
+    #[serde(default)]
+    pub counts: std::collections::BTreeMap<String, u64>,
+    #[serde(default)]
+    pub seconds_per_step: Option<std::collections::BTreeMap<String, f64>>,
+    #[serde(default)]
+    pub stall_max_seconds: Option<f64>,
+    #[serde(default)]
+    pub stalls_over_5s: Option<u64>,
+}
+
+/// Read the most recently finished Fusion job's result, if it is still available.
+pub fn latest_job_result(home: &Path) -> Option<JobResult> {
+    let jobs = home.join(".cad-export").join("jobs");
+    let mut finished = Vec::new();
+    for entry in fs::read_dir(jobs).ok()?.flatten() {
+        let path = entry.path();
+        if !path.to_string_lossy().ends_with(".status.json") {
+            continue;
+        }
+        let status: serde_json::Value = match fs::read(&path)
+            .ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            Some(status) => status,
+            None => continue,
+        };
+        if matches!(status["state"].as_str(), Some("done" | "failed" | "canceled")) {
+            if let Some(result) = status["result"].as_str() {
+                finished.push((status["finished"].as_str().unwrap_or_default().to_owned(), result.to_owned()));
+            }
+        }
+    }
+    finished.sort();
+    let (_, path) = finished.last()?;
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
 pub const ADDIN_NAME: &str = "FusionBulkExport";
 pub const REPO: &str = "cad-lifeboat/fusion-bulk-export";
 pub const RELEASE_INFO_NAME: &str = "FusionBulkExport-release.json";

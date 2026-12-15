@@ -121,6 +121,7 @@ async function fusionOpen() {
     $('fusion-main').hidden = true;
     return;
   }
+  renderFusionResult(await invoke('fusion_result').catch(() => null));
   const inst = status.installed;
   $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
   const offer = status.offer;
@@ -214,7 +215,10 @@ function showSteps(agent, restart) {
   renderAgent(agent, restart);
   fusionStopWatching();
   fusionWatch = setInterval(async () => {
-    try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+    try {
+      renderAgent(await invoke('fusion_agent'), restart);
+      renderFusionResult(await invoke('fusion_result'));
+    } catch (_) { /* keep waiting */ }
   }, 3000);
 }
 
@@ -227,6 +231,27 @@ function renderAgent(agent, restart) {
     ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
     : 'Waiting for the add-in to start in Fusion…';
   if (on) restart = false;
+}
+
+function renderFusionResult(result) {
+  const lines = [];
+  if (result) {
+    if (result.counts) lines.push(Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join('; '));
+    const steps = result.seconds_per_step;
+    const seconds = value => Number(value).toFixed(1);
+    if (steps != null) {
+      const total = Object.values(steps).reduce((sum, value) => sum + value, 0);
+      const other = Object.entries(steps).reduce((sum, [key, value]) =>
+        sum + (['open', 'step', 'f3d', 'formats'].includes(key) ? 0 : value), 0);
+      lines.push(`Time per design: ${seconds(total)} s (opening ${seconds(steps.open || 0)} s, STEP ${seconds(steps.step || 0)} s, .f3d ${seconds(steps.f3d || 0)} s, other ${seconds(other)} s)`);
+    }
+    if (result.stall_max_seconds != null && result.stalls_over_5s != null) {
+      lines.push(`Fusion paused at most ${seconds(result.stall_max_seconds)} s; ${result.stalls_over_5s} times over 5 s`);
+    }
+  }
+  $('f-result').textContent = lines.filter(Boolean).join('\n');
+  $('f-result').style.whiteSpace = 'pre-line';
+  $('f-result').hidden = !lines.some(Boolean);
 }
 
 function fusionStopWatching() {

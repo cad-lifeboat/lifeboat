@@ -796,3 +796,35 @@ fn zip_entries_preserve_unix_modes_and_check_crc() {
         .read_to_end(&mut Vec::new())
         .is_err());
 }
+
+#[test]
+fn job_result_optional_diagnostics() {
+    let old: JobResult = serde_json::from_str(r#"{"counts":{"exported":2}}"#).unwrap();
+    assert_eq!(old.counts["exported"], 2);
+    assert!(old.seconds_per_step.is_none());
+    assert!(old.stall_max_seconds.is_none());
+    assert!(old.stalls_over_5s.is_none());
+    let new: JobResult = serde_json::from_str(r#"{
+        "counts":{"exported":2},
+        "seconds_per_step":{"open":1.5,"step":2,"f3d":3,"formats":4,"close":0.5},
+        "stall_max_seconds":6.5,"stalls_over_5s":0
+    }"#).unwrap();
+    assert_eq!(new.seconds_per_step.unwrap()["close"], 0.5);
+    assert_eq!(new.stall_max_seconds, Some(6.5));
+    assert_eq!(new.stalls_over_5s, Some(0));
+}
+
+#[test]
+fn latest_finished_job_result_reaches_command_payload() {
+    let home = tempfile::tempdir().unwrap();
+    let jobs = home.path().join(".cad-export/jobs");
+    fs::create_dir_all(&jobs).unwrap();
+    let result = home.path().join("autorun-result.json");
+    fs::write(&result, r#"{"counts":{"exported":1},"seconds_per_step":{"open":2}}"#).unwrap();
+    fs::write(jobs.join("finished.status.json"), serde_json::to_vec(&serde_json::json!({
+        "state":"done", "finished":"2026-12-14T12:00:00Z", "result":result
+    })).unwrap()).unwrap();
+    let parsed = latest_job_result(home.path()).unwrap();
+    assert_eq!(parsed.counts["exported"], 1);
+    assert_eq!(parsed.seconds_per_step.unwrap()["open"], 2.0);
+}
