@@ -2388,3 +2388,133 @@ fn unavailable_space_probe_warns_and_allows_export() {
         matches!(&events.borrow()[0], Event::Step { text } if text.contains("could not check free space"))
     );
 }
+
+#[test]
+fn resume_after_every_write_and_request_in_three_studios() {
+    const STUDIOS: [&str; 3] = [
+        "0123456789abcdef01234567",
+        "0123456789abcdef01234568",
+        "0123456789abcdef01234569",
+    ];
+    struct Three {
+        fake: Fake,
+        requests: Vec<String>,
+    }
+    impl Transport for Three {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            fault::point();
+            self.requests.push(path.to_owned());
+            let mut response = self.fake.call(method, path, query, body, binary)?;
+            if path.ends_with("/elements") {
+                response.text = Value::Array(
+                    STUDIOS.iter().enumerate().map(|(i, id)| {
+                        json!({"id": id, "name": format!("Studio {i}"),
+                            "elementType": "PARTSTUDIO"})
+                    }).collect(),
+                ).to_string();
+            }
+            fault::point();
+            Ok(response)
+        }
+    }
+    fn transport() -> Three {
+        Three {
+            fake: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            requests: Vec::new(),
+        }
+    }
+    fn snapshot(path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if !name.ends_with(".onshape-bundle") && !name.ends_with(".step") {
+                continue;
+            }
+            let mut bytes = std::fs::read(&path).unwrap();
+            if name.ends_with(".onshape-bundle") {
+                assert!(bundle::valid_tail(&path), "{name}");
+                let mut offset = 0;
+                let mut members = Vec::new();
+                while bytes[offset..offset + 4] == 0x04034b50u32.to_le_bytes() {
+                    let size = u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap()) as usize;
+                    let len = u16::from_le_bytes(bytes[offset + 26..offset + 28].try_into().unwrap()) as usize;
+                    let extra = u16::from_le_bytes(bytes[offset + 28..offset + 30].try_into().unwrap()) as usize;
+                    let member = std::str::from_utf8(&bytes[offset + 30..offset + 30 + len]).unwrap();
+                    let data = bundle::stored_member(&bytes, member).unwrap().unwrap();
+                    let data = if member == "manifest.json" {
+                        let mut manifest: Value = serde_json::from_slice(data).unwrap();
+                        // This field describes the current run, including discovery requests.
+                        manifest.as_object_mut().unwrap().remove("calls");
+                        serde_json::to_vec(&manifest).unwrap()
+                    } else {
+                        data.to_vec()
+                    };
+                    members.push((member.to_owned(), data));
+                    offset += 30 + len + extra + size;
+                }
+                bytes = bundle::zip(&members);
+            }
+            files.insert(name, bytes);
+        }
+        files
+    }
+    let run = |path: &Path, fake: &mut Three| {
+        let mut opts = Options::new(path.join("profile"), path.to_owned());
+        opts.state_file = Some(path.join("state"));
+        opts.min_interval = Duration::ZERO;
+        opts.save_step = true;
+        export_with_transport(
+            &[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)),
+            fake, &FakeClock(RefCell::new(UNIX_EPOCH)),
+        ).unwrap()
+    };
+    let baseline = dir();
+    fault::COUNTER.with(|c| c.set(Some((0, usize::MAX))));
+    let result = run(&baseline, &mut transport());
+    let points = fault::COUNTER.with(|c| c.replace(None).unwrap().0);
+    assert_eq!((result.saved, result.failed), (3, 0));
+    let expected = snapshot(&baseline);
+    assert_eq!(expected.len(), 6);
+    for stop in 0..points {
+        let path = dir();
+        fault::COUNTER.with(|c| c.set(Some((0, stop))));
+        let interrupted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run(&path, &mut transport())
+        }));
+        fault::COUNTER.with(|c| c.set(None));
+        assert!(interrupted.is_err(), "unreached interruption {stop}");
+        // Check final names before repair, including the bundle/progress commit gap.
+        for (name, bytes) in snapshot(&path) {
+            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+        }
+        let mut state = resume::load(Some(&path.join("state"))).unwrap();
+        resume::recover(&path, &mut state);
+        let finished: Vec<_> = state.iter().map(|r| r.element.clone()).collect();
+        let mut fake = transport();
+        let result = run(&path, &mut fake);
+        assert_eq!(result.failed, 0, "resume at {stop}");
+        assert_eq!(result.saved + result.skipped, 3);
+        for id in finished {
+            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{id}/"))),
+                "requested finished studio at {stop}");
+        }
+        assert_eq!(snapshot(&path), expected, "output at {stop}");
+        let state = resume::load(Some(&path.join("state"))).unwrap();
+        assert_eq!(state.len(), 3, "progress at {stop}");
+        std::fs::remove_dir_all(path).unwrap();
+    }
+    std::fs::remove_dir_all(baseline).unwrap();
+}

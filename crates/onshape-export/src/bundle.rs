@@ -510,6 +510,10 @@ fn zip_to(
     check: &dyn Fn() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom};
+    #[cfg(test)]
+    let mut out = fault::Writer(out);
+    #[cfg(test)]
+    use std::io::Write;
     let invalid = || std::io::Error::other("The export is too large for this archive format.");
     let mut metadata = entries
         .iter()

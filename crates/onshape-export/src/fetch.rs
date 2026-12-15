@@ -35,8 +35,22 @@ pub trait Transport {
     ) -> Result<Response, String> {
         let mut response = self.call_origin(origin, "GET", path, "", None, true)?;
         if (200..300).contains(&response.status) {
-            std::io::Write::write_all(output, response.text.as_bytes())
+            #[cfg(test)]
+            super::fault::point();
+            #[cfg(test)]
+            let data = {
+                let (first, rest) = response.text.as_bytes().split_at(response.text.len() / 2);
+                std::io::Write::write_all(output, first)
+                    .map_err(|e| format!("Could not save download: {e}"))?;
+                super::fault::point();
+                rest
+            };
+            #[cfg(not(test))]
+            let data = response.text.as_bytes();
+            std::io::Write::write_all(output, data)
                 .map_err(|e| format!("Could not save download: {e}"))?;
+            #[cfg(test)]
+            super::fault::point();
             response.text.clear();
         }
         Ok(response)
