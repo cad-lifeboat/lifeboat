@@ -569,7 +569,9 @@ fn item_log(
 ) -> Result<(), String> {
     use std::io::Write;
     let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
-    writeln!(
+    #[cfg(test)]
+    fault::point();
+    let result = writeln!(
         log,
         "{}\t{} / {}\t{}",
         time::iso(clock.now()),
@@ -578,7 +580,10 @@ fn item_log(
         clean(result)
     )
     .and_then(|_| log.flush())
-    .map_err(bundle::save_error)
+    .map_err(bundle::save_error);
+    #[cfg(test)]
+    fault::point();
+    result
 }
 /// Lists selected Part Studios at an immutable document revision.
 pub fn list_part_studios(
@@ -725,9 +730,13 @@ impl PendingFile {
         self.file.as_mut().unwrap()
     }
     fn commit(mut self, destination: &Path) -> std::io::Result<()> {
+        #[cfg(test)]
+        fault::point();
         self.file().sync_all()?;
         drop(self.file.take());
         std::fs::rename(&self.path, destination)?;
+        #[cfg(test)]
+        fault::point();
         // Make the rename itself durable (Unix; Windows has no directory handle for this).
         #[cfg(unix)]
         {
@@ -749,9 +758,45 @@ impl Drop for PendingFile {
 fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut pending = PendingFile::new(path)?;
-    pending.file().write_all(data)?;
+    #[cfg(test)]
+    let mut output = fault::Writer(pending.file());
+    #[cfg(not(test))]
+    let output = pending.file();
+    #[cfg(test)]
+    let output = &mut output;
+    output.write_all(data)?;
     pending.commit(path)
 }
+// Thread-local so unrelated tests cannot consume an interruption point.
+#[cfg(test)]
+mod fault {
+    use std::cell::Cell;
+    thread_local! {
+        pub static COUNTER: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+    }
+    pub fn point() {
+        COUNTER.with(|counter| {
+            if let Some((seen, stop)) = counter.get() {
+                counter.set(Some((seen + 1, stop)));
+                assert_ne!(seen, stop, "injected export interruption");
+            }
+        });
+    }
+    pub struct Writer<T>(pub T);
+    impl<T: std::io::Write> std::io::Write for Writer<T> {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            point();
+            // Interrupt with a genuinely partial pending file as well.
+            let n = self.0.write(&bytes[..bytes.len().div_ceil(2)])?;
+            point();
+            Ok(n)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.0.flush()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
