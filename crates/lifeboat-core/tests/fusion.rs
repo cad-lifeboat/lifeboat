@@ -872,3 +872,45 @@ fn running_progress_reads_status_fields_and_ignores_finished_or_partial_files() 
     assert!(progress.total.is_none());
     assert!(progress.failed.is_none());
 }
+
+#[test]
+fn live_step_reader_is_best_effort_and_allows_only_recent_known_steps() {
+    let output = tempfile::tempdir().unwrap();
+    let path = output.path().join("progress.json");
+    assert!(read_job_step(output.path()).is_none());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    for step in ["references", "link_tree", "open", "inspect", "f3d", "step", "formats", "close", "thumbnail"] {
+        fs::write(&path, serde_json::json!({"step":step,"started":now - 65.0,"name":"private"}).to_string()).unwrap();
+        let progress = read_job_step(output.path()).unwrap();
+        assert_eq!(progress.step, step);
+        assert_eq!(progress.started, now - 65.0);
+        assert_eq!(progress.minutes_left, None);
+    }
+    for (left, expected) in [(serde_json::json!(20), Some(20)), (serde_json::json!(0), None), (serde_json::json!("20"), None), (serde_json::json!(-5), None)] {
+        fs::write(&path, serde_json::json!({"step":"open","started":now,"minutes_left":left}).to_string()).unwrap();
+        assert_eq!(read_job_step(output.path()).unwrap().minutes_left, expected);
+    }
+    for bad in [String::new(), "{".into(), "{}".into(), "[]".into(),
+        serde_json::json!({"step":"unknown","started":now}).to_string(),
+        serde_json::json!({"step":"open","started":now - 86401.0}).to_string(),
+        serde_json::json!({"step":"open","started":now + 3600.0}).to_string(),
+        serde_json::json!({"step":"open","started":"today"}).to_string()] {
+        fs::write(&path, bad).unwrap();
+        assert!(read_job_step(output.path()).is_none());
+    }
+}
+
+#[test]
+fn running_job_reads_step_from_its_request_output() {
+    let home = tempfile::tempdir().unwrap();
+    let jobs = home.path().join(".cad-export/jobs");
+    fs::create_dir_all(&jobs).unwrap();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+    fs::write(home.path().join("progress.json"), serde_json::json!({"step":"open","started":now}).to_string()).unwrap();
+    fs::write(jobs.join("live.json"), serde_json::json!({"output_dir":home.path()}).to_string()).unwrap();
+    fs::write(jobs.join("live.status.json"), r#"{"state":"running"}"#).unwrap();
+    assert_eq!(running_job_progress(home.path()).unwrap().step.unwrap().step, "open");
+    fs::write(jobs.join("live.status.json"), r#"{"state":"done"}"#).unwrap();
+    assert!(running_job_progress(home.path()).is_none());
+}
