@@ -121,6 +121,7 @@ async function fusionOpen() {
     return;
   }
   renderFusionResult(await invoke('fusion_result').catch(() => null));
+  fusionAddinVersion = status.installed?.version;
   const inst = status.installed;
   $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
   const offer = status.offer;
@@ -182,6 +183,7 @@ $('f-install').addEventListener('click', async () => {
     const done = await invoke('fusion_install');
     progress.hidden = true;
     button.hidden = true;
+    fusionAddinVersion = done.version;
     $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
     const panel = $('f-done');
     panel.textContent = '';
@@ -233,7 +235,48 @@ function renderAgent(agent, restart) {
   if (on) restart = false;
 }
 
+// Only fixed labels and validated numeric values may cross the clipboard boundary.
+// OS: 0 unknown, 1 macOS, 2 Windows, 3 Linux.
+// Stop: 0 none, 1 memory, 2 account changed, 3 failing, 4 output missing,
+// 5 disk full, 6 output unwritable, 7 unknown. Missing measurements use -1.
+let fusionAddinVersion;
+let fusionResult = null;
+function fusionDiagnostics(info, addinVersion, result) {
+  const number = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : -1;
+  const version = value => typeof value === 'string' && /^\d+\.\d+\.\d+$/.test(value) ? value : '-1';
+  const os = new Map([['macos', 1], ['windows', 2], ['linux', 3]]);
+  const stops = new Map([[null, 0], ['memory', 1], ['account_changed', 2],
+    ['failing', 3], ['output_missing', 4], ['disk_full', 5], ['output_unwritable', 6]]);
+  const lines = ['diagnostics: 1', 'app_version: ' + version(info?.version),
+    'addin_version: ' + version(addinVersion), 'os: ' + (os.get(info?.os) ?? 0)];
+  for (const key of ['hubs', 'projects', 'files', 'designs', 'unreadable', 'exported',
+    'up_to_date', 'files_up_to_date', 'skipped', 'unsupported', 'failed']) {
+    lines.push('count_' + key + ': ' + number(result?.counts?.[key]));
+  }
+  for (const key of ['open', 'step', 'f3d', 'formats', 'close']) {
+    lines.push('seconds_per_design_' + key + ': ' + number(result?.seconds_per_step?.[key]));
+  }
+  lines.push('longest_pause_seconds: ' + number(result?.stall_max_seconds),
+    'pauses_over_5s: ' + number(result?.stalls_over_5s),
+    'stop_code: ' + (result == null ? -1 : stops.get(result.stopped_code ?? null) ?? 7));
+  return lines.join('\n');
+}
+$('f-copy-diagnostics').addEventListener('click', async () => {
+  const button = $('f-copy-diagnostics');
+  button.disabled = true;
+  try {
+    const info = await invoke('app_info');
+    await navigator.clipboard.writeText(fusionDiagnostics(info, fusionAddinVersion, fusionResult));
+    message($('f-copy-message'), 'Diagnostics copied.');
+  } catch (_) {
+    message($('f-copy-message'), 'Could not copy diagnostics. Try again.', 'error');
+  } finally {
+    button.disabled = false;
+  }
+});
+
 function renderFusionResult(result) {
+  fusionResult = result;
   const lines = [];
   if (result) {
     if (result.counts) lines.push(Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join('; '));

@@ -801,17 +801,19 @@ fn zip_entries_preserve_unix_modes_and_check_crc() {
 fn job_result_optional_diagnostics() {
     let old: JobResult = serde_json::from_str(r#"{"counts":{"exported":2}}"#).unwrap();
     assert_eq!(old.counts["exported"], 2);
+    assert!(old.stopped_code.is_none());
     assert!(old.seconds_per_step.is_none());
     assert!(old.stall_max_seconds.is_none());
     assert!(old.stalls_over_5s.is_none());
     let new: JobResult = serde_json::from_str(r#"{
         "counts":{"exported":2},
         "seconds_per_step":{"open":1.5,"step":2,"f3d":3,"formats":4,"close":0.5},
-        "stall_max_seconds":6.5,"stalls_over_5s":0
+        "stall_max_seconds":6.5,"stalls_over_5s":0,"stopped_code":"memory"
     }"#).unwrap();
     assert_eq!(new.seconds_per_step.unwrap()["close"], 0.5);
     assert_eq!(new.stall_max_seconds, Some(6.5));
     assert_eq!(new.stalls_over_5s, Some(0));
+    assert_eq!(new.stopped_code.as_deref(), Some("memory"));
 }
 
 #[test]

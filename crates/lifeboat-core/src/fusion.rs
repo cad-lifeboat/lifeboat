@@ -21,6 +21,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct JobResult {
     #[serde(default)]
+    pub stopped_code: Option<String>,
+    #[serde(default)]
     pub counts: std::collections::BTreeMap<String, u64>,
     #[serde(default)]
     pub seconds_per_step: Option<std::collections::BTreeMap<String, f64>>,
