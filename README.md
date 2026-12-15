@@ -74,6 +74,16 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
+### During a Fusion export
+
+Fusion may show **Not Responding** for a few seconds while exporting one design. This is normal.
+The summary after the export shows the time per design and how long Fusion paused.
+
+If a pause lasts over a minute or the export seems stuck, wait a little longer first.
+Then check **FusionBulkExport** in Fusion's **Shift+S** add-in window to see whether it is running.
+If the export still does not move on, restart Fusion. Run the export again. It carries on
+from where it stopped.
+
 ## Privacy
 
 - Saved designs stay on your computer. CAD Lifeboat has no account, no server, and no analytics.
