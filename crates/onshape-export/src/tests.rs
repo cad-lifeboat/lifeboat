@@ -2518,3 +2518,109 @@ fn resume_after_every_write_and_request_in_three_studios() {
     }
     std::fs::remove_dir_all(baseline).unwrap();
 }
+
+#[test]
+fn export_diagnostics_do_not_publish_credentials() {
+    struct PrivateTransport {
+        fake: Fake,
+        diagnostic: String,
+        mode: u8,
+        exercised: bool,
+    }
+    impl Transport for PrivateTransport {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            if path.ends_with("/export/step") && self.mode == 0 {
+                self.exercised = true;
+                return Ok(Response {
+                    status: 200,
+                    text: json!({"requestState":"FAILED", "failureReason":self.diagnostic}).to_string(),
+                    retry_after: None,
+                    remaining: None,
+                });
+            }
+            if path.ends_with("/export/step") {
+                return Ok(Response {
+                    status: 200,
+                    text: json!({"requestState":"DONE", "resultExternalDataIds":[self.diagnostic]}).to_string(),
+                    retry_after: None,
+                    remaining: None,
+                });
+            }
+            if path.contains("/externaldata/") {
+                // The response supplied the private download reference; it is now
+                // in the outgoing request too. A transport can echo that request.
+                assert!(path.contains(&self.diagnostic));
+                self.exercised = true;
+                if self.mode == 1 {
+                    return Err(format!("Download failed: {path}"));
+                }
+                return Ok(Response {
+                    status: 400,
+                    text: self.diagnostic.clone(),
+                    retry_after: None,
+                    remaining: None,
+                });
+            }
+            self.fake.call(method, path, query, body, binary)
+        }
+    }
+    fn scan(path: &Path, secrets: &[&str]) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            for secret in secrets {
+                assert!(!path.to_string_lossy().contains(secret));
+            }
+            if path.is_dir() {
+                scan(&path, secrets);
+            } else {
+                let bytes = std::fs::read(path).unwrap();
+                for secret in secrets {
+                    assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()));
+                }
+            }
+        }
+    }
+    let secrets = ["plantedCookieValue", "plantedApiKey", "plantedAuthValue", "plantedUrlToken"];
+    for diagnostic in [
+        "Cookie: session=plantedCookieValue; other=plantedCookieValue",
+        "X-API-Key: plantedApiKey",
+        "Authorization: Bearer plantedAuthValue",
+        "https://download.invalid/file?token=plantedUrlToken",
+    ] {
+        for mode in 0..3 {
+            let out = dir();
+            let mut opts = Options::new(out.join("profile"), out.clone());
+            opts.min_interval = Duration::ZERO;
+            let mut transport = PrivateTransport {
+                fake: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+                diagnostic: diagnostic.into(),
+                mode,
+                exercised: false,
+            };
+            let events = RefCell::new(Vec::new());
+            let summary = export_with_transport(
+                &[link()], &opts, &|event| events.borrow_mut().push(event),
+                Arc::new(AtomicBool::new(false)), &mut transport,
+                &FakeClock(RefCell::new(UNIX_EPOCH)),
+            ).unwrap();
+            assert!(transport.exercised);
+            assert_eq!(summary.failed, 1);
+            assert_eq!(summary.saved, 0);
+            let visible = serde_json::to_string(&*events.borrow()).unwrap();
+            assert!(events.borrow().iter().any(|event| matches!(event, Event::Error { .. })));
+            for secret in secrets {
+                assert!(!visible.contains(secret));
+                assert!(!format!("{summary:?}").contains(secret));
+            }
+            assert!(out.join("lifeboat-onshape.log").is_file());
+            scan(&out, &secrets);
+        }
+    }
+}

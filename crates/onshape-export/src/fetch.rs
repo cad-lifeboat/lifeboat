@@ -138,7 +138,9 @@ impl<'a> Fetcher<'a> {
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.host = links::valid_host(host).ok_or("Invalid Onshape host.")?;
-        self.transport.navigate(&format!("https://{}/", self.host))
+        self.transport
+            .navigate(&format!("https://{}/", self.host))
+            .map_err(|e| public_diagnostic(&e))
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
@@ -245,7 +247,7 @@ impl<'a> Fetcher<'a> {
                     network += 1;
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(public_diagnostic(&e)),
             };
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
@@ -427,12 +429,38 @@ pub(crate) fn endpoint_group(path: &str) -> String {
 }
 pub(crate) fn translation_failure(job: &Value) -> String {
     let reason = job["failureReason"].as_str().unwrap_or("");
+    let diagnostic = public_diagnostic(reason);
     if limit_message(reason) || reason.to_lowercase().contains("limit") {
-        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; Onshape resets it within a day. {reason}")
+        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; Onshape resets it within a day. {diagnostic}")
     } else {
         format!(
-            "{reason} (Onshape answered {})",
-            job["requestState"].as_str().unwrap_or("unknown")
+            "{diagnostic} (Onshape answered {})",
+            public_diagnostic(job["requestState"].as_str().unwrap_or("unknown"))
         )
+    }
+}
+
+/// Remote diagnostics can contain echoed headers and signed URLs. Suppress the entire
+/// diagnostic when it contains credential material: partial masking risks leaving a
+/// second cookie or a URL signature behind. Keep ordinary geometry errors useful.
+fn public_diagnostic(text: &str) -> String {
+    let lower = text.to_ascii_lowercase();
+    if [
+        "cookie",
+        "authorization",
+        "api_key",
+        "api-key",
+        "apikey",
+        "token",
+        "signature",
+        "https://",
+        "http://",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+    {
+        "Onshape's error text was left out because it may contain sign-in details.".into()
+    } else {
+        text.to_owned()
     }
 }
