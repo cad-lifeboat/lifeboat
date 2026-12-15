@@ -3,10 +3,12 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import sys
+import subprocess
 import tomllib
 import urllib.request
 
@@ -110,21 +112,35 @@ def fetch(url):
         return response.read()
 
 
-def verify(root, tag, download=False, get=fetch, allow_missing_mac=False):
-    """Check the published release anonymously. Returns a list of (ok, message)."""
+def fetch_draft(url):
+    """Use gh authentication for draft metadata and binary asset downloads."""
+    accept = 'application/octet-stream' if '/releases/assets/' in url else 'application/vnd.github+json'
+    return subprocess.run(['gh', 'api', url, '-H', f'Accept: {accept}'],
+                          check=True, capture_output=True).stdout
+
+
+def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=False):
+    """Check a published release or an authenticated draft. Returns (ok, message) pairs."""
     results = []
 
     def record(ok, message):
         results.append((bool(ok), message))
         return ok
 
+    get = get or (fetch_draft if draft else fetch)
+    repo = os.environ.get('GH_REPO') or os.environ.get('GITHUB_REPOSITORY') or 'cad-lifeboat/lifeboat'
+    url = f'https://api.github.com/repos/{repo}/releases/tags/{tag}' if draft else LATEST_URL
+    label = 'draft' if draft else 'latest'
     try:
-        release = json.loads(get(LATEST_URL))
+        release = json.loads(get(url))
     except Exception as error:
-        record(False, f'latest release fetch: {error}')
+        record(False, f'{label} release fetch: {error}')
         return results
-    record(release.get('tag_name') == tag, f'latest tag is {tag} (got {release.get("tag_name")})')
-    record(not release.get('draft') and not release.get('prerelease'), 'not a draft or prerelease')
+    record(release.get('tag_name') == tag, f'{label} tag is {tag} (got {release.get("tag_name")})')
+    if draft:
+        record(release.get('draft') and not release.get('prerelease'), 'is a draft and not a prerelease')
+    else:
+        record(not release.get('draft') and not release.get('prerelease'), 'not a draft or prerelease')
     assets = {a.get('name'): a for a in release.get('assets', [])}
     version = tag.removeprefix('v')
     missing_mac = installer_names(version)[0] not in assets
@@ -137,7 +153,7 @@ def verify(root, tag, download=False, get=fetch, allow_missing_mac=False):
     sums = {}
     if 'SHA256SUMS' in assets:
         try:
-            text = get(assets['SHA256SUMS']['browser_download_url']).decode('utf-8')
+            text = get(assets['SHA256SUMS']['url' if draft else 'browser_download_url']).decode('utf-8')
             for line in text.splitlines():
                 digest, _, name = line.partition('  ')
                 sums[name] = digest
@@ -153,7 +169,7 @@ def verify(root, tag, download=False, get=fetch, allow_missing_mac=False):
                 record(False, f'sha256 of {name} (not available)')
                 continue
             try:
-                digest = hashlib.sha256(get(assets[name]['browser_download_url'])).hexdigest()
+                digest = hashlib.sha256(get(assets[name]['url' if draft else 'browser_download_url'])).hexdigest()
                 record(digest == sums[name], f'sha256 of {name} matches SHA256SUMS')
             except Exception as error:
                 record(False, f'sha256 of {name}: {error}')
@@ -181,6 +197,8 @@ if __name__ == '__main__':
     parser.add_argument('--source', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--download', action='store_true')
+    parser.add_argument('--draft', action='store_true',
+                        help='Verify the tagged draft using gh and GH_TOKEN')
     parser.add_argument('--allow-missing-mac', action='store_true',
                         help='Explicitly permit the four non-Mac installers')
     parser.add_argument('--notes-output', type=Path)
@@ -198,7 +216,7 @@ if __name__ == '__main__':
     if args.command == 'verify':
         if not args.tag:
             parser.error('verify requires --tag')
-        results = verify(Path.cwd(), args.tag, args.download, allow_missing_mac=args.allow_missing_mac)
+        results = verify(Path.cwd(), args.tag, args.download, allow_missing_mac=args.allow_missing_mac, draft=args.draft)
         for ok, message in results:
             print(f'{"OK" if ok else "FAIL"}: {message}')
         sys.exit(0 if all(ok for ok, _ in results) else 1)
