@@ -751,3 +751,13 @@ test('sign-in needed text, history failure shows an error', async () => {
   await bad.run('eventsReady');
   assert.equal(bad.el('o-message').textContent, 'Error: Error: No history');
 });
+
+test('Fusion result shows optional timing and zero stall counts', () => {
+  const a = app();
+  a.run(`renderFusionResult({seconds_per_step:{open:1,step:2,f3d:3,formats:4,close:5},stall_max_seconds:6,stalls_over_5s:0})`);
+  assert.equal(a.el('f-result').textContent, 'Time per design: 15.0 s (opening 1.0 s, STEP 2.0 s, .f3d 3.0 s, other 5.0 s)\nFusion paused at most 6.0 s; 0 times over 5 s');
+  a.run('renderFusionResult({counts:{exported:2}})');
+  assert.equal(a.el('f-result').textContent, 'exported: 2');
+  a.run('renderFusionResult(null)');
+  assert.equal(a.el('f-result').hidden, true);
+});

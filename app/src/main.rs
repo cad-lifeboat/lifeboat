@@ -77,6 +77,11 @@ fn fusion_agent() -> Result<fusion::Agent, String> {
     Ok(fusion::agent(&home()?))
 }
 
+#[tauri::command]
+fn fusion_result() -> Result<Option<fusion::JobResult>, String> {
+    Ok(fusion::latest_job_result(&home()?))
+}
+
 #[derive(Clone, Serialize)]
 struct Progress {
     phase: String,
@@ -172,6 +177,7 @@ fn main() {
             set_zoom,
             fusion_status,
             fusion_agent,
+            fusion_result,
             fusion_install,
             choose_folder,
             default_folder,
