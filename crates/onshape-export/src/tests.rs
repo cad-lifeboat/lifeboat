@@ -2389,16 +2389,16 @@ fn unavailable_space_probe_warns_and_allows_export() {
     );
 }
 
-#[test]
-fn resume_after_every_write_and_request_in_three_studios() {
+mod crash_fixture {
+    use super::*;
     const STUDIOS: [&str; 3] = [
         "0123456789abcdef01234567",
         "0123456789abcdef01234568",
         "0123456789abcdef01234569",
     ];
-    struct Three {
+    pub(super) struct Three {
         fake: Fake,
-        requests: Vec<String>,
+        pub(super) requests: Vec<String>,
     }
     impl Transport for Three {
         fn call(
@@ -2424,7 +2424,7 @@ fn resume_after_every_write_and_request_in_three_studios() {
             Ok(response)
         }
     }
-    fn transport() -> Three {
+    pub(super) fn transport() -> Three {
         Three {
             fake: Fake {
                 limited: false,
@@ -2435,7 +2435,7 @@ fn resume_after_every_write_and_request_in_three_studios() {
             requests: Vec::new(),
         }
     }
-    fn snapshot(path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    pub(super) fn snapshot(path: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
         let mut files = std::collections::BTreeMap::new();
         for entry in std::fs::read_dir(path).unwrap() {
             let path = entry.unwrap().path();
@@ -2473,7 +2473,7 @@ fn resume_after_every_write_and_request_in_three_studios() {
         }
         files
     }
-    let run = |path: &Path, fake: &mut Three| {
+    pub(super) fn run(path: &Path, fake: &mut dyn Transport) -> Summary {
         let mut opts = Options::new(path.join("profile"), path.to_owned());
         opts.state_file = Some(path.join("state"));
         opts.min_interval = Duration::ZERO;
@@ -2482,7 +2482,12 @@ fn resume_after_every_write_and_request_in_three_studios() {
             &[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)),
             fake, &FakeClock(RefCell::new(UNIX_EPOCH)),
         ).unwrap()
-    };
+    }
+}
+
+#[test]
+fn resume_after_every_write_and_request_in_three_studios() {
+    use crash_fixture::*;
     let baseline = dir();
     fault::COUNTER.with(|c| c.set(Some((0, usize::MAX))));
     let result = run(&baseline, &mut transport());
@@ -2625,4 +2630,118 @@ fn export_diagnostics_do_not_publish_credentials() {
             scan(&out, &secrets);
         }
     }
+}
+
+// A line-framed loopback server keeps the fake API in the parent while the real
+// export, streaming writes and atomic commits run in the disposable child.
+struct CrashServerTransport(std::net::SocketAddr);
+impl Transport for CrashServerTransport {
+    fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+        use std::io::{BufRead, Write};
+        fault::point();
+        let mut socket = std::net::TcpStream::connect(self.0).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        writeln!(socket, "{}", json!([method, path, query, body, binary])).unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(socket).read_line(&mut line).unwrap();
+        let reply: Value = serde_json::from_str(&line).unwrap();
+        fault::point();
+        Ok(Response { status: reply[0].as_u64().unwrap() as u16,
+            text: reply[1].as_str().unwrap().into(), retry_after: None, remaining: None })
+    }
+}
+
+#[test]
+#[ignore = "entry point for the hard-kill resume test"]
+fn hard_kill_export_child() {
+    let path = PathBuf::from(std::env::var_os("ONSHAPE_KILL_ROOT").unwrap());
+    let stop = std::env::var("ONSHAPE_KILL_STOP").unwrap().parse().unwrap();
+    fault::COUNTER.with(|c| c.set(Some((0, stop))));
+    let mut http = CrashServerTransport(std::env::var("ONSHAPE_KILL_SERVER").unwrap().parse().unwrap());
+    crash_fixture::run(&path, &mut http);
+}
+
+#[test]
+fn resume_after_hard_kill() {
+    use crash_fixture::*;
+    use std::io::{BufRead, Write};
+    // Always reap the child, including when an assertion or timeout fails.
+    struct Child(std::process::Child);
+    impl Drop for Child {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let baseline = dir();
+    fault::COUNTER.with(|c| c.set(Some((0, usize::MAX))));
+    assert_eq!(run(&baseline, &mut transport()).saved, 3);
+    let points = fault::COUNTER.with(|c| c.replace(None).unwrap().0);
+    let expected = snapshot(&baseline);
+    assert_eq!(expected.len(), 6);
+    let mut stops: Vec<_> = (0..points.min(64)).collect();
+    stops.extend([points / 2, points - 2, points - 1]);
+    stops.sort_unstable();
+    stops.dedup();
+    let mut saw_partial = false;
+    for stop in stops {
+        let path = dir();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let mut fake = transport();
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                let mut line = String::new();
+                std::io::BufReader::new(socket.try_clone().unwrap()).read_line(&mut line).unwrap();
+                if line.is_empty() { break; }
+                let request: Value = serde_json::from_str(&line).unwrap();
+                let reply = fake.call(request[0].as_str().unwrap(), request[1].as_str().unwrap(),
+                    request[2].as_str().unwrap(), if request[3].is_null() { None } else { Some(request[3].clone()) },
+                    request[4].as_bool().unwrap()).unwrap();
+                writeln!(socket, "{}", json!([reply.status, reply.text])).unwrap();
+            }
+        });
+        let mut child = Child(std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::hard_kill_export_child", "--ignored", "--nocapture"])
+            .env("ONSHAPE_KILL_CHILD", "1")
+            .env("ONSHAPE_KILL_ROOT", &path)
+            .env("ONSHAPE_KILL_STOP", stop.to_string())
+            .env("ONSHAPE_KILL_SERVER", address.to_string())
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap());
+        let output = child.0.stdout.take().unwrap();
+        let (send, receive) = std::sync::mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in std::io::BufReader::new(output).lines() {
+                if line.unwrap().trim_end().ends_with("kill-ready") { let _ = send.send(()); break; }
+            }
+        });
+        let ready = receive.recv_timeout(Duration::from_secs(30));
+        child.0.kill().unwrap();
+        assert!(!child.0.wait().unwrap().success());
+        reader.join().unwrap();
+        // Wake the server without a request so it can exit and release its port.
+        drop(std::net::TcpStream::connect(address).unwrap());
+        server.join().unwrap();
+        ready.expect("child did not reach the interruption point");
+        for (name, bytes) in snapshot(&path) {
+            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+        }
+        // Progress must also remain parseable across an interrupted atomic save.
+        resume::load(Some(&path.join("state"))).unwrap();
+        let temps = || std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path())
+            .filter(|p| p.file_name().unwrap().to_string_lossy().contains(".tmp-"))
+            .collect::<Vec<_>>();
+        saw_partial |= temps().iter().any(|p| p.metadata().unwrap().len() > 0);
+        let result = run(&path, &mut transport());
+        assert_eq!(result.failed, 0, "resume at {stop}");
+        assert_eq!(result.saved + result.skipped, 3);
+        assert_eq!(snapshot(&path), expected, "output at {stop}");
+        assert!(temps().is_empty(), "orphan temporary files at {stop}");
+        assert_eq!(resume::load(Some(&path.join("state"))).unwrap().len(), 3);
+        std::fs::remove_dir_all(&path).unwrap();
+    }
+    assert!(saw_partial, "must kill with a partially written temporary file");
+    std::fs::remove_dir_all(baseline).unwrap();
 }

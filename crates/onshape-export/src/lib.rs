@@ -778,6 +778,14 @@ mod fault {
         COUNTER.with(|counter| {
             if let Some((seen, stop)) = counter.get() {
                 counter.set(Some((seen + 1, stop)));
+                if seen == stop && std::env::var_os("ONSHAPE_KILL_CHILD").is_some() {
+                    use std::io::Write;
+                    println!("kill-ready");
+                    std::io::stdout().flush().unwrap();
+                    // The parent kills us here. No unwinding or PendingFile::drop runs.
+                    let mut line = String::new();
+                    std::io::stdin().read_line(&mut line).unwrap();
+                }
                 assert_ne!(seen, stop, "injected export interruption");
             }
         });
