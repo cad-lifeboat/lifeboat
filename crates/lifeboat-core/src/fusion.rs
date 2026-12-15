@@ -53,7 +53,8 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
     }
     finished.sort();
     finished.into_iter().rev().find_map(|(_, path)| {
-        let value = crate::jobs::read_job(Path::new(&path)).ok()?;
+        // An array would deserialize as a result with every field missing.
+        let value = crate::jobs::read_job(Path::new(&path)).ok().filter(|v| v.is_object())?;
         serde_json::from_value(value).ok()
     })
 }
