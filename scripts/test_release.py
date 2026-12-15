@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from release import LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE
+from release import fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE
 
 
 class ReleaseTests(unittest.TestCase):
@@ -118,11 +119,16 @@ class VerifyTests(unittest.TestCase):
         if sums is None:
             sums = ''.join(f'{hashlib.sha256(c).hexdigest()}  {n}\n' for n, c in files.items())
         base = 'https://example.test/'
-        assets = [{'name': n, 'browser_download_url': base + n} for n in files]
-        assets.append({'name': 'SHA256SUMS', 'browser_download_url': base + 'SHA256SUMS'})
+        assets = [{'name': n, 'browser_download_url': base + n,
+                   'url': f'https://api.github.com/repos/test/repo/releases/assets/{i}'}
+                  for i, n in enumerate(files)]
+        assets.append({'name': 'SHA256SUMS', 'browser_download_url': base + 'SHA256SUMS',
+                       'url': 'https://api.github.com/repos/test/repo/releases/assets/99'})
         files['SHA256SUMS'] = sums.encode()
         api = {'tag_name': tag, 'draft': draft, 'prerelease': False, 'body': body, 'assets': assets}
-        table = {LATEST_URL: json.dumps(api).encode()}
+        table = {LATEST_URL: json.dumps(api).encode(),
+                 'https://api.github.com/repos/test/repo/releases/tags/v1.2.3': json.dumps(api).encode()}
+        table.update({a['url']: files[a['name']] for a in assets})
         table.update({base + n: c for n, c in files.items()})
         return table.__getitem__
 
@@ -152,6 +158,44 @@ class VerifyTests(unittest.TestCase):
 
     def test_draft_is_rejected(self):
         self.assertTrue(self.failed(self.canned(draft=True)))
+
+    @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
+    def test_draft_downloads_api_assets_and_checks_hashes(self):
+        get = self.canned(draft=True)
+        with patch('release.fetch_draft', side_effect=get) as authenticated:
+            results = verify(self.root, 'v1.2.3', download=True, draft=True)
+        self.assertTrue(all(ok for ok, _ in results), results)
+        self.assertEqual(authenticated.call_count, 7)
+        self.assertTrue(all('/releases/assets/' in call.args[0]
+                            for call in authenticated.call_args_list[1:]))
+        results = verify(self.root, 'v1.2.3', True,
+                         self.canned(draft=True, sums='bad  missing'), draft=True)
+        self.assertTrue(any(not ok for ok, _ in results))
+
+    @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
+    def test_draft_missing_mac_requires_flag_and_disclosure(self):
+        get = self.canned(draft=True, names=installer_names('1.2.3', True),
+                          body='Release notes\n' + MAC_UNAVAILABLE)
+        results = verify(self.root, 'v1.2.3', True, get, draft=True)
+        self.assertTrue(any(not ok for ok, _ in results))
+        results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True, draft=True)
+        self.assertTrue(all(ok for ok, _ in results), results)
+        get = self.canned(draft=True, names=installer_names('1.2.3', True))
+        results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True, draft=True)
+        self.assertTrue(any(not ok for ok, _ in results))
+
+    @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
+    def test_draft_mode_rejects_published_release(self):
+        results = verify(self.root, 'v1.2.3', True, self.canned(), draft=True)
+        self.assertTrue(any(not ok for ok, _ in results))
+
+    @patch('release.subprocess.run')
+    def test_draft_fetch_requests_binary_assets(self, run):
+        run.return_value.stdout = b'installer'
+        url = 'https://api.github.com/repos/test/repo/releases/assets/1'
+        self.assertEqual(fetch_draft(url), b'installer')
+        run.assert_called_once_with(['gh', 'api', url, '-H', 'Accept: application/octet-stream'],
+                                    check=True, capture_output=True)
 
     def test_missing_asset(self):
         self.assertTrue(self.failed(self.canned(names=installer_names('1.2.3')[:4])))

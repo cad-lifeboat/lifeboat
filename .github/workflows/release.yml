@@ -64,3 +64,13 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           gh release create "$RELEASE_TAG" release/* --verify-tag --draft --title "CAD Lifeboat ${RELEASE_TAG#v}" --notes-file release-notes.md
+      - name: Verify uploaded draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          ALLOW_MISSING_MAC: ${{ inputs.allow_missing_mac }}
+        run: |
+          flags=()
+          if [[ "$ALLOW_MISSING_MAC" == "true" ]]; then flags+=(--allow-missing-mac); fi
+          python scripts/release.py verify --tag "$RELEASE_TAG" --download --draft "${flags[@]}"
