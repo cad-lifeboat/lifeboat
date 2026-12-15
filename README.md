@@ -113,6 +113,12 @@ Put the same version in `Cargo.toml`, `app/tauri.conf.json` and `crates/onshape-
 commit the notes as `docs/release-notes/v<x.y.z>.md`, and push the tag `v<x.y.z>`. GitHub builds the five
 installers and `SHA256SUMS` into a draft release; check it, then publish it and mark it latest.
 
+To update the built-in Fusion add-in before releasing, run
+`python3 scripts/bump_fusion_addin.py VERSION` (for example, `0.6.2`). It downloads the
+release metadata and zip, verifies SHA256, replaces the embedded archive, and updates
+`fusion.rs`. Add `--dry-run` to verify the download and print the plan without changing
+files. See [Updating the built-in Fusion add-in](docs/releases.md#updating-the-built-in-fusion-add-in).
+
 `python3 scripts/release.py check --tag v<x.y.z>` checks the versions and notes before you tag.
 `prepare --tag v<x.y.z> --source <dir> --output <dir>` names the five installers and writes `SHA256SUMS`.
 After publishing, `python3 scripts/release.py verify --tag v<x.y.z> [--download]` checks the public
