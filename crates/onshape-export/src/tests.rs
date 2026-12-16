@@ -3618,7 +3618,11 @@ fn cancel_at_every_request_download_and_progress_write() {
         // A cancel after return cannot change the completed summary.
         let stopped = flag.load(Ordering::Relaxed);
         flag.store(true, Ordering::Relaxed);
-        assert_eq!(result.stopped, stopped);
+        // A cancel at the last write can land after the work is done: then it finished.
+        assert!(!result.stopped || stopped, "stopped without a cancel at {stop}");
+        if !result.stopped {
+            assert_eq!(snapshot(&path).len(), expected.len(), "unfinished without a stop at {stop}");
+        }
         assert_eq!(result.failed, 0);
         for (name, bytes) in snapshot(&path) {
             assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
