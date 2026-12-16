@@ -2827,8 +2827,7 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
         opts.state_file = Some(out.join("state"));
         // Its own document each time: a run finds earlier exports of the same one in the folder.
         let id = format!("{:024x}", i + 1);
-        let mut link = link();
-        link.document_id = id.clone();
+        let link = format!("https://cad.onshape.com/documents/{id}/w/{ID}");
         let mut transport = Named {
             fake: Fake {
                 limited: false,
