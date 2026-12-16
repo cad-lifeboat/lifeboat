@@ -141,7 +141,7 @@ async fn fusion_install(app: AppHandle, state: State<'_, AppState>) -> Result<fu
 async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut dialog = app.dialog().file().set_title("Choose where to save your designs");
-        if let Some(start) = start.filter(|s| !s.is_empty()) {
+        if let Some(start) = start.filter(|s| std::path::Path::new(s).is_dir()) {
             dialog = dialog.set_directory(start);
         }
         dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
@@ -156,14 +156,14 @@ fn default_folder(name: String) -> Result<String, String> {
     Ok(home()?.join("Documents").join("Lifeboat").join(safe).display().to_string())
 }
 
-/// Open a folder in Finder / Explorer / the file manager, creating it first if needed.
+/// Open an available folder in Finder / Explorer / the file manager.
 #[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
     if !path.is_absolute() {
         return Err("The folder address is incomplete. Choose a folder using the folder picker.".into());
     }
-    std::fs::create_dir_all(&path).map_err(failed)?;
+    lifeboat_core::require_output_folder(&path)?;
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
