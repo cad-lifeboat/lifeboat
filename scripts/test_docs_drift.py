@@ -17,7 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def documents(root):
     notes = list((root / 'docs/release-notes').glob('v*.md'))
     newest = max(notes, key=lambda p: tuple(map(int, p.stem[1:].split('.'))))
-    return [root / 'README.md', *sorted((root / 'docs').glob('*.md')), newest]
+    return [root / 'README.md', *sorted((root / 'docs').glob('*.md')),
+            *sorted((root / 'crates').glob('*/README.md')), newest]
 
 
 def commands(text):
@@ -183,10 +184,40 @@ class DocsDriftTests(unittest.TestCase):
             fields = set(re.findall(r'(\w+):', body))
             if name == 'error':
                 # The CLI adapts library errors without changing the app's Event schema.
-                error_line = cli.split('fn error_line', 1)[1].split('fn json_event', 1)[0]
+                error_line = cli.split('fn json_event', 1)[1].split('struct CliError', 1)[0]
                 fields = set(re.findall(r'"(\w+)":', error_line)) - {'type'}
             self.assertEqual(set(re.findall(r'`(\w+)`', rows[name])), fields)
         self.assertEqual(expected, set(rows))
+
+    def test_cli_reason_codes_and_exit_codes(self):
+        doc = (ROOT / 'docs/cli.md').read_text()
+        cli = (ROOT / 'crates/onshape-export/src/bin/onshape-export.rs').read_text()
+        production = cli.split('#[cfg(test)]', 1)[0]
+        reasons = set(re.findall(r'CliError::new\(\s*"(\w+)"', production))
+        reasons.update(re.findall(r'"(export_error|output_closed|output_error|internal_error)"',
+                                  production))
+        table = doc.split('## Error reasons', 1)[1]
+        self.assertEqual(reasons, set(re.findall(r'^\| `(\w+)` \|', table, re.M)))
+        help_text = cli.split('const HELP:', 1)[1].split('#[derive', 1)[0]
+        codes = set(re.findall(r'(?<!\d)(0|1|2|3|4|5|130) (?=[a-z])', help_text))
+        self.assertEqual(codes, set(re.findall(r'^\| (\d+) \|', doc, re.M)))
+
+    def test_job_limits_and_retry_contract(self):
+        source = (ROOT / 'crates/lifeboat-core/src/jobs.rs').read_text()
+        doc = (ROOT / 'docs/job-protocol.md').read_text()
+        maximum = re.search(r'const MAX_DOCUMENTS: usize = (\d+);', source)[1]
+        self.assertIn(f'1 to {maximum} Onshape links', doc)
+        self.assertIn('MAX_JOB_BYTES: usize = 1024 * 1024;', source)
+        self.assertIn('at most 1 MiB', doc)
+        retry = source.split('fn read_submission_with', 1)[1].split('fn parse_job_bytes', 1)[0]
+        self.assertIn('for attempt in 0..=3', retry)
+        self.assertIn('attempt < 3', retry)
+        self.assertIn('up to three retries, 100 ms apart', doc)
+        claim = source.split('let parsed = read_submission_with', 1)[1].split('let job =', 1)[0]
+        self.assertIn('Duration::from_millis(100)', claim)
+
+    def test_crate_readmes_are_checked(self):
+        self.assertIn(ROOT / 'crates/onshape-export/README.md', documents(ROOT))
 
     def test_documented_app_labels_and_paths(self):
         readme = (ROOT / 'README.md').read_text()

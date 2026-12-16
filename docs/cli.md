@@ -1,6 +1,6 @@
 # The onshape-export command
 
-`onshape-export --out DIR LINK...` or `onshape-export --out DIR --links-file FILE` (one link per line)
+`onshape-export --out DIR LINK...` or `onshape-export --out DIR --links-file FILE` (one link per line; blank lines are ignored)
 exports Onshape documents from a terminal. Each link stands alone, without other text around it. The
 command has its own browser profile, so sign in once here too, even if you already did in the app.
 
@@ -30,7 +30,7 @@ Each line has a `type`. Ignore types and fields you do not know.
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
-| `error` | `reason`, `message` (strings) |
+| `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `finished` | `saved`, `failed` (integers), `stopped` (boolean) |
 
 Texts, paths, and names can hold document names: keep them on the computer.
@@ -40,14 +40,16 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Some exports failed. |
-| 2 | Wrong options or links, or the output folder cannot be used. |
+| 1 | Some exports failed, or the export stopped early (Onshape's daily allowance, repeated refusals, or a disk problem). |
+| 2 | Wrong options or links, the output folder cannot be created, or the default profile path is unavailable. |
 | 3 | Sign-in did not complete. |
 | 4 | No Chrome or Edge found. |
 | 5 | Another error. |
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
+Use `--state FILE` to skip unchanged assemblies too.
+An unexpected panic normally exits 101, outside the codes above.
 
 ## Error reasons
 

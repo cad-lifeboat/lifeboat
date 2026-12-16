@@ -326,7 +326,8 @@ fn run() -> Result<i32, CliError> {
     let browser_missing = result.as_ref().err().is_some_and(|e| {
         e == "Install Google Chrome, or use Microsoft Edge, then open this app again."
     });
-    let failed = result.as_ref().is_ok_and(|s| s.failed > 0);
+    // A halt (daily allowance, refusals, disk) leaves items unexported: not a success.
+    let failed = result.as_ref().is_ok_and(|s| s.failed > 0 || s.halted.is_some());
     Ok(exit_code(
         failed,
         stopped,
