@@ -1482,3 +1482,34 @@ test('unreadable preference starts normally and reports only once', () => {
   assert.equal(a.el('o-message').textContent, notice);
   assert.equal(a.el('o-pace').value, 'slow');
 });
+
+
+test('Onshape halts keep their reason and single next step; a normal export clears them', async t => {
+  const rows = [
+    ["Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape. Saved 2 Part Studios; run it again tomorrow and it carries on where it stopped. See lifeboat-onshape.log for details.", "Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape. run it again tomorrow and it carries on where it stopped. See lifeboat-onshape.log for details."],
+    ...[
+      'Onshape refused the last 5 requests the same way, so the export stopped here: Onshape answered 400. What was saved is kept; run it again later to carry on from here.',
+      'The output disk is full. The export stopped; finished files are kept. Free some space or choose another folder, then run the export again.',
+      'The output folder is no longer available. The export stopped; finished files are kept. Reconnect the disk or network folder, then run the export again.',
+    ].map(reason => ['Saved 2 tabs. ' + reason + ' See lifeboat-onshape.log for details.', reason + ' See lifeboat-onshape.log for details.']),
+  ];
+  for (const [message, guidance] of rows) await t.test(guidance, () => {
+    for (const ownRequest of [false, true]) {
+      const a = app();
+      a.run(`lastRequest = ${ownRequest ? "{outputDir:'/exports'}" : 'null'}; beginRun(null)`);
+      a.run("handleEvent({type:'error',plain:'Earlier failure'}); handleEvent({type:'finished',saved:2,failed:5,skipped:1})");
+      a.run('handleEvent(' + JSON.stringify({type:'ended',state:'failed',message}) + ')');
+      assert.equal(a.el('o-step-text').textContent, 'Error: 2 saved, 5 failed, 1 already saved. ' + guidance);
+      assert.equal(a.el('o-resume').hidden, !ownRequest);
+      assert.equal(a.el('o-resume').disabled, false);
+      a.run('beginRun(null)');
+      assert.equal(a.el('o-step-text').textContent, 'Opening Onshape in the browser…');
+      assert.equal(a.el('o-step-text').classList.contains('error'), false);
+      assert.equal(a.el('o-resume').hidden, true);
+      a.run("handleEvent({type:'finished',saved:3,failed:0,skipped:2}); handleEvent({type:'ended',state:'done'})");
+      assert.equal(a.el('o-step-text').textContent, '3 saved, 0 failed, 2 already saved. Open the folder to see your files or choose Export more.');
+      assert.equal(a.el('o-step-text').classList.contains('error'), false);
+      assert.equal(a.el('o-resume').hidden, true);
+    }
+  });
+});

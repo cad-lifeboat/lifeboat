@@ -583,10 +583,11 @@ function endRun(state, text) {
     const { saved, failed, skipped } = onshapeSummary;
     const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved.';
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
-    let guidance = (text || '').replace(/Saved [^.]*?\. |Saved [^;]*; /g, '');
+    // Remove only counted prefixes: the next sentence or clause can explain a halt.
+    let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
     if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
-    if (state === 'failed' && !/run it again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
+    if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
     text = counts + ' ' + guidance;
     message($('o-step-text'), '');
   }
