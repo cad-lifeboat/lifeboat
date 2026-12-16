@@ -337,6 +337,8 @@ const fusionGuidance = {
 
 function renderFusionResult(result) {
   fusionResult = result;
+  $('f-open-report').hidden = !result?.report_available;
+  $('f-open-folder').hidden = !result?.folder_available;
   const lines = [];
   if (result) {
     const code = result.stopped_code || result.reason || result.state;
@@ -357,6 +359,13 @@ function renderFusionResult(result) {
   $('f-result').textContent = lines.filter(Boolean).join('\n');
   $('f-result').style.whiteSpace = 'pre-line';
   $('f-result').hidden = !lines.some(Boolean);
+}
+
+for (const [id, report] of [['f-open-report', true], ['f-open-folder', false]]) {
+  $(id).addEventListener('click', async () => {
+    try { await invoke('fusion_open_output', { report }); }
+    catch (error) { $('f-result').textContent = String(error); $('f-result').hidden = false; }
+  });
 }
 
 function fusionStopWatching() {
