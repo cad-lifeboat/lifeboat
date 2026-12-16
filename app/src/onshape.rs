@@ -162,7 +162,7 @@ fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
 fn ended_event(result: Result<(), String>, stopped: bool) -> Value {
     match result {
         _ if stopped => {
-            json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept."})
+            json!({"type": "ended", "state": "canceled", "message": "Stopped. The documents saved so far are kept. Start the export again to carry on."})
         }
         Ok(()) => json!({"type": "ended", "state": "done"}),
         Err(message) => {

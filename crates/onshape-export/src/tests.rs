@@ -2290,16 +2290,28 @@ fn long_limit_halts_export_without_counting_untried_items() {
     }
     let out = dir();
     let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let events = RefCell::new(Vec::new());
     let result = export_with_transport(
         &[link()],
         &Options::new(out.join("profile"), out.clone()),
-        &|_| {},
+        &|event| events.borrow_mut().push(event),
         Arc::new(AtomicBool::new(false)),
         &mut Limited,
         &clock,
     )
     .unwrap();
     assert_eq!(result.failed, 0);
+    assert!(matches!(
+        events.borrow().last(),
+        Some(Event::Finished {
+            failed: 0,
+            stopped: false,
+            ..
+        })
+    ));
+    assert!(events.borrow().iter().any(
+        |event| matches!(event, Event::Error { plain } if plain.contains("run it again after that"))
+    ));
     assert!(result.halted.unwrap().contains("1970-01-01T23:19:19Z"));
     assert_eq!(clock.now(), UNIX_EPOCH);
     assert!(std::fs::read_to_string(out.join("lifeboat-onshape.log"))
