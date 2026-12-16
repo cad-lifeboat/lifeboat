@@ -202,8 +202,46 @@ fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
     writeln!(writer, "{line}")
 }
 
-fn run() -> Result<i32, String> {
-    let command = parse_args(std::env::args().skip(1))?;
+// Keep the library's event schema unchanged for app consumers.
+fn error_line(reason: &str, message: &str) -> String {
+    serde_json::json!({"type": "error", "reason": reason, "message": message}).to_string()
+}
+
+fn json_event(event: &Event) -> String {
+    match event {
+        // `plain` stays for existing readers; `reason` and `message` match the CLI's own errors.
+        Event::Error { plain } => serde_json::json!({
+            "type": "error", "plain": plain, "reason": "export_error", "message": plain,
+        })
+        .to_string(),
+        _ => serde_json::json!(event).to_string(),
+    }
+}
+
+struct CliError {
+    reason: &'static str,
+    message: String,
+}
+impl CliError {
+    fn new(reason: &'static str, message: String) -> Self {
+        Self { reason, message }
+    }
+}
+
+fn run() -> Result<i32, CliError> {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string().map_err(|_| {
+                CliError::new(
+                    "invalid_arguments",
+                    "Use valid Unicode paths and links. See --help.".into(),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let command =
+        parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
     let Command::Export {
         out,
         profile: prof,
@@ -221,8 +259,12 @@ fn run() -> Result<i32, String> {
         let _ = write_line(&mut io::stdout().lock(), &line);
         return Ok(0);
     };
-    prepare_output(&out)?;
-    let mut opts = Options::new(prof.map(Ok).unwrap_or_else(profile)?, out);
+    prepare_output(&out).map_err(|e| CliError::new("output_unwritable", e))?;
+    let mut opts = Options::new(
+        prof.map(Ok).unwrap_or_else(profile)
+            .map_err(|e| CliError::new("profile_unavailable", e))?,
+        out,
+    );
     opts.state_file = state;
     opts.save_step = save_step;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -253,7 +295,7 @@ fn run() -> Result<i32, String> {
             }
             if output_error.get().is_none() {
                 let line = if json {
-                    serde_json::to_string(&e).expect("event is serializable")
+                    json_event(&e)
                 } else {
                     plain_event(&e)
                 };
@@ -268,7 +310,11 @@ fn run() -> Result<i32, String> {
     finished.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     if let Some(kind) = output_error.get() {
-        // The export was stopped halfway: not a success.
+        // The export was stopped halfway: not a success. Use stderr because stdout failed.
+        if json {
+            let (reason, message) = output_failure(kind);
+            let _ = write_line(&mut io::stderr().lock(), &error_line(reason, message));
+        }
         return Ok(if kind == io::ErrorKind::BrokenPipe {
             130
         } else {
@@ -289,11 +335,44 @@ fn run() -> Result<i32, String> {
         result.is_err(),
     ))
 }
+fn output_failure(kind: io::ErrorKind) -> (&'static str, &'static str) {
+    if kind == io::ErrorKind::BrokenPipe {
+        (
+            "output_closed",
+            "Keep the program reading the output open, then run again.",
+        )
+    } else {
+        (
+            "output_error",
+            "Check where the command output is being written, then run again.",
+        )
+    }
+}
+
 fn main() {
+    // Detect JSON before parsing so option errors also obey the requested format.
+    let json = std::env::args_os().skip(1).any(|arg| arg == "--json");
+    if json {
+        std::panic::set_hook(Box::new(|_| {
+            let _ = write_line(&mut io::stderr().lock(), &error_line(
+                "internal_error", "Run the command again. If it fails again, report the problem.",
+            ));
+        }));
+    }
     let code = match run() {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("{error}");
+            let line = if json {
+                let action = match error.reason {
+                    "invalid_arguments" => "Check the options and links with --help.",
+                    "output_unwritable" => "Choose a writable output folder with --out DIR.",
+                    _ => "Choose a writable browser profile folder with --profile DIR.",
+                };
+                error_line(error.reason, &format!("{action} {}", error.message))
+            } else {
+                error.message
+            };
+            let _ = write_line(&mut io::stderr().lock(), &line);
             2
         }
     };
@@ -307,6 +386,39 @@ mod tests {
     }
     const LINK: &str =
         "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn error_events_keep_plain_and_add_reason() {
+        let event = Event::Error {
+            plain: "Could not save \"file\".\nTry again.".into(),
+        };
+        let line = json_event(&event);
+        assert_eq!(line.lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["reason"], "export_error");
+        assert_eq!(value["message"], "Could not save \"file\".\nTry again.");
+        assert_eq!(value["plain"], value["message"]);
+    }
+    #[test]
+    fn output_and_internal_errors_have_machine_readable_messages() {
+        for (reason, message) in [
+            output_failure(io::ErrorKind::BrokenPipe),
+            output_failure(io::ErrorKind::PermissionDenied),
+            (
+                "internal_error",
+                "Run the command again. If it fails again, report the problem.",
+            ),
+        ] {
+            let value: serde_json::Value =
+                serde_json::from_str(&error_line(reason, message)).unwrap();
+            assert_eq!(value["reason"], reason);
+            assert_eq!(value["message"], message);
+        }
+        assert_eq!(output_failure(io::ErrorKind::BrokenPipe).0, "output_closed");
+        assert_eq!(
+            output_failure(io::ErrorKind::PermissionDenied).0,
+            "output_error"
+        );
+    }
     #[test]
     fn help_and_version_without_export_arguments() {
         assert!(matches!(args(&["--help"]).unwrap(), Command::Help));
