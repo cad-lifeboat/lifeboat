@@ -556,7 +556,10 @@ pub fn choose_offer(http: &dyn Http) -> Offer {
     };
     // A release older than the built-in copy is never better than it.
     if offer.source != Source::BuiltIn && version::compare(&offer.version, BUILTIN_VERSION).is_lt() {
-        offer = Offer::built_in(offer.note);
+        offer = Offer::built_in(Some(format!(
+            "The published release ({}) is older than the built-in copy ({BUILTIN_VERSION}). Using the built-in copy.",
+            offer.version
+        )));
     }
     offer
 }
@@ -1480,6 +1483,29 @@ mod regression_tests {
             assert!(error.to_string().contains("The download did not finish"), "{error}");
             assert_eq!(installed(&addins).unwrap().version.as_deref(), Some(version));
         }
+    }
+
+    #[test]
+    fn unwritable_staging_keeps_working_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let old = addins.join(ADDIN_NAME);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
+        fs::write(old.join("FusionBulkExport.py"), b"working entry").unwrap();
+        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let files = checked_files(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION).unwrap();
+        // Inject permission denial so this also exercises the failure when run as root.
+        let error = install_files(files, BUILTIN_VERSION, &target, &mut |_, _, _| {},
+            &|from, to| fs::rename(from, to), &|_, _| {
+                Err(std::io::ErrorKind::PermissionDenied.into())
+            }).unwrap_err().to_string();
+        assert!(error.contains("writable"), "{error}");
+        assert_eq!(error.lines().count(), 1);
+        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
+        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("0.0.1"));
+        assert!(!addins.join(STAGING).exists());
+        assert!(!target.previous_dir.exists());
     }
 
     #[test]
