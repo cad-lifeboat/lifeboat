@@ -14,6 +14,7 @@ share one queue), and shows the job in its window with a **Stop** button.
 ~/.cad-export/                       Windows: %USERPROFILE%\.cad-export\
   agents/
     lifeboat-onshape.json            CAD Lifeboat announces itself (written by CAD Lifeboat)
+    .lifeboat-onshape.lock           ownership lock (kept after exit)
   onshape-jobs/
     <job id>.json                    a job (written by the requester, never changed by CAD Lifeboat)
     <job id>.status.json             its state and progress (written by CAD Lifeboat only)
@@ -52,6 +53,8 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 }
 ```
 
+- `job`: the active job id when `busy` is `"job"`; otherwise `null`.
+- `version` is the running app version; the example value is illustrative.
 - `busy`: `null`, `"window"` (an export started in CAD Lifeboat's window) or `"job"`. A job written
   while CAD Lifeboat is busy waits its turn.
 - **Is CAD Lifeboat there?** No file: not open. `updated` under 60 s old: open. Older: open only while
@@ -124,6 +127,12 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). An inte
 
 | Field | Meaning |
 |---|---|
+| `protocol` | Integer protocol version, currently `1`. |
+| `id` | Job id matching the file stem. |
+| `agent` | `lifeboat-onshape`. |
+| `updated` | UTC timestamp of the latest status write. |
+| `started` | UTC timestamp when execution starts; initially `null`. |
+| `finished` | UTC timestamp of completion; initially `null`. |
 | `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed`, or `canceled`. A requester must not wait for `queued`; it may never be seen. |
 | `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped), `limit` (see below). An unknown reason means `error`. |
 | `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
@@ -170,4 +179,4 @@ After a crash, the next owner finishes queued, running, or paused claims as `fai
 `python docs/examples/request-export.py --output /absolute/export/folder <Onshape-link>`.
 It checks the agent, submits atomically, prints progress, and requests cancellation on Ctrl-C
 while waiting for acknowledgment. Exit codes: `0` done, `1` failed, `130` canceled,
-`2` discovery, input, or file error. Use `--no-step` for bundles only or `--root` for a different protocol folder.
+`2` discovery, input, or file error. Use `--no-step` for bundles only, `--pace slow` for slower requests, or `--root` for a different protocol folder.

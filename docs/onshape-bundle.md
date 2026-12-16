@@ -39,6 +39,10 @@ parts. When saving a separate STEP copy is enabled, the same bytes are also save
 Names are sanitized and collisions get a numeric suffix. The archive and sidecar
 are committed separately: an error saving the sidecar can leave a valid bundle.
 
+The output folder can also contain `lifeboat-onshape.log` and
+`.onshape-export-state.json`. These are local export bookkeeping, not ZIP
+members.
+
 ## Manifest fields
 
 The following table is also the field contract checked by the writer test.
