@@ -146,10 +146,8 @@ async function fusionOpen() {
   const offer = status.offer;
   const where = { latest: 'latest release', older: 'older release', built_in: 'built into CAD Lifeboat' }[offer.source];
   $('f-offer').textContent = offer.version + ' (' + where + ')';
-  if (offer.note) {
-    $('f-note').textContent = offer.note;
-    $('f-note').hidden = false;
-  }
+  $('f-note').textContent = offer.note || '';
+  $('f-note').hidden = !offer.note;
   const plan = status.plan;
   button.hidden = false;
   switch (plan.action) {
@@ -201,6 +199,9 @@ $('f-install').addEventListener('click', async () => {
     else setProgress(progress, p.done, p.total, 'Installing file ' + p.done + ' of ' + (p.total || '?'));
     });
     const done = await invoke('fusion_install');
+    $('f-note').textContent = '';
+    $('f-note').hidden = true;
+    $('f-offer').textContent = done.version;
     progress.hidden = true;
     button.hidden = true;
     fusionActions();
@@ -211,6 +212,11 @@ $('f-install').addEventListener('click', async () => {
     const head = document.createElement('p');
     head.innerHTML = '<b>Installed Fusion Bulk Export ' + done.version + '.</b>';
     panel.appendChild(head);
+    if (done.built_in_instead) {
+      const why = document.createElement('p');
+      why.textContent = 'The newest version could not be downloaded, so this is the copy built into CAD Lifeboat. Try again later to update it.';
+      panel.appendChild(why);
+    }
     if (done.previous) {
       const kept = document.createElement('p');
       kept.textContent = 'The version that was there before is kept in Lifeboat\'s own folder, out of Fusion\'s way.';

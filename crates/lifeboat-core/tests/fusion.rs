@@ -473,12 +473,12 @@ fn github_faults_explain_fallback_and_asset_failure_keeps_old_copy() {
         http.pages.insert(zip_url("9.6.0"), Err(fault.clone()));
         let d = dirs();
         d.put_installed("0.4.2");
-        let error = install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress())
-            .unwrap_err();
-        assert!(error.to_string().contains(&fault));
+        let done = install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).unwrap();
+        assert_eq!(done.version, BUILTIN_VERSION);
+        assert!(done.built_in_instead);
         assert_eq!(
             installed(&d.addins).unwrap().version.as_deref(),
-            Some("0.4.2")
+            Some(BUILTIN_VERSION)
         );
     }
 }
@@ -530,12 +530,10 @@ fn damaged_downloads_keep_old_copy() {
         let http = FakeHttp::new()
             .page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &valid))
             .page(&zip_url("9.5.0"), bytes);
-        assert!(
-            install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).is_err()
-        );
+        assert_eq!(install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).unwrap().version, BUILTIN_VERSION);
         assert_eq!(
             installed(&d.addins).unwrap().version.as_deref(),
-            Some("0.4.2")
+            Some(BUILTIN_VERSION)
         );
     }
 }

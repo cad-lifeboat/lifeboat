@@ -603,6 +603,8 @@ test('Fusion install shows the result, notes a kept older version and re-enables
       if (cmd === 'fusion_agent') return { state: 'stopped' };
       return {};
     });
+    a.lines = [];
+    a.el('f-done').appendChild = line => a.lines.push(line);
     await a.el('f-install').click();
     return a;
   };
@@ -615,6 +617,9 @@ test('Fusion install shows the result, notes a kept older version and re-enables
   assert.equal(a.run('fusionBusy'), false);
   a = await run({ version: '1.2.0', restart_fusion: false });
   assert.equal(a.el('f-step-open').innerHTML, 'Open Fusion.');
+  assert.equal(a.lines.some(line => /could not be downloaded/.test(line.textContent)), false);
+  a = await run({ version: '1.1.0', restart_fusion: false, built_in_instead: true });
+  assert.ok(a.lines.some(line => /could not be downloaded, so this is the copy built into/.test(line.textContent)));
   a = await run(Error('Disk full'));
   assert.equal(a.el('f-message').textContent, 'Error: Error: Disk full');
   assert.equal(a.el('f-install').disabled, false);
