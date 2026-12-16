@@ -3474,3 +3474,13 @@ fn unknown_failures_count_toward_the_stop() {
         assert!(!fetch::only_this_item(error), "{error}");
     }
 }
+
+#[test]
+fn stalled_download_counts_toward_the_stop() {
+    // A stall usually means the connection is gone: five in a row must stop the export.
+    let error = concat!(
+        "Onshape stopped sending data for 2 minutes. ",
+        "Check your connection and retry this item."
+    );
+    assert!(!fetch::only_this_item(error));
+}
