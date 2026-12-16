@@ -3,6 +3,7 @@ import argparse
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import re
 import shlex
@@ -141,6 +142,70 @@ class DocsDriftTests(unittest.TestCase):
             for url in links(text):
                 with self.subTest(doc=str(doc.relative_to(ROOT)), link=url):
                     check_link(doc, url)
+
+    def test_job_wire_fields(self):
+        source = (ROOT / 'crates/lifeboat-core/src/jobs.rs').read_text()
+        doc = (ROOT / 'docs/job-protocol.md').read_text()
+        examples = [json.loads(block) for block in re.findall(r'```json\n(.*?)```', doc, re.S)]
+        self.assertEqual(len(examples), 3)
+        agent, job, status = examples
+        heartbeat = source.split('let value = json!({', 1)[1].split('});', 1)[0]
+        self.assertEqual(set(agent), set(re.findall(r'"(\w+)"\s*:', heartbeat)))
+        initializer = source.split('impl Status {', 1)[1].split('pub fn value', 1)[0]
+        self.assertEqual(set(status), set(re.findall(r'value.insert\("(\w+)"', initializer)))
+        allowed = source.split('!key.starts_with("x-")', 1)[1].split('.contains', 1)[0]
+        fields = set(re.findall(r'"(\w+)"', allowed))
+        table = set(re.findall(r'^\| `(\w+)` \|', doc, re.M))
+        self.assertEqual(fields, fields & table)
+        self.assertLessEqual(set(job), fields)
+        for field in agent['features']:
+            features = source.split('pub const FEATURES', 1)[1].split('];', 1)[0]
+            self.assertIn('"' + field + '"', features)
+        self.assertEqual(set(agent['features']), set(re.findall(r'"(\w+)"', features)))
+
+    def test_cli_flags_and_events(self):
+        doc = (ROOT / 'docs/cli.md').read_text()
+        cli = (ROOT / 'crates/onshape-export/src/bin/onshape-export.rs').read_text()
+        parser = cli.split('fn parse_args', 1)[1].split('fn prepare_output', 1)[0]
+        flags = set(re.findall(r'"(-{1,2}[a-zA-Z][a-z-]*)"', parser))
+        documented = set(re.findall(r'(?<![\w-])(-{1,2}[a-zA-Z][a-z-]*)',
+                                    doc))
+        self.assertEqual(flags, documented)
+        library = (ROOT / 'crates/onshape-export/src/lib.rs').read_text()
+        events = library.split('pub enum Event {', 1)[1].split('/// Prepare', 1)[0]
+        rows = dict(re.findall(r'^\| `(\w+)` \| (.*?) \|$', doc, re.M))
+        expected = set()
+        for name, body in re.findall(r'^    (\w+)(?: \{(.*?)\n    \})?,', events, re.M | re.S):
+            name = re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
+            expected.add(name)
+            self.assertIn(name, rows)
+            self.assertEqual(set(re.findall(r'`(\w+)`', rows[name])),
+                             set(re.findall(r'(\w+):', body)))
+        self.assertEqual(expected, set(rows))
+
+    def test_documented_app_labels_and_paths(self):
+        readme = (ROOT / 'README.md').read_text()
+        html = (ROOT / 'ui/index.html').read_text()
+        js = (ROOT / 'ui/app.js').read_text()
+        for label in ('Fusion', 'Onshape', 'Install', 'Save into', 'Change…',
+                      'Start export', 'Stop', 'Resume', 'Open the folder',
+                      'Forget my Onshape sign-in'):
+            with self.subTest(label=label):
+                self.assertIn('**' + label + '**', readme)
+                self.assertIn(label, html + js)
+        app = (ROOT / 'app/src/onshape.rs').read_text()
+        library = (ROOT / 'crates/onshape-export/src/lib.rs').read_text()
+        for filename, source in (('.onshape-export-state.json', app),
+                                 ('lifeboat-onshape.log', library)):
+            self.assertIn('"' + filename + '"', source)
+            self.assertIn('`' + filename + '`', readme)
+        config = json.loads((ROOT / 'app/tauri.conf.json').read_text())
+        self.assertTrue(config['app']['windows'][0]['zoomHotkeysEnabled'])
+        self.assertEqual(config['mainBinaryName'], 'lifeboat')
+        self.assertEqual(config['bundle']['windows']['nsis']['installMode'], 'currentUser')
+        for doc in ('README.md', 'docs/first-run.md'):
+            self.assertIn('CAD.Lifeboat_<version>_universal.dmg', (ROOT / doc).read_text())
+            self.assertIn('CAD.Lifeboat_<version>_x64-setup.exe', (ROOT / doc).read_text())
 
     def test_rejects_stale_commands(self):
         for command in ('python3 scripts/missing.py',

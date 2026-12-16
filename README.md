@@ -47,7 +47,7 @@ in Fusion and click **Fusion Bulk Export**.
 
 Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY` settings for its downloads from GitHub.
 
-**Onshape.** Install Chrome or Edge first. Click **Onshape**. **Save into** defaults to
+**Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste document links, one per line, and click **Start export**. A link copied from a Part Studio
 or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
@@ -102,6 +102,7 @@ follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
 or `--links-file FILE` (one link per line). `onshape-export --help` lists its options and exit codes.
+[docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building
 
