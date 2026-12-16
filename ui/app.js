@@ -142,6 +142,8 @@ function clock(iso) {
 
 let fusionWatch = null;
 let fusionBusy = false;
+let fusionAgent = null;
+let fusionReady = false;
 
 // At most one highlighted button: what a person most likely wants next. Copy and Back never are.
 // When a button that has the focus disappears, the focus moves to the first one still there.
@@ -169,6 +171,8 @@ async function fusionOpen() {
   const button = $('f-install');
   button.disabled = true;
   $('f-steps').hidden = true;
+  fusionReady = false;
+  fusionAgent = null;
   let status;
   try {
     status = await invoke('fusion_status', { checkOnline: true });
@@ -195,6 +199,7 @@ async function fusionOpen() {
   $('f-note').textContent = offer.note || '';
   $('f-note').hidden = !offer.note;
   const plan = status.plan;
+  fusionReady = ['up_to_date', 'installed_is_newer'].includes(plan.action);
   button.hidden = false;
   switch (plan.action) {
     case 'install':
@@ -208,12 +213,12 @@ async function fusionOpen() {
       break;
     case 'up_to_date':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion has the available version (' + offer.version + '). Follow the steps below to start exporting.', 'ok');
+      message($('f-message'), '✓ Fusion has the available version (' + offer.version + ').', 'ok');
       showSteps(status.agent, false);
       break;
     case 'installed_is_newer':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ') than the available copy (' + offer.version + '). Keep this version and follow the steps below to start exporting.', 'ok');
+      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ') than the available copy (' + offer.version + '), so it is kept.', 'ok');
       showSteps(status.agent, false);
       break;
     case 'developer_link':
@@ -221,7 +226,8 @@ async function fusionOpen() {
       message($('f-message'), 'The add-in in Fusion is linked to a developer\'s copy, so CAD Lifeboat leaves it alone.');
       break;
   }
-  if (status.agent.busy) {
+  renderAgent(status.agent, false);
+  if (status.agent.busy && !button.hidden) {
     button.disabled = true;
     message($('f-message'), 'Fusion is exporting right now. Update after the export has finished.');
   }
@@ -334,6 +340,8 @@ function renderFusionJob(job, now = Date.now()) {
 }
 
 function renderAgent(agent, restart) {
+  fusionAgent = agent;
+  if (agent?.state === 'running' && agent.busy) renderFusionResult(null);
   const call = agent?.state === 'running' ? agent.fusion_call : null;
   const showCall = ['open', 'export', 'close', 'listing', 'references'].includes(call?.kind) &&
     typeof call.seconds === 'number' && Number.isFinite(call.seconds) && call.seconds >= 0;
@@ -349,7 +357,17 @@ function renderAgent(agent, restart) {
   live.querySelector('.live-text').textContent = on
     ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
     : 'Waiting for Fusion. Follow the steps above to start the add-in.';
-  if (on) restart = false;
+  renderFusionNext(restart);
+}
+
+function renderFusionNext(restart = false) {
+  const on = fusionAgent?.state === 'running' && !restart;
+  const busy = on && !!fusionAgent.busy;
+  const terminal = !!(fusionResult?.stopped_code || fusionResult?.reason || fusionResult?.state);
+  $('f-setup-title').hidden = on;
+  $('f-setup').hidden = on;
+  if (fusionReady) $('f-steps').hidden = terminal && !busy;
+  if (busy) $('f-live').querySelector('.live-text').textContent = 'Fusion is exporting right now. Wait for the export to finish.';
 }
 
 // Only fixed labels and validated numeric values may cross the clipboard boundary.
@@ -420,14 +438,17 @@ const fusionKey = key => /^[a-z][a-z0-9_]{0,40}$/.test(key);
 const fusionCount = value => Number.isSafeInteger(value) && value >= 0 ? value : '?';
 
 function renderFusionResult(result) {
-  result = fusionRecord(result) ? result : null;
+  result = fusionRecord(result) && !(fusionAgent?.state === 'running' && fusionAgent.busy) ? result : null;
   fusionResult = result;
+  renderFusionNext();
   $('f-open-report').hidden = !(result?.report_available === true);
   $('f-open-folder').hidden = !(result?.folder_available === true);
   const lines = [];
   if (result) {
     const code = result.stopped_code || result.reason || result.state;
-    if (code) lines.push(...(typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
+    if (code === 'done' && result.counts?.failed > 0) {
+      lines.push('The export finished with failures.', 'Export again to retry them; the export report says why each failed.');
+    } else if (code) lines.push(...(typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
     if (fusionRecord(result.counts)) {
       const counts = Object.entries(result.counts)
         .filter(([key, value]) => fusionKey(key) && fusionCount(value) !== '?');

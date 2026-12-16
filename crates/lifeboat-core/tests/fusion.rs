@@ -1156,3 +1156,14 @@ fn half_copied_staging_is_discarded_without_downgrading() {
     assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
     assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
 }
+
+#[test]
+fn offering_a_new_builtin_does_not_replace_the_installed_addin() {
+    let d = dirs();
+    d.put_installed("0.0.1");
+    let offer = Offer::built_in(None);
+    assert_eq!(plan(installed(&d.addins).as_ref(), &offer.version), Plan::Update { from: Some("0.0.1".into()) });
+    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.0.1"));
+    assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+    assert!(!d.previous.exists());
+}

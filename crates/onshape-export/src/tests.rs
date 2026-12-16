@@ -3354,6 +3354,16 @@ fn cancellation_keeps_completed_bundle_and_next_run_resumes() {
 // change to the current code cannot change them too.
 #[test]
 fn released_folders_resume_twice_without_replacing_saved_files() {
+    for fixture in [
+        include_str!("../tests/fixtures/resume-0.1.7.json"),
+        include_str!("../tests/fixtures/resume-0.1.8.json"),
+        include_str!("../tests/fixtures/resume-0.1.9.json"),
+    ] {
+        released_folder_resumes(fixture);
+    }
+}
+
+fn released_folder_resumes(fixture: &str) {
     const OTHER: &str = "abcdef0123456789abcdef01";
     struct ReleasedBrowser {
         inner: Fake,
@@ -3378,14 +3388,7 @@ fn released_folders_resume_twice_without_replacing_saved_files() {
         }
     }
     let p = dir();
-    let mut rows = json!([
-        {"document": ID, "element": ID, "microversion": "mid",
-         "path": "Example - Part Studio.onshape-bundle",
-         "step_path": "Example - Part Studio.step"},
-        {"document": ID, "element": OTHER, "microversion": "old",
-         "path": "Example - Part Studio (2).onshape-bundle",
-         "step_path": "Example - Part Studio (2).step"}
-    ]);
+    let mut rows: Value = serde_json::from_str(fixture).unwrap();
     let mut originals = Vec::new();
     for row in rows.as_array_mut().unwrap() {
         let element = row["element"].as_str().unwrap();

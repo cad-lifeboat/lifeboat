@@ -569,13 +569,13 @@ test('Fusion install button follows the plan', async () => {
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion has the available version (1.2.0). Follow the steps below to start exporting.');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion has the available version (1.2.0).');
   assert.ok(a.el('f-message').classList.contains('ok'));
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0) than the available copy (1.2.0). Keep this version and follow the steps below to start exporting.');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0) than the available copy (1.2.0), so it is kept.');
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ plan: { action: 'developer_link' } })));
@@ -1050,8 +1050,12 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
     { name: 'Fusion missing on this platform', status: { supported: false }, buttons: [back], primary: null },
     { name: 'add-in missing', status: {}, buttons: [back, copy, install], primary: install },
     { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install], primary: install },
-    { name: 'newer', status: { plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy], primary: null },
-    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: true } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, copy], primary: null },
+    { name: 'newer', status: { installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy], primary: null },
+    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: 'job' } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, copy], primary: null },
+    { name: 'not started', status: { ...ready, agent: { state: 'not_running' } }, setup: true, buttons: [back, copy], primary: null },
+    ...['button', 'job'].map(busy => ({ name: 'busy with ' + busy, status: { ...ready, agent: { state: 'running', busy } }, live: /Wait for the export to finish/, setup: false, buttons: [back, copy], primary: null })),
+    { name: 'finished with failures', status: ready, result: { state: 'done', counts: { failed: 2 }, report_available: true, folder_available: true }, guidance: /finished with failures.*Export again to retry/s, buttons: [back, copy, report, folder], primary: report },
+    { name: 'stopped for memory', status: ready, result: { state: 'failed', stopped_code: 'memory', report_available: true }, guidance: /Restart Fusion/, buttons: [back, copy, report], primary: report },
     { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
     { name: 'done with report', status: ready, result: { state: 'done', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
     { name: 'done without report', status: ready, result: { state: 'done', folder_available: true }, buttons: [back, copy, folder], primary: folder },
@@ -1089,6 +1093,13 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
     assert.deepEqual(ids.filter(visible), row.buttons);
     assert.deepEqual(ids.filter(id => visible(id) && a.el(id).classList.contains('primary')), row.primary ? [row.primary] : []);
     assertFocus();
+    if (row.setup !== undefined) assert.equal(a.el('f-setup').hidden, !row.setup);
+    if (row.live) assert.match(a.el('f-live').querySelector('.live-text').textContent, row.live);
+    if (row.guidance) {
+      assert.match(a.el('f-result').textContent, row.guidance);
+      assert.equal(a.el('f-steps').hidden, true);
+      assert.doesNotMatch(a.el('f-message').textContent, /steps below/);
+    }
     // Polling can remove a previously focused output action.
     if (row.result) {
       a.el(row.primary).focus();
@@ -1527,6 +1538,35 @@ test('Onshape halts keep their reason and single next step; a normal export clea
       assert.equal(a.el('o-resume').hidden, true);
     }
   });
+});
+
+test('Fusion busy polling clears a previous result and its output buttons', () => {
+  const a = app();
+  a.run("renderFusionResult({state:'done',report_available:true,folder_available:true}); renderAgent({state:'running',busy:'button'})");
+  assert.equal(a.el('f-result').textContent, '');
+  assert.equal(a.el('f-open-report').hidden, true);
+  assert.equal(a.el('f-open-folder').hidden, true);
+  a.run("renderFusionResult({state:'done',report_available:true})");
+  assert.equal(a.el('f-open-report').hidden, true);
+});
+
+test('relaunch keeps pace but requires reselecting the previous export folder and links', async () => {
+  const storage = new Map();
+  const first = app(undefined, undefined, undefined, storage);
+  first.el('o-pace').value = 'slow';
+  first.el('o-pace').change();
+  first.el('o-folder').value = '/previous-exports';
+  first.el('o-links').value = 'previous document';
+  first.run("lastRequest = {outputDir:'/previous-exports'}");
+
+  const next = app(async cmd => cmd === 'default_folder' ? '/home/user/Documents/Lifeboat/Onshape' : true,
+    undefined, undefined, storage);
+  await next.run('onshapeOpen()');
+  assert.equal(next.el('o-pace').value, 'slow');
+  assert.equal(next.el('o-folder').value, '/home/user/Documents/Lifeboat/Onshape');
+  assert.equal(next.el('o-links').value, '');
+  assert.equal(next.run('lastRequest'), null);
+  assert.match(html, /id="o-step"[^>]*checked/);
 });
 
 for (const point of ['before request', 'translation', 'download', 'progress save', 'twice']) {
