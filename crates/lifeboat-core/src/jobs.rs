@@ -726,8 +726,8 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     status.write();
     notify(&job, &status.value());
 
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_file = dir.join(format!("{id}.cancel"));
+    // Notification can let the requester cancel before the exporter starts.
+    let cancel = Arc::new(AtomicBool::new(cancel_file.exists()));
     let status = Mutex::new(status);
     let result = {
         let events = |event: Value| {
@@ -751,7 +751,12 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
                     std::thread::sleep(Duration::from_millis(500));
                 }
             });
-            let result = exporter.export(&job.request(), &events, &cancel);
+            let result = if cancel.load(Ordering::SeqCst) || cancel_file.exists() {
+                cancel.store(true, Ordering::SeqCst);
+                Err("Canceled before starting.".into())
+            } else {
+                exporter.export(&job.request(), &events, &cancel)
+            };
             done.store(true, Ordering::SeqCst);
             result
         })

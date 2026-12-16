@@ -972,3 +972,127 @@ fn a_plain_failure_is_still_reason_error_with_no_resume_at() {
     assert_eq!(result["reason"], "error");
     assert!(result["resume_at"].is_null());
 }
+
+#[test]
+fn cancel_during_start_notification_never_calls_exporter() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    job(home, "start", "", json!({}));
+    let fake = Fake::ok(vec![]);
+    let result = run_next(home, &Agent::new(home, "1"), &fake, &|_, value| {
+        if value["state"] == "running" {
+            fs::write(jobs_dir(home).join("start.cancel"), "").unwrap();
+        }
+    }).unwrap();
+    assert_eq!(result["state"], "canceled");
+    assert!(result["finished"].is_string());
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn changed_or_deleted_running_request_keeps_original_export_and_final_claim() {
+    for delete in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let path = job(home, "mutable", "", json!({}));
+        let agent = Agent::new(home, "1");
+        let fake = Fake::ok(vec![]);
+        let result = run_next(home, &agent, &fake, &|_, value| {
+            if value["state"] == "running" {
+                if delete {
+                    fs::remove_file(&path).unwrap();
+                } else {
+                    write_atomic(&path, &json!({"documents": []})).unwrap();
+                }
+            }
+        }).unwrap();
+        assert_eq!(result["state"], "done");
+        assert_eq!(status(home, "mutable")["state"], "done");
+        // Reusing the name after deletion or replacement must not export again.
+        job(home, "mutable", "", json!({}));
+        assert!(run_next(home, &agent, &fake, &|_, _| {}).is_none());
+        assert_eq!(fake.seen.lock().unwrap().as_slice(), &[DOC.to_owned()]);
+    }
+}
+
+#[test]
+fn half_written_request_gets_final_failure_even_if_completed_later() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let path = job(home, "partial", "", json!({}));
+    let complete = fs::read(&path).unwrap();
+    fs::write(&path, &complete[..complete.len() / 2]).unwrap();
+    let agent = Agent::new(home, "1");
+    let fake = Fake::ok(vec![]);
+    let result = run_next(home, &agent, &fake, &|_, _| {}).unwrap();
+    assert_eq!(result["reason"], "invalid_job");
+    assert!(result["finished"].is_string());
+    fs::write(path, complete).unwrap();
+    assert!(run_next(home, &agent, &fake, &|_, _| {}).is_none());
+    assert!(fake.seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn two_windows_drain_500_jobs_despite_backward_request_times() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    for n in 0..500 {
+        let id = format!("queue-{n:03}");
+        // Simulate the requesting clock moving backward between writes.
+        job(home, &id, &format!("{:04}", 500 - n), json!({}));
+        if n != 0 && n != 499 {
+            fs::write(jobs_dir(home).join(format!("{id}.cancel")), "").unwrap();
+        }
+    }
+    let first = Agent::new(home, "first");
+    let second = Agent::new(home, "second");
+    let fake = Fake::ok(vec![]);
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for agent in [&first, &second] {
+            let fake = &fake;
+            let barrier = &barrier;
+            scope.spawn(move || {
+                barrier.wait();
+                while run_next(home, agent, fake, &|_, _| {}).is_some() {}
+            });
+        }
+    });
+    // Hand ownership to the waiting window; old timestamps never expire claims.
+    first.remove();
+    second.remove();
+    while run_next(home, &second, &fake, &|_, _| {}).is_some() {}
+    assert!(pending(home).is_empty());
+    for n in 0..500 {
+        let value = status(home, &format!("queue-{n:03}"));
+        assert_eq!(value["state"], if n == 0 || n == 499 { "done" } else { "canceled" });
+        assert!(value["finished"].is_string());
+    }
+    assert_eq!(fake.seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn backward_wall_clock_does_not_steal_live_owner_or_replay_final_jobs() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let first = Agent::new(home, "first");
+    let second = Agent::new(home, "second");
+    first.write().unwrap();
+    // A backward jump makes timestamps already on disk appear to be in the future.
+    let mut announcement: Value = serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap();
+    announcement["updated"] = json!("2099-01-01T00:00:00Z");
+    write_atomic(&agent_file(home), &announcement).unwrap();
+    job(home, "future", "2099-01-01T00:00:00Z", json!({}));
+    let fake = Fake::ok(vec![]);
+    assert!(run_next(home, &second, &fake, &|_, _| {}).is_none());
+    assert_eq!(run_next(home, &first, &fake, &|_, _| {}).unwrap()["state"], "done");
+    let path = jobs_dir(home).join("future.status.json");
+    let mut final_status = status(home, "future");
+    final_status["updated"] = json!("2099-01-01T00:00:00Z");
+    final_status["finished"] = final_status["updated"].clone();
+    write_atomic(&path, &final_status).unwrap();
+    first.remove();
+    assert!(run_next(home, &second, &fake, &|_, _| {}).is_none());
+    assert_eq!(status(home, "future"), final_status);
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+}

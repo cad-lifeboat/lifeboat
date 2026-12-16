@@ -105,6 +105,10 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). An inte
    final name; an exclusive create where hard links are not available), so a job runs once.
 3. It validates it, creates `output_dir`, and runs it while keeping the status file up to date, even during a quiet download.
 
+Write a job under a temporary name and rename it when it is complete: a half-written job fails with
+`invalid_job`. The job is read once, so changing or deleting its file later has no effect. An id that
+has a status file never runs again; use a new id to try again.
+
 ## The status file
 
 ```json
