@@ -47,7 +47,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf desktop-file-utils
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf desktop-file-utils xvfb xauth xdotool
       - name: Clippy (app)
         run: cargo clippy --locked -p lifeboat --all-targets -- -D warnings
       - name: Tests (app)
@@ -143,6 +143,17 @@ jobs:
                       "Missing AppImage executable")
               check_desktop(appdir)
           PYTHON
+      - name: Smoke test the Linux AppImage
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        # A D-Bus session of its own, inside xvfb: the runner's desktop portal has no display, and
+        # the app's window stays hidden while it waits for that portal.
+        run: xvfb-run -a dbus-run-session -- python3 scripts/smoke_appimage.py
+      - name: Smoke test Windows install and uninstall
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: ./scripts/smoke_windows.ps1
       - uses: actions/upload-artifact@v7
         with:
           name: Lifeboat-${{ runner.os }}
