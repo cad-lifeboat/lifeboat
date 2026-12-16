@@ -499,3 +499,22 @@ fn public_diagnostic(text: &str) -> String {
         text.to_owned()
     }
 }
+
+/// Whether the cause lies in this document or tab, so the next one may well work. Anything else,
+/// unknown messages too, counts toward the stop after five: going on could use up the allowance.
+/// An assembly's message wraps the cause, so look inside it.
+pub(crate) fn only_this_item(error: &str) -> bool {
+    error.ends_with(TRANSLATION_FAILED)
+        || [404, 410, 422]
+            .iter()
+            .any(|status| error.ends_with(&format!("(Onshape answered {status})")))
+        || [
+            "refused access to this document",
+            "The selected tab is no longer available",
+            "sent a feature list this app cannot read",
+            "sent an empty STEP file",
+            "The document changed while it was being exported",
+        ]
+        .iter()
+        .any(|text| error.contains(text))
+}
