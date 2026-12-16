@@ -4,6 +4,56 @@ use std::net::TcpStream;
 use std::process::{Child, Command};
 use std::time::Instant;
 use tungstenite::{stream::MaybeTlsStream, Message, WebSocket};
+
+/// Bound short operating-system helpers, including inherited output pipes.
+/// A stuck helper must not hold up export or application shutdown.
+pub(crate) fn helper_output(command: &mut Command) -> std::io::Result<std::process::Output> {
+    helper_output_timeout(command, Duration::from_secs(10))
+}
+
+fn helper_output_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        let (send, receive) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = send.send(result);
+        });
+        receive
+    };
+    let out = read(Box::new(stdout));
+    let err = read(Box::new(stderr));
+    let started = Instant::now();
+    let timeout_error = || std::io::Error::new(
+        std::io::ErrorKind::TimedOut,
+        "A system helper stopped responding. Close the browser window CAD Lifeboat opened, then restart CAD Lifeboat and try again.",
+    );
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if started.elapsed() >= timeout {
+            let _ = child.kill();
+            // Reap off the caller thread: even termination can stall in the OS.
+            thread::spawn(move || { let _ = child.wait(); });
+            return Err(timeout_error());
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = out.recv_timeout(timeout.saturating_sub(started.elapsed()))
+        .map_err(|_| timeout_error())??;
+    let stderr = err.recv_timeout(timeout.saturating_sub(started.elapsed()))
+        .map_err(|_| timeout_error())??;
+    Ok(std::process::Output { status, stdout, stderr })
+}
+
 // Status 0: the window is not on this Onshape site right now (a company's single sign-on
 // page, or between pages while the person signs in). Fetching from there would fail.
 const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
@@ -281,11 +331,10 @@ impl BrowserCleanup {
             let pid = pid.or_else(|| main_pid(profile));
             if let Some(pid) = pid {
                 #[cfg(windows)]
-                let _ = Command::new("taskkill")
+                let _ = helper_output(Command::new("taskkill")
                     .args(["/PID", &pid.to_string(), "/T", "/F"])
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status();
+                    .stderr(std::process::Stdio::null()));
                 #[cfg(not(windows))]
                 signal(pid, "-KILL");
             }
@@ -448,9 +497,8 @@ pub(crate) fn app_bundle(exe: &Path) -> Option<PathBuf> {
 /// The id of the browser's main process for this profile, from `ps`: the one process whose
 /// command line has our --user-data-dir and no --type= (those are its helpers).
 fn main_pid(profile: &Path) -> Option<u32> {
-    let out = Command::new("/bin/ps")
-        .args(["-axww", "-o", "pid=,command="])
-        .output()
+    let out = helper_output(Command::new("/bin/ps")
+        .args(["-axww", "-o", "pid=,command="]))
         .ok()?;
     main_pid_in(&String::from_utf8_lossy(&out.stdout), profile)
 }
@@ -472,12 +520,11 @@ pub(crate) fn main_pid_in(ps: &str, profile: &Path) -> Option<u32> {
 }
 
 fn signal(pid: u32, sig: &str) -> bool {
-    Command::new("/bin/kill")
+    helper_output(Command::new("/bin/kill")
         .args([sig, &pid.to_string()])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
+        .stderr(std::process::Stdio::null()))
+        .map(|s| s.status.success())
         .unwrap_or(false)
 }
 
@@ -487,7 +534,10 @@ impl Process {
             Process::Reused => {}
             Process::Child(child) => {
                 let _ = child.kill();
-                let _ = child.wait();
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
             }
             Process::Opened { profile, pid } => {
                 let Some(pid) = pid.or_else(|| main_pid(profile)) else {
@@ -634,17 +684,16 @@ fn launch_executable_tracked(
         Some(app) => {
             // -n: a new instance even when the person's own Chrome is open (ours has its own
             // profile); -a: this app.
-            let status = Command::new("/usr/bin/open")
+            let status = helper_output(Command::new("/usr/bin/open")
                 .arg("-n")
                 .arg("-a")
                 .arg(&app)
                 .arg("--args")
                 .args(&args)
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
+                .stderr(std::process::Stdio::null()))
                 .map_err(|e| format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}: {e})", app.display()))?;
-            if !status.success() {
+            if !status.status.success() {
                 return Err(format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({})", app.display()));
             }
             Process::Opened {
@@ -725,6 +774,7 @@ fn http(port: u16, method: &str, path: &str) -> Result<String, String> {
 
 fn http_timeout(port: u16, method: &str, path: &str, timeout: Duration) -> Result<String, String> {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let started = Instant::now();
     let mut s =
         TcpStream::connect_timeout(&address, timeout).map_err(|e| {
             if e.kind() == std::io::ErrorKind::ConnectionRefused {
@@ -761,7 +811,10 @@ fn http_timeout(port: u16, method: &str, path: &str, timeout: Duration) -> Resul
                 _ => {}
             }
         }
-        let n = s.read(&mut chunk).map_err(|e| e.to_string())?;
+        let remaining = timeout.checked_sub(started.elapsed()).filter(|d| !d.is_zero())
+            .ok_or("The browser stopped responding. Close its window, then click Resume to try again.")?;
+        s.set_read_timeout(Some(remaining)).map_err(|e| e.to_string())?;
+        let n = s.read(&mut chunk).map_err(|e| format!("The browser stopped responding. Close its window, then click Resume to try again. ({e})"))?;
         if n == 0 {
             let text = String::from_utf8_lossy(&buf).into_owned();
             return Ok(text
@@ -817,8 +870,24 @@ impl Tab {
             .and_then(|t| t["webSocketDebuggerUrl"].as_str())
             .ok_or("no Onshape tab")?
             .to_owned();
-        let (ws, _) =
-            tungstenite::connect(ws_url.as_str()).map_err(|e| format!("browser tab: {e}"))?;
+        let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        let socket = TcpStream::connect_timeout(&address, Duration::from_secs(10))
+            .map_err(|e| format!("The browser did not respond. Restart CAD Lifeboat and try again. ({e})"))?;
+        socket.set_read_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+        socket.set_write_timeout(Some(Duration::from_secs(10))).map_err(|e| e.to_string())?;
+        let shutdown = socket.try_clone().map_err(|e| e.to_string())?;
+        let (send, receive) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let result = tungstenite::client(ws_url.as_str(), MaybeTlsStream::Plain(socket));
+            let _ = send.send(result);
+        });
+        let (ws, _) = match receive.recv_timeout(Duration::from_secs(10)) {
+            Ok(result) => result.map_err(|e| format!("The browser connection failed. Restart CAD Lifeboat and try again. ({e})"))?,
+            Err(_) => {
+                let _ = shutdown.shutdown(std::net::Shutdown::Both);
+                return Err("The browser connection timed out. Restart CAD Lifeboat and try again.".into());
+            }
+        };
         if let MaybeTlsStream::Plain(s) = ws.get_ref() {
             s.set_read_timeout(Some(Duration::from_millis(100))).ok();
         }
@@ -1019,8 +1088,12 @@ impl Tab {
         binary: bool,
         mut output: Option<&mut dyn Sink>,
     ) -> Result<Response, String> {
+        let started = Instant::now();
         loop {
             self.check_cancel()?;
+            if started.elapsed() >= Duration::from_secs(1800) {
+                return Err("The browser kept disconnecting for 30 minutes. Restart CAD Lifeboat, then click Resume.".into());
+            }
             let result = self.request_once(
                 origin,
                 method,
@@ -1788,5 +1861,49 @@ mod helper_tests {
         let port = serve(r#"{"other":true}"#);
         port_file(&dir, &format!("{port}\n/devtools/browser/tok\n"));
         assert_eq!(existing_port(&dir), None);
+    }
+}
+
+#[cfg(test)]
+mod hang_limits {
+    use super::*;
+
+    #[test]
+    fn system_helper_that_never_exits_is_bounded() {
+        let started = Instant::now();
+        #[cfg(unix)]
+        let mut command = {
+            let mut command = Command::new("sh");
+            command.args(["-c", "while :; do :; done"]);
+            command
+        };
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = Command::new("cmd");
+            command.args(["/C", "for /L %i in (0,0,1) do @rem waiting"]);
+            command
+        };
+        let error = helper_output_timeout(&mut command, Duration::from_millis(50)).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("restart CAD Lifeboat"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn http_trickle_cannot_extend_deadline() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+            for _ in 0..100 {
+                if socket.write_all(b"x").is_err() { break; }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let started = Instant::now();
+        assert!(http_timeout(port, "GET", "/", Duration::from_millis(80)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(1));
+        server.join().unwrap();
     }
 }
