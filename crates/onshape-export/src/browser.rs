@@ -66,20 +66,47 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
   }
   const downloads = globalThis.__lifeboatDownloads ??= new Map();
   const controller = new AbortController();
-  if (binary) downloads.set(request_id, {controller});
+  // Time each wait for bytes rather than the whole response.
+  const stallMs = 120000;
+  const stalled = "Onshape stopped sending data for 2 minutes. Check your connection and retry this item.";
+  const wait = async (operation, milliseconds = stallMs) => {
+    let timer;
+    try {
+      return await Promise.race([operation, new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(stalled));
+          controller.abort();
+        }, milliseconds);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  downloads.set(request_id, {controller});
   let r;
   try {
-    r = await fetch(path, {method, headers, credentials: "same-origin", signal: controller.signal, body: body === null ? undefined : JSON.stringify(body)});
+    r = await wait(fetch(path, {method, headers, credentials: "same-origin", signal: controller.signal, body: body === null ? undefined : JSON.stringify(body)}));
   } catch (error) {
     downloads.delete(request_id);
     throw error;
   }
-  if (binary && r.ok && r.body) {
-    downloads.set(request_id, {controller, reader: r.body.getReader(), pending: null, offset: 0});
+  if (r.body) {
+    const reader = r.body.getReader();
+    let lastByte = performance.now();
+    const read = async () => {
+      for (;;) {
+        const chunk = await wait(reader.read(), Math.max(0, stallMs - (performance.now() - lastByte)));
+        if (chunk.done || chunk.value.length) {
+          lastByte = performance.now();
+          return chunk;
+        }
+      }
+    };
+    downloads.set(request_id, {controller, reader, read, pending: null, offset: 0});
     return {status: r.status, stream: request_id, remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
   }
   downloads.delete(request_id);
-  return {status: r.status, text: await r.text(), remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
+  return {status: r.status, text: "", remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
 }"#;
 
 // One evaluation returns at most 1 MiB of raw bytes.
@@ -89,7 +116,7 @@ const READ_DOWNLOAD_JS: &str = r#"async (id) => {
   if (!state) throw new Error("Download reader is missing");
   try {
     if (!state.pending) {
-      const {value, done} = await state.reader.read();
+      const {value, done} = await state.read();
       if (done) {
         state.reader.releaseLock();
         downloads.delete(id);
@@ -1144,7 +1171,7 @@ impl Tab {
         let request_id = self.next.to_string();
         let args = json!({"method":method,"path":full,"body":body,"binary":binary,"request_id":request_id});
         let result = self.eval(&format!("({FETCH_JS})({args})"));
-        if binary && result.is_err() {
+        if result.is_err() {
             let _ = read_download(
                 &request_id,
                 &mut |expression, cleanup| {
@@ -1183,6 +1210,8 @@ impl Tab {
             }
             Err(e) => return Err(e),
         };
+        // Error bodies must be read for diagnostics rather than written to the file.
+        let output = output.filter(|_| (200..300).contains(&r["status"].as_u64().unwrap_or(0)));
         let text = if let Some(id) = r["stream"].as_str() {
             let mut bytes = Vec::new();
             let streaming = output.is_some();

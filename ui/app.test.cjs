@@ -1212,3 +1212,73 @@ test('Fusion replaces previous file state when the next read is missing', () => 
   assert.equal(a.el('f-result').hidden, true);
   assert.match(a.el('f-live.live-text').textContent, /Waiting/);
 });
+
+// Exercise the exact browser scripts against a server rather than a simulated reader.
+for (const binary of [true, false]) {
+  test('Onshape catches a stalled body (' + (binary ? 'binary' : 'text') + ')', async () => {
+    await downloadServerTest(binary, true);
+  });
+  test('Onshape keeps a slowly moving body (' + (binary ? 'binary' : 'text') + ')', async () => {
+    await downloadServerTest(binary, false);
+  });
+}
+async function downloadServerTest(binary, stall) {
+  const http = require('node:http');
+  const source = fs.readFileSync(__dirname + '/../crates/onshape-export/src/browser.rs', 'utf8');
+  const script = name => source.match(new RegExp('const ' + name + ': &str = r#"([\\s\\S]*?)"#;'))[1];
+  // Production has no timeout option. Only this test substitutes a shorter limit.
+  const fetchScript = script('FETCH_JS').replace('const stallMs = 120000;', 'const stallMs = 1500;');
+  const readScript = script('READ_DOWNLOAD_JS');
+  const timers = new Set();
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { 'Content-Type': binary ? 'application/octet-stream' : 'text/plain' });
+    res.write('a');
+    if (!stall) {
+      let sent = 1;
+      const timer = setInterval(() => {
+        res.write('a');
+        if (++sent === 4) {
+          clearInterval(timer);
+          res.end();
+        }
+      }, 1000);
+      timers.add(timer);
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  const context = vm.createContext({
+    location: { origin }, URL, fetch, AbortController, setTimeout, clearTimeout,
+    performance, btoa, document: { cookie: '' },
+  });
+  try {
+    const response = await vm.runInContext('(' + fetchScript + ')', context)({
+      method: 'GET', path: origin + '/', body: null, binary, request_id: 'test',
+    });
+    assert.equal(response.stream, 'test');
+    const read = vm.runInContext('(' + readScript + ')', context);
+    let data = '';
+    const consume = async () => {
+      for (;;) {
+        const chunk = await read('test');
+        data += Buffer.from(chunk.base64, 'base64').toString();
+        if (chunk.done) return;
+      }
+    };
+    if (stall) {
+      await assert.rejects(consume(), /Onshape stopped sending data for 2 minutes.*Check your connection and retry this item/);
+      assert.equal(data, 'a');
+    } else {
+      await consume();
+      assert.equal(data, 'aaaa');
+    }
+    assert.equal(vm.runInContext('globalThis.__lifeboatDownloads.size', context), 0);
+  } finally {
+    for (const timer of timers) clearInterval(timer);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
