@@ -194,7 +194,9 @@ class VerifyTests(unittest.TestCase):
         files['SHA256SUMS'] = sums.encode()
         api = {'tag_name': tag, 'draft': draft, 'prerelease': False, 'body': body, 'assets': assets}
         table = {LATEST_URL: json.dumps(api).encode(),
-                 'https://api.github.com/repos/test/repo/releases/tags/v1.2.3': json.dumps(api).encode()}
+                 # As on GitHub: a draft is only in the list; asking for it by tag is a 404 (KeyError here).
+                 'https://api.github.com/repos/test/repo/releases?per_page=30':
+                     json.dumps([dict(api, tag_name='v1.2.2', draft=False), api]).encode()}
         table.update({a['url']: files[a['name']] for a in assets})
         table.update({base + n: c for n, c in files.items()})
         return table.__getitem__
