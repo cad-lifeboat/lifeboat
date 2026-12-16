@@ -957,3 +957,43 @@ test('Fusion terminal outcomes render guidance and unknown codes have a next ste
   a.run("renderFusionResult({reason:'future_code'})");
   assert.equal(a.el('f-result').textContent, a.run("fusionGuidance.error.join('\\n')"));
 });
+
+test('long result names wrap, and the tooltip holds the full path', () => {
+  const a = app();
+  const rows = [];
+  a.el('o-saved').prepend = row => rows.push(row);
+  const path = '/exports/' + 'document<&>'.repeat(1000) + '.step';
+  a.context.longPath = path;
+  a.run("handleEvent({type:'saved',path:longPath}); handleEvent({type:'no_step',part_studio:longPath})");
+  assert.equal(rows[0].textContent, path.slice('/exports/'.length));
+  assert.equal(rows[0].title, path);
+  assert.ok(rows[1].textContent.startsWith(path));
+  // Plain list items: hundreds of them must not become hundreds of Tab stops.
+  for (const row of rows) assert.notEqual(row.tabIndex, 0);
+  assert.match(css, /\.saved li \{[^}]*overflow-wrap: anywhere/);
+});
+
+test('500 saved files come back in order after a reload', () => {
+  const a = app();
+  const rows = [];
+  a.el('o-saved').appendChild = row => rows.push(row);
+  a.context.savedPaths = Array.from({length: 500}, (_, i) => '/exports/' + i + 'x'.repeat(2000) + '.step');
+  a.run("receiveEvent({job:'job',event:{type:'job_status',status:{state:'running',saved:savedPaths}}})");
+  assert.equal(rows.length, 500);
+  assert.equal(rows[0].title, a.context.savedPaths[499]);
+  assert.equal(rows[499].title, a.context.savedPaths[0]);
+});
+
+test('long folder paths and errors preserve their complete text', () => {
+  const a = app();
+  const text = 'long-unbroken-value'.repeat(1000);
+  a.el('o-folder').value = text;
+  a.run('updateFolderText()');
+  assert.equal(a.el('o-folder').title, text);
+  assert.equal(a.el('o-folder-full').textContent, text);
+  a.context.longError = text;
+  a.run("handleEvent({type:'error',plain:longError})");
+  assert.equal(a.el('o-step-text').textContent, 'Error: ' + text);
+  assert.match(css, /\.row > \*, \.progress-text, \.actions > \*, select \{ min-width: 0; max-width: 100%;/);
+  assert.match(css, /\.folder-row button \{ white-space: normal;/);
+});
