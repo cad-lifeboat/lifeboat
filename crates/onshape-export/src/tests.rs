@@ -2066,10 +2066,26 @@ fn refusal_run(statuses: Vec<u16>) -> (Summary, usize, Vec<Event>) {
             if path.ends_with("/elements") {
                 return Ok(Response { status: 200, text: Value::Array((0..self.statuses.len()).map(|n| json!({"id":format!("{n:024x}"),"name":format!("Studio {n}"),"elementType":"PARTSTUDIO"})).collect()).to_string(), retry_after: None, remaining: None });
             }
+            if path.ends_with("/export/step") && self.statuses[self.tried - 1] == 1 {
+                return Ok(Response {
+                    status: 200,
+                    text: json!({"requestState":"FAILED", "failureReason":"Invalid geometry"}).to_string(),
+                    retry_after: None,
+                    remaining: None,
+                });
+            }
             if path.ends_with("/features") {
                 let status = self.statuses[self.tried];
                 self.tried += 1;
-                if status != 200 {
+                if status == 0 {
+                    return Ok(Response {
+                        status: 200,
+                        text: "{}".into(),
+                        retry_after: None,
+                        remaining: None,
+                    });
+                }
+                if status != 200 && status != 1 {
                     return Ok(Response {
                         status,
                         text: "Refused".into(),
@@ -2091,7 +2107,7 @@ fn refusal_run(statuses: Vec<u16>) -> (Summary, usize, Vec<Event>) {
         fake: Fake {
             limited: false,
             missing_configuration: false,
-            step: false,
+            step: statuses.contains(&1),
             downloaded: false,
         },
         statuses,
@@ -3390,4 +3406,71 @@ fn released_folders_resume_twice_without_replacing_saved_files() {
     let paths: std::collections::HashSet<_> = state.iter().map(|row| &row.path).collect();
     assert_eq!(paths.len(), 3);
     std::fs::remove_dir_all(p).unwrap();
+}
+
+#[test]
+fn item_specific_studio_failures_keep_later_good_items() {
+    for status in [0, 1, 404, 410, 422] {
+        let (summary, tried, events) = refusal_run(vec![status, status, status, status, status, 200, 200, 200]);
+        assert_eq!(tried, 8);
+        assert_eq!(summary.failed, 5);
+        assert_eq!(summary.saved, 3);
+        assert!(summary.halted.is_none());
+        assert!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::Request { .. }))
+                .count()
+                < 150
+        );
+    }
+}
+
+#[test]
+fn missing_or_inaccessible_documents_keep_later_good_links() {
+    struct Documents {
+        fake: Fake,
+        status: u16,
+    }
+    impl Transport for Documents {
+        fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+            if path.contains("/documents/") && (0..5).any(|n| path.contains(&format!("{n:024x}"))) {
+                return Ok(Response { status: self.status, text: "Refused".into(), retry_after: None, remaining: None });
+            }
+            self.fake.call(method, path, query, body, binary)
+        }
+    }
+    for status in [403, 404, 503, 400] {
+        let p = dir();
+        let mut opts = Options::new(p.join("profile"), p.clone());
+        opts.min_interval = Duration::ZERO;
+        opts.save_step = false;
+        let links: Vec<_> = (0..8).map(|n| link().replacen(ID, &format!("{n:024x}"), 1)).collect();
+        let mut server = Documents { fake: Fake { limited: false, missing_configuration: false, step: false, downloaded: false }, status };
+        let requests = std::cell::Cell::new(0);
+        let summary = export_with_transport(&links, &opts, &|e| { if let Event::Request { count } = e { requests.set(count); } }, Arc::new(AtomicBool::new(false)), &mut server, &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap();
+        assert_eq!(summary.failed, 5);
+        assert!(requests.get() < 150);
+        if matches!(status, 403 | 404) {
+            assert_eq!(summary.saved, 3);
+            assert!(summary.halted.is_none());
+        } else {
+            assert_eq!(summary.saved, 0);
+            let halt = summary.halted.unwrap();
+            assert!(halt.contains("last 5 requests"));
+            assert!(!halt.contains("last 5 Part Studios"));
+        }
+        std::fs::remove_dir_all(p).unwrap();
+    }
+}
+
+#[test]
+fn unknown_failures_count_toward_the_stop() {
+    for error in [
+        "Onshape sent an answer that could not be read.",
+        "Onshape is unavailable after two retries. Try again later. (Onshape answered 503)",
+        "Something new.",
+    ] {
+        assert!(!fetch::only_this_item(error), "{error}");
+    }
 }
