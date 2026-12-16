@@ -1,3 +1,36 @@
+# Release review in one command
+
+After tagging, run `python3 scripts/release.py review --tag vX.Y.Z` from the
+checkout containing that tag's notes. Authenticate `gh` first so drafts are
+visible; `GH_REPO=owner/repo` selects another repository. The command only reads
+release metadata and downloads assets. Each check prints `OK` or `FAIL`; any
+failure exits 1. It accepts a draft or published stable release by tag, including
+an older release, without requiring flags for downloads or a missing Mac.
+
+It checks the exact installer set, positive sizes against downloaded bytes,
+SHA256SUMS syntax and hashes, notes summary, and platform download rows. A missing
+Mac requires a disclosure and an earlier published fallback with a working dmg
+download; a named fallback must be the newest earlier stable release with a dmg.
+Legacy “previous release” wording selects that newest available fallback.
+The check before tagging stays `python3 scripts/release.py check --tag vX.Y.Z`
+(versions and notes); without a tag it checks local versions for CI.
+
+The maintainer's steps after tagging are:
+
+1. Wait for the installer workflow and inspect its draft. If Mac has waited two
+   hours without a runner, record the wait, cancel the run, wait for cancellation,
+   and dispatch the same tag with the missing-Mac and fallback inputs below.
+2. Review the draft's assets and notes. Edit the release notes if needed so every
+   platform has the correct download row or Mac fallback disclosure.
+3. Run `python3 scripts/release.py review --tag vX.Y.Z` to check the draft's assets,
+   sizes, checksums, platform notes, and downloads together.
+4. Publish the reviewed draft manually and mark it latest.
+5. Run the same review command again to verify the published downloads. The
+   existing `verify --download` command also checks that it is latest.
+
+The check never cancels or dispatches workflows, edits notes, publishes releases,
+or changes the latest marker. Human review still decides whether to publish.
+
 # Releasing without Mac
 
 Normal releases follow the [Releasing section](../README.md#releasing) and require

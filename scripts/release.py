@@ -233,6 +233,103 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
     return results
 
 
+def release_check(root, tag, get=None):
+    """Read the tagged draft or release and check every download without mutations."""
+    results = []
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
+        return [(False, 'expected a stable vX.Y.Z tag')]
+    get = get or fetch_draft
+    cache = {}
+
+    def cached(url):
+        if url not in cache:
+            cache[url] = get(url)
+        return cache[url]
+
+    repo = os.environ.get('GH_REPO') or os.environ.get('GITHUB_REPOSITORY') or 'cad-lifeboat/lifeboat'
+    listing_url = f'https://api.github.com/repos/{repo}/releases?per_page=30'
+    try:
+        releases = []
+        page = 1
+        while True:
+            batch = json.loads(cached(listing_url if page == 1 else f'{listing_url}&page={page}'))
+            if not isinstance(batch, list):
+                raise ValueError('expected a release listing')
+            releases.extend(batch)
+            if len(batch) < 30:
+                break
+            page += 1
+        matches = [item for item in releases if item.get('tag_name') == tag]
+        if len(matches) != 1:
+            raise ValueError(f'expected one release for {tag}, found {len(matches)}')
+        release = matches[0]
+    except Exception as error:
+        return [(False, f'release listing: {error}')]
+
+    draft = bool(release.get('draft'))
+    # Reuse the existing verifier without asking for latest: older tags are valid too.
+    def selected(url):
+        if url == listing_url:
+            return json.dumps([release]).encode()
+        if url == LATEST_URL:
+            return json.dumps(release).encode()
+        return cached(url)
+
+    try:
+        results.extend(verify(root, tag, True, selected, allow_missing_mac=True, draft=draft))
+        assets = release.get('assets', [])
+        names = [asset.get('name') for asset in assets]
+        results.append((len(names) == len(set(names)), 'asset names are unique'))
+        for asset in assets:
+            name = asset.get('name')
+            try:
+                data = cached(asset['url' if draft else 'browser_download_url'])
+                size = asset.get('size')
+                valid = type(size) is int and size > 0 and len(data) == size
+                results.append((valid, f'download size of {name} matches positive asset size ({size})'))
+            except Exception as error:
+                results.append((False, f'download of {name}: {error}'))
+        manifest = next((a for a in assets if a.get('name') == 'SHA256SUMS'), None)
+        if manifest:
+            text = cached(manifest['url' if draft else 'browser_download_url']).decode('utf-8')
+            entries = [re.fullmatch(r'([0-9a-f]{64})  (.+)', line) for line in text.splitlines()]
+            valid = bool(entries) and all(entries)
+            if valid:
+                listed = [entry[2] for entry in entries]
+                valid = len(listed) == len(set(listed))
+            results.append((valid, 'checksum entries are valid and unique'))
+        body = release.get('body') or ''
+        for platform, filename in zip(('Mac', 'Windows', 'Linux'),
+                                      (installer_names(tag[1:])[i] for i in (0, 1, 3))):
+            rows = re.findall(rf'(?m)^\| {platform}[^|]*\|[^\n]*$', body)
+            valid = len(rows) == 1 and filename in rows[0]
+            if platform == 'Mac' and filename not in names:
+                valid = len(rows) == 1 and unavailable_mac_row(rows[0], tag)
+            results.append((valid, f'notes have one {platform} download row for this release or a Mac fallback'))
+        if installer_names(tag[1:])[0] not in names:
+            def version(value):
+                return tuple(map(int, value[1:].split('.')))
+            candidates = [item for item in releases
+                          if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', item.get('tag_name', ''))
+                          and version(item['tag_name']) < version(tag)
+                          and not item.get('draft') and not item.get('prerelease')
+                          and any(a.get('name', '').endswith('.dmg') for a in item.get('assets', []))]
+            fallback = max(candidates, key=lambda item: version(item['tag_name']), default=None)
+            rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', body)
+            valid = fallback is not None and len(rows) == 1 and unavailable_mac_row(rows[0], tag)
+            if valid:
+                named = re.search(r"use (v[0-9]+\.[0-9]+\.[0-9]+)'s", rows[0])
+                valid = named is None or named[1] == fallback['tag_name']
+            results.append((valid, 'Mac fallback is the newest earlier published release with a dmg'))
+            if fallback:
+                dmg = next(a for a in fallback['assets'] if a.get('name', '').endswith('.dmg'))
+                data = cached(dmg['browser_download_url'])
+                results.append((bool(data) and len(data) == dmg.get('size'), 'Mac fallback download matches asset size'))
+    except Exception as error:
+        results.append((False, f'release check: {error}'))
+    return results
+
+
 def add_mac(root, tag, dmg, output=None, get=None):
     """Prepare a late Mac installer locally; never mutate the remote release."""
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
@@ -292,7 +389,7 @@ def add_mac(root, tag, dmg, output=None, get=None):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'prepare', 'verify', 'new-notes', 'add-mac'])
+    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'add-mac'])
     parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
     parser.add_argument('--fbe', help='Built-in Fusion Bulk Export version (x.y.z)')
     parser.add_argument('--tag')
@@ -332,6 +429,14 @@ if __name__ == '__main__':
         except (ValueError, OSError) as error:
             parser.error(str(error))
         sys.exit(0)
+    if args.command == 'review':
+        if not args.tag:
+            parser.error('review requires --tag')
+        results = release_check(Path.cwd(), args.tag)
+        for ok, message in results:
+            message = ' '.join(message.splitlines())
+            print(f'{"OK" if ok else "FAIL"}: {message}')
+        sys.exit(0 if all(ok for ok, _ in results) else 1)
     if args.command == 'verify':
         if not args.tag:
             parser.error('verify requires --tag')
