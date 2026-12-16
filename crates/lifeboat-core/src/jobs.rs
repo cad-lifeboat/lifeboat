@@ -26,36 +26,39 @@ pub const FEATURES: &[&str] = &["export", "documents", "step", "cancel", "cancel
 const MAX_DOCUMENTS: usize = 500;
 
 // Bound both queue scanning and execution, including ignored extension fields.
-const MAX_JOB_BYTES: usize = 1024 * 1024;
+pub(crate) const MAX_JOB_BYTES: usize = 1024 * 1024;
+
+/// The first MAX_JOB_BYTES + 1 bytes of a regular file, never following a link: a longer result
+/// means that the file is over the limit.
+pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    if !fs::symlink_metadata(path)?.file_type().is_file() {
+        return Err(std::io::Error::other("Not a regular file"));
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x00200000); // Open the reparse point itself.
+    }
+    let file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+        return Err(std::io::Error::other("Not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_JOB_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
 
 pub(crate) fn read_job(path: &Path) -> Result<Value, String> {
-    let read = || -> std::io::Result<Vec<u8>> {
-        if !fs::symlink_metadata(path)?.file_type().is_file() {
-            return Err(std::io::Error::other("Not a regular file"));
-        }
-        let mut options = fs::OpenOptions::new();
-        options.read(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.custom_flags(0x00200000); // Open the reparse point itself.
-        }
-        let file = options.open(path)?;
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-            return Err(std::io::Error::other("Not a regular file"));
-        }
-        let mut bytes = Vec::new();
-        file.take((MAX_JOB_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
-    };
-    let bytes = read()
+    let bytes = read_regular(path)
         .map_err(|_| "The job file must be a readable regular file, not a link.".to_string())?;
     if bytes.len() > MAX_JOB_BYTES {
         return Err("The job file exceeds the 1 MiB limit.".into());

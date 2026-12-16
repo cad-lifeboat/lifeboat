@@ -1021,3 +1021,55 @@ fn busy_export_leaves_pending_recovery_untouched() {
     assert!(!d.addins.join(ADDIN_NAME).exists());
     assert!(!d.previous.exists());
 }
+
+#[test]
+fn fusion_file_edge_cases_are_best_effort() {
+    use lifeboat_core::fusion::{agent_at, latest_job_result, running_job_progress, Agent};
+    let huge = " ".repeat(1024 * 1024 + 1);
+    // Unknown fields from later add-ins remain compatible; malformed inputs are best effort.
+    for (label, contents, running, finished) in [
+        ("missing", None, false, false),
+        ("partial", Some("{"), false, false),
+        ("array", Some("[]"), false, false),
+        ("null", Some("null"), false, false),
+        ("types", Some(r#"{"state":{},"updated":[],"counts":false}"#), false, false),
+        ("huge", Some(huge.as_str()), false, false),
+        ("future", Some(r#"{"state":"running","future":{"v":2},"progress":{"done":2}}"#), true, false),
+        ("finished", Some(r#"{"state":"done","future":true}"#), false, true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let jobs = home.path().join(".cad-export/jobs");
+        let agents = home.path().join(".cad-export/agents");
+        fs::create_dir_all(&jobs).unwrap();
+        fs::create_dir_all(&agents).unwrap();
+        if let Some(text) = contents {
+            fs::write(jobs.join("edge.status.json"), text).unwrap();
+            fs::write(agents.join("fusion-bulk-export.json"), text).unwrap();
+        }
+        assert_eq!(running_job_progress(home.path()).is_some(), running, "{label}");
+        assert_eq!(latest_job_result(home.path()).is_some(), finished, "{label}");
+        let agent = agent_at(home.path(), std::time::SystemTime::now(), &|_| false);
+        // Partial JSON deliberately means the add-in is rewriting its heartbeat.
+        assert_eq!(matches!(agent, Agent::Running { .. }), label == "partial", "{label}");
+    }
+}
+
+#[test]
+fn fusion_result_file_edge_cases() {
+    use lifeboat_core::fusion::latest_job_result;
+    let huge = " ".repeat(1024 * 1024 + 1);
+    for (contents, valid) in [
+        (None, false), (Some("{"), false), (Some("[]"), false),
+        (Some("null"), false), (Some(huge.as_str()), false),
+        (Some(r#"{"counts":{"exported":{}}}"#), false),
+        (Some(r#"{"counts":{"exported":2},"future":[]}"#), true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let jobs = home.path().join(".cad-export/jobs");
+        fs::create_dir_all(&jobs).unwrap();
+        let result = home.path().join("result.json");
+        fs::write(jobs.join("edge.status.json"), serde_json::json!({"state":"done", "result":result}).to_string()).unwrap();
+        if let Some(text) = contents { fs::write(&result, text).unwrap(); }
+        assert_eq!(latest_job_result(home.path()).is_some(), valid);
+    }
+}

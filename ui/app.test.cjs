@@ -1172,3 +1172,38 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
     }
   });
 });
+
+test('Fusion file payloads render safely across missing and unexpected types', () => {
+  const cases = [null, false, 42, 'private payload', [], {},
+    {state:'future_state', reason:{toString:'private payload'}, counts:{'Private payload':99, exported:{secret:1}},
+      seconds_per_step:{open:'private payload', close:-1}, stalls_over_5s:[], stall_max_seconds:{}},
+    {done:{secret:1}, total:['private payload'], failed:false, updated:{}, step:{started:[], step:{}}},
+    {state:'running', done:2, total:5, failed:0, counts:{exported:2}, future:true}];
+  for (const payload of cases) {
+    const a = app();
+    a.context.payload = payload;
+    for (const renderer of ['renderAgent', 'renderFusionJob', 'renderFusionResult']) {
+      assert.doesNotThrow(() => a.run(`${renderer}(payload)`));
+    }
+    for (const id of ['f-result', 'f-job', 'f-live.live-text']) {
+      assert.doesNotMatch(a.el(id).textContent, /private|secret|\[object Object\]|NaN|Infinity/);
+    }
+  }
+});
+
+test('Fusion result shows every step and count the add-in writes', () => {
+  const a = app();
+  a.run("renderFusionResult({counts:{exported:2, files_up_to_date:3, linked_copies:1}, seconds_per_step:{open:1, step:1, f3d:1, references:2, link_tree:3, record:1}})");
+  const text = a.el('f-result').textContent;
+  assert.match(text, /exported: 2; files up to date: 3; linked copies: 1/);
+  assert.match(text, /Time per design: 9\.0 s .*other 6\.0 s/);
+});
+
+test('Fusion replaces previous file state when the next read is missing', () => {
+  const a = app();
+  a.run("renderAgent({state:'running'}); renderFusionJob({done:1}); renderFusionResult({state:'done',counts:{exported:1}})");
+  a.run('renderAgent(null); renderFusionJob(null); renderFusionResult(null)');
+  assert.equal(a.el('f-job').hidden, true);
+  assert.equal(a.el('f-result').hidden, true);
+  assert.match(a.el('f-live.live-text').textContent, /Waiting/);
+});
