@@ -208,7 +208,7 @@ test('page focus follows navigation and background completion keeps home focus',
   a.run("show('onshape')");
   assert.equal(a.el('home').hidden, true);
   assert.equal(a.el('onshape').hidden, false);
-  assert.equal(a.active(), 'onshape[data-back]');
+  assert.equal(a.active(), 'onshapeh1, h2');
   a.run('beginRun(null)');
   assert.equal(a.active(), 'o-stop');
   a.run("show('home'); endRun('done')");
@@ -1156,7 +1156,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => {
       assert.ok(visible(a.active()), 'focused control must be visible');
-      assert.ok(ids.includes(a.active()) || ['o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on a control');
+      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
       assert.equal(a.el(a.active()).disabled, false);
     };
     await a.run('eventsReady');
@@ -1365,3 +1365,64 @@ test('Fusion call line follows the optional agent field for every call kind', as
   a.run("renderAgent({state:'running',fusion_call:{kind:'export',seconds:900}}); renderAgent(null)");
   assert.equal(a.el('f-call').hidden, true);
 });
+
+// Native Tab navigation follows source order; no custom Tab handler is needed.
+test('every screen has a heading focus target and buttons in reading order', () => {
+  const expected = {
+    home: ['go-fusion', 'go-onshape'],
+    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
+    onshape: ['back', 'o-choose', 'o-start', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+  };
+  const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
+  assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
+  for (const [, id, content] of screens) {
+    assert.match(content, /<h[12] tabindex="-1">/);
+    const buttons = [...content.matchAll(/<button\b([^>]*)>/g)];
+    assert.deepEqual(buttons.map(m => m[1].match(/id="([^"]+)"/)?.[1] || 'back'), expected[id]);
+    for (const [, attrs] of buttons) {
+      assert.doesNotMatch(attrs, /tabindex|aria-hidden/);
+      assert.match(attrs, /type="(?:button|submit)"/);
+    }
+    const a = app();
+    a.run(`show('${id}')`);
+    // Home returns focus to the button that opened the last screen.
+    assert.equal(a.active(), id === 'home' ? 'go-fusion' : id + 'h1, h2');
+    for (const shiftKey of [false, true]) {
+      let prevented = false;
+      a.handlers.keydown[0]({key:'Tab', shiftKey, preventDefault() { prevented = true; }});
+      assert.equal(prevented, false);
+    }
+  }
+  assert.doesNotMatch(html, /<dialog|role="dialog"/);
+});
+
+test('identical errors do not mutate the live text again, including failed completion', () => {
+  const a = app();
+  let text = '', writes = 0;
+  Object.defineProperty(a.el('o-step-text'), 'textContent', {
+    get: () => text, set: value => { text = value; writes++; },
+  });
+  a.run("handleEvent({type:'error',plain:'Unavailable'}); handleEvent({type:'error',plain:'Unavailable'}); endRun('failed', 'Unavailable')");
+  assert.equal(text, 'Error: Unavailable');
+  assert.equal(writes, 1);
+  a.run("message($('o-step-text'), ''); message($('o-step-text'), 'Unavailable', true)");
+  assert.equal(writes, 3);
+});
+
+test('Fusion status text has live regions without nested announcements', () => {
+  assert.match(html, /id="f-result"[^>]*role="status"/);
+  assert.match(html, /class="row" role="status"/);
+  assert.doesNotMatch(html, /class="panel status"[^>]*role="status"/);
+});
+
+for (const state of ['done', 'failed', 'canceled']) {
+  test('a disappearing Stop button keeps focus after ' + state, () => {
+    const a = app();
+    a.run("show('onshape'); lastRequest = {outputDir:'/exports'}; beginRun(null)");
+    assert.equal(a.active(), 'o-stop');
+    a.run(`endRun('${state}', 'Finished')`);
+    assert.equal(a.el('o-stop').hidden, true);
+    assert.equal(a.el(a.active()).hidden, false);
+    assert.equal(a.active(), state === 'done' ? 'o-open' : 'o-resume');
+  });
+}
