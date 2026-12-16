@@ -97,11 +97,41 @@ def installer_names(version, allow_missing_mac=False):
 MAC_UNAVAILABLE = "Not in this release yet; use the previous release's .dmg"
 
 
-def release_notes(notes, missing_mac=False):
+def mac_disclosure(fallback_tag=None, tag=None):
+    if fallback_tag is None:
+        return MAC_UNAVAILABLE
+    def version(value):
+        if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', value):
+            raise ValueError('Expected a stable vX.Y.Z Mac fallback tag')
+        return tuple(map(int, value[1:].split('.')))
+    fallback = version(fallback_tag)
+    if tag is not None and fallback >= version(tag):
+        raise ValueError('Mac fallback must be earlier than the release')
+    return f"Not in this release yet; use {fallback_tag}'s .dmg"
+
+
+def unavailable_mac_row(row, tag):
+    """Whether the row says that the Mac app is missing. A link in parentheses may follow (0.1.9)."""
+    match = re.fullmatch(
+        r"\| Mac[^|]*\| (Not in this release yet; use (?:the previous release|v[0-9]+\.[0-9]+\.[0-9]+)'s \.dmg)(?: \([^|]*\))? \|",
+        row)
+    if not match:
+        return False
+    if match[1] == MAC_UNAVAILABLE:
+        return True
+    fallback = re.search(r'v[0-9]+\.[0-9]+\.[0-9]+', match[1])[0]
+    try:
+        return match[1] == mac_disclosure(fallback, tag)
+    except ValueError:
+        return False
+
+
+def release_notes(notes, missing_mac=False, mac_fallback_tag=None, tag=None):
     if not missing_mac:
         return notes
+    disclosure = mac_disclosure(mac_fallback_tag, tag)
     notes, count = re.subn(r"(?m)^(\| Mac[^|]*\|)[^\n]*$",
-                           lambda match: f'{match[1]} {MAC_UNAVAILABLE} |', notes)
+                           lambda match: f'{match[1]} {disclosure} |', notes)
     if count != 1:
         raise ValueError('Expected one Mac row in the release notes Download table')
     return notes
@@ -120,7 +150,7 @@ def fetch_draft(url):
                           check=True, capture_output=True).stdout
 
 
-def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=False):
+def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=False, mac_fallback_tag=None):
     """Check a published release or an authenticated draft. Returns (ok, message) pairs."""
     results = []
 
@@ -182,7 +212,15 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
                 record(False, f'sha256 of {name}: {error}')
 
     if allow_missing_mac and missing_mac:
-        record(MAC_UNAVAILABLE in (release.get('body') or ''), 'release notes disclose missing Mac installer')
+        rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', release.get('body') or '')
+        valid = len(rows) == 1 and unavailable_mac_row(rows[0], tag)
+        if mac_fallback_tag is not None:
+            try:
+                disclosure = mac_disclosure(mac_fallback_tag, tag)
+                valid = valid and disclosure in rows[0]
+            except ValueError:
+                valid = False
+        record(valid, 'release notes disclose missing Mac installer')
 
     notes = root / 'docs/release-notes' / f'{tag}.md'
     try:
@@ -232,7 +270,7 @@ def add_mac(root, tag, dmg, output=None, get=None):
     rows = re.findall(row_pattern, notes)
     template = (root / 'docs/release-notes' / f'{tag}.md').read_text(encoding='utf-8')
     normal = re.findall(row_pattern, template)
-    if (len(rows) != 1 or MAC_UNAVAILABLE not in rows[0] or len(normal) != 1
+    if (len(rows) != 1 or not unavailable_mac_row(rows[0], tag) or len(normal) != 1
             or mac not in normal[0] or MAC_UNAVAILABLE in normal[0]):
         raise ValueError('Expected one unavailable Mac row and a normal tagged Mac row')
     notes = re.sub(row_pattern, lambda match: normal[0], notes)
@@ -266,6 +304,8 @@ def build_parser():
                         help='Verify the tagged draft using gh and GH_TOKEN')
     parser.add_argument('--allow-missing-mac', action='store_true',
                         help='Explicitly permit the four non-Mac installers')
+    parser.add_argument('--mac-fallback-tag',
+                        help='Newest earlier release with a .dmg (vX.Y.Z)')
     parser.add_argument('--notes-output', type=Path)
     return parser
 
@@ -295,7 +335,7 @@ if __name__ == '__main__':
     if args.command == 'verify':
         if not args.tag:
             parser.error('verify requires --tag')
-        results = verify(Path.cwd(), args.tag, args.download, allow_missing_mac=args.allow_missing_mac, draft=args.draft)
+        results = verify(Path.cwd(), args.tag, args.download, allow_missing_mac=args.allow_missing_mac, draft=args.draft, mac_fallback_tag=args.mac_fallback_tag)
         for ok, message in results:
             print(f'{"OK" if ok else "FAIL"}: {message}')
         sys.exit(0 if all(ok for ok, _ in results) else 1)
@@ -303,8 +343,10 @@ if __name__ == '__main__':
     if args.command == 'prepare':
         if not args.tag or args.source is None or args.output is None:
             parser.error('prepare requires --tag, --source, and --output')
+        if args.mac_fallback_tag is not None:
+            mac_disclosure(args.mac_fallback_tag, args.tag)
         prepare(args.source, args.output, version, args.allow_missing_mac)
         if args.notes_output:
             notes = (Path('docs/release-notes') / f'{args.tag}.md').read_text()
             missing_mac = not (args.output / installer_names(version)[0]).exists()
-            args.notes_output.write_text(release_notes(notes, missing_mac), encoding='utf-8')
+            args.notes_output.write_text(release_notes(notes, missing_mac, args.mac_fallback_tag, args.tag), encoding='utf-8')

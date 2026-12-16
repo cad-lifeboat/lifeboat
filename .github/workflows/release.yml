@@ -7,6 +7,10 @@ on:
         description: Ship without Mac after the hosted macOS job has waited 2 hours
         type: boolean
         default: false
+      mac_fallback_tag:
+        description: Newest earlier release with a .dmg (vX.Y.Z)
+        type: string
+        default: ''
   push:
     tags: ['v*']
 
@@ -53,10 +57,12 @@ jobs:
         run: |
           flags=()
           if [[ "$ALLOW_MISSING_MAC" == "true" ]]; then flags+=(--allow-missing-mac); fi
+          if [[ -n "$MAC_FALLBACK_TAG" ]]; then flags+=(--mac-fallback-tag "$MAC_FALLBACK_TAG"); fi
           python scripts/release.py prepare --tag "$RELEASE_TAG" --source installers --output release --notes-output release-notes.md "${flags[@]}"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           ALLOW_MISSING_MAC: ${{ inputs.allow_missing_mac }}
+          MAC_FALLBACK_TAG: ${{ inputs.mac_fallback_tag }}
       - name: Create draft for review
         env:
           GH_TOKEN: ${{ github.token }}
@@ -70,7 +76,9 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
           ALLOW_MISSING_MAC: ${{ inputs.allow_missing_mac }}
+          MAC_FALLBACK_TAG: ${{ inputs.mac_fallback_tag }}
         run: |
           flags=()
           if [[ "$ALLOW_MISSING_MAC" == "true" ]]; then flags+=(--allow-missing-mac); fi
+          if [[ -n "$MAC_FALLBACK_TAG" ]]; then flags+=(--mac-fallback-tag "$MAC_FALLBACK_TAG"); fi
           python scripts/release.py verify --tag "$RELEASE_TAG" --download --draft "${flags[@]}"
