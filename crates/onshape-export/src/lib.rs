@@ -100,10 +100,42 @@ impl Options {
 #[derive(Default, Debug)]
 pub struct Summary {
     pub halted: Option<String>,
+    pub failure_reasons: std::collections::BTreeMap<&'static str, usize>,
     pub saved: usize,
     pub failed: usize,
     pub skipped: usize,
     pub stopped: bool,
+}
+/// The text with exactly one period at its end.
+fn sentence(text: &str) -> String {
+    format!("{}.", text.trim_end_matches('.'))
+}
+impl Summary {
+    fn record_failure(&mut self, error: &str) {
+        let reason = if disk::is_full(error) {
+            "the output disk is full. Free some space or choose another folder."
+        } else if error.contains("refused access") {
+            "Onshape refused access. Check that the signed-in account can open the document."
+        } else if error.contains("Could not reach Onshape") {
+            "Onshape could not be reached. Check your connection."
+        } else if error.contains("Onshape is unavailable") {
+            "Onshape was not available. Try again later."
+        } else if error.contains("document link") {
+            "the link is not an Onshape document link. Copy it from the address bar."
+        } else {
+            "another error. lifeboat-onshape.log has the details."
+        };
+        *self.failure_reasons.entry(reason).or_default() += 1;
+    }
+
+    /// Counted guidance without names for the window and saved job result.
+    pub fn failure_guidance(&self) -> String {
+        self.failure_reasons
+            .iter()
+            .map(|(reason, count)| format!("{count} failed: {reason}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 static PROFILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 pub fn delete_profile(p: &Path) -> std::io::Result<()> {
@@ -236,6 +268,7 @@ pub fn export_with_free_space(
         for raw in links {
             let Some(link) = parse_link(raw) else {
                 summary.failed += 1;
+                summary.record_failure("Invalid document link");
                 events(Event::Error {
                     plain: format!(
                         "Use an Onshape document link: {}",
@@ -333,13 +366,14 @@ pub fn export_with_free_space(
                             ),
                         )?;
                         summary.failed += 1;
+                        summary.record_failure(&e);
                         if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
                             refusal.as_mut().unwrap().1 += 1;
                         } else {
                             refusal = Some((e.clone(), 1));
                         }
                         if refusal.as_ref().unwrap().1 == 5 {
-                            let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {e}. What was saved is kept; run it again later to carry on from here.");
+                            let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
                             summary.halted = Some(plain.clone());
                             events(Event::Error { plain });
                             return Ok(());
@@ -456,13 +490,14 @@ pub fn export_with_free_space(
                                 return Err(e);
                             }
                             summary.failed += 1;
+                            summary.record_failure(&e);
                             if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
                                 refusal.as_mut().unwrap().1 += 1;
                             } else {
                                 refusal = Some((e.clone(), 1));
                             }
                             if refusal.as_ref().unwrap().1 == 5 {
-                                let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {e}. What was saved is kept; run it again later to carry on from here.");
+                                let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
                                 summary.halted = Some(plain.clone());
                                 events(Event::Error { plain });
                                 return Ok(());
@@ -485,6 +520,7 @@ pub fn export_with_free_space(
             }
             if disk::is_full(&e) {
                 summary.failed += 1;
+                summary.record_failure(&e);
                 summary.halted = Some(disk::FULL.into());
                 events(Event::Error {
                     plain: disk::FULL.into(),
@@ -507,6 +543,7 @@ pub fn export_with_free_space(
                 events(Event::Error { plain: message });
             } else {
                 summary.failed += 1;
+                summary.record_failure(&e);
                 events(Event::Error { plain: e });
             }
         }
@@ -532,6 +569,7 @@ pub fn export_with_free_space(
         if disk::is_full(&e) {
             if summary.halted.as_deref() != Some(disk::FULL) {
                 summary.failed += 1;
+                summary.record_failure(&e);
                 summary.halted = Some(disk::FULL.into());
                 events(Event::Error {
                     plain: disk::FULL.into(),
@@ -924,3 +962,36 @@ mod listing_tests {
 
 #[cfg(test)]
 mod http_retry_tests;
+
+#[cfg(test)]
+mod failure_summary_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_failure_counts_are_bounded_and_names_stay_in_log() {
+        let errors = [
+            "Onshape refused access to this document. Check that this account can open it.",
+            "Could not reach Onshape after three retries.",
+            "Onshape is unavailable after two retries.",
+            "An unexpected response for private-tab-name",
+        ];
+        for total in [1, 5, 200] {
+            let mut summary = Summary::default();
+            for n in 0..total {
+                summary.failed += 1;
+                summary.record_failure(errors[n % errors.len()]);
+            }
+            assert_eq!(summary.failure_reasons.values().sum::<usize>(), total);
+            let guidance = summary.failure_guidance();
+            assert_eq!(guidance.lines().count(), total.min(errors.len()));
+            assert!(!guidance.contains("private-tab-name"));
+            assert!(guidance.len() < 600);
+            for (n, error) in errors.iter().enumerate().take(total) {
+                let mut one = Summary::default();
+                one.record_failure(error);
+                let reason = one.failure_reasons.keys().next().unwrap();
+                assert_eq!(summary.failure_reasons[reason], (total + 3 - n) / 4);
+            }
+        }
+    }
+}
