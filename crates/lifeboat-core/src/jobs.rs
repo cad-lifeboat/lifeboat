@@ -31,6 +31,32 @@ pub(crate) const MAX_JOB_BYTES: usize = 1024 * 1024;
 /// The first MAX_JOB_BYTES + 1 bytes of a regular file, never following a link: a longer result
 /// means that the file is over the limit.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
+    retry_shared_read(|| read_regular_once(path), || {
+        std::thread::sleep(Duration::from_millis(100));
+    })
+}
+
+/// Windows refuses to open a file that another program is writing: access denied (5), sharing
+/// violation (32), or lock violation (33).
+fn in_use(error: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+// At most 300 ms of waiting, and no extra work on successful reads.
+fn retry_shared_read<T>(
+    mut read: impl FnMut() -> std::io::Result<T>,
+    mut wait: impl FnMut(),
+) -> std::io::Result<T> {
+    for attempt in 0..=3 {
+        match read() {
+            Err(e) if in_use(&e) && attempt < 3 => wait(),
+            result => return result,
+        }
+    }
+    unreachable!()
+}
+
+fn read_regular_once(path: &Path) -> std::io::Result<Vec<u8>> {
     if !fs::symlink_metadata(path)?.file_type().is_file() {
         return Err(std::io::Error::other("Not a regular file"));
     }
@@ -60,15 +86,43 @@ pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
 pub(crate) fn read_job(path: &Path) -> Result<Value, String> {
     let bytes = read_regular(path)
         .map_err(|_| "The job file must be a readable regular file, not a link.".to_string())?;
+    parse_job_bytes(&bytes)
+}
+
+fn read_submission_with(
+    mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
+    mut wait: impl FnMut(),
+) -> Result<Value, String> {
+    for attempt in 0..=3 {
+        let bytes = read()
+            .map_err(|_| "The job file must be a readable regular file, not a link.".to_string())?;
+        let result = parse_job_bytes(&bytes);
+        // Only unexpected EOF suggests a requester is still writing.
+        if result.as_ref().is_err_and(|e| e == "The job file is incomplete.") && attempt < 3 {
+            wait();
+            continue;
+        }
+        return result;
+    }
+    unreachable!()
+}
+
+fn parse_job_bytes(bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() > MAX_JOB_BYTES {
         return Err("The job file exceeds the 1 MiB limit.".into());
     }
     // Value normally keeps the last duplicate key. Reject ambiguity instead, at every depth.
     // Windows PowerShell 5 writes UTF-8 with a byte-order mark: accept it.
-    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut deserializer = serde_json::Deserializer::from_slice(json);
     let value = <UniqueValue as serde::Deserialize>::deserialize(&mut deserializer)
-        .map_err(|_| "The job file must be valid UTF-8 JSON without duplicate keys.".to_string())?;
+        .map_err(|e| {
+            if e.is_eof() {
+                "The job file is incomplete.".to_string()
+            } else {
+                "The job file must be valid UTF-8 JSON without duplicate keys.".to_string()
+            }
+        })?;
     deserializer
         .end()
         .map_err(|_| "The job file has data after the JSON value.".to_string())?;
@@ -666,7 +720,9 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     if !create_exclusive(&status.path, &status.value()).unwrap_or(false) {
         return None;
     }
-    let parsed = read_job(&path);
+    let parsed = read_submission_with(|| read_regular(&path), || {
+        std::thread::sleep(Duration::from_millis(100));
+    });
     let job = match parsed {
         Ok(value) => {
             if !value.is_object() {
@@ -1003,5 +1059,62 @@ mod malformed_files {
             }
         });
         assert_eq!(read_job(&path).unwrap()["generation"], 99);
+    }
+}
+
+#[cfg(test)]
+mod observation_regressions {
+    use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_is_not_a_missing_file() {
+        let mut calls = 0;
+        let result = retry_shared_read(|| {
+            calls += 1;
+            if calls == 1 {
+                Err(std::io::Error::from_raw_os_error(32))
+            } else {
+                Ok(vec![1])
+            }
+        }, || {});
+        assert_eq!(result.unwrap(), vec![1]);
+        assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn missing_file_is_immediate() {
+        let result: std::io::Result<()> = retry_shared_read(
+            || Err(std::io::ErrorKind::NotFound.into()),
+            || panic!("a missing file must not wait"),
+        );
+        assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
+}
+
+#[cfg(test)]
+mod submission_regressions {
+    use super::*;
+
+    #[test]
+    fn incomplete_submission_can_finish_before_it_is_rejected() {
+        let mut attempts = 0;
+        let result = read_submission_with(
+            || {
+                attempts += 1;
+                Ok(if attempts == 1 { b"{".to_vec() } else { b"{}".to_vec() })
+            },
+            || {},
+        );
+        assert_eq!(result.unwrap(), json!({}));
+        assert_eq!(attempts, 2);
+    }
+
+    #[test]
+    fn complete_invalid_submission_does_not_wait() {
+        assert!(read_submission_with(
+            || Ok(br#"{"protocol":1,"protocol":1}"#.to_vec()),
+            || panic!("complete invalid JSON must not wait"),
+        ).is_err());
     }
 }

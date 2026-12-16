@@ -372,9 +372,16 @@ pub fn process_alive(pid: u32) -> bool {
 }
 
 #[cfg(windows)]
+fn process_query_unclear(error: u32) -> bool {
+    // ERROR_INVALID_PARAMETER is how OpenProcess reports a PID that no longer exists.
+    // Access restrictions are not evidence that Fusion has exited.
+    error != 87
+}
+
+#[cfg(windows)]
 pub fn process_alive(pid: u32) -> bool {
     use windows_sys::core::BOOL;
-    use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, STILL_ACTIVE};
     use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     if pid == 0 {
         return false;
@@ -382,12 +389,12 @@ pub fn process_alive(pid: u32) -> bool {
     unsafe {
         let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
         if handle.is_null() {
-            return false;
+            return process_query_unclear(GetLastError());
         }
         let mut code: u32 = 0;
         let ok: BOOL = GetExitCodeProcess(handle, &mut code);
         CloseHandle(handle);
-        ok != 0 && code == STILL_ACTIVE as u32
+        ok == 0 || code == STILL_ACTIVE as u32
     }
 }
 
@@ -1633,5 +1640,14 @@ mod malformed_job_files {
         let missing = json!({"state":"done", "finished":"2026-12-03", "result":temp.path().join("missing.json")});
         fs::write(jobs.join("missing.status.json"), missing.to_string()).unwrap();
         assert_eq!(latest_job_result(temp.path()).unwrap().counts.get("saved"), Some(&3));
+    }
+}
+
+#[cfg(all(test, windows))]
+mod process_access_regressions {
+    #[test]
+    fn access_denied_does_not_mean_exited() {
+        assert!(super::process_query_unclear(5));
+        assert!(!super::process_query_unclear(87));
     }
 }

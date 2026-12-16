@@ -152,6 +152,14 @@ pub fn delete_profile(p: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(p)
 }
 fn browser_running(p: &Path) -> bool {
+    for _ in 0..4 {
+        match browser::probe_port_timeout(p, Duration::from_millis(250)) {
+            browser::Probe::Ours(_) => return true,
+            browser::Probe::Gone => return false,
+            browser::Probe::Unclear => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
+    // Still unclear: only an open port counts. A file left by a crash must not block exports.
     std::fs::read_to_string(p.join("DevToolsActivePort"))
         .ok()
         .and_then(|s| s.lines().next()?.parse::<u16>().ok())
@@ -1010,5 +1018,28 @@ mod failure_summary_tests {
                 assert_eq!(summary.failure_reasons[reason], (total + 3 - n) / 4);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod profile_probe_regressions {
+    use super::*;
+
+    #[test]
+    fn only_an_open_port_counts_when_the_answer_is_unclear() {
+        let dir =
+            std::env::temp_dir().join(format!("lifeboat-profile-probe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("DevToolsActivePort");
+        std::fs::write(&file, b"").unwrap();
+        assert!(!browser_running(&dir));
+        // Accepts connections and never answers.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(&file, format!("{port}\n/devtools/browser/x\n")).unwrap();
+        assert!(browser_running(&dir));
+        drop(listener);
+        assert!(!browser_running(&dir));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
