@@ -493,16 +493,23 @@ pub fn export_with_free_space(
                             }
                             summary.failed += 1;
                             summary.record_failure(&e);
+                            // The message names the assembly: compare the reasons without it.
+                            let reason = match tab["name"].as_str() {
+                                Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
+                                    e.replacen(&format!("assembly {tab_name} "), "assembly ", 1)
+                                }
+                                _ => e.clone(),
+                            };
                             // Onshape tried to make this STEP and failed: the reason lies in this
                             // assembly, so the next one may work. A refused request still counts.
                             if tab["elementType"] == "ASSEMBLY"
                                 && e.ends_with(fetch::TRANSLATION_FAILED)
                             {
                                 refusal = None;
-                            } else if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
+                            } else if refusal.as_ref().is_some_and(|(r, _)| r == &reason) {
                                 refusal.as_mut().unwrap().1 += 1;
                             } else {
-                                refusal = Some((e.clone(), 1));
+                                refusal = Some((reason, 1));
                             }
                             if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
                                 let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
