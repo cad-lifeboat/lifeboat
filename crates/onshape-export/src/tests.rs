@@ -3240,3 +3240,50 @@ fn assembly_edge_tabs_finish_independently() {
     assert_eq!(server.translations.len(), 5);
     std::fs::remove_dir_all(p).unwrap();
 }
+
+#[test]
+fn cancellation_keeps_completed_bundle_and_next_run_resumes() {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("state"));
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = Fake {
+        limited: false,
+        missing_configuration: false,
+        step: false,
+        downloaded: false,
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let saved = RefCell::new(None);
+    export_with_transport(
+        &[link()],
+        &opts,
+        &|event| {
+            if let Event::Saved { path } = event {
+                *saved.borrow_mut() = Some(path);
+                cancel.store(true, Ordering::Relaxed);
+            }
+        },
+        cancel.clone(),
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    let path = saved.into_inner().expect("completed bundle");
+    let before = std::fs::read(&path).unwrap();
+    assert!(before.len() >= 22);
+    assert_eq!(&before[before.len() - 22..before.len() - 18], &0x06054b50u32.to_le_bytes());
+    let next = export_with_transport(
+        &[link()],
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!((next.saved, next.skipped, next.failed), (0, 1, 0));
+    assert_eq!(std::fs::read(path).unwrap(), before);
+    std::fs::remove_dir_all(p).unwrap();
+}
