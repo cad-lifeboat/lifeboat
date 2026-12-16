@@ -500,7 +500,7 @@ test('a job from another program shows who asked, its progress, and ends on a te
   assert.equal(a.el('o-job').hidden, false);
   assert.equal(a.el('onshape').hidden, false);
   assert.equal(a.el('o-step-text').textContent, 'Working');
-  assert.equal(a.el('o-run.progress-text').textContent, '1 of 4 Part Studios');
+  assert.equal(a.el('o-run.progress-text').textContent, '1 of 4 items');
   assert.equal(a.el('o-paused').hidden, false);
   assert.match(a.el('o-paused').textContent, /^Onshape asked us to slow down\. Paused until /);
   assert.equal(a.run('onshapeSaved'), 1);
@@ -1364,4 +1364,39 @@ test('Fusion call line follows the optional agent field for every call kind', as
   }
   a.run("renderAgent({state:'running',fusion_call:{kind:'export',seconds:900}}); renderAgent(null)");
   assert.equal(a.el('f-call').hidden, true);
+});
+
+test('Onshape final summaries use exporter counts once and replace transient progress', async t => {
+  const rows = [
+    ['empty', 0, 0, 0, 'done'],
+    ['one', 1, 0, 0, 'done'],
+    ['500', 500, 0, 0, 'done'],
+    ['already saved', 0, 0, 500, 'done'],
+    ['mixed', 2, 1, 3, 'failed', 'Saved 2 tabs; 1 could not be saved. Run it again to retry them.'],
+    ['allowance', 2, 0, 1, 'failed', "Onshape's request allowance is used up. Run it again tomorrow."],
+    ['refusals', 2, 3, 1, 'failed', 'Saved 2 tabs. Access was refused.'],
+    ['disk', 2, 1, 1, 'failed', 'Saved 2 tabs. Free disk space before trying again.'],
+    ['stop', 2, 0, 1, 'canceled'],
+    ['early error', 0, 1, 0, 'failed', 'Browser could not start.'],
+  ];
+  for (const [name, saved, failed, skipped, state, message] of rows) await t.test(name, () => {
+    const a = app();
+    a.run('beginRun(null)');
+    a.run(`handleEvent({type:'progress',n:0,total:${saved + failed + skipped}})`);
+    a.run("handleEvent({type:'error',plain:'Temporary error'}); handleEvent({type:'paused',until:'" + ISO + "'})");
+    const before = a.el('o-step-text').textContent;
+    a.run('handleEvent(' + JSON.stringify({type:'finished', saved, failed, skipped}) + ')');
+    assert.equal(a.el('o-step-text').textContent, before, 'finished does not publish a second summary');
+    a.run('handleEvent(' + JSON.stringify({type:'ended', state, message}) + ')');
+    const text = a.el('o-step-text').textContent;
+    assert.equal((text.match(/\d+ saved, \d+ failed, \d+ already saved\./g) || []).length, 1);
+    assert.ok(text.includes(`${saved} saved, ${failed} failed, ${skipped} already saved.`));
+    assert.match(text, /Open the folder|Export more|Run it again|trying again/);
+    assert.doesNotMatch(text, /Temporary error|Saving|Saved \d+ tabs/);
+    assert.equal(a.el('o-paused').hidden, true);
+    assert.equal(a.el('o-step-text').classList.contains('error'), state === 'failed');
+    assert.equal(a.run('onshapeRunning'), false);
+    a.run('beginRun(null)');
+    assert.equal(a.run('onshapeSummary'), null);
+  });
 });
