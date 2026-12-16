@@ -45,12 +45,12 @@ def main():
                     pass
             return False
 
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 60
         while not window_visible():
             if process.poll() is not None:
                 raise RuntimeError(f'AppImage exited during startup: {process.returncode}')
             if time.monotonic() >= deadline:
-                raise RuntimeError('No visible CAD Lifeboat window within 30 seconds')
+                raise RuntimeError('No visible CAD Lifeboat window within 60 seconds')
             time.sleep(0.5)
         deadline = time.monotonic() + 20
         while time.monotonic() < deadline:

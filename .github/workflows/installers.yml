@@ -135,8 +135,10 @@ jobs:
           PYTHON
       - name: Smoke test the Linux AppImage
         if: runner.os == 'Linux'
-        timeout-minutes: 2
-        run: xvfb-run -a python3 scripts/smoke_appimage.py
+        timeout-minutes: 3
+        # A D-Bus session of its own, inside xvfb: the runner's desktop portal has no display, and
+        # the app's window stays hidden while it waits for that portal.
+        run: xvfb-run -a dbus-run-session -- python3 scripts/smoke_appimage.py
       - name: Smoke test Windows install and uninstall
         if: runner.os == 'Windows'
         timeout-minutes: 3
