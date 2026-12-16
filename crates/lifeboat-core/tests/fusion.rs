@@ -884,7 +884,8 @@ fn live_step_reader_is_best_effort_and_allows_only_recent_known_steps() {
         fs::write(&path, serde_json::json!({"step":step,"started":now - 65.0,"name":"private"}).to_string()).unwrap();
         let progress = read_job_step(output.path()).unwrap();
         assert_eq!(progress.step, step);
-        assert_eq!(progress.started, now - 65.0);
+        // Reading a number back from JSON can change its last digit.
+        assert!((progress.started - (now - 65.0)).abs() < 0.001);
         assert_eq!(progress.minutes_left, None);
     }
     for (left, expected) in [(serde_json::json!(20), Some(20)), (serde_json::json!(0), None), (serde_json::json!("20"), None), (serde_json::json!(-5), None)] {

@@ -487,6 +487,14 @@ function endRun(state, text) {
   if (moveFocus) $(lastRequest && state !== 'done' ? 'o-resume' : 'o-open').focus();
 }
 
+// The row wraps to show its whole text; the tooltip adds the folder.
+function resultRow(text, fullText = text) {
+  const li = document.createElement('li');
+  li.textContent = text;
+  li.title = fullText;
+  return li;
+}
+
 function handleEvent(ev) {
   switch (ev.type) {
     case 'request':
@@ -510,17 +518,15 @@ function handleEvent(ev) {
       break;
     case 'saved': {
       hasSavedFiles = true;
-      const li = document.createElement('li');
       const name = String(ev.path).split(/[\\/]/).pop();
-      li.textContent = name;
+      const li = resultRow(name, String(ev.path));
       $('o-saved').prepend(li);
       if (isBundle(name)) onshapeSaved += 1;
       break;
     }
     case 'no_step': {
-      const li = document.createElement('li');
+      const li = resultRow(ev.part_studio + ': only sketches, so no STEP file');
       li.className = 'skip';
-      li.textContent = ev.part_studio + ': only sketches, so no STEP file';
       $('o-saved').prepend(li);
       break;
     }
@@ -556,8 +562,7 @@ function receiveEvent(payload) {
       if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
       $('o-saved').textContent = '';
       for (const path of (s.saved || []).slice().reverse()) {
-        const li = document.createElement('li');
-        li.textContent = String(path).split(/[\\/]/).pop();
+        const li = resultRow(String(path).split(/[\\/]/).pop(), String(path));
         $('o-saved').appendChild(li);
       }
       hasSavedFiles = (s.saved || []).length > 0;
