@@ -461,6 +461,7 @@ if __name__ == '__main__':
             parser.error('verify requires --tag')
         results = verify(Path.cwd(), args.tag, args.download, allow_missing_mac=args.allow_missing_mac, draft=args.draft, mac_fallback_tag=args.mac_fallback_tag)
         for ok, message in results:
+            message = ' '.join(message.splitlines())
             print(f'{"OK" if ok else "FAIL"}: {message}')
         sys.exit(0 if all(ok for ok, _ in results) else 1)
     version = check(Path.cwd(), args.tag)

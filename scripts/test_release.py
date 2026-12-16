@@ -413,6 +413,46 @@ class ReleaseCheckTests(unittest.TestCase):
         self.releases[-1]['tag_name'] = 'v1.2.1'
         self.assertTrue(any(not ok for ok, _ in self.check_listing(get)))
 
+    def test_odd_assets(self):
+        for damage in ('extra', 'renamed'):
+            with self.subTest(damage=damage):
+                names = installer_names('1.2.3')
+                if damage == 'extra':
+                    names.append('extra.zip')
+                else:
+                    names[0] = 'renamed.dmg'
+                get = self.listing(names=names, body=self.platform_body())
+                failures = [m for ok, m in self.check_listing(get) if not ok]
+                self.assertTrue(any('assets are' in m for m in failures), failures)
+                self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
+                self.assertTrue(VerifyTests.failed(self, get, download=False))
+
+    def test_checksum_crlf_and_two_space_separator(self):
+        for ending in ('\n', '\r\n'):
+            with self.subTest(ending=repr(ending)):
+                sums = ''.join(f'{hashlib.sha256(n.encode()).hexdigest()}  {n}{ending}'
+                               for n in installer_names('1.2.3'))
+                get = self.listing(body=self.platform_body(), sums=sums)
+                self.assertTrue(all(ok for ok, _ in self.check_listing(get)))
+                self.assertEqual(VerifyTests.failed(self, get), [])
+
+    def test_missing_mac_fallback(self):
+        get = self.listing(names=installer_names('1.2.3', True),
+                           body=release_notes(self.platform_body(), True))
+        self.assertIn((False, 'Mac fallback is the newest earlier published release with a dmg'),
+                      self.check_listing(get))
+
+    def test_truncated_download(self):
+        original = self.listing(body=self.platform_body())
+        asset = self.release['assets'][0]
+        def get(url):
+            data = original(url)
+            return data[:-1] if url == asset['browser_download_url'] else data
+        results = self.check_listing(get)
+        self.assertIn((False, f"sha256 of {asset['name']} matches SHA256SUMS"), results)
+        self.assertTrue(any(not ok and 'download size' in m for ok, m in results))
+        self.assertTrue(VerifyTests.failed(self, get))
+
     def test_check_cli_exit_and_read_only_requests(self):
         import contextlib
         import io
@@ -423,7 +463,13 @@ class ReleaseCheckTests(unittest.TestCase):
             output = io.StringIO()
             with patch.object(sys, 'argv', [str(script), 'review', '--tag', 'v1.2.3']), \
                     patch('pathlib.Path.cwd', return_value=self.root), \
-                    patch('subprocess.run') as run, contextlib.redirect_stdout(output):
+                    patch('subprocess.run') as run, \
+                    patch('urllib.request.OpenerDirector.open') as opened, \
+                    contextlib.redirect_stdout(output):
+                def response(request, **kwargs):
+                    stream = io.BytesIO(get(request.full_url))
+                    return stream
+                opened.side_effect = response
                 run.side_effect = lambda args, **kwargs: subprocess.CompletedProcess(
                     args, 0, stdout=get(args[2]))
                 with self.assertRaises(SystemExit) as exit_status:
