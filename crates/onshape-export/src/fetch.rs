@@ -264,7 +264,7 @@ impl<'a> Fetcher<'a> {
                     network += 1;
                     continue;
                 }
-                Err(e) => return Err(format!("The browser could not finish the Onshape request. Try again later. ({})", public_diagnostic(&e))),
+                Err(e) => return Err(public_diagnostic(&e)),
             };
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());

@@ -419,7 +419,7 @@ mod unit_tests {
         assert_eq!(loaded.size(&file), Some(3));
         // A folder that does not exist cannot be written.
         let err = store(Some(&dir.join("no/such/progress.json")), &state).unwrap_err();
-        assert!(err.starts_with("Could not save the export: "), "{err}");
+        assert!(err.starts_with("Could not save the export."), "{err}");
     }
 
     #[test]

@@ -968,7 +968,7 @@ mod unit_tests {
             dir.join("Other.step")
         );
         let err = output_path(&dir.join("gone"), "Part", "step").unwrap_err();
-        assert!(err.starts_with("Could not save the export:"), "{err}");
+        assert!(err.starts_with("Could not save the export."), "{err}");
     }
 
     #[test]
@@ -1081,7 +1081,8 @@ mod unit_tests {
         let other = save_error("Permission denied (os error 13)");
         assert!(!other.contains("FAT32"));
         assert!(other.contains("free space"));
-        assert!(other.starts_with("Could not save the export: Permission"));
+        assert!(other.starts_with("Could not save the export."));
+        assert!(other.ends_with("(Permission denied (os error 13))"));
     }
 
     #[test]
