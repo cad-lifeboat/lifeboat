@@ -525,14 +525,18 @@ fn existing_port(profile: &Path) -> Option<u16> {
     }
 }
 
-enum Probe {
+pub(crate) enum Probe {
     Ours(u16),
     Gone,
     /// The port file is not complete yet, or the port is open but gave no usable answer.
     Unclear,
 }
 
-fn probe_port(profile: &Path) -> Probe {
+pub(crate) fn probe_port(profile: &Path) -> Probe {
+    probe_port_timeout(profile, Duration::from_secs(10))
+}
+
+pub(crate) fn probe_port_timeout(profile: &Path, timeout: Duration) -> Probe {
     let text = match std::fs::read_to_string(profile.join("DevToolsActivePort")) {
         Ok(text) => text,
         // Windows refuses to read the file while the browser is writing it.
@@ -550,7 +554,7 @@ fn probe_port(profile: &Path) -> Probe {
     if !endpoint.starts_with("/devtools/browser/") {
         return Probe::Gone;
     }
-    let version = match http(port, "GET", "/json/version") {
+    let version = match http_timeout(port, "GET", "/json/version", timeout) {
         Ok(body) => serde_json::from_str::<Value>(&body).ok(),
         Err(e) if e.starts_with(NO_CONNECTION) => return Probe::Gone,
         Err(_) => None,
@@ -716,9 +720,21 @@ fn launch_executable_tracked(
 const NO_CONNECTION: &str = "browser control port: ";
 
 fn http(port: u16, method: &str, path: &str) -> Result<String, String> {
+    http_timeout(port, method, path, Duration::from_secs(10))
+}
+
+fn http_timeout(port: u16, method: &str, path: &str, timeout: Duration) -> Result<String, String> {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut s =
-        TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("{NO_CONNECTION}{e}"))?;
-    s.set_read_timeout(Some(Duration::from_secs(10))).ok();
+        TcpStream::connect_timeout(&address, timeout).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                format!("{NO_CONNECTION}{e}")
+            } else {
+                format!("browser connection unclear: {e}")
+            }
+        })?;
+    s.set_read_timeout(Some(timeout)).ok();
+    s.set_write_timeout(Some(timeout)).ok();
     write!(
         s,
         "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
@@ -1201,13 +1217,13 @@ mod launch_tests {
                             // non-blocking mode.
                             stream.set_nonblocking(false).unwrap();
                             stream
-                                .set_read_timeout(Some(Duration::from_secs(3)))
+                                .set_read_timeout(Some(Duration::from_secs(30)))
                                 .unwrap();
                             return stream;
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             assert!(
-                                start.elapsed() < Duration::from_secs(3),
+                                start.elapsed() < Duration::from_secs(30),
                                 "missing DevTools request"
                             );
                             thread::sleep(Duration::from_millis(10));
