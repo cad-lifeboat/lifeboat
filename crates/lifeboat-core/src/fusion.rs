@@ -664,12 +664,16 @@ pub fn install_offer(
 }
 
 fn preflight(target: &Target, version: &str) -> Result<(), InstallError> {
-    recover(target).map_err(|e| failed("repair an unfinished install", &e))?;
     if agent(target.home).is_busy() {
         return Err(InstallError::Refused(
             "Fusion is exporting right now. Wait until the export has finished, then try again.".into(),
         ));
     }
+    recover(target).map_err(|e| failed("repair an unfinished install", &e))?;
+    check_plan(target, version)
+}
+
+fn check_plan(target: &Target, version: &str) -> Result<(), InstallError> {
     match plan(installed(target.addins).as_ref(), version) {
         Plan::DeveloperLink => Err(InstallError::Refused(
             "The add-in in Fusion is linked to a developer's copy, so CAD Lifeboat leaves it alone.".into(),
@@ -748,6 +752,18 @@ fn install_zip_with_rename(
         return Err(failed("write the add-in", &error));
     }
 
+    // Downloads and staging can take long enough for an export to start or another
+    // installer to put a newer copy in place. Recheck before touching the working copy.
+    if agent(target.home).is_busy() {
+        let _ = remove_staging(&staging);
+        return Err(InstallError::Refused(
+            "Fusion is exporting right now. Wait until the export has finished, then try again.".into(),
+        ));
+    }
+    if let Err(error) = check_plan(target, expected_version) {
+        let _ = remove_staging(&staging);
+        return Err(error);
+    }
     let running = matches!(agent(target.home), Agent::Running { .. });
     let installed_path = addins.join(ADDIN_NAME);
     let backup = addins.join(BACKUP);

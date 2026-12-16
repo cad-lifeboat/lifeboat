@@ -1080,3 +1080,26 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
     }
   });
 });
+
+test('Fusion damaged manifest offers repair through update and an unwritable folder explains retry', async () => {
+  const calls = [];
+  const a = app(async cmd => {
+    calls.push(cmd);
+    if (cmd === 'fusion_status') return fusionStatus({
+      installed: { version: null }, plan: { action: 'update', from: null },
+      offer: { source: 'built_in', version: '1.2.0' },
+    });
+    if (cmd === 'fusion_install') throw 'Could not write the add-in. Check free disk space and that the add-ins folder is writable, then try again.';
+    return {};
+  });
+  await a.run('fusionOpen()');
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export (version unknown)');
+  assert.equal(a.el('f-offer').textContent, '1.2.0 (built into CAD Lifeboat)');
+  assert.equal(a.el('f-install').textContent, 'Update to 1.2.0');
+  assert.equal(a.el('f-install').disabled, false);
+  await a.el('f-install').click();
+  assert.ok(calls.includes('fusion_install'));
+  assert.match(a.el('f-message').textContent, /folder is writable, then try again/);
+  assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export (version unknown)');
+  assert.equal(a.el('f-install').disabled, false);
+});
