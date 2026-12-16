@@ -88,7 +88,7 @@ pub fn finished_output_path(result: &JobResult, report: bool) -> Result<PathBuf,
         let folder = given.canonicalize().ok()?;
         if !folder.is_dir() { return None; }
         // Checked by its real path, but opened as written: on Windows the real path starts with
-        // \\?\, which browsers and Explorer may not open.
+        // \\?\ and browsers may not open that.
         if !report { return Some(given.to_path_buf()); }
         let index = given.join("index.html");
         // Do not let a report link redirect the safe opener outside this export.
