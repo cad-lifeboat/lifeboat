@@ -1336,3 +1336,32 @@ async function downloadServerTest(binary, stall) {
     await new Promise(resolve => server.close(resolve));
   }
 }
+
+
+test('Fusion call line follows the optional agent field for every call kind', async () => {
+  let agent = {state: 'running', version: '0.6.1', busy: 'job'};
+  const a = app(async cmd => cmd === 'fusion_agent' ? agent : {});
+  await a.run('pollFusion()');
+  assert.equal(a.el('f-call').hidden, true);
+  const doing = {open: 'opening a design', export: 'exporting a design', close: 'closing a design',
+    listing: 'listing folders', references: 'reading links between designs'};
+  for (const kind of Object.keys(doing)) {
+    agent.fusion_call = {kind, seconds: 961};
+    await a.run('pollFusion()');
+    assert.equal(a.el('f-call').hidden, false);
+    assert.equal(a.el('f-call').textContent,
+      'Fusion has been ' + doing[kind] + ' for 16 minutes. Large designs can take this long.');
+  }
+  delete agent.fusion_call;
+  await a.run('pollFusion()');
+  assert.equal(a.el('f-call').hidden, true);
+  assert.equal(a.el('f-call').textContent, '');
+  for (const fusion_call of [null, {}, {kind:'unknown',seconds:900},
+    {kind:'open',seconds:-1}, {kind:'open',seconds:Infinity}, {kind:'open',seconds:'900'}]) {
+    a.context.agent = {...agent, fusion_call};
+    a.run('renderAgent(agent)');
+    assert.equal(a.el('f-call').hidden, true);
+  }
+  a.run("renderAgent({state:'running',fusion_call:{kind:'export',seconds:900}}); renderAgent(null)");
+  assert.equal(a.el('f-call').hidden, true);
+});
