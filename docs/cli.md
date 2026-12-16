@@ -25,7 +25,14 @@ The state file is for `onshape-export` itself; its contents may change between v
 
 ## JSON output
 
-Each line has a `type`. Ignore types and fields you do not know.
+Each stdout line is one JSON object with a `type`. Ignore types and fields you do
+not know. The last event is always `finished`, including after preflight errors;
+its `exit_code` matches the process status. A closed or failing
+stdout cannot receive this final event. Help and version are plain output exceptions.
+Unicode text and names are preserved; embedded newlines are JSON escapes.
+
+Plain progress and errors go to stderr. Without `--json`, stdout contains only the
+finished summary (or the requested help or version).
 
 | Type | Fields |
 |---|---|
@@ -37,7 +44,7 @@ Each line has a `type`. Ignore types and fields you do not know.
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
-| `finished` | `saved`, `failed`, `skipped` (integers), `stopped` (boolean) |
+| `finished` | `saved`, `failed`, `skipped` (integers), `stopped` (boolean), `exit_code` (integer) |
 
 Texts, paths, and names can hold document names: keep them on the computer.
 
@@ -55,7 +62,6 @@ Texts, paths, and names can hold document names: keep them on the computer.
 
 Finished files are kept in every case. Run the same command again to carry on.
 Use `--state FILE` to skip unchanged assemblies too.
-An unexpected panic normally exits 101, outside the codes above.
 
 ## Error reasons
 
@@ -63,7 +69,7 @@ In JSON mode every error is one object with `type: "error"`, a stable snake_case
 `reason`, and a plain `message` that suggests the first step. Messages can change;
 branch on the reason instead. Argument errors honor `--json` anywhere in the arguments,
 even after a rejected option. Export errors appear on stdout among the events.
-Preflight errors, unexpected panics, and failures writing stdout appear on stderr.
+Preflight errors and failures writing stdout appear on stderr.
 A closed pipe cannot receive an error object; read stderr for that error.
 Help and version remain successful plain output.
 
@@ -78,4 +84,4 @@ Help and version remain successful plain output.
 | `internal_error` | Retry and report the problem if it repeats. Panic details are suppressed in JSON mode. |
 
 Export errors also keep their `plain` field, with the same text as `message`.
-Plain mode messages and exit codes are unchanged.
+Errors before export starts use zero summary counts.

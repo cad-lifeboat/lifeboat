@@ -186,6 +186,9 @@ class DocsDriftTests(unittest.TestCase):
                 # The CLI adapts library errors without changing the app's Event schema.
                 error_line = cli.split('fn json_event', 1)[1].split('struct CliError', 1)[0]
                 fields = set(re.findall(r'"(\w+)":', error_line)) - {'type'}
+            if name == 'finished':
+                adapter = cli.split('fn finished_line', 1)[1].split('struct CliError', 1)[0]
+                fields.update(re.findall(r'value\["(\w+)"\]', adapter))
             self.assertEqual(set(re.findall(r'`(\w+)`', rows[name])), fields)
         self.assertEqual(expected, set(rows))
 
