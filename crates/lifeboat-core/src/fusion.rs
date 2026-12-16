@@ -632,6 +632,8 @@ pub struct Done {
     pub previous: Option<PathBuf>,
     /// Fusion was running with the add-in on: the new version starts with Fusion's next start.
     pub restart_fusion: bool,
+    /// The download failed, so the copy built into CAD Lifeboat was installed.
+    pub built_in_instead: bool,
 }
 
 pub struct Target<'a> {
@@ -650,19 +652,41 @@ pub fn install_offer(
     progress: &mut dyn FnMut(&str, u64, Option<u64>),
 ) -> Result<Done, InstallError> {
     preflight(target, &offer.version)?;
-    let bytes: Vec<u8> = match &offer.zip_url {
-        None => BUILTIN_ZIP.to_vec(),
-        Some(url) => {
-            if !url.starts_with(DOWNLOAD_PREFIX) {
-                return Err(InstallError::Refused("That download is not on the project's release page.".into()));
-            }
-            http.get(url, MAX_ZIP_BYTES, &mut |done, total| progress("download", done, total)).map_err(|e| {
-                InstallError::Failed(format!("The download did not finish: {e}. Check the internet connection and try again."))
-            })?
-        }
+    let Some(url) = &offer.zip_url else {
+        return install_zip(BUILTIN_ZIP, &offer.sha256, &offer.version, target, progress);
     };
-    progress("check", 0, None);
-    install_zip(&bytes, &offer.sha256, &offer.version, target, progress)
+    if !url.starts_with(DOWNLOAD_PREFIX) {
+        return Err(InstallError::Refused("That download is not on the project's release page.".into()));
+    }
+    let download = http.get(url, MAX_ZIP_BYTES, &mut |done, total| progress("download", done, total));
+    let checked = match download {
+        Ok(bytes) => {
+            progress("check", 0, None);
+            checked_files(&bytes, &offer.sha256, &offer.version)
+        }
+        Err(e) => Err(InstallError::Failed(format!(
+            "The download did not finish: {e}. Check the internet connection and try again."
+        ))),
+    };
+    match checked {
+        Ok(files) => install_files(
+            files,
+            &offer.version,
+            target,
+            progress,
+            &|from, to| fs::rename(from, to),
+            &|path, data| fs::write(path, data),
+        ),
+        // Nothing was written yet. The built-in copy helps only when it is newer than what Fusion has.
+        Err(error) => {
+            let current = installed(target.addins).and_then(|i| i.version);
+            if current.is_some_and(|v| !version::compare(&v, BUILTIN_VERSION).is_lt()) {
+                return Err(error);
+            }
+            let done = install_zip(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION, target, progress)?;
+            Ok(Done { built_in_instead: true, ..done })
+        }
+    }
 }
 
 fn preflight(target: &Target, version: &str) -> Result<(), InstallError> {
@@ -714,25 +738,21 @@ fn install_zip_with_rename(
     progress: &mut dyn FnMut(&str, u64, Option<u64>),
     rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<Done, InstallError> {
-    let digest = hex(&Sha256::digest(bytes));
-    if digest != expected_sha256 {
-        return Err(InstallError::Refused(
-            "The downloaded add-in did not match its published checksum, so it was not installed. Try again later.".into(),
-        ));
-    }
     preflight(target, expected_version)?;
-    let files = read_addin(bytes)?;
-    let zip_version = files
-        .iter()
-        .find(|(path, _)| path == Path::new(MANIFEST))
-        .and_then(|(_, data)| serde_json::from_slice::<serde_json::Value>(data).ok())
-        .and_then(|v| v.get("version").and_then(|v| v.as_str()).map(str::to_owned));
-    if zip_version.as_deref() != Some(expected_version) {
-        return Err(InstallError::Refused(
-            "The downloaded add-in is not the version its release names, so it was not installed.".into(),
-        ));
-    }
+    let files = checked_files(bytes, expected_sha256, expected_version)?;
 
+    install_files(files, expected_version, target, progress, rename, &|path, data| fs::write(path, data))
+}
+
+fn install_files(
+    files: Vec<(PathBuf, Vec<u8>)>,
+    expected_version: &str,
+    target: &Target,
+    progress: &mut dyn FnMut(&str, u64, Option<u64>),
+    rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    write_file: &dyn Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> Result<Done, InstallError> {
+    preflight(target, expected_version)?;
     let addins = target.addins;
     fs::create_dir_all(addins).map_err(|e| failed("create Fusion's add-ins folder", &e))?;
     let staging = addins.join(STAGING);
@@ -744,7 +764,7 @@ fn install_zip_with_rename(
             if let Some(parent) = destination.parent() {
                 fs::create_dir_all(parent)?;
             }
-            fs::write(&destination, data)?;
+            write_file(&destination, data)?;
             progress("install", index as u64 + 1, Some(total));
         }
         Ok(())
@@ -773,11 +793,17 @@ fn install_zip_with_rename(
     if had_old {
         // Keep the rollback on the same volume. Copying to another disk must never
         // remove files from the only working copy.
-        rename(&installed_path, &backup).map_err(|e| failed("move the old add-in aside", &e))?;
+        if let Err(error) = rename(&installed_path, &backup) {
+            let _ = remove_staging(&staging);
+            return Err(failed("move the old add-in aside", &error));
+        }
     }
     if let Err(error) = rename(&staging, &installed_path) {
         if had_old {
-            rename(&backup, &installed_path).map_err(|e| failed("restore the previous add-in", &e))?;
+            if let Err(restore_error) = rename(&backup, &installed_path) {
+                let _ = remove_staging(&staging);
+                return Err(failed("restore the previous add-in", &restore_error));
+            }
         }
         let _ = remove_staging(&staging);
         return Err(failed("put the new add-in in place", &error));
@@ -792,7 +818,33 @@ fn install_zip_with_rename(
         None
     };
     prune_previous(target.previous_dir);
-    Ok(Done { installed: installed_path, version: expected_version.to_owned(), previous, restart_fusion: running })
+    Ok(Done { installed: installed_path, version: expected_version.to_owned(), previous, restart_fusion: running, built_in_instead: false })
+}
+
+fn checked_files(
+    bytes: &[u8],
+    expected_sha256: &str,
+    expected_version: &str,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
+    let digest = hex(&Sha256::digest(bytes));
+    if digest != expected_sha256 {
+        return Err(InstallError::Refused(
+            "The downloaded add-in did not match its published checksum, so it was not installed. Try again later.".into(),
+        ));
+    }
+    let files = read_addin(bytes)?;
+    let zip_version = files
+        .iter()
+        .find(|(path, _)| path == Path::new(MANIFEST))
+        .and_then(|(_, data)| serde_json::from_slice::<serde_json::Value>(data).ok())
+        .and_then(|v| v.get("version").and_then(|v| v.as_str()).map(str::to_owned));
+    if zip_version.as_deref() != Some(expected_version) {
+        return Err(InstallError::Refused(
+            "The downloaded add-in is not the version its release names, so it was not installed.".into(),
+        ));
+    }
+
+    Ok(files)
 }
 
 /// A sibling backup means a swap was interrupted. Restore it if the target
@@ -1309,7 +1361,11 @@ mod regression_tests {
     #[cfg(feature = "net")]
     impl Http for LocalHttp {
         fn get(&self, _: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
-            read_download(local_response(&self.wire), limit, progress)
+            let response = local_response(&self.wire);
+            if !response.status().is_success() {
+                return Err(status_error(response.status().as_u16(), &response));
+            }
+            read_download(response, limit, progress)
         }
     }
 
@@ -1317,6 +1373,7 @@ mod regression_tests {
     #[test]
     fn local_portal_and_disconnected_feed_offer_working_builtin() {
         for wire in [
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n",
             "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n<html>login</html>",
             "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort",
         ] {
@@ -1340,7 +1397,25 @@ mod regression_tests {
 
     #[cfg(feature = "net")]
     #[test]
-    fn local_bad_asset_preserves_installed_entry_point() {
+    fn local_old_and_future_protocol_releases_install_builtin() {
+        for (version, protocol) in [("0.0.1", 1), ("99.0.0", 999)] {
+            let body = serde_json::json!({
+                "version": version, "protocol": protocol,
+                "sha256": BUILTIN_SHA256,
+                "zip_url": format!("{DOWNLOAD_PREFIX}v{version}/FusionBulkExport-{version}.zip")
+            }).to_string();
+            let http = LocalHttp { wire: format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()) };
+            let offer = choose_offer(&http);
+            assert_eq!(offer.source, Source::BuiltIn);
+            let dir = tempfile::tempdir().unwrap();
+            let target = Target { addins: &dir.path().join("AddIns"), home: dir.path(), previous_dir: &dir.path().join("previous") };
+            assert_eq!(install_offer(&http, &offer, &target, &mut |_, _, _| {}).unwrap().version, BUILTIN_VERSION);
+        }
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn local_bad_asset_installs_builtin() {
         for wire in [
             "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort",
             "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwrong",
@@ -1359,10 +1434,52 @@ mod regression_tests {
             let mut offer = Offer::built_in(None);
             offer.zip_url = Some(format!("{DOWNLOAD_PREFIX}asset.zip"));
             let http = LocalHttp { wire: wire.into() };
-            let error = install_offer(&http, &offer, &target, &mut |_, _, _| {}).unwrap_err();
-            assert!(error.to_string().contains("ry again"), "{error}");
-            assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working copy");
-            assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("0.0.1"));
+            let done = install_offer(&http, &offer, &target, &mut |_, _, _| {}).unwrap();
+            assert_eq!(done.version, BUILTIN_VERSION);
+            assert!(old.join("FusionBulkExport.py").is_file());
+            assert!(!addins.join(STAGING).exists());
+        }
+    }
+
+    #[test]
+    fn a_failed_download_keeps_an_installed_copy_as_new_as_the_built_in_one() {
+        for version in [BUILTIN_VERSION, "98.0.0"] {
+            let dir = tempfile::tempdir().unwrap();
+            let addins = dir.path().join("AddIns");
+            let old = addins.join(ADDIN_NAME);
+            fs::create_dir_all(&old).unwrap();
+            fs::write(old.join(MANIFEST), format!(r#"{{"version":"{version}"}}"#)).unwrap();
+            let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+            let mut offer = Offer::built_in(None);
+            offer.version = "99.0.0".into();
+            offer.zip_url = Some(format!("{DOWNLOAD_PREFIX}asset.zip"));
+            let error = install_offer(&LocalOffline, &offer, &target, &mut |_, _, _| {}).unwrap_err();
+            assert!(error.to_string().contains("The download did not finish"), "{error}");
+            assert_eq!(installed(&addins).unwrap().version.as_deref(), Some(version));
+        }
+    }
+
+    #[test]
+    fn full_disk_cleans_partial_files_and_builtin_can_be_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let files = checked_files(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION).unwrap();
+        let error = install_files(files, BUILTIN_VERSION, &target, &mut |_, _, _| {},
+            &|from, to| fs::rename(from, to), &|path, _| {
+                fs::write(path, b"partial")?;
+                Err(std::io::Error::other("disk full"))
+            }).unwrap_err();
+        assert!(error.to_string().contains("free disk space"));
+        assert!(!addins.join(STAGING).exists());
+        assert!(!addins.join(ADDIN_NAME).exists());
+        install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap();
+    }
+
+    struct LocalOffline;
+    impl Http for LocalOffline {
+        fn get(&self, _: &str, _: usize, _: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+            Err("no connection".into())
         }
     }
 
