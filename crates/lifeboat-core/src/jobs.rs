@@ -746,7 +746,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
                 status.finish(
                     State::Failed,
                     Some("unsupported_protocol"),
-                    "This export job needs a different version of CAD Lifeboat. Update CAD Lifeboat and the app that sent the job, then submit it again. (Supported job protocol: 1)",
+                    "This version of CAD Lifeboat speaks job protocol 1.",
                 );
                 return Some(status.value());
             }
