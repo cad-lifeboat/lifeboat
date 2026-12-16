@@ -102,8 +102,27 @@ impl Exporter for Library {
         };
         let summary =
             onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
-        export_outcome(summary.saved, summary.failed, summary.stopped, summary.halted.as_deref())
+        summary_outcome(&summary)
     }
+}
+
+/// Use the same counted guidance for direct exports and queued jobs.
+fn summary_outcome(summary: &onshape_export::Summary) -> Result<(), String> {
+    export_outcome(
+        summary.saved,
+        summary.failed,
+        summary.stopped,
+        summary.halted.as_deref(),
+    )
+    .map_err(|message| {
+        let guidance = summary.failure_guidance();
+        // A stop names its own reason, which the job queue reads (the allowance's end time).
+        if guidance.is_empty() || summary.halted.is_some() {
+            message
+        } else {
+            format!("{message}\n{guidance}")
+        }
+    })
 }
 
 /// Seconds to wait between requests: longer when the person chose the slow pace.
@@ -122,7 +141,7 @@ fn export_outcome(
         if reason.starts_with("Onshape's request allowance") {
             return Err(format!("{}{reason}", onshape_export::LIMIT_REACHED));
         }
-        return Err(format!("Saved {}; Onshape kept refusing, so the export stopped. Run it again later to carry on. See lifeboat-onshape.log for details.", plural(saved, "Part Studio")));
+        return Err(format!("Saved {}. {reason} See lifeboat-onshape.log for details.", plural(saved, "Part Studio")));
     }
     if failed > 0 && !stopped {
         return Err(format!(
@@ -622,6 +641,24 @@ mod tests {
     }
 
     #[test]
+    fn counted_failures_reach_the_end_message_and_job_result() {
+        for total in [1, 5, 200] {
+            let mut summary = onshape_export::Summary {
+                saved: 2,
+                failed: total,
+                ..Default::default()
+            };
+            summary.failure_reasons.insert("Onshape refused access.", total);
+            let result = summary_outcome(&summary);
+            let message = result.as_ref().unwrap_err();
+            assert!(message.contains(&format!("\n{total} failed: Onshape refused access.")));
+            assert!(message.contains("lifeboat-onshape.log"));
+            assert_eq!(ended_event(result.clone(), false)["message"], message.as_str());
+            assert!(result.is_err());
+        }
+    }
+
+    #[test]
     fn outcome_failures_ask_for_a_rerun() {
         let e = export_outcome(1, 2, false, None).unwrap_err();
         assert!(e.starts_with("Saved 1 Part Studio; 2 could not be saved."));
@@ -638,9 +675,9 @@ mod tests {
     }
 
     #[test]
-    fn outcome_other_halt_uses_standard_text() {
+    fn outcome_other_halt_preserves_guidance() {
         let e = export_outcome(2, 0, true, Some("refused")).unwrap_err();
-        assert!(e.starts_with("Saved 2 Part Studios; Onshape kept refusing"));
+        assert!(e.starts_with("Saved 2 Part Studios. refused"));
         assert!(!e.contains("refused;"));
         assert!(!e.starts_with(onshape_export::LIMIT_REACHED));
     }

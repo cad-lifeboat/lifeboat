@@ -93,6 +93,7 @@ h3 { margin: 0 0 8px; font-size: 16px; }
 
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 4px 0 16px; }
 .message { color: var(--muted); }
+.message, .step-text { white-space: pre-line; }
 .message.error { color: var(--accent); }
 .message.ok { color: var(--ok); font-weight: 550; }
 
