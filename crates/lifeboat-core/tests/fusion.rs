@@ -944,3 +944,80 @@ fn finished_report_refuses_a_link_elsewhere() {
     assert!(finished_output_path(&result, true).is_err());
     assert!(finished_output_path(&result, false).is_ok());
 }
+
+#[test]
+fn fake_home_version_matrix_with_fake_release_answers() {
+    for online in [false, true] {
+        for current in [Some("0.0.1"), Some(BUILTIN_VERSION), Some("99.0.0"), None] {
+            let d = dirs();
+            d.put_installed(current.unwrap_or("damaged"));
+            if current.is_none() {
+                fs::write(d.addins.join(ADDIN_NAME).join("FusionBulkExport.manifest"), b"{").unwrap();
+            }
+            let mut http = FakeHttp::new();
+            if online {
+                http = http.page(LATEST_RELEASE_INFO_URL, info(BUILTIN_VERSION, 1, BUILTIN_ZIP))
+                    .page(&zip_url(BUILTIN_VERSION), BUILTIN_ZIP);
+            }
+            let offer = choose_offer(&http);
+            let before = installed(&d.addins).unwrap();
+            assert_eq!(before.version.as_deref(), current);
+            let expected = match current {
+                Some("99.0.0") => Plan::InstalledIsNewer { installed: "99.0.0".into() },
+                Some(v) if v == BUILTIN_VERSION => Plan::UpToDate,
+                _ => Plan::Update { from: current.map(str::to_owned) },
+            };
+            assert_eq!(plan(Some(&before), &offer.version), expected);
+            let result = install_offer(&http, &offer, &d.target(), &mut no_progress());
+            if current == Some("99.0.0") {
+                assert!(result.is_err());
+                assert_eq!(installed(&d.addins).unwrap(), before);
+            } else {
+                result.unwrap();
+                assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
+                assert!(d.addins.join(ADDIN_NAME).join("FusionBulkExport.py").is_file());
+            }
+        }
+    }
+}
+
+#[test]
+fn export_or_newer_install_during_staging_keeps_working_copy() {
+    for export in [false, true] {
+        let d = dirs();
+        d.put_installed("0.0.1");
+        let mut changed = false;
+        let result = install_zip(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION, &d.target(), &mut |phase, _, _| {
+            if phase == "install" && !changed {
+                changed = true;
+                if export {
+                    d.agent_file(Some("job"), &now_iso(), std::process::id());
+                } else {
+                    d.put_installed("99.0.0");
+                }
+            }
+        });
+        assert!(changed);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(if export { "exporting" } else { "newer" }), "{error}");
+        assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(if export { "0.0.1" } else { "99.0.0" }));
+        assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+        assert!(!d.previous.exists());
+        assert!(!d.addins.join(".FusionBulkExport-installing").exists());
+    }
+}
+
+#[test]
+fn busy_export_leaves_pending_recovery_untouched() {
+    let d = dirs();
+    d.put_installed("0.0.1");
+    let backup = d.addins.join(".FusionBulkExport-previous");
+    fs::rename(d.addins.join(ADDIN_NAME), &backup).unwrap();
+    d.agent_file(Some("job"), &now_iso(), std::process::id());
+    let error = install_offer(&FakeHttp::new(), &Offer::built_in(None), &d.target(), &mut no_progress())
+        .unwrap_err().to_string();
+    assert!(error.contains("exporting"));
+    assert!(backup.join("FusionBulkExport.manifest").is_file());
+    assert!(!d.addins.join(ADDIN_NAME).exists());
+    assert!(!d.previous.exists());
+}
