@@ -879,7 +879,14 @@ fn recover(target: &Target) -> std::io::Result<()> {
     let backup = target.addins.join(BACKUP);
     if backup.exists() {
         let destination = target.addins.join(ADDIN_NAME);
-        if !destination.exists() {
+        // A dangling developer link still owns this path. Do not try to replace it
+        // with the rollback just because its checkout is temporarily unavailable.
+        let absent = match fs::symlink_metadata(&destination) {
+            Ok(_) => false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Err(error) => return Err(error),
+        };
+        if absent {
             fs::rename(&backup, &destination)?;
         } else {
             let label = read_version(&backup.join(MANIFEST)).unwrap_or_else(|| "unknown".into());
@@ -1523,6 +1530,113 @@ mod regression_tests {
         assert!(!addins.join(STAGING).exists());
         assert!(!addins.join(ADDIN_NAME).exists());
         install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap();
+    }
+
+    #[test]
+    fn missing_addins_and_crash_staging_are_repaired() {
+        for partial in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let addins = dir.path().join("AddIns");
+            if partial {
+                fs::create_dir_all(addins.join(STAGING)).unwrap();
+                fs::write(addins.join(STAGING).join("partial"), b"unfinished").unwrap();
+            }
+            let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+            install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap();
+            assert_eq!(installed(&addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
+            assert!(addins.join(ADDIN_NAME).join("FusionBulkExport.py").is_file());
+            assert!(!addins.join(STAGING).exists());
+        }
+    }
+
+    #[test]
+    fn checksum_failure_falls_back_without_network_features() {
+        struct CorruptDownload;
+        impl Http for CorruptDownload {
+            fn get(&self, _: &str, _: usize, _: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+                Ok(b"corrupt archive".to_vec())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let mut offer = Offer::built_in(None);
+        offer.zip_url = Some(format!("{DOWNLOAD_PREFIX}asset.zip"));
+        let done = install_offer(&CorruptDownload, &offer, &target, &mut |_, _, _| {}).unwrap();
+        assert!(done.built_in_instead);
+        assert_eq!(done.version, BUILTIN_VERSION);
+        assert!(done.installed.join("FusionBulkExport.py").is_file());
+    }
+
+    #[test]
+    fn failed_swap_restores_complete_old_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let old = addins.join(ADDIN_NAME);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
+        fs::write(old.join("FusionBulkExport.py"), b"working entry").unwrap();
+        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let error = install_zip_with_rename(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION, &target,
+            &mut |_, _, _| {}, &|from, to| {
+                if from == addins.join(STAGING) {
+                    Err(std::io::ErrorKind::PermissionDenied.into())
+                } else {
+                    fs::rename(from, to)
+                }
+            }).unwrap_err();
+        assert!(error.to_string().contains("Close Fusion"));
+        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
+        assert!(!addins.join(BACKUP).exists());
+        assert!(!addins.join(STAGING).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn developer_links_are_preserved_even_with_crash_backup() {
+        for dangling in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let addins = dir.path().join("AddIns");
+            let checkout = dir.path().join("checkout");
+            if !dangling {
+                fs::create_dir(&checkout).unwrap();
+                fs::write(checkout.join("FusionBulkExport.py"), b"developer entry").unwrap();
+            }
+            fs::create_dir_all(addins.join(BACKUP)).unwrap();
+            fs::write(addins.join(BACKUP).join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
+            std::os::unix::fs::symlink(&checkout, addins.join(ADDIN_NAME)).unwrap();
+            let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+            let error = install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap_err();
+            assert!(error.to_string().contains("developer"), "{error}");
+            assert_eq!(fs::read_link(addins.join(ADDIN_NAME)).unwrap(), checkout);
+            if !dangling {
+                assert_eq!(fs::read(checkout.join("FusionBulkExport.py")).unwrap(), b"developer entry");
+            }
+        }
+    }
+
+    #[test]
+    fn full_disk_during_update_keeps_old_entry_and_newer_copy_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let addins = dir.path().join("AddIns");
+        let old = addins.join(ADDIN_NAME);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
+        fs::write(old.join("FusionBulkExport.py"), b"working entry").unwrap();
+        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let files = checked_files(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION).unwrap();
+        assert!(install_files(files, BUILTIN_VERSION, &target, &mut |_, _, _| {},
+            &|from, to| fs::rename(from, to), &|path, _| {
+                fs::write(path, b"partial")?;
+                Err(std::io::Error::other("disk full"))
+            }).is_err());
+        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
+        assert!(!addins.join(STAGING).exists());
+        fs::write(old.join(MANIFEST), br#"{"version":"999.0.0"}"#).unwrap();
+        let error = install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap_err();
+        assert!(error.to_string().contains("newer version"));
+        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
+        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("999.0.0"));
     }
 
     struct LocalOffline;

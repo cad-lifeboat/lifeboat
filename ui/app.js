@@ -439,6 +439,8 @@ const fusionCount = value => Number.isSafeInteger(value) && value >= 0 ? value :
 
 function renderFusionResult(result) {
   result = fusionRecord(result) && !(fusionAgent?.state === 'running' && fusionAgent.busy) ? result : null;
+  // Polling the same completed export must not repeatedly take keyboard focus.
+  const hadResult = !!fusionResult;
   fusionResult = result;
   renderFusionNext();
   $('f-open-report').hidden = !(result?.report_available === true);
@@ -471,7 +473,14 @@ function renderFusionResult(result) {
   $('f-result').textContent = lines.filter(Boolean).join('\n');
   $('f-result').style.whiteSpace = 'pre-line';
   $('f-result').hidden = !lines.some(Boolean);
+  $('f-result-title').hidden = $('f-result').hidden;
   fusionActions();
+  if (!$('fusion').hidden) {
+    if (!hadResult && !$('f-result-title').hidden) $('f-result-title').focus();
+    else if ($('f-result-title').hidden && document.activeElement === $('f-result-title')) {
+      $('fusion').querySelector('h1, h2').focus();
+    }
+  }
 }
 
 for (const [id, report] of [['f-open-report', true], ['f-open-folder', false]]) {
@@ -579,6 +588,7 @@ function beginRun(job) {
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
   $('o-run').hidden = false;
+  $('o-result-title').hidden = true;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
   // A "Forget my sign-in" result belongs to the form, not to the run that replaces it.
@@ -612,7 +622,9 @@ function endRun(state, text) {
     text = counts + ' ' + guidance;
     message($('o-step-text'), '');
   }
-  const moveFocus = document.activeElement === $('o-stop') || document.activeElement === $('o-resume');
+  // Never pull focus out of a field the person may be typing in.
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  const moveFocus = !$('onshape').hidden && !typing;
   onshapeRunning = false;
   $('o-stop').hidden = true;
   $('o-paused').hidden = true;
@@ -634,7 +646,8 @@ function endRun(state, text) {
     bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Cancelled');
   }
   if (state === 'failed') message($('o-step-text'), text || 'The export failed. Check lifeboat-onshape.log in the output folder before trying again.', true);
-  if (moveFocus) $(lastRequest && state !== 'done' ? 'o-resume' : 'o-open').focus();
+  $('o-result-title').hidden = false;
+  if (moveFocus) $('o-result-title').focus();
 }
 
 // The row wraps to show its whole text; the tooltip adds the folder.

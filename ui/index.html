@@ -46,6 +46,7 @@
           <div class="row" role="status" aria-live="polite" aria-atomic="true"><span class="label">Available to install</span><span id="f-offer">Checking…</span></div>
           <button id="f-copy-diagnostics" type="button">Copy troubleshooting details</button>
           <span id="f-copy-message" class="message" role="status"></span>
+          <h3 id="f-result-title" tabindex="-1" hidden>Export result</h3>
           <p id="f-result" role="status" aria-live="polite" aria-atomic="true" class="note" hidden></p>
           <button id="f-open-report" type="button" hidden>Open the report</button>
           <button id="f-open-folder" type="button" hidden>Open the folder</button>
@@ -108,6 +109,7 @@
       </form>
 
       <div id="o-run" class="panel" hidden>
+        <h3 id="o-result-title" tabindex="-1" hidden>Export result</h3>
         <div id="o-paused" role="status" aria-live="polite" aria-atomic="true" class="paused" hidden></div>
         <div class="progress"><div class="bar" role="progressbar" aria-label="Export progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text" aria-live="polite" aria-atomic="true"></span></div>
         <p id="o-step-text" role="status" aria-live="polite" aria-atomic="true" class="step-text"></p>
