@@ -493,12 +493,18 @@ pub fn export_with_free_space(
                             }
                             summary.failed += 1;
                             summary.record_failure(&e);
-                            if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
+                            // Onshape tried to make this STEP and failed: the reason lies in this
+                            // assembly, so the next one may work. A refused request still counts.
+                            if tab["elementType"] == "ASSEMBLY"
+                                && e.ends_with(fetch::TRANSLATION_FAILED)
+                            {
+                                refusal = None;
+                            } else if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
                                 refusal.as_mut().unwrap().1 += 1;
                             } else {
                                 refusal = Some((e.clone(), 1));
                             }
-                            if refusal.as_ref().unwrap().1 == 5 {
+                            if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
                                 let plain = format!("Onshape refused the last 5 Part Studios the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
                                 summary.halted = Some(plain.clone());
                                 events(Event::Error { plain });

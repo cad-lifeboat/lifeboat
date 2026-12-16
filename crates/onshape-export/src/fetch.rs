@@ -459,6 +459,9 @@ pub(crate) fn endpoint_group(path: &str) -> String {
         .collect::<Vec<_>>()
         .join("/")
 }
+/// How the message ends when Onshape ran a translation and it failed.
+pub(crate) const TRANSLATION_FAILED: &str = "(Onshape answered FAILED)";
+
 pub(crate) fn translation_failure(job: &Value) -> String {
     let reason = job["failureReason"].as_str().unwrap_or("");
     let diagnostic = public_diagnostic(reason);

@@ -3071,3 +3071,172 @@ fn disconnected_save_errors_are_actionable() {
     assert_eq!(disk::halt_reason(&error), None);
     assert_eq!(disk::halt_reason("Onshape request failed"), None);
 }
+
+// The service translates the entire assembly. The client must not fetch each
+// instance or try to open referenced documents itself.
+#[test]
+fn assembly_edge_tabs_finish_independently() {
+    struct EdgeServer {
+        inner: Fake,
+        translations: Vec<String>,
+        large_step: String,
+        refuse: bool,
+    }
+    impl Transport for EdgeServer {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            let text = if path.ends_with("/elements") {
+                let mut tabs = vec![json!({"id":"empty","name":"Empty","elementType":"ASSEMBLY"})];
+                // Identical failures must not trip the Part Studio refusal cutoff.
+                for n in 0..5 {
+                    tabs.push(json!({"id":format!("denied{n}"),"name":"Denied",
+                        "elementType":"ASSEMBLY"}));
+                }
+                for (id, name) in [
+                    ("deleted", "Deleted"),
+                    ("large", "Large"),
+                    ("suppressed", "Suppressed"),
+                    ("shared", "Shared"),
+                ] {
+                    tabs.push(json!({"id":id,"name":name,"elementType":"ASSEMBLY"}));
+                }
+                tabs.push(json!({"id":ID,"name":"Shared","elementType":"PARTSTUDIO"}));
+                Value::Array(tabs).to_string()
+            } else if path.starts_with("/assemblies/") {
+                assert_eq!(method, "POST");
+                assert!(path.ends_with("/translations"));
+                assert_eq!(body.as_ref().unwrap()["formatName"], "STEP");
+                let id = path
+                    .split("/e/")
+                    .nth(1)
+                    .unwrap()
+                    .strip_suffix("/translations")
+                    .unwrap();
+                self.translations.push(id.into());
+                if self.refuse {
+                    return Ok(Response {
+                        status: 400,
+                        text: String::new(),
+                        retry_after: None,
+                        remaining: None,
+                    });
+                }
+                // Empty assemblies have no geometry. Inaccessible cross-document
+                // parts and deleted versions are reported by the translation job.
+                let reason = if id == "empty" {
+                    Some("The assembly has no unsuppressed parts.")
+                } else if id.starts_with("denied") {
+                    Some("A referenced document cannot be opened by this account.")
+                } else if id == "deleted" {
+                    Some("A referenced version was deleted.")
+                } else {
+                    None
+                };
+                match reason {
+                    Some(reason) => json!({"requestState":"FAILED","failureReason":reason}),
+                    None => json!({"requestState":"DONE","resultExternalDataIds":[id]}),
+                }
+                .to_string()
+            } else if path.ends_with("/externaldata/large") {
+                assert!(binary);
+                self.large_step.clone()
+            } else if path.ends_with("/externaldata/suppressed") {
+                // Suppressed occurrences are omitted by Onshape's translator.
+                "STEP active occurrence only".into()
+            } else if path.ends_with("/externaldata/shared") {
+                "STEP shared assembly".into()
+            } else {
+                assert!(!path.starts_with("/assemblies/"));
+                return self.inner.call(method, path, query, body, binary);
+            };
+            Ok(Response {
+                status: 200,
+                text,
+                retry_after: None,
+                remaining: None,
+            })
+        }
+    }
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("state"));
+    let mut server = EdgeServer {
+        inner: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        translations: Vec::new(),
+        large_step: (0..2000).map(|n| format!("instance {n}\n")).collect(),
+        refuse: false,
+    };
+    let events = RefCell::new(Vec::new());
+    let result = export_with_transport(
+        &[link()],
+        &opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        &mut server,
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+    )
+    .unwrap();
+    assert_eq!((result.saved, result.failed, result.skipped), (4, 7, 0));
+    assert!(result.halted.is_none());
+    assert_eq!(server.translations.len(), 10);
+    let events = events.borrow();
+    let reasons: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Error { plain } => Some(plain.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reasons.len(), 7);
+    assert!(reasons[0].contains("no unsuppressed parts"));
+    assert!(reasons[1..6].iter().all(|r| r.contains("cannot be opened")));
+    assert!(reasons[6].contains("version was deleted"));
+    assert_eq!(
+        std::fs::read_to_string(p.join("onshape - Large.step")).unwrap(),
+        server.large_step
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.join("onshape - Suppressed.step")).unwrap(),
+        "STEP active occurrence only"
+    );
+    assert_eq!(
+        std::fs::read_to_string(p.join("onshape - Shared.step")).unwrap(),
+        "STEP shared assembly"
+    );
+    assert!(p.join("onshape - Shared (2).onshape-bundle").is_file());
+    let state = resume::load(opts.state_file.as_deref()).unwrap();
+    assert_eq!(state.len(), 4);
+    let paths: std::collections::HashSet<_> = state.iter().map(|r| &r.path).collect();
+    assert_eq!(paths.len(), 4);
+    std::fs::remove_dir_all(&p).unwrap();
+
+    // Requests that Onshape refuses outright still end the export after five.
+    std::fs::create_dir_all(&p).unwrap();
+    server.refuse = true;
+    server.translations.clear();
+    let result = export_with_transport(
+        &[link()],
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut server,
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+    )
+    .unwrap();
+    assert_eq!((result.saved, result.failed), (0, 5));
+    assert!(result.halted.is_some());
+    assert_eq!(server.translations.len(), 5);
+    std::fs::remove_dir_all(p).unwrap();
+}
