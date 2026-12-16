@@ -83,6 +83,14 @@ fn fusion_result() -> Result<Option<fusion::JobResult>, String> {
 }
 
 #[tauri::command]
+fn fusion_open_output(report: bool) -> Result<(), String> {
+    let result = fusion::latest_job_result(&home()?)
+        .ok_or("No finished Fusion export is available.")?;
+    let path = fusion::finished_output_path(&result, report)?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn fusion_job_progress() -> Result<Option<fusion::JobProgress>, String> {
     Ok(fusion::running_job_progress(&home()?))
 }
@@ -183,6 +191,7 @@ fn main() {
             fusion_status,
             fusion_agent,
             fusion_result,
+            fusion_open_output,
             fusion_job_progress,
             fusion_install,
             choose_folder,

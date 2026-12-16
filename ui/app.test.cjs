@@ -997,3 +997,20 @@ test('long folder paths and errors preserve their complete text', () => {
   assert.match(css, /\.row > \*, \.progress-text, \.actions > \*, select \{ min-width: 0; max-width: 100%;/);
   assert.match(css, /\.folder-row button \{ white-space: normal;/);
 });
+
+test('Fusion output actions use backend availability and never page paths', async () => {
+  const calls = [];
+  const a = app(async (cmd, args) => { if (cmd === 'fusion_open_output') calls.push([cmd, args]); return {}; });
+  a.run('renderFusionResult(null)');
+  assert.equal(a.el('f-open-report').hidden, true);
+  assert.equal(a.el('f-open-folder').hidden, true);
+  a.run('renderFusionResult({state: "done", folder_available: true, report_available: false})');
+  assert.equal(a.el('f-open-report').hidden, true);
+  assert.equal(a.el('f-open-folder').hidden, false);
+  a.run('renderFusionResult({state: "done", folder_available: true, report_available: true})');
+  assert.equal(a.el('f-open-report').hidden, false);
+  a.el('f-result').textContent = '/somewhere else';
+  await a.el('f-open-report').click();
+  await a.el('f-open-folder').click();
+  assert.deepEqual(plain(calls), [['fusion_open_output', {report: true}], ['fusion_open_output', {report: false}]]);
+});

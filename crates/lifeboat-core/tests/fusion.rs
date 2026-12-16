@@ -915,3 +915,32 @@ fn running_job_reads_step_from_its_request_output() {
     fs::write(jobs.join("live.status.json"), r#"{"state":"done"}"#).unwrap();
     assert!(running_job_progress(home.path()).is_none());
 }
+
+#[test]
+fn finished_output_targets_exist_and_preserve_spaces_and_unicode() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("export space 日本語");
+    let mut result: JobResult = serde_json::from_str("{}").unwrap();
+    result.result_path = Some(folder.join("autorun-result.json"));
+    assert!(finished_output_path(&result, false).is_err());
+    fs::create_dir(&folder).unwrap();
+    assert_eq!(finished_output_path(&result, false).unwrap(), folder);
+    assert!(finished_output_path(&result, true).is_err());
+    fs::write(folder.join("index.html"), "report").unwrap();
+    assert_eq!(finished_output_path(&result, true).unwrap(), folder.join("index.html"));
+}
+
+#[cfg(unix)]
+#[test]
+fn finished_report_refuses_a_link_elsewhere() {
+    let temp = tempfile::tempdir().unwrap();
+    let folder = temp.path().join("export");
+    fs::create_dir(&folder).unwrap();
+    let outside = temp.path().join("outside.html");
+    fs::write(&outside, "outside").unwrap();
+    std::os::unix::fs::symlink(outside, folder.join("index.html")).unwrap();
+    let mut result: JobResult = serde_json::from_str("{}").unwrap();
+    result.result_path = Some(folder.join("autorun-result.json"));
+    assert!(finished_output_path(&result, true).is_err());
+    assert!(finished_output_path(&result, false).is_ok());
+}

@@ -21,6 +21,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct JobResult {
     #[serde(default)]
+    pub folder_available: bool,
+    #[serde(default)]
+    pub report_available: bool,
+    #[serde(skip)]
+    pub result_path: Option<PathBuf>,
+    #[serde(default)]
     pub state: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
@@ -64,8 +70,33 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         };
         value["state"] = status["state"].clone();
         value["reason"] = status["reason"].clone();
-        serde_json::from_value(value).ok()
+        let mut result: JobResult = serde_json::from_value(value).ok()?;
+        result.result_path = Some(PathBuf::from(path));
+        result.folder_available = finished_output_path(&result, false).is_ok();
+        result.report_available = finished_output_path(&result, true).is_ok();
+        Some(result)
     })
+}
+
+/// Resolve only targets beside the backend-read job result, never a path from the page.
+/// Output folders may be reached through links, as allowed by the job protocol.
+pub fn finished_output_path(result: &JobResult, report: bool) -> Result<PathBuf, String> {
+    let resolve = || -> Option<PathBuf> {
+        let result_path = result.result_path.as_ref()?;
+        if !result_path.is_absolute() { return None; }
+        let given = result_path.parent()?;
+        let folder = given.canonicalize().ok()?;
+        if !folder.is_dir() { return None; }
+        // Checked by its real path, but opened as written: on Windows the real path starts with
+        // \\?\, which browsers and Explorer may not open.
+        if !report { return Some(given.to_path_buf()); }
+        let index = given.join("index.html");
+        // Do not let a report link redirect the safe opener outside this export.
+        if !fs::symlink_metadata(&index).ok()?.file_type().is_file() { return None; }
+        if index.canonicalize().ok()?.parent()? != folder { return None; }
+        Some(index)
+    };
+    resolve().ok_or_else(|| "The export folder or report is no longer available.".into())
 }
 
 /// Progress from the most recently updated running Fusion job.
