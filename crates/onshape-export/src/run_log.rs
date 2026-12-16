@@ -6,17 +6,21 @@ const NOTICE: &str = "Could not write the export log. Export will continue witho
 
 pub(crate) struct RunLog<'a> {
     file: Option<File>,
+    // Held for the run. A lock on the log itself would stop people reading it on Windows.
+    _lock: Option<File>,
     size: usize,
     events: &'a dyn Fn(Event),
 }
 
 impl<'a> RunLog<'a> {
     pub(crate) fn open(folder: &Path, events: &'a dyn Fn(Event)) -> Self {
-        let opened = (|| -> std::io::Result<(File, usize)> {
+        let opened = (|| -> std::io::Result<(File, File, usize)> {
+            // A competing run on this folder logs nothing.
+            let lock = OpenOptions::new().create(true).truncate(false).write(true)
+                .open(folder.join("lifeboat-onshape.log.lock"))?;
+            lock.try_lock().map_err(std::io::Error::other)?;
             let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true)
                 .open(folder.join("lifeboat-onshape.log"))?;
-            // Hold the inode lock for this run, including trimming. A competing run logs nothing.
-            file.try_lock().map_err(std::io::Error::other)?;
             let metadata = file.metadata()?;
             if metadata.permissions().readonly() {
                 return Err(std::io::ErrorKind::PermissionDenied.into());
@@ -28,13 +32,13 @@ impl<'a> RunLog<'a> {
                 file.seek(SeekFrom::End(0))?;
                 size as usize
             };
-            Ok((file, size))
+            Ok((lock, file, size))
         })();
         match opened {
-            Ok((file, size)) => Self { file: Some(file), size, events },
+            Ok((lock, file, size)) => Self { file: Some(file), _lock: Some(lock), size, events },
             Err(_) => {
                 events(Event::Step { text: NOTICE.into() });
-                Self { file: None, size: 0, events }
+                Self { file: None, _lock: None, size: 0, events }
             }
         }
     }
