@@ -512,16 +512,57 @@ impl Process {
 // Match the browser endpoint token as well as the port. A stale port file can point
 // at an unrelated program that has since taken that port.
 fn existing_port(profile: &Path) -> Option<u16> {
-    let text = std::fs::read_to_string(profile.join("DevToolsActivePort")).ok()?;
-    let mut lines = text.lines();
-    let port: u16 = lines.next()?.trim().parse().ok()?;
-    let endpoint = lines.next()?.trim();
-    if !endpoint.starts_with("/devtools/browser/") {
-        return None;
+    let start = Instant::now();
+    loop {
+        match probe_port(profile) {
+            Probe::Ours(port) => return Some(port),
+            Probe::Gone => return None,
+            // Taking a slow browser for a closed one would start a second one on the same
+            // profile, and that one exits at once.
+            Probe::Unclear if start.elapsed() >= Duration::from_secs(3) => return None,
+            Probe::Unclear => thread::sleep(Duration::from_millis(100)),
+        }
     }
-    let version: Value = serde_json::from_str(&http(port, "GET", "/json/version").ok()?).ok()?;
+}
+
+enum Probe {
+    Ours(u16),
+    Gone,
+    /// The port file is not complete yet, or the port is open but gave no usable answer.
+    Unclear,
+}
+
+fn probe_port(profile: &Path) -> Probe {
+    let text = match std::fs::read_to_string(profile.join("DevToolsActivePort")) {
+        Ok(text) => text,
+        // Windows refuses to read the file while the browser is writing it.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Probe::Gone,
+        Err(_) => return Probe::Unclear,
+    };
+    let mut lines = text.lines();
+    let (Some(port), Some(endpoint)) = (lines.next(), lines.next()) else {
+        return Probe::Unclear;
+    };
+    let endpoint = endpoint.trim();
+    let Ok(port) = port.trim().parse::<u16>() else {
+        return Probe::Gone;
+    };
+    if !endpoint.starts_with("/devtools/browser/") {
+        return Probe::Gone;
+    }
+    let version = match http(port, "GET", "/json/version") {
+        Ok(body) => serde_json::from_str::<Value>(&body).ok(),
+        Err(e) if e.starts_with(NO_CONNECTION) => return Probe::Gone,
+        Err(_) => None,
+    };
+    let Some(version) = version else {
+        return Probe::Unclear;
+    };
     let expected = format!("ws://127.0.0.1:{port}{endpoint}");
-    (version["webSocketDebuggerUrl"].as_str() == Some(expected.as_str())).then_some(port)
+    match version["webSocketDebuggerUrl"].as_str() {
+        Some(url) if url == expected => Probe::Ours(port),
+        _ => Probe::Gone,
+    }
 }
 
 #[cfg(test)]
@@ -672,9 +713,11 @@ fn launch_executable_tracked(
     }
 }
 
+const NO_CONNECTION: &str = "browser control port: ";
+
 fn http(port: u16, method: &str, path: &str) -> Result<String, String> {
-    let mut s = TcpStream::connect(("127.0.0.1", port))
-        .map_err(|e| format!("browser control port: {e}"))?;
+    let mut s =
+        TcpStream::connect(("127.0.0.1", port)).map_err(|e| format!("{NO_CONNECTION}{e}"))?;
     s.set_read_timeout(Some(Duration::from_secs(10))).ok();
     write!(
         s,
@@ -1685,6 +1728,39 @@ mod helper_tests {
         assert_eq!(existing_port(&dir), None);
         port_file(&dir, "");
         assert_eq!(existing_port(&dir), None);
+    }
+
+    #[test]
+    fn a_browser_that_answers_late_is_reused() {
+        let dir = tmp_dir("late-port");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        // The browser has written only the first line so far.
+        port_file(&dir, &port.to_string());
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let Ok(mut s) = stream else { break };
+                read_request(&mut s);
+                if n == 0 {
+                    continue; // the first request gets no answer
+                }
+                let body = format!(
+                    r#"{{"webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/x"}}"#
+                );
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        let late = dir.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            port_file(&late, &format!("{port}\n/devtools/browser/x\n"));
+        });
+        assert_eq!(existing_port(&dir), Some(port));
+        writer.join().unwrap();
     }
 
     #[test]
