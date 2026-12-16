@@ -7,7 +7,7 @@ const NOTICE: &str = "Could not write the export log. Export will continue witho
 pub(crate) struct RunLog<'a> {
     file: Option<File>,
     // Held for the run. A lock on the log itself would stop people reading it on Windows.
-    _lock: Option<File>,
+    lock: Option<(File, std::path::PathBuf)>,
     size: usize,
     events: &'a dyn Fn(Event),
 }
@@ -35,10 +35,15 @@ impl<'a> RunLog<'a> {
             Ok((lock, file, size))
         })();
         match opened {
-            Ok((lock, file, size)) => Self { file: Some(file), _lock: Some(lock), size, events },
+            Ok((lock, file, size)) => Self {
+                file: Some(file),
+                lock: Some((lock, folder.join("lifeboat-onshape.log.lock"))),
+                size,
+                events,
+            },
             Err(_) => {
                 events(Event::Step { text: NOTICE.into() });
-                Self { file: None, _lock: None, size: 0, events }
+                Self { file: None, lock: None, size: 0, events }
             }
         }
     }
@@ -74,6 +79,16 @@ impl<'a> RunLog<'a> {
         if result.is_err() {
             self.file = None;
             (self.events)(Event::Step { text: NOTICE.into() });
+        }
+    }
+}
+
+impl Drop for RunLog<'_> {
+    fn drop(&mut self) {
+        // Close (and unlock) before removing: Windows cannot delete an open file.
+        if let Some((file, path)) = self.lock.take() {
+            drop(file);
+            let _ = std::fs::remove_file(path);
         }
     }
 }
