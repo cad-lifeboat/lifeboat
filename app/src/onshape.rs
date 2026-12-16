@@ -320,10 +320,7 @@ pub fn onshape_start(
             let _ = agent.write();
         }
         let _ = std::fs::create_dir_all(&request.output_dir);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            exporter.export(&request, &emit, &cancel)
-        }))
-        .unwrap_or_else(|_| Err("Export ended unexpectedly. Start it again; report the problem if it repeats.".into()));
+        let result = exporter.export(&request, &emit, &cancel);
         let stopped = cancel.load(Ordering::SeqCst);
         let state = app.state::<OnshapeState>();
         let mut running = state.running.lock().unwrap();
