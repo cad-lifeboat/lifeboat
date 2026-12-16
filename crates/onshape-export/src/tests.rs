@@ -2277,7 +2277,7 @@ fn translation_failures_preserve_reason_and_stop_on_limits() {
 fn log_keeps_item_names_status_and_one_line_per_item() {
     let out = dir();
     let path = out.join("lifeboat-onshape.log");
-    let mut log = std::fs::File::create(&path).unwrap();
+    let mut log = run_log::RunLog::open(&out, &|_| {});
     item_log(
         &mut log,
         &FakeClock(RefCell::new(UNIX_EPOCH)),
@@ -2288,8 +2288,8 @@ fn log_keeps_item_names_status_and_one_line_per_item() {
     .unwrap();
     let text = std::fs::read_to_string(path).unwrap();
     assert_eq!(text.lines().count(), 1);
-    assert!(text.contains("1970-01-01T00:00:00Z\tDocument / Tab\tfailed:"));
-    assert!(text.contains("Onshape answered 400"));
+    assert!(text.contains("1970-01-01T00:00:00Z\tDocument / Tab\tfailed"));
+    assert!(!text.contains("Onshape answered 400"));
     std::fs::remove_dir_all(out).unwrap();
 }
 
@@ -3615,4 +3615,89 @@ fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
     assert!(!fake.downloaded);
     drop(held);
     assert!(resume::lock(opts.state_file.as_deref()).is_ok());
+}
+
+#[test]
+fn run_log_is_bounded_across_resumes_and_keeps_newest_lines() {
+    let out = dir();
+    for run in 0..40 {
+        let mut log = run_log::RunLog::open(&out, &|_| {});
+        for _ in 0..40 {
+            log.append(&format!("{run}: {}\n", "x".repeat(1024)));
+        }
+        log.append(&format!("newest {run}\n"));
+        let bytes = std::fs::read(out.join("lifeboat-onshape.log")).unwrap();
+        assert!(bytes.len() <= run_log::LIMIT);
+        assert!(bytes.ends_with(format!("newest {run}\n").as_bytes()));
+        assert!(bytes.starts_with(b"0:") || bytes[0].is_ascii_digit());
+    }
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn competing_run_does_not_interleave_and_notices_once() {
+    let out = dir();
+    let mut first = run_log::RunLog::open(&out, &|_| {});
+    let notices = RefCell::new(Vec::new());
+    let emit = |event| notices.borrow_mut().push(event);
+    let mut second = run_log::RunLog::open(&out, &emit);
+    first.append("first start\n");
+    second.append("second\n");
+    second.append("second again\n");
+    first.append("first end\n");
+    assert_eq!(notices.borrow().len(), 1);
+    assert_eq!(std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap(), "first start\nfirst end\n");
+    drop(first);
+    drop(second);
+    let mut next = run_log::RunLog::open(&out, &emit);
+    next.append("next\n");
+    assert!(std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap().ends_with("next\n"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn log_does_not_persist_transport_credentials() {
+    let out = dir();
+    let mut log = run_log::RunLog::open(&out, &|_| {});
+    item_log(&mut log, &FakeClock(RefCell::new(UNIX_EPOCH)), "Document", "Tab",
+        "failed: Cookie: onshape-session=COOKIE_MARKER Authorization: Bearer TOKEN_MARKER").unwrap();
+    let text = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
+    assert!(!text.contains("COOKIE_MARKER"));
+    assert!(!text.contains("TOKEN_MARKER"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn unavailable_log_does_not_stop_export_and_notices_once() {
+    let out = dir();
+    // A directory fails to open for writing even when the test runs as root.
+    std::fs::create_dir(out.join("lifeboat-onshape.log")).unwrap();
+    let events = RefCell::new(Vec::new());
+    let result = export_with_transport(&[], &Options::new(out.join("profile"), out.clone()),
+        &|event| events.borrow_mut().push(event), Arc::new(AtomicBool::new(false)),
+        &mut Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+        &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap();
+    assert_eq!(result.failed, 0);
+    assert_eq!(events.borrow().iter().filter(|e| matches!(e, Event::Step { text } if text.contains("without logging"))).count(), 1);
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn readonly_log_notices_once_and_preserves_contents() {
+    let out = dir();
+    let path = out.join("lifeboat-onshape.log");
+    std::fs::write(&path, "old\n").unwrap();
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly).unwrap();
+    let notices = RefCell::new(Vec::new());
+    let emit = |event| notices.borrow_mut().push(event);
+    let mut log = run_log::RunLog::open(&out, &emit);
+    log.append("new\n");
+    log.append("another\n");
+    assert_eq!(notices.borrow().len(), 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+    std::fs::set_permissions(&path, original).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
 }

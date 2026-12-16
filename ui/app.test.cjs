@@ -145,7 +145,7 @@ test('navigation and run transitions focus visible controls', () => {
   vm.runInContext("show('onshape'); beginRun(null)", h.context);
   assert.equal(h.active(), 'o-stop');
   vm.runInContext("endRun('done')", h.context);
-  assert.equal(h.active(), 'o-open');
+  assert.equal(h.active(), 'o-result-title');
 });
 test('errors say Error in words', () => {
   const h = app();
@@ -1178,7 +1178,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => {
       assert.ok(visible(a.active()), 'focused control must be visible');
-      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
+      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-result-title', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
       assert.equal(a.el(a.active()).disabled, false);
     };
     await a.run('eventsReady');
@@ -1445,7 +1445,7 @@ for (const state of ['done', 'failed', 'canceled']) {
     a.run(`endRun('${state}', 'Finished')`);
     assert.equal(a.el('o-stop').hidden, true);
     assert.equal(a.el(a.active()).hidden, false);
-    assert.equal(a.active(), state === 'done' ? 'o-open' : 'o-resume');
+    assert.equal(a.active(), 'o-result-title');
   });
 }
 
@@ -1564,6 +1564,29 @@ test('relaunch keeps pace but requires reselecting the previous export folder an
   assert.equal(next.run('lastRequest'), null);
   assert.match(html, /id="o-step"[^>]*checked/);
 });
+
+test('result headings receive focus once and never on a hidden screen', () => {
+  const a = app();
+  a.run("show('fusion'); renderFusionResult({state:'done'})");
+  assert.equal(a.active(), 'f-result-title');
+  a.el('f-copy-diagnostics').focus();
+  a.run("renderFusionResult({state:'done'})");
+  assert.equal(a.active(), 'f-copy-diagnostics');
+  a.run("renderFusionResult(null)");
+  a.run("renderFusionResult({state:'done'}); renderFusionResult(null)");
+  assert.equal(a.active(), 'fusionh1, h2');
+  a.run("show('home'); renderFusionResult({state:'done'})");
+  assert.equal(a.active(), 'go-fusion');
+  a.run("show('onshape'); beginRun(null)");
+  a.el('o-forget').focus();
+  a.run("endRun('done')");
+  assert.equal(a.active(), 'o-result-title');
+  a.run("beginRun(null)");
+  assert.equal(a.el('o-result-title').hidden, true);
+  assert.equal(a.active(), 'o-stop');
+  for (const id of ['o-result-title', 'f-result-title']) {
+    assert.match(html, new RegExp('<h3 id="' + id + '" tabindex="-1" hidden>'));
+  }
 
 function allowance(a, fields = {}) {
   a.run('handleEvent(' + JSON.stringify({ type: 'allowance', day: new Date().toISOString().slice(0, 10), remaining: 20, low: true, dropping_fast: false, ...fields }) + ')');

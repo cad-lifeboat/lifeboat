@@ -15,6 +15,7 @@ mod bundle;
 mod disk;
 mod fetch;
 mod links;
+mod run_log;
 mod name_key;
 mod text;
 pub use text::join_list;
@@ -267,11 +268,7 @@ pub fn export_with_free_space(
         .map_err(|_| "Could not open the chosen output folder.")?;
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(opts.out_dir.join("lifeboat-onshape.log"))
-        .map_err(bundle::save_error)?;
+    let mut log = run_log::RunLog::open(&opts.out_dir, events);
     let mut summary = Summary::default();
     let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
@@ -623,29 +620,34 @@ pub fn export_with_free_space(
     Ok(summary)
 }
 fn item_log(
-    log: &mut std::fs::File,
+    log: &mut run_log::RunLog<'_>,
     clock: &dyn Clock,
     document: &str,
     tab: &str,
     result: &str,
 ) -> Result<(), String> {
-    use std::io::Write;
     let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
-    #[cfg(test)]
-    fault::point();
-    let result = writeln!(
-        log,
-        "{}\t{} / {}\t{}",
+    // Error text can quote Onshape's reply, so the log keeps only the outcome;
+    // the window shows the full reason.
+    let status = if tab == "summary" {
+        clean(result) // counts only
+    } else if result.starts_with("saved") {
+        "saved".into()
+    } else if result.starts_with("skipped") {
+        "skipped".into()
+    } else {
+        "failed".into()
+    };
+    log.append(&format!(
+        "{}\t{} / {}\t{}\n",
         time::iso(clock.now()),
         clean(document),
         clean(tab),
-        clean(result)
-    )
-    .and_then(|_| log.flush())
-    .map_err(bundle::save_error);
+        status
+    ));
     #[cfg(test)]
     fault::point();
-    result
+    Ok(())
 }
 /// Lists selected Part Studios at an immutable document revision.
 pub fn list_part_studios(
