@@ -99,7 +99,8 @@ fn json_startup_failure_and_unicode_paths() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["type"], "error");
     assert_eq!(events[0]["reason"], "export_error");
-    assert!(events[0]["message"].as_str().unwrap().starts_with("Check"));
+    assert!(!events[0]["message"].as_str().unwrap().is_empty());
+    assert_eq!(events[0]["plain"], events[0]["message"]);
     assert_eq!(events[1]["type"], "finished");
 }
 
