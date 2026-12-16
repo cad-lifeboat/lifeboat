@@ -16,6 +16,11 @@ struct AppState {
     offer: Mutex<Option<fusion::Offer>>,
 }
 
+/// An unexpected error: what to do first, then the detail.
+fn failed(e: impl std::fmt::Display) -> String {
+    format!("CAD Lifeboat could not complete this action. Try again; if it keeps happening, restart CAD Lifeboat. ({e})")
+}
+
 #[derive(Serialize)]
 struct AppInfo {
     version: &'static str,
@@ -39,7 +44,7 @@ struct FusionStatus {
 }
 
 fn home() -> Result<PathBuf, String> {
-    fusion::home_dir().ok_or_else(|| "CAD Lifeboat could not find your home folder.".to_string())
+    fusion::home_dir().ok_or_else(|| "CAD Lifeboat could not find your home folder. Restart the app from your normal user account.".to_string())
 }
 
 /// What is installed, whether Fusion runs it, and what Lifeboat would install. Asks GitHub once
@@ -65,7 +70,7 @@ async fn fusion_status(state: State<'_, AppState>, check_online: bool) -> Result
         })
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(failed)??;
     *state.offer.lock().unwrap() = status.offer.clone();
     Ok(status)
 }
@@ -85,9 +90,9 @@ fn fusion_result() -> Result<Option<fusion::JobResult>, String> {
 #[tauri::command]
 fn fusion_open_output(report: bool) -> Result<(), String> {
     let result = fusion::latest_job_result(&home()?)
-        .ok_or("No finished Fusion export is available.")?;
+        .ok_or("No finished Fusion export is available. Finish an export in Fusion first.")?;
     let path = fusion::finished_output_path(&result, report)?;
-    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
 #[tauri::command]
@@ -110,7 +115,7 @@ async fn fusion_install(app: AppHandle, state: State<'_, AppState>) -> Result<fu
         .unwrap()
         .clone()
         .ok_or_else(|| "Check for the add-in first.".to_string())?;
-    let previous_dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join("previous-add-ins");
+    let previous_dir = app.path().app_data_dir().map_err(failed)?.join("previous-add-ins");
     let emitter = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let home = home()?;
@@ -124,10 +129,10 @@ async fn fusion_install(app: AppHandle, state: State<'_, AppState>) -> Result<fu
                 let _ = emitter.emit("fusion-progress", Progress { phase: phase.into(), done, total });
             }
         };
-        fusion::install_offer(&fusion::NetHttp::new(), &offer, &target, &mut progress).map_err(|e| e.to_string())
+        fusion::install_offer(&fusion::NetHttp::new(), &offer, &target, &mut progress).map_err(failed)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(failed)?
 }
 
 /// Pick a folder; None when the person cancels.
@@ -141,7 +146,7 @@ async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<S
         dialog.blocking_pick_folder().and_then(|p| p.into_path().ok()).map(|p| p.display().to_string())
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(failed)
 }
 
 #[tauri::command]
@@ -155,10 +160,10 @@ fn default_folder(name: String) -> Result<String, String> {
 fn open_folder(path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
     if !path.is_absolute() {
-        return Err("Not a folder path.".into());
+        return Err("The folder address is incomplete. Choose a folder using the folder picker.".into());
     }
-    std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
-    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+    std::fs::create_dir_all(&path).map_err(failed)?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
 /// Open one of Lifeboat's help pages in the default browser. Only these sites.
@@ -168,7 +173,7 @@ fn open_link(url: String) -> Result<(), String> {
     if !ALLOWED.iter().any(|prefix| url.starts_with(prefix)) {
         return Err("CAD Lifeboat opens only its own help links.".into());
     }
-    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(failed)
 }
 
 #[tauri::command]
@@ -176,7 +181,7 @@ fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
     if !scale.is_finite() || !(0.5..=3.0).contains(&scale) {
         return Err("Invalid zoom level.".into());
     }
-    window.set_zoom(scale).map_err(|e| e.to_string())
+    window.set_zoom(scale).map_err(failed)
 }
 
 fn main() {

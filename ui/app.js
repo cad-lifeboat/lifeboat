@@ -530,7 +530,7 @@ function endRun(state, text) {
     bar.removeAttribute('aria-valuenow');
     bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Stopped');
   }
-  if (state === 'failed') message($('o-step-text'), text || 'Export failed.', true);
+  if (state === 'failed') message($('o-step-text'), text || 'The export failed. Check lifeboat-onshape.log in the output folder before trying again.', true);
   if (moveFocus) $(lastRequest && state !== 'done' ? 'o-resume' : 'o-open').focus();
 }
 

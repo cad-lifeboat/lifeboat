@@ -96,7 +96,7 @@ pub fn finished_output_path(result: &JobResult, report: bool) -> Result<PathBuf,
         if index.canonicalize().ok()?.parent()? != folder { return None; }
         Some(index)
     };
-    resolve().ok_or_else(|| "The export folder or report is no longer available.".into())
+    resolve().ok_or_else(|| "The export folder or report is no longer available. Check whether it was moved or deleted, or run the export again.".into())
 }
 
 /// Progress from the most recently updated running Fusion job.
@@ -663,7 +663,7 @@ pub fn install_offer(
         return install_zip(BUILTIN_ZIP, &offer.sha256, &offer.version, target, progress);
     };
     if !url.starts_with(DOWNLOAD_PREFIX) {
-        return Err(InstallError::Refused("That download is not on the project's release page.".into()));
+        return Err(InstallError::Refused("That download is not on the project's release page. Check for the add-in again in CAD Lifeboat.".into()));
     }
     let download = http.get(url, MAX_ZIP_BYTES, &mut |done, total| progress("download", done, total));
     let checked = match download {
@@ -847,7 +847,7 @@ fn checked_files(
         .and_then(|v| v.get("version").and_then(|v| v.as_str()).map(str::to_owned));
     if zip_version.as_deref() != Some(expected_version) {
         return Err(InstallError::Refused(
-            "The downloaded add-in is not the version its release names, so it was not installed.".into(),
+            "The downloaded add-in is not the version its release names, so it was not installed. Check for the add-in again and retry later.".into(),
         ));
     }
 
@@ -881,7 +881,7 @@ fn failed(what: &str, error: &std::io::Error) -> InstallError {
 
 /// The files of `<top>/FusionBulkExport/` in the zip, as (path relative to that folder, bytes).
 fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
-    let bad = |why: &str| InstallError::Refused(format!("The add-in download is damaged ({why}), so it was not installed."));
+    let bad = |why: &str| InstallError::Refused(format!("The add-in download is damaged, so it was not installed. Check for the add-in and try again. ({why})"));
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad("not a zip"))?;
     let mut files = Vec::new();
     let mut unpacked: u64 = 0;

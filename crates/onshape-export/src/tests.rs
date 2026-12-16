@@ -3467,7 +3467,7 @@ fn missing_or_inaccessible_documents_keep_later_good_links() {
 #[test]
 fn unknown_failures_count_toward_the_stop() {
     for error in [
-        "Onshape sent an answer that could not be read.",
+        "Onshape sent an answer that could not be read. Try again later.",
         "Onshape is unavailable after two retries. Try again later. (Onshape answered 503)",
         "Something new.",
     ] {

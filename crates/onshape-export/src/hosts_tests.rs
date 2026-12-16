@@ -1695,7 +1695,7 @@ fn browser_profile_rejects_unremovable_port_file() {
     std::fs::create_dir_all(profile.join("DevToolsActivePort")).unwrap();
     let error = browser::prepare_profile(&profile).unwrap_err();
     assert!(
-        error.contains("Cannot reset the browser control port"),
+        error.contains("Could not prepare the browser for sign-in"),
         "{error}"
     );
     std::fs::remove_dir_all(profile).unwrap();
@@ -1714,7 +1714,7 @@ fn browser_immediate_exit_and_control_port_deadline() {
     .err()
     .expect("browser should exit");
     assert!(
-        error.contains("exited before opening its control port"),
+        error.contains("closed before it was ready"),
         "{error}"
     );
     use std::os::unix::fs::PermissionsExt;

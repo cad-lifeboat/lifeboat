@@ -454,7 +454,7 @@ test('halted and limit messages reach the run panel with local times and the Res
   assert.equal(a.el('o-resume').hidden, false);
   assert.equal(a.el('o-step-text').textContent, 'Error: Limit reached');
   a.run("beginRun(null); endRun('failed')");
-  assert.equal(a.el('o-step-text').textContent, 'Error: Export failed.');
+  assert.equal(a.el('o-step-text').textContent, 'Error: The export failed. Check lifeboat-onshape.log in the output folder before trying again.');
 });
 
 test('a notice about more than 200 items is shown as step text with no error styling', () => {
