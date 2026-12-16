@@ -36,16 +36,12 @@ impl std::ops::DerefMut for HostedRecord {
 pub(crate) struct State {
     records: Vec<HostedRecord>,
     sizes: std::collections::HashMap<PathBuf, u64>,
+    by_key: std::collections::HashMap<[String; 4], Vec<usize>>,
 }
 impl std::ops::Deref for State {
     type Target = Vec<HostedRecord>;
     fn deref(&self) -> &Self::Target {
         &self.records
-    }
-}
-impl std::ops::DerefMut for State {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.records
     }
 }
 impl Serialize for State {
@@ -70,14 +66,43 @@ impl Serialize for State {
 }
 
 impl State {
+    fn index_record(&mut self, record: &HostedRecord) {
+        self.by_key
+            .entry([
+                record.host.clone(),
+                record.document.clone(),
+                record.element.clone(),
+                record.microversion.clone(),
+            ])
+            .or_default()
+            .push(self.records.len());
+    }
+
+    pub(crate) fn saved_record_mut(
+        &mut self,
+        host: &str,
+        d: &str,
+        e: &str,
+        m: &str,
+    ) -> Option<&mut Record> {
+        let index = self
+            .by_key
+            .get(&[host.into(), d.into(), e.into(), m.into()])?
+            .iter()
+            .copied()
+            .find(|&i| valid_file(&self.records[i].path, self.size(&self.records[i].path)))?;
+        Some(&mut self.records[index].record)
+    }
     pub(crate) fn push(&mut self, record: HostedRecord) {
         if let Ok(meta) = std::fs::metadata(&record.path) {
             self.sizes.insert(record.path.clone(), meta.len());
         }
+        self.index_record(&record);
         self.records.push(record);
     }
     pub(crate) fn push_written(&mut self, record: HostedRecord, size: u64) {
         self.sizes.insert(record.path.clone(), size);
+        self.index_record(&record);
         self.records.push(record);
     }
 }
@@ -135,11 +160,27 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
 // Historical callers can still use plain records; loaded progress also carries sizes.
 pub(crate) trait SavedRecords {
     fn records(&self) -> &[HostedRecord];
+    fn matching(&self, host: &str, d: &str, e: &str, m: &str) -> Vec<&HostedRecord> {
+        self.records()
+            .iter()
+            .filter(|r| record_matches(r, host, d, e, m))
+            .collect()
+    }
     fn size(&self, _path: &Path) -> Option<u64> {
         None
     }
 }
 impl SavedRecords for State {
+    fn matching(&self, host: &str, d: &str, e: &str, m: &str) -> Vec<&HostedRecord> {
+        self.by_key
+            .get(&[host.into(), d.into(), e.into(), m.into()])
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.records[i])
+            .filter(|r| record_matches(r, host, d, e, m))
+            .collect()
+    }
+
     fn records(&self) -> &[HostedRecord] {
         &self.records
     }
@@ -173,14 +214,20 @@ pub(crate) fn saved_host<S: SavedRecords + ?Sized>(
     e: &str,
     m: &str,
 ) -> bool {
-    s.records().iter().any(|r| {
-        r.host == host
-            && r.document == d
-            && r.element == e
-            && r.microversion == m
-            && valid_file(&r.path, s.size(&r.path))
-    })
+    s.matching(host, d, e, m)
+        .iter()
+        .any(|r| valid_file(&r.path, s.size(&r.path)))
 }
+fn record_matches(r: &HostedRecord, host: &str, d: &str, e: &str, m: &str) -> bool {
+    #[cfg(test)]
+    COMPARISONS.with(|count| count.set(count.get() + 1));
+    r.host == host && r.document == d && r.element == e && r.microversion == m
+}
+#[cfg(test)]
+thread_local! {
+    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn store<T: Serialize + ?Sized>(p: Option<&Path>, s: &T) -> Result<(), String> {
     if let Some(p) = p {
         atomic_write(
@@ -233,14 +280,15 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
+    // Loaded rows already passed size and tail validation. Recover only orphans;
+    // lookup still validates the file before treating a tab as saved.
+    let known: std::collections::HashSet<_> = state.iter().map(|r| r.path.clone()).collect();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle")
+            || known.contains(&path)
             || !valid_file(&path, None)
         {
-            continue;
-        }
-        if state.iter().any(|r| r.path == path) {
             continue;
         }
         let Ok(Some(manifest)) = bundle::read_member(&path, "manifest.json") else {
@@ -548,6 +596,55 @@ mod unit_tests {
         // A folder that cannot be read changes nothing.
         recover(&dir.join("gone"), &mut state);
         assert_eq!(state.len(), 1);
+    }
+
+    #[test]
+    fn recover_and_lookup_counts_for_two_thousand_bundles() {
+        let dir = tmp_dir("recover-scale");
+        for i in 0..2000 {
+            let manifest = format!(
+                r#"{{"document":{{"id":"d{i}","microversion":"m"}},"root_element":"e"}}"#
+            );
+            bundle_file(
+                &dir,
+                &format!("{i}.onshape-bundle"),
+                &[("manifest.json", manifest.as_bytes())],
+            );
+        }
+        let mut state = State::default();
+        bundle::BUNDLE_OPENS.with(|count| count.set(0));
+        COMPARISONS.with(|count| count.set(0));
+        recover(&dir, &mut state);
+        assert_eq!(state.len(), 2000);
+        bundle::BUNDLE_OPENS.with(|count| assert_eq!(count.get(), 4000));
+        COMPARISONS.with(|count| assert_eq!(count.get(), 0));
+        let progress = dir.join("progress.json");
+        store(Some(&progress), &state).unwrap();
+        let mut state = load(Some(&progress)).unwrap();
+        bundle::BUNDLE_OPENS.with(|count| count.set(0));
+        recover(&dir, &mut state);
+        bundle::BUNDLE_OPENS.with(|count| assert_eq!(count.get(), 0));
+        for i in 0..2000 {
+            assert!(saved_host(&state, "cad.onshape.com", &format!("d{i}"), "e", "m"));
+        }
+        COMPARISONS.with(|count| assert_eq!(count.get(), 2000));
+        // Known paths still undergo validation at load and lookup. A changed size
+        // or a damaged tail of the same size must never count as saved.
+        let changed = dir.join("0.onshape-bundle");
+        std::fs::write(&changed, b"changed").unwrap();
+        let damaged = dir.join("1.onshape-bundle");
+        let mut bytes = std::fs::read(&damaged).unwrap();
+        let end = bytes.len() - 22;
+        bytes[end] = 0;
+        std::fs::write(&damaged, bytes).unwrap();
+        assert!(!saved_host(&state, "cad.onshape.com", "d0", "e", "m"));
+        assert!(!saved_host(&state, "cad.onshape.com", "d1", "e", "m"));
+        let mut state = load(Some(&progress)).unwrap();
+        assert_eq!(state.len(), 1998);
+        bundle::BUNDLE_OPENS.with(|count| count.set(0));
+        recover(&dir, &mut state);
+        bundle::BUNDLE_OPENS.with(|count| assert_eq!(count.get(), 2));
+        assert_eq!(state.len(), 1998);
     }
 
     #[test]
