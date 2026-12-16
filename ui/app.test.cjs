@@ -712,6 +712,17 @@ test('submit sends links split by line, the folder and the STEP choice', async (
   assert.equal(requests[0].slow, false);
 });
 
+test('links box preserves blank lines and spaces for backend line numbers', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-links').value = ' \r\n  https://company.onshape.com/documents/a/w/b?view=1#tab  \n\nhttps://example.com/';
+  a.el('o-folder').value = '/out';
+  a.el('o-form').submit({ preventDefault() {} });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.deepEqual(plain(requests[0].links), [' ', '  https://company.onshape.com/documents/a/w/b?view=1#tab  ', '', 'https://example.com/']);
+});
+
 test('an unknown stored pace falls back to normal', () => {
   const a = app(undefined, undefined, undefined, new Map([['onshape-pace', 'turbo']]));
   assert.equal(a.el('o-pace').value, 'normal');
