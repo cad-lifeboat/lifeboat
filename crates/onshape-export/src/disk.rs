@@ -4,6 +4,18 @@ use super::*;
 pub const LOW_SPACE: u64 = 1024 * 1024 * 1024;
 pub(crate) const FULL: &str = "The output disk is full. The export stopped; finished files are kept. Free some space or choose another folder, then run the export again.";
 
+pub(crate) const UNAVAILABLE: &str = "The output folder is no longer available. The export stopped; finished files are kept. Reconnect the disk or network folder, then run the export again.";
+
+pub(crate) fn halt_reason(error: &str) -> Option<&'static str> {
+    if is_full(error) {
+        Some(FULL)
+    } else if error == UNAVAILABLE {
+        Some(UNAVAILABLE)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn is_full(error: &str) -> bool {
     let error = error.to_ascii_lowercase();
     error.contains("disk is full")
