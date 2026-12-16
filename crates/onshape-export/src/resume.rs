@@ -78,6 +78,12 @@ impl State {
             .push(self.records.len());
     }
 
+    /// For tests only: changing a record's document, tab, or version would leave `by_key` wrong.
+    #[cfg(test)]
+    pub(crate) fn records_mut(&mut self) -> &mut [HostedRecord] {
+        &mut self.records
+    }
+
     pub(crate) fn saved_record_mut(
         &mut self,
         host: &str,
