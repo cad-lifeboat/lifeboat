@@ -31,6 +31,31 @@ this flag, all five installers are required to prepare and verify. With it,
 a complete five-installer release is still accepted. Verification also requires
 the missing-Mac disclosure when the `.dmg` is absent.
 
+## Mac installer later
+
+Dispatch **Mac installer later** from a revision containing the workflow:
+`gh workflow run mac-installer.yml -f tag=vX.Y.Z`. It checks out that tag
+and builds only the universal Mac installer. Download the `Lifeboat-macOS`
+workflow artifact and extract its .dmg. The tag must contain the installer
+build scripts. This workflow uploads an artifact only; it does not edit releases.
+
+From a checkout with the original `docs/release-notes/vX.Y.Z.md`, run:
+`python3 scripts/release.py add-mac --tag vX.Y.Z --dmg "path/to/CAD Lifeboat_X.Y.Z_universal.dmg"`.
+The dotted filename is also accepted. Set `GH_REPO=owner/repo` to override the
+default repository. This reads the published release by tag, checks all four
+existing installer downloads against SHA256SUMS and refuses any existing .dmg,
+unexpected asset, missing checksum, or checksum mismatch.
+
+Review `target/add-mac-vX.Y.Z/SHA256SUMS` and `release-notes.md` there.
+The output contains all five checksums and restores the original Mac Download
+row while keeping other published notes edits. Use `--output DIR` for another
+new directory; existing directories are refused. The command uploads nothing.
+It prints shell-quoted `gh release upload` and `gh release edit` commands.
+After review, run those commands in order: upload the Mac installer and replace
+SHA256SUMS, then update the notes. The other four installers are untouched.
+Finally run `python3 scripts/release.py verify --tag vX.Y.Z --download`
+when this is the latest release.
+
 ## Updating the built-in Fusion add-in
 
 Run `python3 scripts/bump_fusion_addin.py VERSION --dry-run` from the checkout,
