@@ -21,6 +21,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct JobResult {
     #[serde(default)]
+    pub state: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
     pub stopped_code: Option<String>,
     #[serde(default)]
     pub counts: std::collections::BTreeMap<String, u64>,
@@ -45,16 +49,21 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
             Some(status) => status,
             None => continue,
         };
-        if matches!(status["state"].as_str(), Some("done" | "failed" | "canceled")) {
-            if let Some(result) = status["result"].as_str() {
-                finished.push((status["finished"].as_str().unwrap_or_default().to_owned(), result.to_owned()));
-            }
+        if matches!(status["state"].as_str(), Some("done" | "failed" | "canceled" | "cancelled")) {
+            let result = status["result"].as_str().unwrap_or_default();
+            finished.push((status["finished"].as_str().unwrap_or_default().to_owned(), result.to_owned(), status.clone()));
         }
     }
-    finished.sort();
-    finished.into_iter().rev().find_map(|(_, path)| {
+    finished.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    finished.into_iter().rev().find_map(|(_, path, status)| {
         // An array would deserialize as a result with every field missing.
-        let value = crate::jobs::read_job(Path::new(&path)).ok().filter(|v| v.is_object())?;
+        let mut value = if path.is_empty() {
+            serde_json::json!({})
+        } else {
+            crate::jobs::read_job(Path::new(&path)).ok().filter(|v| v.is_object())?
+        };
+        value["state"] = status["state"].clone();
+        value["reason"] = status["reason"].clone();
         serde_json::from_value(value).ok()
     })
 }
@@ -1354,6 +1363,20 @@ mod windows_process_tests {
 mod malformed_job_files {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn terminal_status_without_result_keeps_state_and_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let jobs = temp.path().join(".cad-export/jobs");
+        fs::create_dir_all(&jobs).unwrap();
+        for state in ["done", "failed", "canceled", "cancelled"] {
+            let status = json!({"state": state, "reason": "output_unusable"});
+            fs::write(jobs.join("terminal.status.json"), status.to_string()).unwrap();
+            let found = latest_job_result(temp.path()).unwrap();
+            assert_eq!(found.state.as_deref(), Some(state));
+            assert_eq!(found.reason.as_deref(), Some("output_unusable"));
+        }
+    }
 
     #[test]
     fn unreadable_statuses_and_results_do_not_hide_good_results() {
