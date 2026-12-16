@@ -67,7 +67,8 @@ fn profile() -> Result<PathBuf, String> {
 
 const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
 FILE contains one Onshape document link per line; blank lines are ignored.
-Missing output folders are created. --help and --version exit successfully.
+Missing output folders are created. -- ends options before links.
+--help (-h) and --version (-V) exit successfully anywhere before --.
 Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
 3 sign-in did not complete, 4 browser not found, 5 other export error,
 130 stopped (Ctrl-C, or the program reading the output closed it).
@@ -107,11 +108,21 @@ fn validate_lines(input: &str, links: &mut Vec<String>) -> Result<(), String> {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
-    let mut args = args.peekable();
-    while let Some(a) = args.next() {
-        match a.as_str() {
+    let args: Vec<_> = args.collect();
+    for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
+        match arg.as_str() {
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
+            _ => {}
+        }
+    }
+    let mut args = args.into_iter();
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--" => {
+                links.extend(args);
+                break;
+            }
             "--out" | "--profile" | "--state" | "--links-file" => {
                 let value = args
                     .next()
@@ -124,12 +135,14 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     _ => &mut file,
                 };
                 if slot.replace(PathBuf::from(value)).is_some() {
-                    return Err(format!("{a} was given more than once."));
+                    return Err(format!("Pass {a} only once."));
                 }
             }
+            "--json" if json => return Err("Pass --json only once.".into()),
             "--json" => json = true,
+            "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
             "--no-step" => save_step = false,
-            _ if a.starts_with('-') => return Err(format!("Unknown option: {a}. Use --help.")),
+            _ if a.starts_with('-') => return Err(format!("Unknown option: {a:?}. Use --help.")),
             _ => links.push(a),
         }
     }
@@ -138,7 +151,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         if !links.is_empty() {
             return Err("Use either --links-file or command-line links.".into());
         }
-        let input = std::fs::read_to_string(file).map_err(|_| "Could not read the links file.")?;
+        let input = std::fs::read_to_string(file)
+            .map_err(|_| "Use --links-file with a readable text file.")?;
         validate_lines(&input, &mut links)?;
     } else {
         let mut validated = Vec::new();
@@ -158,7 +172,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     })
 }
 fn prepare_output(out: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(out).map_err(|_| "Could not open the chosen output folder.".into())
+    std::fs::create_dir_all(out)
+        .map_err(|_| "Choose a writable folder with --out DIR, not a file.".into())
 }
 fn plain_event(e: &Event) -> String {
     match e {

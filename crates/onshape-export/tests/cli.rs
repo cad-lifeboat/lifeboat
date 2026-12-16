@@ -33,7 +33,9 @@ impl Drop for Temp {
 fn invalid(out: Output) {
     assert_eq!(out.status.code(), Some(2));
     assert!(out.stdout.is_empty(), "{:?}", out.stdout);
-    assert!(!out.stderr.is_empty());
+    let text = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(!text.trim().is_empty());
 }
 
 #[test]
@@ -171,4 +173,51 @@ fn missing_default_profile_is_json() {
     let value: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
     assert_eq!(value["reason"], "profile_unavailable");
     assert!(value["message"].as_str().unwrap().contains("--profile DIR"));
+}
+
+#[test]
+fn option_edge_cases() {
+    let temp = Temp::new();
+    for option in ["--out", "--profile", "--state", "--links-file"] {
+        invalid(temp.run(&[option]));
+        invalid(temp.run(&[option, "--no-step"]));
+        invalid(temp.run(&[option, "x", option, "y", LINK]));
+    }
+    for option in ["--json", "--no-step"] {
+        invalid(temp.run(&["--out", "out", option, option, LINK]));
+    }
+    invalid(temp.run(&["--unknown\noption"]));
+    for flag in ["--help", "-h", "--version", "-V"] {
+        for args in [
+            vec![flag],
+            vec!["--unknown", flag],
+            vec!["--out", flag],
+            vec!["--out", "out", LINK, flag],
+            vec!["--links-file", "absent", flag],
+        ] {
+            let out = temp.run(&args);
+            assert_eq!(out.status.code(), Some(0), "{args:?}");
+            assert!(out.stderr.is_empty());
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.starts_with(if flag == "--help" || flag == "-h" {
+                "Usage:"
+            } else {
+                "onshape-export "
+            }));
+        }
+    }
+    std::fs::create_dir(temp.0.join("folder")).unwrap();
+    std::fs::write(temp.0.join("empty"), b"").unwrap();
+    std::fs::write(temp.0.join("occupied"), b"keep").unwrap();
+    for name in ["absent", "folder", "empty"] {
+        invalid(temp.run(&["--out", "out", "--links-file", name]));
+    }
+    // A file destination proves valid links after -- reached output preflight.
+    let out = temp.run(&["--out", "occupied", "--", LINK]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("Choose a writable folder"));
+    invalid(out);
+    invalid(temp.run(&["--out", "occupied", LINK]));
+    for flag in ["--help", "-h", "--version", "-V"] {
+        invalid(temp.run(&["--out", "out", "--", flag]));
+    }
 }
