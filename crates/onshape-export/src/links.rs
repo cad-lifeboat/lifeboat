@@ -78,6 +78,9 @@ pub fn parse_pasted_links(input: &str) -> Result<Vec<String>, String> {
                     canonical.push_str(&format!("/e/{element}"));
                 }
                 if seen.insert(canonical.clone()) {
+                    if documents.len() == 500 {
+                        return Err(format!("Line {} exceeds the 500-link limit. Split the links into batches of at most 500 unique links.", n + 1));
+                    }
                     documents.push(canonical);
                 }
             } else {
@@ -181,6 +184,33 @@ mod tests {
         assert_eq!(links.len(), 500);
         assert_eq!(links[0], input.lines().next().unwrap());
         assert_eq!(links[499], input.lines().nth(499).unwrap());
+    }
+
+    #[test]
+    fn pasted_view_variants_are_accepted_once() {
+        let base = format!("https://company.onshape.com{IDS}/e/abcdef0123456789abcdef01");
+        let input = format!(" \n  {base}?mode=1#tab  \n\n{base}/\n{}\n{base}#view", base.replace("https://", "http://"));
+        assert_eq!(parse_pasted_links(&input).unwrap(), vec![base]);
+    }
+
+    #[test]
+    fn workspace_and_version_are_distinct_revision_requests() {
+        let workspace = format!("https://cad.onshape.com{IDS}");
+        let version = workspace.replace("/w/", "/v/");
+        let input = format!("{workspace}\n{version}\n{workspace}\n{version}");
+        assert_eq!(parse_pasted_links(&input).unwrap(), vec![workspace, version]);
+    }
+
+    #[test]
+    fn excess_unique_links_name_the_original_line() {
+        let input = (0..501)
+            .map(|n| format!("https://cad.onshape.com/documents/{n:024x}/w/{:024x}", 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let error = parse_pasted_links(&format!("\n{input}")).unwrap_err();
+        assert!(error.starts_with("Line 502 exceeds the 500-link limit."));
+        assert!(error.contains("Split the links"));
+        assert_eq!(error.lines().count(), 1);
     }
 
     #[test]

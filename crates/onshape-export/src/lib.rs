@@ -675,7 +675,11 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         {
             return Err("The selected tab is no longer available. Open the document in Onshape and copy a fresh link to the tab you want.".into());
         }
-        return Ok(all.into_iter().filter(|t| t["id"] == e.as_str()).collect());
+        let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
+        if selected.is_empty() {
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio or assembly tab instead.".into());
+        }
+        return Ok(selected);
     }
     Ok(all)
 }
@@ -982,7 +986,9 @@ mod listing_tests {
         for id in ["0123456789abcdef01234567", "0123456789abcdef01234569"] {
             let link = parse_link(&format!("https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/{id}")).unwrap();
             let result = list_elements(&mut f, &link, "revision");
-            assert!(result.is_err() || result.unwrap().is_empty());
+            let error = result.unwrap_err();
+            assert!(error.contains("Copy a link") || error.contains("copy a fresh link"));
+            assert_eq!(error.lines().count(), 1);
         }
     }
 }
