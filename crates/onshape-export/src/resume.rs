@@ -117,6 +117,7 @@ impl State {
 }
 // Lock a separate file: atomic progress replacement changes the state file's inode.
 // Keep the lock file in place so all processes continue locking the same inode.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
     let Some(path) = path else {
         return Ok(None);
@@ -133,9 +134,15 @@ pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String>
     let Ok(file) = file else {
         return Ok(None);
     };
-    file.try_lock().map_err(|_| {
-        "Cannot resume: another export is using this progress file. Wait for it to finish, then try again.".to_owned()
-    })?;
+    // A child process another thread is starting can hold a copy of the lock until it runs its
+    // program (a moment). Another export holds it for minutes: wait briefly before refusing.
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    while file.try_lock().is_err() {
+        if std::time::Instant::now() >= deadline {
+            return Err("Cannot resume: another export is using this progress file. Wait for it to finish, then try again.".to_owned());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     Ok(Some(file))
 }
 pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
