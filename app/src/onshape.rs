@@ -283,6 +283,7 @@ pub fn onshape_start(
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
+    lifeboat_core::require_output_folder(&output_dir)?;
     let exporter = exporter(&app, slow.unwrap_or(false))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {

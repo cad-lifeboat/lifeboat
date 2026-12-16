@@ -473,9 +473,23 @@ let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
 $('o-pace').value = 'normal';
-try { $('o-pace').value = localStorage.getItem('onshape-pace') === 'slow' ? 'slow' : 'normal'; } catch (_) {}
+let paceNoticeShown = false;
+function paceNotice(text) {
+  if (paceNoticeShown) return;
+  paceNoticeShown = true;
+  message($('o-message'), text);
+}
+try {
+  const pace = localStorage.getItem('onshape-pace');
+  if (pace === 'slow' || pace === 'normal') $('o-pace').value = pace;
+  else if (pace != null) paceNotice('The saved Onshape pace was not recognized. Pace was reset to Normal.');
+} catch (_) {
+  paceNotice('The saved Onshape pace could not be read. Using Normal for this session.');
+}
 $('o-pace').addEventListener('change', () => {
-  try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {}
+  try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {
+    paceNotice('The Onshape pace could not be saved. Your choice applies to this session.');
+  }
 });
 
 async function onshapeOpen() {

@@ -471,6 +471,25 @@ mod unit_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_progress_is_preserved() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmp_dir("permission-edge");
+        let path = dir.join("state.json");
+        let bytes = b"[]";
+        std::fs::write(&path, bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Privileged test runners can still read mode 000; assert refusal where enforced.
+        let denied = std::fs::read(&path).is_err();
+        let result = load(Some(&path));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        if denied {
+            assert!(result.is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
     #[test]
     fn load_drops_rows_that_do_not_match_the_disk() {
         let dir = tmp_dir("load-rows");
