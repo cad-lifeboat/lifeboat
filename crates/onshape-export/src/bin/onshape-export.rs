@@ -3,6 +3,7 @@
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
 use onshape_export::{Event, Options};
 use std::{
+    io::{self, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -68,7 +69,8 @@ const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FIL
 FILE contains one Onshape document link per line; blank lines are ignored.
 Missing output folders are created. --help and --version exit successfully.
 Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
-3 sign-in did not complete, 4 browser not found, 5 other export error, 130 stopped.
+3 sign-in did not complete, 4 browser not found, 5 other export error,
+130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
@@ -86,7 +88,12 @@ enum Command {
     },
 }
 fn validate_lines(input: &str, links: &mut Vec<String>) -> Result<(), String> {
-    for (n, line) in input.lines().enumerate() {
+    for (n, line) in input
+        .strip_prefix('\u{feff}')
+        .unwrap_or(input)
+        .lines()
+        .enumerate()
+    {
         if line.trim().is_empty() {
             continue;
         }
@@ -191,6 +198,10 @@ fn exit_code(
         0
     }
 }
+fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
+    writeln!(writer, "{line}")
+}
+
 fn run() -> Result<i32, String> {
     let command = parse_args(std::env::args().skip(1))?;
     let Command::Export {
@@ -202,11 +213,12 @@ fn run() -> Result<i32, String> {
         links,
     } = command
     else {
-        match command {
-            Command::Help => println!("{HELP}"),
-            Command::Version => println!("onshape-export {}", env!("CARGO_PKG_VERSION")),
+        let line = match command {
+            Command::Help => HELP.to_owned(),
+            Command::Version => format!("onshape-export {}", env!("CARGO_PKG_VERSION")),
             _ => unreachable!(),
-        }
+        };
+        let _ = write_line(&mut io::stdout().lock(), &line);
         return Ok(0);
     };
     prepare_output(&out)?;
@@ -228,6 +240,8 @@ fn run() -> Result<i32, String> {
         }
     });
     let sign_in = std::cell::Cell::new(false);
+    let output_error = std::cell::Cell::new(None);
+    let output_cancel = cancel.clone();
     let result = onshape_export::export(
         &links,
         &opts,
@@ -237,16 +251,30 @@ fn run() -> Result<i32, String> {
                 Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),
                 _ => {}
             }
-            if json {
-                println!("{}", serde_json::to_string(&e).unwrap());
-            } else {
-                println!("{}", plain_event(&e));
+            if output_error.get().is_none() {
+                let line = if json {
+                    serde_json::to_string(&e).expect("event is serializable")
+                } else {
+                    plain_event(&e)
+                };
+                if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+                    output_error.set(Some(error.kind()));
+                    output_cancel.store(true, Ordering::Relaxed);
+                }
             }
         },
         cancel,
     );
     finished.store(true, Ordering::Relaxed);
     let _ = watcher.join();
+    if let Some(kind) = output_error.get() {
+        // The export was stopped halfway: not a success.
+        return Ok(if kind == io::ErrorKind::BrokenPipe {
+            130
+        } else {
+            5
+        });
+    }
     let stopped = STOP.load(Ordering::Relaxed) || result.as_ref().is_ok_and(|s| s.stopped);
     // The library exposes startup failures as plain strings.
     let browser_missing = result.as_ref().err().is_some_and(|e| {
@@ -340,6 +368,22 @@ mod tests {
         assert_eq!(exit_code(true, false, false, false, true), 5);
     }
     #[test]
+    fn closed_pipe_is_an_error_instead_of_a_panic() {
+        struct Closed;
+        impl io::Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        assert_eq!(
+            write_line(&mut Closed, "event").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+    }
+    #[test]
     fn all_events_have_plain_output() {
         let events = [
             Event::Step {
@@ -366,8 +410,26 @@ mod tests {
                 stopped: false,
             },
         ];
-        for event in events {
+        let types = [
+            "step",
+            "progress",
+            "request",
+            "sign_in_needed",
+            "paused",
+            "saved",
+            "no_step",
+            "error",
+            "finished",
+        ];
+        for (event, kind) in events.into_iter().zip(types) {
             assert!(!plain_event(&event).is_empty());
+            let mut output = Vec::new();
+            write_line(&mut output, &serde_json::to_string(&event).unwrap()).unwrap();
+            let text = String::from_utf8(output).unwrap();
+            assert_eq!(text.lines().count(), 1);
+            let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+            assert!(value.is_object());
+            assert_eq!(value["type"], kind);
         }
         assert!(plain_event(&Event::Request { count: 3 }).contains('3'));
         assert!(plain_event(&Event::Paused {

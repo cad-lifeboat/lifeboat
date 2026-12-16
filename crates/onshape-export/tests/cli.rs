@@ -1,0 +1,122 @@
+// Exercise the actual executable. These cases fail before browser startup.
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const LINK: &str =
+    "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+
+struct Temp(std::path::PathBuf);
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "onshape-cli-process-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_onshape-export"))
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+}
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn invalid(out: Output) {
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    assert!(!out.stderr.is_empty());
+}
+
+#[test]
+fn arguments_and_links_files() {
+    let temp = Temp::new();
+    for args in [
+        vec![],
+        vec!["--json"],
+        vec!["--out"],
+        vec!["--out", "--json"],
+        vec!["--out", "out"],
+        vec!["--out", "out", "--unknown"],
+        vec!["--out", "out", "--links-file", "absent"],
+    ] {
+        invalid(temp.run(&args));
+    }
+    for option in ["--out", "--profile", "--state", "--links-file"] {
+        invalid(temp.run(&["--json", "--out", "out", option]));
+        invalid(temp.run(&["--json", "--out", "out", option, "--json"]));
+        invalid(temp.run(&["--json", "--out", "out", option, "x", option, "y", LINK]));
+    }
+    std::fs::create_dir(temp.0.join("folder")).unwrap();
+    for (name, bytes) in [("empty", &b"\r\n  \r\n"[..]), ("nonutf8", &b"\xff"[..])] {
+        std::fs::write(temp.0.join(name), bytes).unwrap();
+    }
+    for name in ["empty", "nonutf8", "folder", "absent"] {
+        invalid(temp.run(&["--json", "--out", "out", "--links-file", name]));
+    }
+    invalid(temp.run(&["--json", "--out", "out", "--links-file", "absent", LINK]));
+    std::fs::write(temp.0.join("occupied"), b"keep").unwrap();
+    invalid(temp.run(&["--json", "--out", "occupied", LINK]));
+    invalid(temp.run(&["--json", "--out", "occupied/child", LINK]));
+    assert_eq!(std::fs::read(temp.0.join("occupied")).unwrap(), b"keep");
+}
+
+#[test]
+fn json_startup_failure_and_unicode_paths() {
+    let temp = Temp::new();
+    // A file in place of the profile guarantees an offline startup failure.
+    std::fs::write(temp.0.join("profile"), b"keep").unwrap();
+    std::fs::write(
+        temp.0.join("链接 list"),
+        format!("\u{feff}{LINK}\r\n{LINK}\r\n"),
+    )
+    .unwrap();
+    let out = temp.run(&[
+        "--json",
+        "--out",
+        "输出 folder",
+        "--profile",
+        "profile",
+        "--links-file",
+        "链接 list",
+    ]);
+    assert_eq!(out.status.code(), Some(5));
+    assert!(out.stderr.is_empty());
+    assert!(temp.0.join("输出 folder").is_dir());
+    let events: Vec<serde_json::Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["type"], "error");
+    assert_eq!(events[1]["type"], "finished");
+}
+
+#[test]
+fn help_documents_exit_codes() {
+    let temp = Temp::new();
+    let out = temp.run(&["--help"]);
+    assert!(out.status.success());
+    let help = String::from_utf8(out.stdout).unwrap();
+    for code in [
+        "0 done",
+        "1 some",
+        "2 invalid",
+        "3 sign",
+        "4 browser",
+        "5 other",
+        "130 stopped",
+    ] {
+        assert!(help.contains(code), "{code}");
+    }
+    assert!(temp.run(&["--version"]).status.success());
+}

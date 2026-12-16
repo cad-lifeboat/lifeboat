@@ -34,3 +34,17 @@ Each line has a `type`. Ignore types and fields you do not know.
 | `finished` | `saved`, `failed` (integers), `stopped` (boolean) |
 
 Texts, paths, and names can hold document names: keep them on the computer.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Done. |
+| 1 | Some exports failed. |
+| 2 | Wrong options or links, or the output folder cannot be used. |
+| 3 | Sign-in did not complete. |
+| 4 | No Chrome or Edge found. |
+| 5 | Another error. |
+| 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
+
+Finished files are kept in every case. Run the same command again to carry on.
