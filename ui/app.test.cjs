@@ -7,6 +7,8 @@ const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
 const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
 function app(invoke = async () => ({}), listen = async () => () => {}, history = { request: null, events: [] }, storage = new Map()) {
   let active;
+  const timers = new Map();
+  let timerId = 0;
   const handlers = {};
   const elements = new Map();
   function el(id) {
@@ -39,10 +41,12 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
     },
     navigator: { clipboard: { writeText: async text => { el("clipboard").textContent = text; } } },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; },
+    clearTimeout: id => timers.delete(id),
     setInterval: () => 1, clearInterval, console,
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
-  return { el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
+  return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
 test('double submit starts one export', async () => {
   let starts = 0;
@@ -1211,4 +1215,54 @@ test('Fusion replaces previous file state when the next read is missing', () => 
   assert.equal(a.el('f-job').hidden, true);
   assert.equal(a.el('f-result').hidden, true);
   assert.match(a.el('f-live.live-text').textContent, /Waiting/);
+});
+
+for (const cmd of [
+  'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
+  'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
+  'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
+  'onshape_stop', 'open_folder', 'onshape_forget_sign_in',
+]) {
+  test(cmd + ' remains visible with guidance when invoke never answers', async () => {
+    const a = app(() => new Promise(() => {}));
+    await new Promise(setImmediate);
+    a.context.window.__TAURI__.core.invoke = () => new Promise(() => {});
+    a.run(`invoke('${cmd}')`);
+    await new Promise(setImmediate);
+    const label = a.run(`commandLabels['${cmd}']`);
+    assert.ok(label);
+    // A quick command never shows; after 2 s it does.
+    assert.equal(a.el('command-waits').hidden, true);
+    // Startup commands that never answer have their own timers too.
+    const timers = [...a.timers.values()];
+    assert.ok(timers.every(timer => timer.ms === 2000 || timer.ms === 60000));
+    timers.filter(timer => timer.ms === 2000).forEach(timer => timer.fn());
+    assert.equal(a.el('command-waits').hidden, false);
+    assert.ok(a.el('command-waits').textContent.includes(label + '…'));
+    timers.filter(timer => timer.ms === 60000).forEach(timer => timer.fn());
+    assert.match(a.el('command-waits').textContent, /Still waiting after 60 seconds/);
+    assert.match(a.el('command-waits').textContent, /restart CAD Lifeboat/);
+    assert.ok(a.run(`commandWaits.has('${cmd}')`));
+  });
+}
+
+test('settled commands clear their guidance and timers without clearing other waits', async () => {
+  const a = app(async () => ({}));
+  await new Promise(setImmediate);
+  let resolve, reject;
+  a.context.window.__TAURI__.core.invoke = cmd => new Promise((yes, no) => {
+    if (cmd === 'choose_folder') resolve = yes;
+    else reject = no;
+  });
+  const first = a.run("invoke('choose_folder')");
+  const second = a.run("invoke('fusion_install').catch(() => {})");
+  for (const timer of a.timers.values()) timer.fn();
+  resolve('/output');
+  assert.equal(await first, '/output');
+  assert.doesNotMatch(a.el('command-waits').textContent, /folder selection/);
+  assert.match(a.el('command-waits').textContent, /Installing/);
+  reject(Error('failed'));
+  await second;
+  assert.equal(a.el('command-waits').hidden, true);
+  assert.equal(a.timers.size, 0);
 });
