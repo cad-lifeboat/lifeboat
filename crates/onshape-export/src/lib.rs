@@ -948,9 +948,9 @@ mod listing_tests {
             &["https://cad.onshape.com/documents/0123456789abcdef01234567/m/0123456789abcdef01234568".into()],
             &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut Closed, &SystemClock,
         );
-        assert!(result
-            .unwrap_err()
-            .contains("The browser window was closed"));
+        let error = result.unwrap_err();
+        assert!(error.contains("The browser window was closed"));
+        assert!(error.contains("Resume"));
         let _ = std::fs::remove_dir_all(out);
     }
 
@@ -1047,6 +1047,19 @@ mod profile_probe_regressions {
     use super::*;
 
     #[test]
+    fn second_export_is_refused_without_opening_a_browser() {
+        let dir = test_support::tmp_dir("overlapping-export");
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        PROFILES.lock().unwrap().push(canonical.clone());
+        let options = Options::new(dir.clone(), dir.join("output"));
+        let result = export(&[], &options, &|_| {}, Arc::new(AtomicBool::new(false)));
+        PROFILES.lock().unwrap().retain(|p| p != &canonical);
+        let error = result.unwrap_err();
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.contains("Close the browser"));
+    }
+
+    #[test]
     fn only_an_open_port_counts_when_the_answer_is_unclear() {
         let dir =
             std::env::temp_dir().join(format!("lifeboat-profile-probe-{}", std::process::id()));
@@ -1059,6 +1072,11 @@ mod profile_probe_regressions {
         let port = listener.local_addr().unwrap().port();
         std::fs::write(&file, format!("{port}\n/devtools/browser/x\n")).unwrap();
         assert!(browser_running(&dir));
+        let options = Options::new(dir.clone(), dir.join("output"));
+        let error = export(&[], &options, &|_| {}, Arc::new(AtomicBool::new(false))).unwrap_err();
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.contains("Close the browser"));
+        assert!(file.exists()); // Never remove a running browser's control file.
         drop(listener);
         assert!(!browser_running(&dir));
         std::fs::remove_dir_all(dir).unwrap();
