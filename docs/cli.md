@@ -1,7 +1,8 @@
 # The onshape-export command
 
 `onshape-export --out DIR LINK...` or `onshape-export --out DIR --links-file FILE` (one link per line)
-exports Onshape documents from a terminal, the same way as the app.
+exports Onshape documents from a terminal. Each link stands alone, without other text around it. The
+command has its own browser profile, so sign in once here too, even if you already did in the app.
 
 | Option | What it does |
 |---|---|
