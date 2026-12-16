@@ -32,11 +32,9 @@ pub(crate) fn windows_output_path(path: &str) -> Result<String, String> {
 }
 
 pub(crate) fn output_collision<'a>(stem: &str, names: impl Iterator<Item = &'a str>) -> bool {
-    let bundle = format!("{stem}.onshape-bundle").to_lowercase();
-    let step = format!("{stem}.step").to_lowercase();
-    names
-        .map(str::to_lowercase)
-        .any(|n| n == bundle || n == step)
+    let bundle = name_key::key(&format!("{stem}.onshape-bundle"));
+    let step = name_key::key(&format!("{stem}.step"));
+    names.map(name_key::key).any(|n| n == bundle || n == step)
 }
 
 pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<PathBuf, String> {
@@ -108,11 +106,17 @@ pub(crate) fn safe_name(name: &str) -> String {
         .take(80)
         .collect();
     s = s.trim_end_matches(['.', ' ']).to_owned();
-    let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let base = s
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
     if matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (base.len() == 4
             && (base.starts_with("COM") || base.starts_with("LPT"))
             && matches!(base.as_bytes()[3], b'1'..=b'9'))
+        || ["COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"].contains(&base.as_str())
     {
         s.insert(0, '_');
     }
@@ -865,6 +869,27 @@ mod unit_tests {
     }
 
     #[test]
+    fn canonical_and_case_equivalent_names_collide() {
+        for (a, b) in [
+            ("가", "가"),
+            ("é", "e\u{301}"),
+            ("Å", "Å"),
+            ("Straße", "STRASSE"),
+            ("Σ", "ς"),
+            ("a\u{301}\u{323}", "a\u{323}\u{301}"),
+        ] {
+            assert_eq!(name_key::key(a), name_key::key(b));
+            let dir = tmp_dir("unicode-collision");
+            // Existing names may have been decomposed by the filesystem.
+            std::fs::write(dir.join(format!("{a}.STEP")), b"existing").unwrap();
+            assert_eq!(
+                output_path(&dir, b, "onshape-bundle").unwrap(),
+                dir.join(format!("{b} (2).onshape-bundle"))
+            );
+        }
+    }
+
+    #[test]
     fn safe_name_maps_characters_and_reserved_names() {
         assert_eq!(safe_name("Bracket v2 - Part_1.5"), "Bracket v2 - Part_1.5");
         assert_eq!(safe_name("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
@@ -878,6 +903,10 @@ mod unit_tests {
             ("Aux.txt", "_Aux.txt"),
             ("com1", "_com1"),
             ("LPT9", "_LPT9"),
+            ("COM¹", "_COM¹"),
+            ("com².txt", "_com².txt"),
+            ("LPT³", "_LPT³"),
+            ("AUX .txt", "_AUX .txt"),
             ("COM0", "COM0"),
             ("COM10", "COM10"),
             ("CONSOLE", "CONSOLE"),

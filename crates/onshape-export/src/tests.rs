@@ -2745,3 +2745,143 @@ fn resume_after_hard_kill() {
     assert!(saw_partial, "must kill with a partially written temporary file");
     std::fs::remove_dir_all(baseline).unwrap();
 }
+
+// Fixed xorshift seed makes failures reproducible without a property-test dependency.
+#[test]
+fn seeded_export_names_are_portable_unique_and_resume_stable() {
+    struct Named {
+        fake: Fake,
+        id: String,
+        document: String,
+        tab: String,
+    }
+    impl Transport for Named {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            let mut response = self.fake.call(method, path, query, body, binary)?;
+            if path == format!("/documents/{}", self.id) {
+                response.text = json!({"name": self.document}).to_string();
+            } else if path.ends_with("elements") {
+                response.text =
+                    json!([{"id":self.id,"name":self.tab,"elementType":"PARTSTUDIO"}]).to_string();
+            }
+            Ok(response)
+        }
+    }
+    let out = dir();
+    let corpus = [
+        "CON",
+        "con.txt",
+        "AUX .txt",
+        "COM¹",
+        "LPT²",
+        "NUL",
+        "a. ",
+        " . ",
+        "😀🚀",
+        "Name",
+        "NAME",
+        "é",
+        "e\u{301}",
+        "가",
+        "가",
+        "Å",
+        "Å",
+        "Straße",
+        "STRASSE",
+        "Σ",
+        "ς",
+        "日本語",
+        "a/b:c",
+    ];
+    let mut seed = 0x4f6e_7368_6170_6501_u64;
+    let mut names = Vec::new();
+    for i in 0..96 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        let a = corpus[(seed as usize) % corpus.len()];
+        let b = corpus[((seed >> 16) as usize) % corpus.len()];
+        let pair = match i % 4 {
+            0 => (a.repeat(200), b.to_owned()),
+            1 => (a.to_owned(), b.repeat(200)),
+            2 => (a.to_owned(), b.to_owned()),
+            _ => ("Document".into(), a.into()),
+        };
+        names.push(pair);
+    }
+    // Guaranteed equivalent forms and case pairs, independent of the seed.
+    for tab in ["가", "가", "Name", "NAME", "Å", "Å", "Straße", "STRASSE"] {
+        names.push(("Document".into(), tab.into()));
+    }
+    let mut allocated = std::collections::HashSet::new();
+    for (i, (document, tab)) in names.into_iter().enumerate() {
+        let mut opts = Options::new(out.join("profile"), out.clone());
+        opts.min_interval = Duration::ZERO;
+        opts.state_file = Some(out.join("state"));
+        // Its own document each time: a run finds earlier exports of the same one in the folder.
+        let id = format!("{:024x}", i + 1);
+        let link = format!("https://cad.onshape.com/documents/{id}/w/{ID}");
+        let mut transport = Named {
+            fake: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
+            id: id.clone(),
+            document,
+            tab,
+        };
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let run = |transport: &mut Named| {
+            export_with_transport(
+                std::slice::from_ref(&link),
+                &opts,
+                &|_| {},
+                Arc::new(AtomicBool::new(false)),
+                transport,
+                &clock,
+            )
+            .unwrap()
+        };
+        assert_eq!(run(&mut transport).saved, 1, "case {i}");
+        let before = resume::load(opts.state_file.as_deref()).unwrap();
+        let record = before.iter().find(|r| r.document == id).unwrap();
+        for path in [&record.path, record.step_path.as_ref().unwrap()] {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(name.len() <= 255);
+            assert!(name.encode_utf16().count() <= 255);
+            assert!(!name.ends_with(['.', ' ']));
+            assert!(!name
+                .chars()
+                .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
+            let base = name.split('.').next().unwrap().trim_end().to_uppercase();
+            assert!(![
+                "CON", "PRN", "AUX", "NUL", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"
+            ]
+            .contains(&base.as_str()));
+            assert!(
+                allocated.insert(name_key::key(name)),
+                "collision in case {i}"
+            );
+            assert!(path.is_file());
+        }
+        let state_bytes = std::fs::read(opts.state_file.as_ref().unwrap()).unwrap();
+        assert_eq!(run(&mut transport).skipped, 1, "resume case {i}");
+        assert_eq!(
+            std::fs::read(opts.state_file.as_ref().unwrap()).unwrap(),
+            state_bytes
+        );
+        let after = resume::load(opts.state_file.as_deref()).unwrap();
+        let after = after.iter().find(|r| r.document == id).unwrap();
+        assert_eq!(record.path, after.path);
+        assert_eq!(record.step_path, after.step_path);
+    }
+}
