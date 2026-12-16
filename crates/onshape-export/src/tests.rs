@@ -2971,9 +2971,8 @@ fn disconnected_output_stops_once_and_resumes_finished_files() {
         resume::load(Some(&output.join("state"))).unwrap().len(),
         3
     );
-    assert!(!next.requests.iter().any(|p| {
-        p.contains(crash_fixture::STUDIOS[0]) && !p.ends_with("/elements")
-    }));
+    let finished = format!("/e/{}/", crash_fixture::STUDIOS[0]);
+    assert!(!next.requests.iter().any(|p| p.contains(&finished)));
     let after = crash_fixture::snapshot(&output);
     for (name, bytes) in before {
         assert_eq!(after.get(&name), Some(&bytes));
