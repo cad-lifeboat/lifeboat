@@ -3484,3 +3484,70 @@ fn stalled_download_counts_toward_the_stop() {
     );
     assert!(!fetch::only_this_item(error));
 }
+
+#[test]
+fn resume_moved_output_duplicate_links_and_renamed_tab() {
+    struct Renamed(Fake);
+    impl Transport for Renamed {
+        fn call(&mut self, method: &str, path: &str, body: &str,
+            value: Option<Value>, binary: bool) -> Result<Response, String> {
+            let mut response = self.0.call(method, path, body, value, binary)?;
+            if path.ends_with("elements") {
+                response.text = json!([{"id":ID,"name":"Renamed tab","elementType":"PARTSTUDIO"}]).to_string();
+            }
+            Ok(response)
+        }
+    }
+    let root = dir();
+    let old = root.join("old");
+    let moved = root.join("moved");
+    let mut opts = Options::new(root.join("profile"), old.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.save_step = true;
+    opts.state_file = Some(root.join("state"));
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = Renamed(Fake {
+        limited: false, missing_configuration: false, step: true, downloaded: false,
+    });
+    let run = |opts: &Options, fake: &mut dyn Transport| {
+        export_with_transport(&[link(), link()], opts, &|_| {},
+            Arc::new(AtomicBool::new(false)), fake, &clock).unwrap()
+    };
+    // Use the original tab name for the first export.
+    let first = run(&opts, &mut fake.0);
+    assert_eq!((first.saved, first.skipped), (1, 1));
+    let before = resume::load(opts.state_file.as_deref()).unwrap();
+    let bundle_name = before[0].path.file_name().unwrap().to_owned();
+    let step_name = before[0].step_path.as_ref().unwrap().file_name().unwrap().to_owned();
+    let bytes = std::fs::read(&before[0].path).unwrap();
+    let renamed = run(&opts, &mut fake);
+    assert_eq!((renamed.saved, renamed.skipped), (0, 2));
+    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    std::fs::rename(&old, &moved).unwrap();
+    opts.out_dir = moved.clone();
+    // The stale state paths are recovered from manifests in the moved folder.
+    let again = run(&opts, &mut fake);
+    assert_eq!((again.saved, again.skipped, again.failed), (0, 2, 0));
+    assert_eq!(std::fs::read(moved.join(bundle_name)).unwrap(), bytes);
+    assert_eq!(std::fs::read(moved.join(step_name)).unwrap(), b"ISO-10303-21;");
+    assert_eq!(std::fs::read_dir(&moved).unwrap().filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|x| x == "step")).count(), 1);
+}
+
+#[test]
+fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
+    let root = dir();
+    let mut opts = Options::new(root.join("profile"), root.clone());
+    opts.state_file = Some(root.join("state"));
+    let held = resume::lock(opts.state_file.as_deref()).unwrap();
+    let mut fake = Fake {
+        limited: false, missing_configuration: false, step: true, downloaded: false,
+    };
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let err = export_with_transport(&[link()], &opts, &|_| {},
+        Arc::new(AtomicBool::new(false)), &mut fake, &clock).unwrap_err();
+    assert!(err.contains("another export"));
+    assert!(!fake.downloaded);
+    drop(held);
+    assert!(resume::lock(opts.state_file.as_deref()).is_ok());
+}

@@ -115,6 +115,29 @@ impl State {
         self.records.push(record);
     }
 }
+// Lock a separate file: atomic progress replacement changes the state file's inode.
+// Keep the lock file in place so all processes continue locking the same inode.
+pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(PathBuf::from(name));
+    // No lock file (a folder that cannot be written): run as before; saving progress reports it.
+    let Ok(file) = file else {
+        return Ok(None);
+    };
+    file.try_lock().map_err(|_| {
+        "Cannot resume: another export is using this progress file. Wait for it to finish, then try again.".to_owned()
+    })?;
+    Ok(Some(file))
+}
 pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
     match p {
         None => Ok(State::default()),
@@ -152,6 +175,8 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                         continue;
                     };
                     let Ok(meta) = std::fs::metadata(&record.path) else {
+                        // A damaged list says more; keep that notice.
+                        state.notice.get_or_insert("A saved file is missing; it will be exported again.");
                         continue;
                     };
                     let size = row
