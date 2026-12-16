@@ -66,6 +66,25 @@ def check(root, tag=None):
         notes = root / 'docs/release-notes' / f'{tag}.md'
         if not notes.is_file() or not notes.read_text().strip():
             raise ValueError(f'Missing or empty release notes: {notes}')
+        text = notes.read_text(encoding='utf-8')
+        if re.search(r'\bTODO\b', text, re.IGNORECASE):
+            raise ValueError('Release notes contain a TODO')
+        if len(text.splitlines()[0]) > 200:
+            raise ValueError('Release notes first line exceeds 200 characters')
+        fusion_versions = re.findall(r'Fusion Bulk Export\s+v?([0-9]+\.[0-9]+\.[0-9]+)', text)
+        fusion_versions += re.findall(r'fusion-bulk-export/releases/(?:tag|download)/v([0-9]+\.[0-9]+\.[0-9]+)', text)
+        if fusion_versions:
+            source = (root / 'crates/lifeboat-core/src/fusion.rs').read_text(encoding='utf-8')
+            builtin = re.search(r'pub const BUILTIN_VERSION: &str = "([^"]+)";', source)
+            # Notes may also link earlier add-in releases (0.1.9 named 0.7.1 and 0.7.2).
+            if builtin is None or builtin[1] not in fusion_versions:
+                raise ValueError('Release notes must name the built-in Fusion Bulk Export version')
+        download = re.search(r'(?m)^## Download\n.*?(?=^## |\Z)', text, re.DOTALL)
+        if download:
+            for row in download[0].splitlines():
+                if row.startswith('|') and any(value != version for value in
+                        re.findall(r'[0-9]+\.[0-9]+\.[0-9]+', row)):
+                    raise ValueError('Download table version must match the release version')
     return version
 
 

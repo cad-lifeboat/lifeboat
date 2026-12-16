@@ -126,6 +126,31 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(self.root, 'v1.2.3')
 
+    def test_notes_quality(self):
+        source = self.root / 'crates/lifeboat-core/src/fusion.rs'
+        source.parent.mkdir(parents=True)
+        source.write_text('pub const BUILTIN_VERSION: &str = "0.7.3";\n')
+        notes = self.root / 'docs/release-notes/v1.2.3.md'
+        valid = ('Summary\n\n**Fusion Bulk Export 0.7.3** is built in.\n'
+                 '## Download\n| Computer | File |\n|---|---|\n'
+                 '| Windows | `CAD.Lifeboat_1.2.3_x64-setup.exe` |\n')
+        earlier = valid + '\n[details](https://github.com/cad-lifeboat/fusion-bulk-export/releases/tag/v0.7.2)'
+        for text in (valid, 'x' * 200 + '\n' + valid, valid + '\n## History\nVersion 0.1.0\n', earlier):
+            notes.write_text(text)
+            self.assertEqual(check(self.root, 'v1.2.3'), '1.2.3')
+        for text, error in (
+            (valid + '\nTODO: finish this', 'TODO'),
+            (valid + '\ntodo: finish this', 'TODO'),
+            ('x' * 201 + '\n' + valid, '200 characters'),
+            (valid.replace('0.7.3', '0.7.2'), 'built-in Fusion Bulk Export version'),
+            (valid.replace('CAD.Lifeboat_1.2.3_', 'CAD.Lifeboat_1.2.2_'), 'Download table'),
+            (valid + '| Linux | [download](https://example.test/v1.2.2/file.deb) |\n', 'Download table'),
+        ):
+            with self.subTest(text=text):
+                notes.write_text(text)
+                with self.assertRaisesRegex(ValueError, error):
+                    check(self.root, 'v1.2.3')
+
     def test_five_dotted_installers_and_sha256sums(self):
         source = self.installers()
         output = self.root / 'release'

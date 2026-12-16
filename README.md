@@ -137,6 +137,9 @@ Use `--fbe` to name the built-in Fusion Bulk Export version and link its release
 Existing notes are never overwritten. Fill in the placeholders before tagging.
 
 `python3 scripts/release.py check --tag v<x.y.z>` checks the versions and notes before you tag.
+It rejects TODO placeholders, a first line over 200 characters, notes that name Fusion Bulk
+Export without naming the built-in version (`BUILTIN_VERSION` in `fusion.rs`), and download
+table versions that differ from the release version.
 After the draft exists, `python3 scripts/release.py review --tag v<x.y.z>` checks its
 assets and downloads in one command; see [release review](docs/releases.md#release-review-in-one-command).
 `prepare --tag v<x.y.z> --source <dir> --output <dir>` names the five installers and writes `SHA256SUMS`.
