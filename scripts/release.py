@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sys
 import subprocess
@@ -194,12 +195,70 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
     return results
 
 
+def add_mac(root, tag, dmg, output=None, get=None):
+    """Prepare a late Mac installer locally; never mutate the remote release."""
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
+        raise ValueError('Expected a stable vX.Y.Z tag')
+    version = tag[1:]
+    mac, *existing = installer_names(version)
+    if dmg.name.replace(' ', '.') != mac or not dmg.is_file():
+        raise ValueError(f'Expected the Mac installer {mac}')
+    repo = os.environ.get('GH_REPO') or os.environ.get('GITHUB_REPOSITORY') or 'cad-lifeboat/lifeboat'
+    get = get or fetch
+    release = json.loads(get(f'https://api.github.com/repos/{repo}/releases/tags/{tag}'))
+    if release.get('tag_name') != tag or release.get('draft') or release.get('prerelease'):
+        raise ValueError('Expected the tagged published stable release')
+    assets = release.get('assets', [])
+    if any(a['name'].lower().endswith('.dmg') for a in assets):
+        raise ValueError('Release already has a .dmg')
+    by_name = {a['name']: a for a in assets}
+    if len(by_name) != len(assets) or set(by_name) != set(existing + ['SHA256SUMS']):
+        raise ValueError('Expected exactly four non-Mac installers and SHA256SUMS')
+    old_sums = get(by_name['SHA256SUMS']['browser_download_url']).decode('utf-8')
+    sums = {}
+    for line in old_sums.splitlines():
+        match = re.fullmatch(r'([0-9a-f]{64})  (.+)', line)
+        if not match or match[2] in sums:
+            raise ValueError('Invalid or duplicate checksum entry')
+        sums[match[2]] = match[1]
+    if set(sums) != set(existing):
+        raise ValueError('Expected exactly the existing four checksums')
+    for name in existing:
+        digest = hashlib.sha256(get(by_name[name]['browser_download_url'])).hexdigest()
+        if digest != sums[name]:
+            raise ValueError(f'Existing checksum would change: {name}')
+    notes = release.get('body') or ''
+    row_pattern = r'(?m)^\| Mac[^|]*\|[^\n]*$'
+    rows = re.findall(row_pattern, notes)
+    template = (root / 'docs/release-notes' / f'{tag}.md').read_text(encoding='utf-8')
+    normal = re.findall(row_pattern, template)
+    if (len(rows) != 1 or MAC_UNAVAILABLE not in rows[0] or len(normal) != 1
+            or mac not in normal[0] or MAC_UNAVAILABLE in normal[0]):
+        raise ValueError('Expected one unavailable Mac row and a normal tagged Mac row')
+    notes = re.sub(row_pattern, lambda match: normal[0], notes)
+    with dmg.open('rb') as installer:
+        sums[mac] = hashlib.file_digest(installer, 'sha256').hexdigest()
+    output = output or root / 'target' / f'add-mac-{tag}'
+    output.mkdir(parents=True, exist_ok=False)
+    shutil.copyfile(dmg, output / mac)
+    (output / 'SHA256SUMS').write_text(
+        ''.join(f'{sums[name]}  {name}\n' for name in sorted(sums)), encoding='utf-8')
+    (output / 'release-notes.md').write_text(notes, encoding='utf-8')
+    return [
+        shlex.join(['gh', 'release', 'upload', tag, str(output / mac),
+                    str(output / 'SHA256SUMS'), '--clobber', '--repo', repo]),
+        shlex.join(['gh', 'release', 'edit', tag, '--notes-file',
+                    str(output / 'release-notes.md'), '--repo', repo]),
+    ]
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'prepare', 'verify', 'new-notes'])
+    parser.add_argument('command', choices=['check', 'prepare', 'verify', 'new-notes', 'add-mac'])
     parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
     parser.add_argument('--fbe', help='Built-in Fusion Bulk Export version (x.y.z)')
     parser.add_argument('--tag')
+    parser.add_argument('--dmg', type=Path)
     parser.add_argument('--source', type=Path)
     parser.add_argument('--output', type=Path)
     parser.add_argument('--download', action='store_true')
@@ -224,6 +283,15 @@ if __name__ == '__main__':
         sys.exit(0)
     if args.version is not None or args.fbe is not None:
         parser.error('version and --fbe are only supported for new-notes')
+    if args.command == 'add-mac':
+        if not args.tag or args.dmg is None:
+            parser.error('add-mac requires --tag and --dmg')
+        try:
+            for command in add_mac(Path.cwd(), args.tag, args.dmg, args.output):
+                print(command)
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        sys.exit(0)
     if args.command == 'verify':
         if not args.tag:
             parser.error('verify requires --tag')

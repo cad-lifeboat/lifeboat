@@ -9,7 +9,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from release import fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
+from release import add_mac, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
 from check_serial_commas import findings
 
 
@@ -286,3 +286,65 @@ class VerifyTests(unittest.TestCase):
         def boom(url):
             raise OSError('offline')
         self.assertTrue(self.failed(boom))
+
+
+class AddMacTests(unittest.TestCase):
+    setUp = ReleaseTests.setUp
+
+    def fixture(self, **kwargs):
+        mac = installer_names('1.2.3')[0]
+        self.dmg = self.root / mac.replace('CAD.Lifeboat', 'CAD Lifeboat')
+        self.dmg.write_bytes(b'mac installer')
+        self.output = self.root / 'late'
+        normal = f'| Mac (Apple silicon or Intel) | `{mac}` |'
+        (self.root / 'docs/release-notes/v1.2.3.md').write_text('Release notes\n' + normal + '\n')
+        kwargs.setdefault('names', installer_names('1.2.3', True))
+        kwargs.setdefault('body', 'Edited public notes\n' + release_notes(normal, True) + '\n')
+        original = VerifyTests.canned(self, **kwargs)
+        def get(url):
+            if '/releases/tags/' in url:
+                return original(LATEST_URL)
+            return original(url)
+        return get
+
+    def test_prepares_five_checksums_and_preserves_public_notes(self):
+        get = self.fixture()
+        commands = add_mac(self.root, 'v1.2.3', self.dmg, self.output, get)
+        sums = (self.output / 'SHA256SUMS').read_text()
+        self.assertEqual(len(sums.splitlines()), 5)
+        for name in installer_names('1.2.3', True):
+            self.assertIn(f'{hashlib.sha256(name.encode()).hexdigest()}  {name}\n', sums)
+        self.assertIn(hashlib.sha256(b'mac installer').hexdigest(), sums)
+        notes = (self.output / 'release-notes.md').read_text()
+        self.assertTrue(notes.startswith('Edited public notes\n'))
+        self.assertNotIn(MAC_UNAVAILABLE, notes)
+        self.assertIn(installer_names('1.2.3')[0], notes)
+        self.assertIn('gh release upload v1.2.3', commands[0])
+        self.assertIn('--clobber --repo', commands[0])
+        self.assertIn('gh release edit v1.2.3 --notes-file', commands[1])
+
+    def test_refuses_existing_dmg_and_changed_or_malformed_checksums(self):
+        for kwargs in (
+            {'names': installer_names('1.2.3')},
+            {'names': installer_names('1.2.3', True) + ['other.dmg']},
+            {'sums': ''.join(f'{"0" * 64}  {n}\n' for n in installer_names('1.2.3', True))},
+            {'sums': 'bad checksum'},
+            {'draft': True},
+            {'tag': 'v1.2.4'},
+            {'names': installer_names('1.2.3', True)[:-1]},
+            {'body': 'No Mac disclosure'},
+        ):
+            with self.subTest(kwargs=kwargs):
+                get = self.fixture(**kwargs)
+                with self.assertRaises(ValueError):
+                    add_mac(self.root, 'v1.2.3', self.dmg, self.output, get)
+                self.assertFalse(self.output.exists())
+
+    def test_refuses_wrong_name_version_and_overwrite(self):
+        get = self.fixture()
+        for tag in ('1.2.3', 'v1.2.4', '../bad'):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                add_mac(self.root, tag, self.dmg, self.output, get)
+        self.output.mkdir()
+        with self.assertRaises(FileExistsError):
+            add_mac(self.root, 'v1.2.3', self.dmg, self.output, get)
