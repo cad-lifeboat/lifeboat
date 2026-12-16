@@ -31,25 +31,63 @@ pub(crate) fn windows_output_path(path: &str) -> Result<String, String> {
     Err("Choose an absolute drive or shared folder path.".into())
 }
 
+#[cfg(test)]
 pub(crate) fn output_collision<'a>(stem: &str, names: impl Iterator<Item = &'a str>) -> bool {
     let bundle = name_key::key(&format!("{stem}.onshape-bundle"));
     let step = name_key::key(&format!("{stem}.step"));
     names.map(name_key::key).any(|n| n == bundle || n == step)
 }
 
-pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<PathBuf, String> {
-    let names = std::fs::read_dir(dir)
-        .map_err(|e| save_error(e.to_string()))?
-        .map(|entry| entry.map(|e| e.file_name().to_string_lossy().into_owned()))
-        .collect::<std::io::Result<Vec<_>>>()
-        .map_err(|e| save_error(e.to_string()))?;
-    let mut candidate = stem.to_owned();
-    let mut n = 2;
-    while output_collision(&candidate, names.iter().map(String::as_str)) {
-        candidate = format!("{stem} ({n})");
-        n += 1;
+pub(crate) struct OutputNames {
+    dir: PathBuf,
+    keys: std::collections::HashSet<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static LISTED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl OutputNames {
+    pub(crate) fn new(dir: &Path) -> Result<Self, String> {
+        let mut keys = std::collections::HashSet::new();
+        for entry in std::fs::read_dir(dir).map_err(save_error)? {
+            let entry = entry.map_err(save_error)?;
+            #[cfg(test)]
+            LISTED_ENTRIES.with(|count| count.set(count.get() + 1));
+            keys.insert(name_key::key(&entry.file_name().to_string_lossy()));
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            keys,
+        })
     }
-    Ok(dir.join(format!("{candidate}.{extension}")))
+
+    pub(crate) fn output_path(&mut self, stem: &str, extension: &str) -> PathBuf {
+        let mut candidate = stem.to_owned();
+        let mut n = 2;
+        loop {
+            let bundle = name_key::key(&format!("{candidate}.onshape-bundle"));
+            let step = name_key::key(&format!("{candidate}.step"));
+            // A file that another program added after the listing counts as taken too.
+            let added = ["onshape-bundle", "step"].iter().any(|extension| {
+                std::fs::symlink_metadata(self.dir.join(format!("{candidate}.{extension}"))).is_ok()
+            });
+            if !added && !self.keys.contains(&bundle) && !self.keys.contains(&step) {
+                // Reserve both extensions together, including when a later save fails.
+                self.keys.insert(bundle);
+                self.keys.insert(step);
+                return self.dir.join(format!("{candidate}.{extension}"));
+            }
+            candidate = format!("{stem} ({n})");
+            n += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<PathBuf, String> {
+    Ok(OutputNames::new(dir)?.output_path(stem, extension))
 }
 
 pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
@@ -289,7 +327,7 @@ pub(crate) fn save(
         "{name} - {}",
         tab_row["name"].as_str().unwrap_or("Part Studio")
     ));
-    let out = output_path(&opts.out_dir, &stem, "onshape-bundle")?;
+    let out = f.output_path(&opts.out_dir, &stem, "onshape-bundle")?;
     let mut step = None;
     if !sketch_only {
         let mut job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
@@ -464,7 +502,7 @@ pub(crate) fn save(
     )
     .map_err(save_error)?;
     f.check()?;
-    archive.commit(&out).map_err(save_error)?;
+    archive.commit_new(&out).map_err(save_error)?;
     let file_size = std::fs::metadata(&out)
         .map_err(|_| "Could not check the saved bundle file.")?
         .len();
@@ -472,7 +510,7 @@ pub(crate) fn save(
         if let Some(step) = step {
             let path = out.with_extension("step");
             f.check()?;
-            step.commit(&path).map_err(save_error)?;
+            step.commit_new(&path).map_err(save_error)?;
             Some(path)
         } else {
             None
@@ -843,6 +881,50 @@ mod unit_tests {
                 read_member(&path, name).unwrap()
             );
         }
+    }
+
+    #[test]
+    fn saving_two_thousand_files_lists_existing_entries_only_once() {
+        let dir = tmp_dir("name-scan-count");
+        std::fs::write(dir.join("PART.STEP"), b"existing").unwrap();
+        std::fs::write(dir.join("unrelated.txt"), b"existing").unwrap();
+        LISTED_ENTRIES.with(|count| count.set(0));
+        let mut names = OutputNames::new(&dir).unwrap();
+        assert_eq!(names.output_path("Part", "step"), dir.join("Part (2).step"));
+        assert_eq!(
+            names.output_path("PART", "onshape-bundle"),
+            dir.join("PART (3).onshape-bundle")
+        );
+        for i in 0..2_000 {
+            let path = names.output_path(&format!("item-{i}"), "step");
+            let mut pending = PendingFile::new(&path).unwrap();
+            std::io::Write::write_all(pending.file(), b"export").unwrap();
+            pending.commit_new(&path).unwrap();
+        }
+        LISTED_ENTRIES.with(|count| assert_eq!(count.get(), 2));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2_002);
+    }
+
+    #[test]
+    fn a_file_added_after_name_selection_is_never_overwritten() {
+        let dir = tmp_dir("name-race");
+        let mut names = OutputNames::new(&dir).unwrap();
+        let path = names.output_path("Part", "step");
+        let mut pending = PendingFile::new(&path).unwrap();
+        std::io::Write::write_all(pending.file(), b"export").unwrap();
+        std::fs::write(&path, b"external").unwrap();
+        assert_eq!(
+            pending.commit_new(&path).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"external");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1); // no temporary file is left
+        assert_eq!(names.output_path("Part", "step"), dir.join("Part (2).step"));
+        std::fs::write(dir.join("Other.step"), b"external").unwrap();
+        assert_eq!(
+            names.output_path("Other", "onshape-bundle"),
+            dir.join("Other (2).onshape-bundle")
+        );
     }
 
     #[test]

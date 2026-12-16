@@ -717,15 +717,36 @@ impl PendingFile {
     fn file(&mut self) -> &mut std::fs::File {
         self.file.as_mut().unwrap()
     }
-    fn commit(mut self, destination: &Path) -> std::io::Result<()> {
+    fn commit(self, destination: &Path) -> std::io::Result<()> {
+        self.publish(destination, false)
+    }
+    fn commit_new(self, destination: &Path) -> std::io::Result<()> {
+        self.publish(destination, true)
+    }
+    fn publish(mut self, destination: &Path, no_replace: bool) -> std::io::Result<()> {
         #[cfg(test)]
         fault::point();
         self.file().sync_all()?;
         drop(self.file.take());
-        std::fs::rename(&self.path, destination)?;
+        if no_replace {
+            // A link appears whole or not at all and never replaces a file, also when the app is
+            // killed here. Dropping self removes the temporary name.
+            if let Err(error) = std::fs::hard_link(&self.path, destination) {
+                if std::fs::symlink_metadata(destination).is_ok() {
+                    return Err(std::io::ErrorKind::AlreadyExists.into());
+                }
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                // FAT, exFAT, and some network drives have no links.
+                std::fs::rename(&self.path, destination)?;
+            }
+        } else {
+            std::fs::rename(&self.path, destination)?;
+        }
         #[cfg(test)]
         fault::point();
-        // Make the rename itself durable (Unix; Windows has no directory handle for this).
+        // Make publication durable (Unix; Windows has no directory handle for this).
         #[cfg(unix)]
         {
             let parent = destination

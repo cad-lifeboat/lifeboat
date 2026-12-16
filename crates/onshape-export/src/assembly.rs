@@ -75,7 +75,7 @@ pub(crate) fn save(
 ) -> Result<PathBuf, String> {
     let tab_name = tab["name"].as_str().unwrap_or("Assembly");
     let stem = bundle::safe_name(&format!("{name} - {tab_name}"));
-    let path = bundle::output_path(&opts.out_dir, &stem, "step")?;
+    let path = f.output_path(&opts.out_dir, &stem, "step")?;
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the STEP file: {e}"))?;
     translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file(), clock)
@@ -84,6 +84,6 @@ pub(crate) fn save(
     // A workspace edited during the export is not a failure: the record keeps the revision the export
     // started from, so the next run sees the newer one and exports again.
     f.check()?;
-    pending.commit(&path).map_err(bundle::save_error)?;
+    pending.commit_new(&path).map_err(bundle::save_error)?;
     Ok(path)
 }
