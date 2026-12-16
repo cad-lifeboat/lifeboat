@@ -2883,8 +2883,11 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
             if path == format!("/documents/{}", self.id) {
                 response.text = json!({"name": self.document}).to_string();
             } else if path.ends_with("elements") {
-                response.text =
-                    json!([{"id":self.id,"name":self.tab,"elementType":"PARTSTUDIO"}]).to_string();
+                response.text = json!([
+                    {"id":self.id,"name":self.tab,"elementType":"PARTSTUDIO"},
+                    {"id":"ffffffffffffffffffffffff","name":self.tab,"elementType":"PARTSTUDIO"}
+                ])
+                .to_string();
             }
             Ok(response)
         }
@@ -2897,6 +2900,9 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
         "COM¹",
         "LPT²",
         "NUL",
+        "COM1",
+        "a/b\\c:d*e?f\"g<h>i|j",
+        "עברית العربية",
         "a. ",
         " . ",
         "😀🚀",
@@ -2930,6 +2936,16 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
             _ => ("Document".into(), a.into()),
         };
         names.push(pair);
+    }
+    // Exercise every edge explicitly in both positions; random selection alone can miss one.
+    for name in corpus {
+        names.push(("Document".into(), name.into()));
+        names.push((name.into(), "Tab".into()));
+    }
+    for name in ["界".repeat(200), "😀".repeat(200)] {
+        assert!(name.len() > 255);
+        names.push(("Document".into(), name.clone()));
+        names.push((name, "Tab".into()));
     }
     // Guaranteed equivalent forms and case pairs, independent of the seed.
     for tab in ["가", "가", "Name", "NAME", "Å", "Å", "Straße", "STRASSE"] {
@@ -2966,38 +2982,46 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
             )
             .unwrap()
         };
-        assert_eq!(run(&mut transport).saved, 1, "case {i}");
+        assert_eq!(run(&mut transport).saved, 2, "case {i}");
         let before = resume::load(opts.state_file.as_deref()).unwrap();
-        let record = before.iter().find(|r| r.document == id).unwrap();
-        for path in [&record.path, record.step_path.as_ref().unwrap()] {
-            let name = path.file_name().unwrap().to_str().unwrap();
-            assert!(name.len() <= 255);
-            assert!(name.encode_utf16().count() <= 255);
-            assert!(!name.ends_with(['.', ' ']));
-            assert!(!name
-                .chars()
-                .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
-            let base = name.split('.').next().unwrap().trim_end().to_uppercase();
-            assert!(![
-                "CON", "PRN", "AUX", "NUL", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"
-            ]
-            .contains(&base.as_str()));
-            assert!(
-                allocated.insert(name_key::key(name)),
-                "collision in case {i}"
-            );
-            assert!(path.is_file());
+        let records: Vec<_> = before.iter().filter(|r| r.document == id).collect();
+        assert_eq!(records.len(), 2, "both same-name tabs must survive");
+        for record in &records {
+            for path in [&record.path, record.step_path.as_ref().unwrap()] {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                assert!(name.len() <= 255);
+                assert!(name.encode_utf16().count() <= 255);
+                assert!(!name.ends_with(['.', ' ']));
+                assert!(!name
+                    .chars()
+                    .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
+                let base = name.split('.').next().unwrap().trim_end().to_uppercase();
+                assert!(![
+                    "CON", "PRN", "AUX", "NUL", "COM1", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"
+                ]
+                .contains(&base.as_str()));
+                assert!(
+                    allocated.insert(name_key::key(name)),
+                    "collision in case {i}"
+                );
+                assert!(path.is_file());
+            }
         }
         let state_bytes = std::fs::read(opts.state_file.as_ref().unwrap()).unwrap();
-        assert_eq!(run(&mut transport).skipped, 1, "resume case {i}");
+        assert_eq!(run(&mut transport).skipped, 2, "resume case {i}");
         assert_eq!(
             std::fs::read(opts.state_file.as_ref().unwrap()).unwrap(),
             state_bytes
         );
         let after = resume::load(opts.state_file.as_deref()).unwrap();
-        let after = after.iter().find(|r| r.document == id).unwrap();
-        assert_eq!(record.path, after.path);
-        assert_eq!(record.step_path, after.step_path);
+        for record in records {
+            let after = after
+                .iter()
+                .find(|r| r.document == id && r.element == record.element)
+                .unwrap();
+            assert_eq!(record.path, after.path);
+            assert_eq!(record.step_path, after.step_path);
+        }
     }
 }
 
