@@ -7,13 +7,19 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 
 #[derive(Default)]
-struct TestClock(Cell<Duration>);
+struct TestClock {
+    elapsed: Cell<Duration>,
+    stop: Option<Arc<AtomicBool>>,
+}
 impl Clock for TestClock {
     fn now(&self) -> SystemTime {
-        UNIX_EPOCH + self.0.get()
+        UNIX_EPOCH + self.elapsed.get()
     }
     fn sleep(&self, duration: Duration) {
-        self.0.set(self.0.get() + duration);
+        self.elapsed.set(self.elapsed.get() + duration);
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -35,7 +41,7 @@ impl Transport for Http {
         // Even after an interrupted attempt the final destination is untouched.
         assert_eq!(std::fs::read(&self.destination).unwrap(), b"previous export");
         self.paths.push(path.into());
-        self.starts.push(self.clock.0.get());
+        self.starts.push(self.clock.elapsed.get());
         let mut stream = TcpStream::connect(self.address).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         write!(stream, "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
@@ -67,6 +73,10 @@ fn response(status: u16, retry: Option<&str>, body: &str) -> String {
 }
 
 fn run(replies: Vec<String>, expected: Result<&str, &str>, seconds: &[u64], paths: &[&str]) {
+    run_with_stop(replies, expected, seconds, paths, false);
+}
+
+fn run_with_stop(replies: Vec<String>, expected: Result<&str, &str>, seconds: &[u64], paths: &[&str], stop_during_pause: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
@@ -100,10 +110,22 @@ fn run(replies: Vec<String>, expected: Result<&str, &str>, seconds: &[u64], path
     let root = test_support::tmp_dir("http-retries");
     let destination = root.join("export.step");
     std::fs::write(&destination, b"previous export").unwrap();
-    let clock = Rc::new(TestClock::default());
+    let finished = root.join("finished.step");
+    std::fs::write(&finished, b"finished export").unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let clock = Rc::new(TestClock {
+        elapsed: Cell::new(Duration::ZERO),
+        stop: stop_during_pause.then(|| cancel.clone()),
+    });
     let mut http = Http { address, paths: vec![], starts: vec![], clock: clock.clone(), destination: destination.clone() };
     let mut pending = PendingFile::new(&destination).unwrap();
-    let mut fetch = Fetcher::new(&mut http, clock.as_ref(), &|_| {}, Arc::new(AtomicBool::new(false)), Duration::ZERO);
+    let sign_in_prompts = Cell::new(0);
+    let events = |event| {
+        if matches!(event, Event::SignInNeeded) {
+            sign_in_prompts.set(sign_in_prompts.get() + 1);
+        }
+    };
+    let mut fetch = Fetcher::new(&mut http, clock.as_ref(), &events, cancel, Duration::ZERO);
     // A successful request before the download establishes the mid-run credential case.
     fetch.text("GET", "/metadata", "", None).unwrap();
     let result = fetch.download("/file", pending.file());
@@ -121,7 +143,9 @@ fn run(replies: Vec<String>, expected: Result<&str, &str>, seconds: &[u64], path
     }
     assert_eq!(http.paths, paths);
     assert_eq!(http.starts, seconds.iter().map(|s| Duration::from_secs(*s)).collect::<Vec<_>>());
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    assert_eq!(std::fs::read(&finished).unwrap(), b"finished export");
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
+    assert_eq!(sign_in_prompts.get(), usize::from(paths.contains(&"/users/sessioninfo")));
     server.join().unwrap();
 }
 
@@ -158,5 +182,48 @@ fn http_interrupted_download_restarts_and_exhausts() {
 fn http_expired_credentials_mid_run() {
     for (status, expected) in [(200, Ok("renewed")), (401, Err("Onshape refused access to this document. Check that this account can open it."))] {
         run(vec![response(200, None, "metadata"), response(401, None, "expired"), response(401, None, "expired"), response(200, None, "signed in"), response(status, None, "renewed")], expected, &[0, 0, 0, 5, 5], &["/metadata", "/file", "/users/sessioninfo", "/users/sessioninfo", "/file"]);
+    }
+}
+
+#[test]
+fn http_slowdown_dates_long_waits_and_bursts() {
+    // Advance beyond the header date, then require a one-second minimum pause.
+    run(vec![response(200, None, "metadata"),
+        response(429, Some("3"), "busy"),
+        response(429, Some("Thu, 01 Jan 1970 00:00:00 GMT"), "busy"),
+        response(200, None, "complete")],
+        Ok("complete"), &[0, 0, 3, 4], &["/metadata", "/file", "/file", "/file"]);
+    run(vec![response(200, None, "metadata"),
+        response(429, None, "busy"), response(429, None, "busy"),
+        response(200, None, "complete")],
+        Ok("complete"), &[0, 0, 60, 180], &["/metadata", "/file", "/file", "/file"]);
+    run(vec![response(200, None, "metadata"),
+        response(503, Some("30"), "busy"), response(502, None, "busy"),
+        response(200, None, "complete")],
+        Ok("complete"), &[0, 0, 30, 34], &["/metadata", "/file", "/file", "/file"]);
+    // An hour is too long to hold the export: no wait and no further request.
+    run(vec![response(200, None, "metadata"), response(503, Some("3600"), "busy")],
+        Err("Onshape is unavailable. Try again later. (Onshape answered 503)"),
+        &[0, 0], &["/metadata", "/file"]);
+    run(vec![response(200, None, "metadata"),
+        response(429, Some("83959"), "busy")],
+        Err("LIMIT_REACHED: Onshape's request allowance for this account is used up until 1970-01-01T23:19:19Z. (Onshape answered 429)"),
+        &[0, 0], &["/metadata", "/file"]);
+}
+
+#[test]
+fn http_stop_during_retry_and_sign_in_pauses() {
+    for reply in [response(429, Some("30"), "busy"), response(429, None, "busy"),
+        response(503, Some("600"), "busy"), response(401, None, "expired")] {
+        let signing_in = reply.starts_with("HTTP/1.1 401");
+        let mut replies = vec![response(200, None, "metadata"), reply];
+        let mut paths = vec!["/metadata", "/file"];
+        let mut times = vec![0, 0];
+        if signing_in {
+            replies.push(response(401, None, "expired"));
+            paths.push("/users/sessioninfo");
+            times.push(0);
+        }
+        run_with_stop(replies, Err("Export stopped."), &times, &paths, true);
     }
 }

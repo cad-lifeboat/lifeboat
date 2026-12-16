@@ -320,12 +320,27 @@ impl<'a> Fetcher<'a> {
             }
             limited = 0;
             if (500..600).contains(&r.status) && server < 2 {
-                self.sleep(Duration::from_secs(2u64.pow(server + 1)))?;
-                server += 1;
-                continue;
+                // Wait at least as long as the server asks. A very long wait is not worth holding
+                // the export for: the item fails below and a later run gets it.
+                let backoff = Duration::from_secs(2u64.pow(server + 1));
+                let asked = raw_retry_after(r.retry_after.as_deref(), self.clock.now())
+                    .unwrap_or_default();
+                if asked <= Duration::from_secs(900) {
+                    if asked > backoff {
+                        (self.events)(Event::Step {
+                            text: format!(
+                                "Onshape is not available right now. Trying again in {} s.",
+                                asked.as_secs()
+                            ),
+                        });
+                    }
+                    self.sleep(asked.max(backoff))?;
+                    server += 1;
+                    continue;
+                }
             }
             if (500..600).contains(&r.status) {
-                return Err(format!("Onshape is unavailable after two retries. Try again later. (Onshape answered {})", r.status));
+                return Err(format!("Onshape is unavailable{}. Try again later. (Onshape answered {})", if server == 2 { " after two retries" } else { "" }, r.status));
             }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide this Part Studio; try again later. (Onshape answered {})", r.status));
