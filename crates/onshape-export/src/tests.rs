@@ -327,6 +327,7 @@ fn event_json_contract() {
         ),
         (
             Event::Finished {
+                skipped: 0,
                 saved: 1,
                 failed: 0,
                 stopped: false,
