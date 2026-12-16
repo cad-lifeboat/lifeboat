@@ -322,7 +322,7 @@ pub fn export_with_free_space(
                             None,
                         )?["microversion"]
                             .as_str()
-                            .ok_or("Onshape did not provide a document revision.")?
+                            .ok_or("Onshape did not provide a document revision. Open the document in Onshape to check access, then try again.")?
                             .to_owned()
                     };
                     let name =
@@ -657,7 +657,7 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
     )?;
     let all: Vec<Value> = rows
         .as_array()
-        .ok_or("Onshape did not provide the document tabs.")?
+        .ok_or("Onshape did not provide the document tabs. Open the document in Onshape to check access, then try again.")?
         .iter()
         .filter(|t| t["elementType"] == "PARTSTUDIO" || t["elementType"] == "ASSEMBLY")
         .cloned()
@@ -669,7 +669,7 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
             .iter()
             .any(|t| t["id"] == e.as_str())
         {
-            return Err("The selected tab is no longer available.".into());
+            return Err("The selected tab is no longer available. Open the document in Onshape and copy a fresh link to the tab you want.".into());
         }
         return Ok(all.into_iter().filter(|t| t["id"] == e.as_str()).collect());
     }

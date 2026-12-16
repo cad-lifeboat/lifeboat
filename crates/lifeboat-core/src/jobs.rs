@@ -712,7 +712,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
         // Not a name a job can have: answer it so it is not picked up again.
         let mut status = Status::new(&dir, &id);
         if create_exclusive(&status.path, &status.value()).ok()? {
-            status.finish(State::Failed, Some("invalid_job"), "The job's file name is not a valid job id.");
+            status.finish(State::Failed, Some("invalid_job"), "The job's file name is not a valid job id. Ask the app that sent it to create a new export job.");
         }
         return Some(status.value());
     }
@@ -746,7 +746,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
                 status.finish(
                     State::Failed,
                     Some("unsupported_protocol"),
-                    "This version of CAD Lifeboat speaks job protocol 1.",
+                    "This export job needs a different version of CAD Lifeboat. Update CAD Lifeboat and the app that sent the job, then submit it again. (Supported job protocol: 1)",
                 );
                 return Some(status.value());
             }
@@ -772,7 +772,7 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
         status.finish(
             State::Failed,
             Some("output_unwritable"),
-            "CAD Lifeboat cannot create or write the output folder.",
+            "CAD Lifeboat cannot create or write the output folder. Choose a folder you can write to and submit the export again.",
         );
         return Some(status.value());
     }

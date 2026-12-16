@@ -126,10 +126,10 @@ pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
         || error.contains("os error 27)")
         || error.contains("os error 223)");
     if too_large {
-        format!("Could not save the export: {error}. The disk cannot hold a file this large: FAT32 cannot hold files of 4 GB or larger; choose a folder on exFAT or another disk that supports larger files.")
+        format!("The disk cannot save a file this large (FAT32 limits files to less than 4 GB). Choose a folder on exFAT or another disk that supports larger files. ({error})")
     } else {
         format!(
-            "Could not save the export: {error}. Check the folder and free space, then try again."
+            "Could not save the export. Check the folder and free space, then try again. ({error})"
         )
     }
 }
@@ -203,7 +203,7 @@ pub(crate) fn save(
     let kind = &link.kind;
     let eid = tab_row["id"]
         .as_str()
-        .ok_or("Onshape did not provide a Part Studio identifier.")?;
+        .ok_or("Onshape did not identify the Part Studio. Open it in Onshape to check that it loads, then try again.")?;
     let base = format!("/partstudios/d/{did}/m/{mid}/e/{eid}");
     let prefix = format!("partstudios/{eid}");
     let mut files: Vec<(String, Vec<u8>, &str)> = Vec::new();
@@ -219,7 +219,7 @@ pub(crate) fn save(
     let list = serde_json::from_str::<Value>(&features_text)
         .ok()
         .and_then(|v| v["features"].as_array().cloned())
-        .ok_or("Onshape sent a feature list this app cannot read.")?;
+        .ok_or("Onshape sent a feature list this app cannot read. Update CAD Lifeboat and try again.")?;
     files.push((
         format!("{prefix}/features.json"),
         features_text.into_bytes(),
@@ -374,7 +374,7 @@ pub(crate) fn save(
             return Err(format!("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again. {reason}"));
         }
         let mut pending =
-            PendingFile::new(&out).map_err(|e| format!("Could not save download: {e}"))?;
+            PendingFile::new(&out).map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
         f.download(
             &format!(
                 "/documents/d/{did}/externaldata/{}",

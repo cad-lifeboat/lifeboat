@@ -125,7 +125,7 @@ pub(crate) fn read_download(
         let bytes = decode_chunk(encoded)?;
         output
             .write_all(&bytes)
-            .map_err(|e| format!("Could not save download: {e}"))?;
+            .map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
         if chunk["done"] == true {
             return Ok(());
         }
@@ -239,14 +239,14 @@ fn install_browser_message() -> &'static str {
 
 pub(crate) fn prepare_profile(profile: &Path) -> Result<(), String> {
     std::fs::create_dir_all(profile).map_err(|e| {
-        format!("Cannot create the browser profile folder. Choose a writable folder: {e}")
+        format!("Could not prepare the browser sign-in folder. Check free disk space and folder permissions, then reopen CAD Lifeboat. ({e})")
     })?;
     let port_file = profile.join("DevToolsActivePort");
     match std::fs::remove_file(&port_file) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!(
-            "Cannot reset the browser control port. Choose a writable profile folder: {e}"
+            "Could not prepare the browser for sign-in. Close the browser window CAD Lifeboat opened, then try again. ({e})"
         )),
     }?;
     let probe = std::fs::OpenOptions::new()
@@ -254,11 +254,11 @@ pub(crate) fn prepare_profile(profile: &Path) -> Result<(), String> {
         .create_new(true)
         .open(&port_file)
         .map_err(|e| {
-            format!("Cannot write the browser profile folder. Choose a writable folder: {e}")
+            format!("Could not write to the browser sign-in folder. Check free disk space and folder permissions, then reopen CAD Lifeboat. ({e})")
         })?;
     drop(probe);
     std::fs::remove_file(port_file).map_err(|e| {
-        format!("Cannot reset the browser control port. Choose a writable profile folder: {e}")
+        format!("Could not prepare the browser for sign-in. Close the browser window CAD Lifeboat opened, then try again. ({e})")
     })
 }
 
@@ -643,9 +643,9 @@ fn launch_executable_tracked(
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .status()
-                .map_err(|e| format!("Could not start {}: {e}", app.display()))?;
+                .map_err(|e| format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}: {e})", app.display()))?;
             if !status.success() {
-                return Err(format!("Could not start {}.", app.display()));
+                return Err(format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({})", app.display()));
             }
             Process::Opened {
                 profile: profile.to_path_buf(),
@@ -659,7 +659,7 @@ fn launch_executable_tracked(
                 .args(&args);
             Process::Child(
                 cmd.spawn()
-                    .map_err(|e| format!("Could not start {}: {e}", exe.display()))?,
+                    .map_err(|e| format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}: {e})", exe.display()))?,
             )
         }
     };
@@ -697,12 +697,12 @@ fn launch_executable_tracked(
         if let Process::Child(child) = &mut process {
             match child.try_wait() {
                 Ok(Some(status)) => return Err(format!(
-                    "The browser exited before opening its control port ({status}). Close the browser using this profile and try again."
+                    "The browser closed before it was ready. Close the browser window CAD Lifeboat opened, then try again. ({status})"
                 )),
                 Ok(None) => {}
                 Err(e) => {
                     process.stop();
-                    return Err(format!("Could not check the browser process: {e}"));
+                    return Err(format!("Could not check whether the browser is running. Close the browser window CAD Lifeboat opened, then try again. ({e})"));
                 }
             }
         }
@@ -711,7 +711,7 @@ fn launch_executable_tracked(
             if let Some(cleanup) = &cleanup {
                 cleanup.state.lock().unwrap().process = None;
             }
-            return Err("The browser did not open its control port within 30 seconds. Check that its profile folder is writable, close the browser using this profile, and try again.".into());
+            return Err("The browser was not ready within 30 seconds. Close the browser window CAD Lifeboat opened, then try again.".into());
         }
         thread::sleep(Duration::from_millis(200));
     }

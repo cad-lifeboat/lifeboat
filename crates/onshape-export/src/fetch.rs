@@ -41,14 +41,14 @@ pub trait Transport {
             let data = {
                 let (first, rest) = response.text.as_bytes().split_at(response.text.len() / 2);
                 std::io::Write::write_all(output, first)
-                    .map_err(|e| format!("Could not save download: {e}"))?;
+                    .map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
                 super::fault::point();
                 rest
             };
             #[cfg(not(test))]
             let data = response.text.as_bytes();
             std::io::Write::write_all(output, data)
-                .map_err(|e| format!("Could not save download: {e}"))?;
+                .map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
             #[cfg(test)]
             super::fault::point();
             response.text.clear();
@@ -154,7 +154,7 @@ impl<'a> Fetcher<'a> {
             .output_path(stem, extension))
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
-        self.host = links::valid_host(host).ok_or("Invalid Onshape host.")?;
+        self.host = links::valid_host(host).ok_or("The link does not name a supported Onshape website. Copy the document address from your Onshape browser window.")?;
         self.transport
             .navigate(&format!("https://{}/", self.host))
             .map_err(|e| public_diagnostic(&e))
@@ -230,7 +230,7 @@ impl<'a> Fetcher<'a> {
             self.check()?;
             if let Some(file) = output.as_deref_mut() {
                 file.restart()
-                    .map_err(|e| format!("Could not save download: {e}"))?;
+                    .map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
             }
             self.last = Some(self.clock.monotonic());
             self.requests += 1;
@@ -264,7 +264,7 @@ impl<'a> Fetcher<'a> {
                     network += 1;
                     continue;
                 }
-                Err(e) => return Err(public_diagnostic(&e)),
+                Err(e) => return Err(format!("The browser could not finish the Onshape request. Try again later. ({})", public_diagnostic(&e))),
             };
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
@@ -343,7 +343,7 @@ impl<'a> Fetcher<'a> {
                 return Err(format!("Onshape is unavailable{}. Try again later. (Onshape answered {})", if server == 2 { " after two retries" } else { "" }, r.status));
             }
             if !(200..300).contains(&r.status) {
-                return Err(format!("Onshape could not provide this Part Studio; try again later. (Onshape answered {})", r.status));
+                return Err(format!("Onshape could not provide the requested document or tab; try again later. (Onshape answered {})", r.status));
             }
             return Ok(Some(r.text));
         }
@@ -366,7 +366,7 @@ impl<'a> Fetcher<'a> {
     }
     pub fn json(&mut self, m: &str, p: &str, q: &str, b: Option<Value>) -> Result<Value, String> {
         serde_json::from_str(&self.text(m, p, q, b)?)
-            .map_err(|_| "Onshape sent an answer that could not be read.".into())
+            .map_err(|_| "Onshape sent an answer that could not be read. Try again later.".into())
     }
 }
 pub fn retry_after(value: Option<&str>, consecutive: u32, now: SystemTime) -> Duration {

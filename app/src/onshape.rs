@@ -141,12 +141,12 @@ fn export_outcome(
         if reason.starts_with("Onshape's request allowance") {
             return Err(format!("{}{reason}", onshape_export::LIMIT_REACHED));
         }
-        return Err(format!("Saved {}. {reason} See lifeboat-onshape.log for details.", plural(saved, "Part Studio")));
+        return Err(format!("Saved {}. {reason} See lifeboat-onshape.log for details.", plural(saved, "tab")));
     }
     if failed > 0 && !stopped {
         return Err(format!(
             "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
-            plural(saved, "Part Studio"),
+            plural(saved, "tab"),
             failed
         ));
     }
@@ -661,7 +661,7 @@ mod tests {
     #[test]
     fn outcome_failures_ask_for_a_rerun() {
         let e = export_outcome(1, 2, false, None).unwrap_err();
-        assert!(e.starts_with("Saved 1 Part Studio; 2 could not be saved."));
+        assert!(e.starts_with("Saved 1 tab; 2 could not be saved."));
         assert!(e.contains("lifeboat-onshape.log"));
     }
 
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn outcome_other_halt_preserves_guidance() {
         let e = export_outcome(2, 0, true, Some("refused")).unwrap_err();
-        assert!(e.starts_with("Saved 2 Part Studios. refused"));
+        assert!(e.starts_with("Saved 2 tabs. refused"));
         assert!(!e.contains("refused;"));
         assert!(!e.starts_with(onshape_export::LIMIT_REACHED));
     }
