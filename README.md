@@ -31,6 +31,12 @@ Download the installer for your computer from the [latest release](https://githu
 The builds are not signed yet, so your computer may block the first launch. The
 steps for each system are in [docs/first-run.md](docs/first-run.md).
 
+## Upgrading
+
+Install the newer release over the existing app; no uninstall is needed.
+See [upgrading in place](docs/upgrading.md) for each installer, what is kept,
+and how to update the Fusion add-in separately.
+
 ## Using it
 
 **Fusion.** Click **Fusion**, then **Install** (or **Update to <version>**). Then, in Fusion: press

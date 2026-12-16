@@ -1545,3 +1545,22 @@ test('Fusion busy polling clears a previous result and its output buttons', () =
   a.run("renderFusionResult({state:'done',report_available:true})");
   assert.equal(a.el('f-open-report').hidden, true);
 });
+
+test('relaunch keeps pace but requires reselecting the previous export folder and links', async () => {
+  const storage = new Map();
+  const first = app(undefined, undefined, undefined, storage);
+  first.el('o-pace').value = 'slow';
+  first.el('o-pace').change();
+  first.el('o-folder').value = '/previous-exports';
+  first.el('o-links').value = 'previous document';
+  first.run("lastRequest = {outputDir:'/previous-exports'}");
+
+  const next = app(async cmd => cmd === 'default_folder' ? '/home/user/Documents/Lifeboat/Onshape' : true,
+    undefined, undefined, storage);
+  await next.run('onshapeOpen()');
+  assert.equal(next.el('o-pace').value, 'slow');
+  assert.equal(next.el('o-folder').value, '/home/user/Documents/Lifeboat/Onshape');
+  assert.equal(next.el('o-links').value, '');
+  assert.equal(next.run('lastRequest'), null);
+  assert.match(html, /id="o-step"[^>]*checked/);
+});
