@@ -64,8 +64,8 @@ be null (or another JSON value); `any` deliberately makes no stronger promise.
 | document.host | string | required | Source host. |
 | document.id | string | required | Document identifier. |
 | document.name | string | required | Document name or the exporter's fallback. |
-| document.workspace_or_version | string | required | `w` for workspace or `v` for version. |
-| document.wvid | string | required | Workspace or version identifier. |
+| document.workspace_or_version | string | required | `w` for workspace, `v` for version, or `m` for microversion. |
+| document.wvid | string | required | Workspace, version, or microversion identifier. |
 | document.microversion | string | required | Microversion captured for this export. |
 | root_element | string | required | Exported Part Studio identifier. |
 | elements | array | required | One exported element. |
@@ -144,3 +144,4 @@ is a cushion, not a prediction of export size. If the check is unavailable, it
 warns and continues. It checks again before each item and stops when no space
 remains. Disk-full errors while saving also stop the run immediately. Finished
 files are kept; free space or select another folder before trying again.
+An output folder that disappears (a disconnected drive, for example) stops the run too.

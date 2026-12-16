@@ -6,7 +6,7 @@ documents, follow the progress, and cancel. It uses the same file layout and rul
 in CAD Lifeboat's own folder so the two never take each other's jobs.
 
 CAD Lifeboat runs a job only while it is open, one export at a time (its window's own export and jobs
-share one queue), and shows the job in its window with a **Stop** button.
+share one export slot), and shows the job in its window with a **Stop** button.
 
 ## Files
 
@@ -22,7 +22,7 @@ share one queue), and shows the job in its window with a **Stop** button.
 ```
 
 - CAD Lifeboat creates the folders if missing, owner-only (mode 0700 on macOS and Linux).
-- All JSON is UTF-8 without a byte-order mark. Times are ISO 8601 with a UTC offset.
+- All JSON is UTF-8 without a byte-order mark (CAD Lifeboat accepts one in a job file). Times are ISO 8601 with a UTC offset.
 - **Every JSON file is written atomically, by both sides**: write it to a temporary file in the
   same folder whose name starts with a dot and ends in `.tmp`, then rename it into place.
   Readers skip names starting with `.` and names ending in `.tmp`. The claim fallback described
@@ -87,8 +87,8 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
-| `documents` | array of strings | required | 1 to 500 Onshape links as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP. |
-| `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). A Part Studio with only sketches has no STEP; the status `message` says so. |
+| `documents` | array of strings | required | 1 to 500 Onshape links, one per entry, as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP when `step` is true. |
+| `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). False also skips assemblies. A Part Studio with no parts or only sketches has no STEP; the status `message` says so. |
 | `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
 
@@ -140,7 +140,7 @@ has a status file never runs again; use a new id to try again.
 | `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed`, or `canceled`. A requester must not wait for `queued`; it may never be seen. |
 | `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped), `limit` (see below). An unknown reason means `error`. |
 | `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
-| `progress` | `done` of `total` Part Studios (`total` is `null` until CAD Lifeboat knows it). |
+| `progress` | `done` of `total` Part Studios and assemblies (`total` is `null` until CAD Lifeboat knows it). |
 | `paused_until` | While `paused`: when CAD Lifeboat carries on by itself. |
 | `resume_at` | With reason `limit`: when Onshape's allowance is expected to be available again, if Onshape said (otherwise `null`). Always `null` for other states. |
 | `saved` | Paths of the files written so far (bundles and STEP files), in order. |
@@ -150,8 +150,7 @@ has a status file never runs again; use a new id to try again.
 Onshape limits how many requests an account can make in a day. When the allowance is nearly used
 up, or Onshape asks for a wait too long to sit out, CAD Lifeboat stops on purpose instead of
 failing the rest one by one. The job ends `failed` with reason `limit` (agents that list `limit` in
-`features`; older ones report `error`). `message` is the plain explanation and says how many Part
-Studios were saved. `resume_at` holds the time to carry on, when known. `saved` lists everything
+`features`; older ones report `error`). `message` is the plain explanation; `resume_at` holds the time to carry on, when known. `saved` lists everything
 written before the stop, and it is all kept.
 
 To carry on, submit the same job again with a new id and the same `output_dir` after `resume_at`
@@ -159,7 +158,7 @@ To carry on, submit the same job again with a new id and the same `output_dir` a
 not know `limit` can treat it as `error`.
 
 A job that is canceled or fails keeps the files saved so far. Running the same job again (a new
-id, the same `output_dir`) carries on: Part Studios already saved are not fetched again (CAD Lifeboat
+id, the same `output_dir`) carries on: unchanged items already saved are skipped (CAD Lifeboat
 keeps its place in `output_dir/.onshape-export-state.json`).
 
 ## Canceling

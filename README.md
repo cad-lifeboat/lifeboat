@@ -49,7 +49,7 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
-Paste one or more document links and click **Start export**. A link copied from a Part Studio
+Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio
 or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
@@ -64,10 +64,11 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - Onshape gives each account a daily allowance of requests, shared with your own work. CAD Lifeboat
   stops before it runs out, keeps a reserve for you, and says when to carry on. Saved files are kept;
   run it again later and it carries on where it stopped.
-- If Onshape asks for a wait of more than 15 minutes, the export stops and says until when. After five
-  identical refusals in a row it also stops.
+- If the allowance is used up for more than 15 minutes, the export stops and says until when. After five
+  identical refusals in a row it also stops. If Onshape itself is down, CAD Lifeboat tries twice more, then goes on to the next item.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
-  stops the export. **Resume** retries the same request and skips unchanged items already saved.
+  stops the export. **Resume** starts the same export again and skips unchanged items already saved.
+- A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
 - `lifeboat-onshape.log` in the output folder lists every Part Studio and assembly with its result,
   and the reason when it failed.
 - An assembly's STEP is waited for up to ten minutes. If one fails, check that you can open every document it uses.
