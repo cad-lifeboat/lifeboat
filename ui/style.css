@@ -143,8 +143,8 @@ textarea { resize: vertical; }
 .step-text { color: var(--muted); margin: 0 0 8px; min-height: 1.5em; }
 .saved { list-style: none; margin: 0 0 12px; padding: 0; max-height: 140px; overflow: auto; font-size: 13px; }
 .saved li { padding: 2px 0; overflow-wrap: anywhere; }
-.saved li::before { content: "✓ "; color: var(--ok); }
-.saved li.skip::before { content: "– "; color: var(--muted); }
+.saved li::before { content: "✓\a0"; color: var(--ok); }
+.saved li.skip::before { content: "–\a0"; color: var(--muted); }
 
 /* Let enlarged text and narrow windows grow vertically. */
 .folder-row { flex-wrap: wrap; }
@@ -172,3 +172,11 @@ input[type=checkbox] { accent-color: var(--navy); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
+
+/* Shrink intrinsic text widths before wrapping controls onto another line. */
+.cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.row > *, .progress-text, .actions > *, select { min-width: 0; max-width: 100%; }
+.progress-text { overflow-wrap: anywhere; }
+button { max-width: 100%; overflow-wrap: anywhere; }
+.folder-row button { white-space: normal; }
+@media (max-width: 600px) { .cards { grid-template-columns: minmax(0, 1fr); } }
