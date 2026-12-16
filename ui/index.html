@@ -14,7 +14,7 @@
       <header class="brand">
         <img src="logo.svg" alt="" width="56" height="56">
         <div>
-          <h1>CAD Lifeboat</h1>
+          <h1 tabindex="-1">CAD Lifeboat</h1>
           <p class="lede">Get your designs out of your cloud CAD, onto your own disk.</p>
         </div>
       </header>
@@ -36,17 +36,17 @@
     <!-- Fusion -->
     <section id="fusion" class="screen" hidden>
       <button class="back" type="button" data-back>← Back</button>
-      <h2>Fusion</h2>
+      <h2 tabindex="-1">Fusion</h2>
       <div id="fusion-unsupported" role="status" aria-live="polite" aria-atomic="true" class="panel" hidden>
         <p>Fusion runs only on macOS and Windows. Set up Fusion on a Mac or Windows computer.</p>
       </div>
       <div id="fusion-main">
-        <div class="panel status" role="status" aria-live="polite" aria-atomic="true">
-          <div class="row"><span class="label">In Fusion now</span><span id="f-installed">Checking…</span></div>
-          <div class="row"><span class="label">Available to install</span><span id="f-offer">Checking…</span></div>
+        <div class="panel status">
+          <div class="row" role="status" aria-live="polite" aria-atomic="true"><span class="label">In Fusion now</span><span id="f-installed">Checking…</span></div>
+          <div class="row" role="status" aria-live="polite" aria-atomic="true"><span class="label">Available to install</span><span id="f-offer">Checking…</span></div>
           <button id="f-copy-diagnostics" type="button">Copy troubleshooting details</button>
           <span id="f-copy-message" class="message" role="status"></span>
-          <p id="f-result" class="note" hidden></p>
+          <p id="f-result" role="status" aria-live="polite" aria-atomic="true" class="note" hidden></p>
           <button id="f-open-report" type="button" hidden>Open the report</button>
           <button id="f-open-folder" type="button" hidden>Open the folder</button>
           <p id="f-note" role="status" aria-live="polite" aria-atomic="true" class="note" hidden></p>
@@ -75,7 +75,7 @@
     <!-- Onshape -->
     <section id="onshape" class="screen" hidden>
       <button class="back" type="button" data-back>← Back</button>
-      <h2>Onshape</h2>
+      <h2 tabindex="-1">Onshape</h2>
       <div id="o-unavailable" role="status" aria-live="polite" aria-atomic="true" class="panel note" hidden>This copy of CAD Lifeboat cannot export from Onshape. Install a version with Onshape export to continue.</div>
       <div id="o-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
 

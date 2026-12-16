@@ -57,8 +57,9 @@ let previousScreen = 'fusion';
 function show(id) {
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
   window.scrollTo(0, 0);
+  // Back on Home, focus returns to the button that opened the screen; a new screen starts at its heading.
   if (id === 'home') $('go-' + previousScreen).focus();
-  else $(id).querySelector('[data-back]').focus();
+  else $(id).querySelector('h1, h2').focus();
   previousScreen = id === 'home' ? previousScreen : id;
   if (id === 'fusion') fusionOpen();
   else fusionStopWatching();
@@ -115,7 +116,8 @@ function message(el, text, kind) {
   el.setAttribute('aria-live', isError ? 'assertive' : 'polite');
   el.setAttribute('aria-atomic', 'true');
   el.setAttribute('role', isError ? 'alert' : 'status');
-  el.textContent = text && isError ? 'Error: ' + text : (text || '');
+  const announcement = text && isError ? 'Error: ' + text : (text || '');
+  if (el.textContent !== announcement) el.textContent = announcement;
   el.classList.toggle('error', kind === true || kind === 'error');
   el.classList.toggle('ok', kind === 'ok');
 }
@@ -598,7 +600,7 @@ function endRun(state, text) {
   if (state === 'done') {
     $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '. Open the folder to see your files or choose Export more.');
     setProgress($('o-run'), 1, 1, 'Complete');
-  } else {
+  } else if (state !== 'failed') {
     $('o-step-text').textContent = text || 'Stopped. Choose Export more to start again.';
   }
   $('o-resume').hidden = !(lastRequest && state !== 'done');
