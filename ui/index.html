@@ -21,12 +21,12 @@
       <div class="cards">
         <button class="card" id="go-fusion" type="button">
           <span class="card-title">Fusion</span>
-          <span class="card-text">Puts the exporter add-in into Fusion. It saves every design in your account as .f3d and STEP files, in your own folders.</span>
+          <span class="card-text">Set up Fusion to save every design in your account as .f3d and STEP files in your own folders.</span>
           <span class="card-go">Set up Fusion →</span>
         </button>
         <button class="card" id="go-onshape" type="button">
           <span class="card-title">Onshape</span>
-          <span class="card-text">Saves your Onshape Part Studios through your own browser. No API key, no developer account.</span>
+          <span class="card-text">Save your Onshape Part Studios through your browser. Sign in to Onshape to get started.</span>
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
@@ -38,13 +38,13 @@
       <button class="back" type="button" data-back>← Back</button>
       <h2>Fusion</h2>
       <div id="fusion-unsupported" role="status" aria-live="polite" aria-atomic="true" class="panel" hidden>
-        <p>Fusion runs only on macOS and Windows, so there is nothing to set up on this computer.</p>
+        <p>Fusion runs only on macOS and Windows. Set up Fusion on a Mac or Windows computer.</p>
       </div>
       <div id="fusion-main">
         <div class="panel status" role="status" aria-live="polite" aria-atomic="true">
           <div class="row"><span class="label">In Fusion now</span><span id="f-installed">Checking…</span></div>
           <div class="row"><span class="label">Available to install</span><span id="f-offer">Checking…</span></div>
-          <button id="f-copy-diagnostics" type="button">Copy diagnostics</button>
+          <button id="f-copy-diagnostics" type="button">Copy troubleshooting details</button>
           <span id="f-copy-message" class="message" role="status"></span>
           <p id="f-result" class="note" hidden></p>
           <button id="f-open-report" type="button" hidden>Open the report</button>
@@ -59,14 +59,14 @@
         <div id="f-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
         <div id="f-done" role="status" aria-live="polite" aria-atomic="true" class="panel success" hidden></div>
         <div id="f-steps" class="panel steps" hidden>
-          <h3>One step in Fusion</h3>
+          <h3>Start the exporter in Fusion</h3>
           <ol>
             <li id="f-step-open">Open Fusion.</li>
             <li>Press <kbd>Shift</kbd>+<kbd>S</kbd> (or <b>Utilities → Add-Ins → Scripts and Add-Ins</b>).</li>
             <li>Find <b>FusionBulkExport</b> in the list: type its name in <b>Search</b>, or check <b>Add-ins</b> under <b>Type</b>.</li>
             <li>Check its <b>Run on Startup</b> box first, then switch <b>Run</b> on. The window closes when you do; that is normal.</li>
           </ol>
-          <div id="f-live" role="status" aria-live="polite" aria-atomic="true" class="live waiting"><span class="dot"></span><span class="live-text">Waiting for the add-in to start in Fusion…</span></div>
+          <div id="f-live" role="status" aria-live="polite" aria-atomic="true" class="live waiting"><span class="dot"></span><span class="live-text">Waiting for Fusion. Follow the steps above to start the add-in.</span></div>
         </div>
       </div>
     </section>
@@ -75,7 +75,7 @@
     <section id="onshape" class="screen" hidden>
       <button class="back" type="button" data-back>← Back</button>
       <h2>Onshape</h2>
-      <div id="o-unavailable" role="status" aria-live="polite" aria-atomic="true" class="panel note" hidden>Onshape export is not in this build of CAD Lifeboat yet.</div>
+      <div id="o-unavailable" role="status" aria-live="polite" aria-atomic="true" class="panel note" hidden>This copy of CAD Lifeboat cannot export from Onshape. Install a version with Onshape export to continue.</div>
       <div id="o-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
 
       <form id="o-form" class="panel form" autocomplete="off">
@@ -88,11 +88,11 @@
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
         <label class="field">
-          <span class="label">Documents</span>
+          <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
           <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
         </label>
-        <label>Pace
+        <label>Export speed
           <select id="o-pace">
             <option value="normal" selected>Normal (one request every 2 seconds)</option>
             <option value="slow">Slower, for very large exports (one every 6 seconds)</option>

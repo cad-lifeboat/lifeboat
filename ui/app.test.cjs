@@ -87,7 +87,7 @@ test('retained events restore completion and ignore live duplicates', () => {
   a.run("receiveOrdered({sequence:1,output_dir:'/exports',event:{type:'step',text:'Saving'}})");
   a.run("receiveOrdered({sequence:2,event:{type:'ended',state:'canceled',message:'Stopped'}})");
   a.run("receiveOrdered({sequence:1,event:{type:'step',text:'Old'}})");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped.');
+  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-run').hidden, false);
 });
@@ -256,10 +256,10 @@ test('sign-in wait hides animated progress until export progress arrives', () =>
 });
 test('stopping mentions kept files only when a file was saved', () => {
   const a = app();
-  a.run("beginRun(null); endRun('canceled', 'Stopped. The documents saved so far are kept.')");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped.');
+  a.run("beginRun(null); endRun('canceled', 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.')");
+  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
   a.run("beginRun(null); handleEvent({type:'saved',path:'/exports/part.step'}); endRun('canceled')");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. The documents saved so far are kept.');
+  assert.equal(a.el('o-step-text').textContent, 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.');
 });
 test('forget sign-in feedback has its own spaced line', () => {
   assert.match(css, /#o-forget-msg:not\(:empty\) \{[^}]*display: block;[^}]*margin-top: 8px/);
@@ -476,12 +476,12 @@ test('a notice about more than 200 items is shown as step text with no error sty
 test('finished export reports the number of Part Studios saved', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'saved', path:'C:\\\\out\\\\a.onshape-bundle'}); handleEvent({type:'saved', path:'/out/a.step'}); endRun('done')");
-  assert.equal(a.el('o-step-text').textContent, 'Saved 1 Part Studio.');
+  assert.equal(a.el('o-step-text').textContent, 'Saved 1 Part Studio. Open the folder to see your files or choose Export more.');
   assert.equal(a.el('o-run.bar').attrs['aria-valuetext'], 'Complete');
   a.run("beginRun(null); handleEvent({type:'saved', path:'/o/a.onshape-bundle'}); handleEvent({type:'saved', path:'/o/b.ONSHAPE-BUNDLE'}); endRun('done')");
-  assert.equal(a.el('o-step-text').textContent, 'Saved 2 Part Studios.');
+  assert.equal(a.el('o-step-text').textContent, 'Saved 2 Part Studios. Open the folder to see your files or choose Export more.');
   a.run("beginRun(null); endRun('done')");
-  assert.equal(a.el('o-step-text').textContent, 'Saved 0 Part Studios.');
+  assert.equal(a.el('o-step-text').textContent, 'Saved 0 Part Studios. Open the folder to see your files or choose Export more.');
 });
 
 test('a Part Studio with only sketches is listed as skipped', () => {
@@ -549,7 +549,7 @@ test('Fusion note shows only when the offer has one', async () => {
 
 test('Fusion installed line covers not installed, version known and unknown', async () => {
   let r = await openFusion(fusionStatus());
-  assert.equal(r.a.el('f-installed').textContent, 'Not installed');
+  assert.equal(r.a.el('f-installed').textContent, 'Not installed. Click Install to get started.');
   r = await openFusion(fusionStatus({ installed: { version: '1.1.0' } }));
   assert.equal(r.a.el('f-installed').textContent, 'Fusion Bulk Export 1.1.0');
   r = await openFusion(fusionStatus({ installed: {} }));
@@ -569,13 +569,13 @@ test('Fusion install button follows the plan', async () => {
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion has the version available to install (1.2.0).');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion has the available version (1.2.0). Follow the steps below to start exporting.');
   assert.ok(a.el('f-message').classList.contains('ok'));
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } })));
   assert.equal(a.el('f-install').hidden, true);
-  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0) than the available copy (1.2.0). It will be kept.');
+  assert.equal(a.el('f-message').textContent, '✓ Fusion already has a newer version (2.0.0) than the available copy (1.2.0). Keep this version and follow the steps below to start exporting.');
   assert.equal(a.el('f-steps').hidden, false);
 
   ({ a } = await openFusion(fusionStatus({ plan: { action: 'developer_link' } })));
@@ -621,9 +621,9 @@ test('Fusion install shows the result, notes a kept older version and re-enables
   assert.equal(a.run('fusionBusy'), false);
   a = await run({ version: '1.2.0', restart_fusion: false });
   assert.equal(a.el('f-step-open').innerHTML, 'Open Fusion.');
-  assert.equal(a.lines.some(line => /could not be downloaded/.test(line.textContent)), false);
+  assert.equal(a.lines.some(line => /could not download/.test(line.textContent)), false);
   a = await run({ version: '1.1.0', restart_fusion: false, built_in_instead: true });
-  assert.ok(a.lines.some(line => /could not be downloaded, so this is the copy built into/.test(line.textContent)));
+  assert.ok(a.lines.some(line => /could not download the newest version/.test(line.textContent)));
   a = await run(Error('Disk full'));
   assert.equal(a.el('f-message').textContent, 'Error: Error: Disk full');
   assert.equal(a.el('f-install').disabled, false);
@@ -730,7 +730,7 @@ test('Stop shows Stopping, and ends the run itself when nothing was running', as
   const a = app(async cmd => cmd === 'onshape_stop' ? false : {});
   a.run('beginRun(null)');
   await a.el('o-stop').click();
-  assert.equal(a.el('o-step-text').textContent, 'Stopped.');
+  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
   assert.equal(a.run('onshapeRunning'), false);
 });
 
@@ -754,7 +754,7 @@ test('Resume repeats the last request; Again returns to a clean form; Open uses 
 });
 
 test('Forget sign-in reports removal, nothing saved, and failure', async () => {
-  for (const [result, expected] of [[true, 'Done. Onshape will ask you to sign in next time.'], [false, 'There was no saved sign-in.'], [Error('Locked'), 'Error: Error: Locked']]) {
+  for (const [result, expected] of [[true, 'Done. Onshape will ask you to sign in next time.'], [false, 'No saved sign-in to forget. Start an export to sign in to Onshape.'], [Error('Locked'), 'Error: Error: Locked']]) {
     const a = app(async cmd => { if (cmd === 'onshape_forget_sign_in') { if (result instanceof Error) throw result; return result; } return {}; });
     await a.el('o-forget').click();
     assert.equal(a.el('o-forget-msg').textContent, expected);
@@ -889,11 +889,11 @@ test('Copy diagnostics writes plain text and handles clipboard failure', async (
   a.run("fusionAddinVersion = '0.6.1'; renderFusionResult({counts:{exported:3}})");
   await a.el('f-copy-diagnostics').click();
   assert.match(a.el('clipboard').textContent, /count_exported: 3/);
-  assert.equal(a.el('f-copy-message').textContent, 'Diagnostics copied.');
+  assert.equal(a.el('f-copy-message').textContent, 'Troubleshooting details copied.');
   a.run("navigator.clipboard.writeText = async () => { throw Error('/private/name'); }");
   await a.el('f-copy-diagnostics').click();
   assert.equal(a.el('f-copy-diagnostics').disabled, false);
-  assert.equal(a.el('f-copy-message').textContent, 'Error: Could not copy diagnostics. Try again.');
+  assert.equal(a.el('f-copy-message').textContent, 'Error: Could not copy troubleshooting details. Try again.');
 });
 
 test('Fusion running progress shows counts and quiet time at the five minute boundary', () => {

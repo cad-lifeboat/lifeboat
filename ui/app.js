@@ -186,7 +186,7 @@ async function fusionOpen() {
   fusionStopWatching();
   fusionWatch = setInterval(pollFusion, 3000);
   const inst = status.installed;
-  $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed';
+  $('f-installed').textContent = inst ? (inst.version ? 'Fusion Bulk Export ' + inst.version : 'Fusion Bulk Export (version unknown)') : 'Not installed. Click Install to get started.';
   const offer = status.offer;
   const where = { latest: 'latest release', older: 'older release', built_in: 'built into CAD Lifeboat' }[offer.source];
   $('f-offer').textContent = offer.version + ' (' + where + ')';
@@ -206,12 +206,12 @@ async function fusionOpen() {
       break;
     case 'up_to_date':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion has the version available to install (' + offer.version + ').', 'ok');
+      message($('f-message'), '✓ Fusion has the available version (' + offer.version + '). Follow the steps below to start exporting.', 'ok');
       showSteps(status.agent, false);
       break;
     case 'installed_is_newer':
       button.hidden = true;
-      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ') than the available copy (' + offer.version + '). It will be kept.', 'ok');
+      message($('f-message'), '✓ Fusion already has a newer version (' + plan.installed + ') than the available copy (' + offer.version + '). Keep this version and follow the steps below to start exporting.', 'ok');
       showSteps(status.agent, false);
       break;
     case 'developer_link':
@@ -258,12 +258,12 @@ $('f-install').addEventListener('click', async () => {
     panel.appendChild(head);
     if (done.built_in_instead) {
       const why = document.createElement('p');
-      why.textContent = 'The newest version could not be downloaded, so this is the copy built into CAD Lifeboat. Try again later to update it.';
+      why.textContent = 'CAD Lifeboat could not download the newest version. It installed its included copy. Try again later to update it.';
       panel.appendChild(why);
     }
     if (done.previous) {
       const kept = document.createElement('p');
-      kept.textContent = 'The version that was there before is kept in Lifeboat\'s own folder, out of Fusion\'s way.';
+      kept.textContent = 'CAD Lifeboat saved the previous version in its own folder. Follow the steps below to start the new version.';
       panel.appendChild(kept);
     }
     panel.hidden = false;
@@ -325,7 +325,7 @@ function renderFusionJob(job, now = Date.now()) {
   if (Number.isFinite(updated)) {
     const seconds = Math.max(0, Math.floor((now - updated) / 1000));
     lines.push(`Last update ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min'} ago.`);
-    if (seconds >= 300) lines.push('Fusion may be busy with one large design.');
+    if (seconds >= 300) lines.push('Fusion may be busy with one large design. Wait for it to finish.');
   } else lines.push('Last update time unavailable.');
   panel.textContent = lines.join('\n');
   panel.style.whiteSpace = 'pre-line';
@@ -338,7 +338,7 @@ function renderAgent(agent, restart) {
   live.classList.toggle('waiting', !on);
   live.querySelector('.live-text').textContent = on
     ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
-    : 'Waiting for the add-in to start in Fusion…';
+    : 'Waiting for Fusion. Follow the steps above to start the add-in.';
   if (on) restart = false;
 }
 
@@ -374,9 +374,9 @@ $('f-copy-diagnostics').addEventListener('click', async () => {
   try {
     const info = await invoke('app_info');
     await navigator.clipboard.writeText(fusionDiagnostics(info, fusionAddinVersion, fusionResult));
-    message($('f-copy-message'), 'Diagnostics copied.');
+    message($('f-copy-message'), 'Troubleshooting details copied.');
   } catch (_) {
-    message($('f-copy-message'), 'Could not copy diagnostics. Try again.', 'error');
+    message($('f-copy-message'), 'Could not copy troubleshooting details. Try again.', 'error');
   } finally {
     button.disabled = false;
   }
@@ -390,17 +390,17 @@ const fusionGuidance = {
   output_unwritable: ['Fusion cannot write to the output folder.', 'Choose a writable output folder, then export again.'],
   output_unusable: ['Fusion cannot create or use the output folder.', 'Choose another output folder, then export again.'],
   memory: ['The export stopped because Fusion is using too much memory.', 'Restart Fusion, then export again to carry on.'],
-  account_changed: ['The export stopped to be safe: a design changed in your Fusion account while it was exported.', 'Find the design in the export report, check its version history in Fusion, then export again.'],
+  account_changed: ['The export stopped to be safe: a design changed in your Fusion account during export.', 'Find the design in the export report, check its version history in Fusion, then export again.'],
   folder_busy: ['Another export is using the output folder.', 'Wait for that export to finish, then export again.'],
-  not_signed_in: ['Fusion could not find any hubs for the export.', 'Sign in to Fusion, then export again.'],
+  not_signed_in: ['Fusion could not find any account folders to export.', 'Sign in to Fusion, then export again.'],
   interrupted: ['Fusion closed before the export finished.', 'Reopen Fusion, then export again to carry on.'],
-  invalid_job: ['The export request has invalid settings.', 'Correct the request settings, then submit it again.'],
-  unsupported_protocol: ['This add-in cannot read the request version.', 'Update the add-in before submitting the request again.'],
-  not_found: ['The requested design could not be found.', 'Check the design selection, then export again.'],
+  invalid_job: ['The export settings are not valid.', 'Check the export settings, then try again.'],
+  unsupported_protocol: ['This add-in cannot read the export settings.', 'Update the add-in, then export again.'],
+  not_found: ['Fusion could not find the selected design.', 'Check the design selection, then export again.'],
   error: ['The export could not finish.', 'Check the export report in the output folder before trying again.'],
-  canceled: ['The export was stopped; files already saved are kept.', 'Export again to carry on.'],
-  cancelled: ['The export was stopped; files already saved are kept.', 'Export again to carry on.'],
-  failed: ['The export failed; files already saved are kept.', 'Check the export report in the output folder before trying again.'],
+  canceled: ['The export stopped. Your saved files are still in the output folder.', 'Export again to carry on.'],
+  cancelled: ['The export stopped. Your saved files are still in the output folder.', 'Export again to carry on.'],
+  failed: ['The export failed. Your saved files are still in the output folder.', 'Check the export report in the output folder before trying again.'],
   done: ['The export finished.', 'Open the output folder to review the saved files.'],
 };
 
@@ -552,7 +552,7 @@ function beginRun(job) {
 }
 
 function endRun(state, text) {
-  if (state === 'canceled') text = hasSavedFiles ? 'Stopped. The documents saved so far are kept.' : 'Stopped.';
+  if (state === 'canceled') text = hasSavedFiles ? 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.' : 'Stopped. Choose Export more to start again.';
   const moveFocus = document.activeElement === $('o-stop') || document.activeElement === $('o-resume');
   onshapeRunning = false;
   $('o-stop').hidden = true;
@@ -561,10 +561,10 @@ function endRun(state, text) {
   const bar = $('o-run').querySelector('.bar');
   bar.classList.remove('indeterminate');
   if (state === 'done') {
-    $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '.');
+    $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '. Open the folder to see your files or choose Export more.');
     setProgress($('o-run'), 1, 1, 'Complete');
   } else {
-    $('o-step-text').textContent = text || 'Stopped.';
+    $('o-step-text').textContent = text || 'Stopped. Choose Export more to start again.';
   }
   $('o-resume').hidden = !(lastRequest && state !== 'done');
   $('o-open').hidden = false;
@@ -719,7 +719,7 @@ $('o-again').addEventListener('click', () => {
 $('o-forget').addEventListener('click', async () => {
   try {
     const removed = await invoke('onshape_forget_sign_in');
-    $('o-forget-msg').textContent = removed ? 'Done. Onshape will ask you to sign in next time.' : 'There was no saved sign-in.';
+    $('o-forget-msg').textContent = removed ? 'Done. Onshape will ask you to sign in next time.' : 'No saved sign-in to forget. Start an export to sign in to Onshape.';
   } catch (e) {
     message($('o-forget-msg'), String(e), true);
   }
