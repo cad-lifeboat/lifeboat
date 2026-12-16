@@ -14,6 +14,12 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--version`, `-V` | Prints the version. |
 | `--help`, `-h` | Prints the options, and what each exit code means. |
+| `--` | Ends options; all following arguments are links. |
+
+Pass each export option at most once. Path options require a value. Help and version
+succeed anywhere before `--`, even when other options are invalid. If both are
+present, the first one wins. Links files must be readable text files containing
+at least one link. `--out` must name a folder, not a file.
 
 The state file is for `onshape-export` itself; its contents may change between versions.
 
