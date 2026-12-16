@@ -1366,26 +1366,6 @@ test('Fusion call line follows the optional agent field for every call kind', as
   assert.equal(a.el('f-call').hidden, true);
 });
 
- test('damaged and future pace settings reset visibly without rewriting storage', () => {
-  for (const value of ['', '{', 'future', 'null']) {
-    const storage = new Map([['onshape-pace', value]]);
-    const a = app(undefined, undefined, undefined, storage);
-    assert.equal(a.el('o-pace').value, 'normal');
-    assert.match(a.el('o-message').textContent, /reset to Normal/);
-    assert.equal(storage.get('onshape-pace'), value);
-  }
-});
-test('unreadable preference starts normally and reports only once', () => {
-  const storage = { get() { throw Error('permission denied'); }, set() { throw Error('permission denied'); } };
-  const a = app(undefined, undefined, undefined, storage);
-  assert.equal(a.el('o-pace').value, 'normal');
-  const notice = a.el('o-message').textContent;
-  assert.match(notice, /could not be read/);
-  a.el('o-pace').value = 'slow';
-  a.el('o-pace').change();
-  assert.equal(a.el('o-message').textContent, notice);
-  assert.equal(a.el('o-pace').value, 'slow');
-
 test('Onshape final summaries use exporter counts once and replace transient progress', async t => {
   const rows = [
     ['empty', 0, 0, 0, 'done'],
@@ -1419,4 +1399,25 @@ test('Onshape final summaries use exporter counts once and replace transient pro
     a.run('beginRun(null)');
     assert.equal(a.run('onshapeSummary'), null);
   });
+});
+
+ test('damaged and future pace settings reset visibly without rewriting storage', () => {
+  for (const value of ['', '{', 'future', 'null']) {
+    const storage = new Map([['onshape-pace', value]]);
+    const a = app(undefined, undefined, undefined, storage);
+    assert.equal(a.el('o-pace').value, 'normal');
+    assert.match(a.el('o-message').textContent, /reset to Normal/);
+    assert.equal(storage.get('onshape-pace'), value);
+  }
+});
+test('unreadable preference starts normally and reports only once', () => {
+  const storage = { get() { throw Error('permission denied'); }, set() { throw Error('permission denied'); } };
+  const a = app(undefined, undefined, undefined, storage);
+  assert.equal(a.el('o-pace').value, 'normal');
+  const notice = a.el('o-message').textContent;
+  assert.match(notice, /could not be read/);
+  a.el('o-pace').value = 'slow';
+  a.el('o-pace').change();
+  assert.equal(a.el('o-message').textContent, notice);
+  assert.equal(a.el('o-pace').value, 'slow');
 });
