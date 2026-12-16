@@ -1,7 +1,51 @@
 'use strict';
 
 const tauri = window.__TAURI__;
-const invoke = (cmd, args) => tauri.core.invoke(cmd, args);
+// Keep command waits visible across navigation, independently of export progress.
+const commandLabels = {
+  set_zoom: 'Changing zoom', app_info: 'Reading app information',
+  fusion_status: 'Checking Fusion installation and updates',
+  fusion_job_progress: 'Reading Fusion export progress', fusion_result: 'Reading Fusion export results',
+  fusion_install: 'Installing Fusion Bulk Export', fusion_agent: 'Checking Fusion connection',
+  fusion_open_output: 'Opening Fusion output', onshape_available: 'Checking Onshape availability',
+  default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
+  onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
+  onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
+  onshape_forget_sign_in: 'Removing saved Onshape sign-in',
+};
+const commandWaits = new Map();
+function renderCommandWaits() {
+  const panel = document.getElementById('command-waits');
+  // Quick commands (most status polls) never show: only a wait of 2 s or more does.
+  const shown = [...commandWaits.values()].filter(wait => wait.shown);
+  panel.hidden = shown.length === 0;
+  panel.textContent = shown.map(wait => wait.label + '…' + (wait.slow
+    ? '\nStill waiting after 60 seconds. ' + wait.guidance : '')).join('\n');
+}
+async function invoke(cmd, args) {
+  let wait = commandWaits.get(cmd);
+  if (!wait) {
+    wait = { label: commandLabels[cmd], count: 0, slow: false, shown: false,
+      guidance: cmd === 'choose_folder'
+        ? 'Finish or cancel the folder dialog. If it does not respond, restart CAD Lifeboat.'
+        : 'If this does not finish, restart CAD Lifeboat. An export may still be running; check its output before starting again.' };
+    commandWaits.set(cmd, wait);
+    wait.showTimer = setTimeout(() => { wait.shown = true; renderCommandWaits(); }, 2000);
+    wait.timer = setTimeout(() => { wait.slow = true; renderCommandWaits(); }, 60000);
+  }
+  wait.count++;
+  renderCommandWaits();
+  try {
+    return await tauri.core.invoke(cmd, args);
+  } finally {
+    if (--wait.count === 0) {
+      clearTimeout(wait.timer);
+      clearTimeout(wait.showTimer);
+      commandWaits.delete(cmd);
+    }
+    renderCommandWaits();
+  }
+}
 const listen = (name, fn) => tauri.event.listen(name, (e) => fn(e.payload));
 const $ = (id) => document.getElementById(id);
 
