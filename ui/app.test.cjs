@@ -1587,10 +1587,12 @@ test('result headings receive focus once and never on a hidden screen', () => {
   for (const id of ['o-result-title', 'f-result-title']) {
     assert.match(html, new RegExp('<h3 id="' + id + '" tabindex="-1" hidden>'));
   }
+});
 
 function allowance(a, fields = {}) {
   a.run('handleEvent(' + JSON.stringify({ type: 'allowance', day: new Date().toISOString().slice(0, 10), remaining: 20, low: true, dropping_fast: false, ...fields }) + ')');
 }
+
 test('daily allowance warns once and progress preserves the warning', () => {
   const a = app();
   allowance(a);
@@ -1602,6 +1604,7 @@ test('daily allowance warns once and progress preserves the warning', () => {
   a.run("handleEvent({type:'step',text:'Exporting'})");
   assert.equal(warning.textContent, 'already announced');
 });
+
 test('a fast allowance drop suggests Slower and zero says try tomorrow', () => {
   const a = app();
   allowance(a, { remaining: 800, low: false, dropping_fast: true });
@@ -1609,6 +1612,7 @@ test('a fast allowance drop suggests Slower and zero says try tomorrow', () => {
   allowance(a, { remaining: 0 });
   assert.match(a.el('o-allowance').textContent, /Try tomorrow/);
 });
+
 test('allowance clears on a new day and stale history cannot restore it', () => {
   const a = app();
   allowance(a);
@@ -1619,6 +1623,7 @@ test('allowance clears on a new day and stale history cannot restore it', () => 
   allowance(a);
   assert.equal(a.el('o-allowance').hidden, false);
 });
+
 test('no allowance header leaves the allowance line empty', () => {
   const a = app();
   a.run("handleEvent({type:'request',count:1}); handleEvent({type:'step',text:'Exporting'})");
