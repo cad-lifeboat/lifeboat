@@ -15,6 +15,7 @@ mod bundle;
 mod disk;
 mod fetch;
 mod links;
+mod name_key;
 mod text;
 pub use text::join_list;
 mod resume;
