@@ -549,7 +549,7 @@ fn step_pair_collision_disabled_and_local_resume() {
         assert_eq!(result.failed, 0);
         // Fake's document response has no name, so the fallback name is "onshape".
         let mut records = resume::load(opts.state_file.as_deref()).unwrap();
-        let record = &mut records[0];
+        let record = &mut records.records_mut()[0];
         let zip = std::fs::read(&record.path).unwrap();
         let member = bundle::stored_member(&zip, &format!("partstudios/{ID}/export.step"))
             .unwrap()
@@ -741,7 +741,10 @@ fn assemblies_export_fail_disable_and_resume() {
             assert!(p.join("onshape - Part Studio.step").is_file());
             assert!(!p.join("onshape - Assembly.onshape-bundle").exists());
             let mut records = resume::load(opts.state_file.as_deref()).unwrap();
-            let record = records.iter_mut().find(|r| r.element == ASM).unwrap();
+            let record = records
+                .records_mut()
+                .iter_mut()
+                .find(|r| r.element == ASM).unwrap();
             let before = fake.requests;
             assert!(resume::saved(std::slice::from_ref(record), ID, ASM, "mid"));
             assert!(resume::restore_step(record).unwrap().is_none());

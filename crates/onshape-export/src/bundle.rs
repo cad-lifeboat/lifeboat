@@ -646,9 +646,16 @@ pub(crate) fn stored_member<'a>(zip: &'a [u8], name: &str) -> Result<Option<&'a 
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BUNDLE_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Check the fixed ZIP end record written by this exporter without reading payloads.
 pub(crate) fn valid_tail(path: &Path) -> bool {
     use std::io::{Read, Seek, SeekFrom};
+    #[cfg(test)]
+    BUNDLE_OPENS.with(|count| count.set(count.get() + 1));
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
@@ -677,6 +684,8 @@ pub(crate) fn valid_tail(path: &Path) -> bool {
 pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     use std::io::{Read, Seek, SeekFrom};
     let invalid = || "The saved bundle cannot be read.".to_owned();
+    #[cfg(test)]
+    BUNDLE_OPENS.with(|count| count.set(count.get() + 1));
     let mut file = std::fs::File::open(path).map_err(|_| invalid())?;
     let len = file.metadata().map_err(|_| invalid())?.len();
     loop {

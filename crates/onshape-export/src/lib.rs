@@ -359,20 +359,7 @@ pub fn export_with_free_space(
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
                     if opts.save_step {
                         let record = state
-                            .iter_mut()
-                            .find(|r| {
-                                r.host == link.host
-                                    && r.document == link.document_id
-                                    && r.element == eid
-                                    && r.microversion == mid
-                                    && resume::saved_host(
-                                        std::slice::from_ref(*r),
-                                        &link.host,
-                                        &link.document_id,
-                                        eid,
-                                        &mid,
-                                    )
-                            })
+                            .saved_record_mut(&link.host, &link.document_id, eid, &mid)
                             .unwrap();
                         if let Some(path) = resume::restore_step(record)? {
                             events(Event::Saved {
