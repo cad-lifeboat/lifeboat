@@ -279,7 +279,7 @@ impl<'a> Fetcher<'a> {
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
                 if let Some(delay) = raw.filter(|d| *d > Duration::from_secs(900)) {
-                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up. Try tomorrow or after {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
+                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
                 }
             }
             // Recorded here, checked before the next request to this endpoint group: the answer
