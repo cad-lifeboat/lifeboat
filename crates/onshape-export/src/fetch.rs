@@ -112,6 +112,7 @@ pub struct Fetcher<'a> {
     interval: Duration,
     last: Option<Duration>,
     pub(crate) requests: u32,
+    allowance_day: String,
     allowances: std::collections::HashMap<String, (u64, u64)>,
     holds: std::collections::HashMap<String, SystemTime>,
 }
@@ -134,6 +135,7 @@ impl<'a> Fetcher<'a> {
             interval,
             last: None,
             requests: 0,
+            allowance_day: String::new(),
             allowances: Default::default(),
             holds: Default::default(),
         }
@@ -216,10 +218,18 @@ impl<'a> Fetcher<'a> {
             if let Some(until) = self.holds.get(&group) {
                 self.sleep(until.duration_since(self.clock.now()).unwrap_or_default())?;
             }
+            let day = time::iso(self.clock.now())[..10].to_owned();
+            if self.allowance_day != day {
+                self.allowances.clear();
+                self.allowance_day = day.clone();
+            }
             // Keep a reserve of the account's allowance for the person's own work in Onshape:
             // below min(100, a tenth of the highest seen) nothing more is asked of this endpoint.
             if let Some((remaining, highest)) = self.allowances.get(&group) {
-                if *remaining == 0 || *remaining < 100.min(highest / 10) {
+                if *remaining == 0 {
+                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance is used up. Try tomorrow to carry on where it stopped."));
+                }
+                if *remaining < 100.min(highest / 10) {
                     return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape."));
                 }
             }
@@ -269,7 +279,7 @@ impl<'a> Fetcher<'a> {
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
                 if let Some(delay) = raw.filter(|d| *d > Duration::from_secs(900)) {
-                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
+                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up. Try tomorrow or after {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
                 }
             }
             // Recorded here, checked before the next request to this endpoint group: the answer
@@ -279,8 +289,16 @@ impl<'a> Fetcher<'a> {
                     .allowances
                     .entry(group.clone())
                     .or_insert((remaining, remaining));
+                let dropping_fast =
+                    allowance.0.saturating_sub(remaining) >= 100.min(allowance.1 / 10).max(1);
                 allowance.0 = remaining;
                 allowance.1 = allowance.1.max(remaining);
+                (self.events)(Event::Allowance {
+                    day,
+                    remaining,
+                    low: remaining <= 100,
+                    dropping_fast,
+                });
             }
             if r.status == 0 {
                 // The window is on another site (a company's single sign-on page) or between

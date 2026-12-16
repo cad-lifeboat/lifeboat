@@ -41,6 +41,13 @@ pub enum Event {
     Request {
         count: u32,
     },
+    /// Daily allowance reported by Onshape; absent headers produce no event.
+    Allowance {
+        day: String,
+        remaining: u64,
+        low: bool,
+        dropping_fast: bool,
+    },
     SignInNeeded,
     Paused {
         until: String,

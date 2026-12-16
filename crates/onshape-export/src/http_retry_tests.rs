@@ -207,7 +207,7 @@ fn http_slowdown_dates_long_waits_and_bursts() {
         &[0, 0], &["/metadata", "/file"]);
     run(vec![response(200, None, "metadata"),
         response(429, Some("83959"), "busy")],
-        Err("LIMIT_REACHED: Onshape's request allowance for this account is used up until 1970-01-01T23:19:19Z. (Onshape answered 429)"),
+        Err("LIMIT_REACHED: Onshape's request allowance for this account is used up. Try tomorrow or after 1970-01-01T23:19:19Z. (Onshape answered 429)"),
         &[0, 0], &["/metadata", "/file"]);
 }
 

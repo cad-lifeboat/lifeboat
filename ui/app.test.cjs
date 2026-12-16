@@ -1564,3 +1564,41 @@ test('relaunch keeps pace but requires reselecting the previous export folder an
   assert.equal(next.run('lastRequest'), null);
   assert.match(html, /id="o-step"[^>]*checked/);
 });
+
+function allowance(a, fields = {}) {
+  a.run('handleEvent(' + JSON.stringify({ type: 'allowance', day: new Date().toISOString().slice(0, 10), remaining: 20, low: true, dropping_fast: false, ...fields }) + ')');
+}
+test('daily allowance warns once and progress preserves the warning', () => {
+  const a = app();
+  allowance(a);
+  const warning = a.el('o-allowance');
+  assert.equal(warning.hidden, false);
+  assert.match(warning.textContent, /running low/);
+  warning.textContent = 'already announced';
+  allowance(a);
+  a.run("handleEvent({type:'step',text:'Exporting'})");
+  assert.equal(warning.textContent, 'already announced');
+});
+test('a fast allowance drop suggests Slower and zero says try tomorrow', () => {
+  const a = app();
+  allowance(a, { remaining: 800, low: false, dropping_fast: true });
+  assert.match(a.el('o-allowance').textContent, /pace Slower/);
+  allowance(a, { remaining: 0 });
+  assert.match(a.el('o-allowance').textContent, /Try tomorrow/);
+});
+test('allowance clears on a new day and stale history cannot restore it', () => {
+  const a = app();
+  allowance(a);
+  a.run("allowanceDay = '2000-01-01'; clearOldAllowance()");
+  assert.equal(a.el('o-allowance').hidden, true);
+  a.run("handleEvent({type:'allowance',day:'2000-01-01',remaining:0})");
+  assert.equal(a.el('o-allowance').hidden, true);
+  allowance(a);
+  assert.equal(a.el('o-allowance').hidden, false);
+});
+test('no allowance header leaves the allowance line empty', () => {
+  const a = app();
+  a.run("handleEvent({type:'request',count:1}); handleEvent({type:'step',text:'Exporting'})");
+  assert.equal(a.el('o-allowance').textContent, '');
+  assert.match(html, /id="o-allowance"[^>]*hidden/);
+});

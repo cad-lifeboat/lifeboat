@@ -2193,6 +2193,11 @@ fn allowance_stops_and_short_retry_holds() {
             30,
         ),
         (
+            vec![response(200, None, Some(0))],
+            "Try tomorrow",
+            0,
+        ),
+        (
             vec![
                 response(200, None, Some(500)),
                 response(200, None, None),
@@ -2205,15 +2210,20 @@ fn allowance_stops_and_short_retry_holds() {
         let clock = FakeClock(RefCell::new(UNIX_EPOCH));
         let mut transport = Replies(responses.into());
         let count = transport.0.len();
+        if expected == "Try tomorrow" || expected == "nearly used up" {
+            transport.0.push_back(response(200, None, Some(500)));
+        }
+        let observed = RefCell::new(Vec::new());
+        let events = |event| observed.borrow_mut().push(event);
         let mut f = Fetcher::new(
             &mut transport,
             &clock,
-            &|_| {},
+            &events,
             Arc::new(AtomicBool::new(false)),
             Duration::ZERO,
         );
         // The answer that reports a low allowance is still used; the next request is not sent.
-        let calls = if expected == "nearly used up" {
+        let calls = if expected == "nearly used up" || expected == "Try tomorrow" {
             count + 1
         } else {
             1
@@ -2232,6 +2242,20 @@ fn allowance_stops_and_short_retry_holds() {
             clock.now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
             elapsed
         );
+        if expected == "Try tomorrow" || expected == "nearly used up" {
+            clock.sleep(Duration::from_secs(86400));
+            f.text("GET", "/partstudios/d/one/w/two/e/three/features", "", None)
+                .unwrap();
+            assert!(observed.borrow().iter().any(|event| matches!(
+                event,
+                Event::Allowance { day, remaining: 500, .. } if day == "1970-01-02"
+            )));
+        } else {
+            assert!(!observed
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, Event::Allowance { .. })));
+        }
     }
 }
 

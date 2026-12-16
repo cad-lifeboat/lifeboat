@@ -31,6 +31,7 @@ Each line has a `type`. Ignore types and fields you do not know.
 |---|---|
 | `step` | `text` (string) |
 | `progress` | `n`, `total` (integers) |
+| `allowance` | `day` (UTC date), `remaining` (integer), `low`, `dropping_fast` (booleans); only when the header is present |
 | `request` | `count` (integer: requests sent, retries included) |
 | `sign_in_needed` | none |
 | `paused` | `until` (UTC timestamp) |
