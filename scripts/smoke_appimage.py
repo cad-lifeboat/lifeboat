@@ -6,6 +6,17 @@ import subprocess
 import time
 
 
+def describe():
+    """What was on the screen and running, for the log of a failed check."""
+    for command in (
+        ['sh', '-c', 'for w in $(xdotool search --name ""); do echo "window $w'
+                     ' pid $(xdotool getwindowpid $w 2>&1) title $(xdotool getwindowname $w 2>&1)"; done'],
+        ['ps', '-eo', 'pid,ppid,pgid,stat,etimes,comm', '--sort=-pid'],
+    ):
+        found = subprocess.run(command, capture_output=True, text=True, timeout=20, check=False)
+        print('\n'.join((found.stdout + found.stderr).splitlines()[:40]), flush=True)
+
+
 def main():
     images = list(Path('out').glob('*.AppImage'))
     if len(images) != 1:
@@ -47,6 +58,9 @@ def main():
                 raise RuntimeError('AppImage or its window disappeared during the 20-second check')
             time.sleep(0.5)
         print('AppImage stayed running with a visible CAD Lifeboat window for 20 seconds')
+    except RuntimeError:
+        describe()
+        raise
     finally:
         # Include WebKit children even when the launcher has already exited.
         try:
