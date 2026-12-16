@@ -1100,3 +1100,59 @@ fn fusion_result_file_edge_cases() {
         assert_eq!(latest_job_result(home.path()).is_some(), valid);
     }
 }
+
+#[test]
+fn timeout_and_checksum_failure_keep_working_current_install() {
+    for timeout in [true, false] {
+        let d = dirs();
+        d.put_installed(BUILTIN_VERSION);
+        let mut http = FakeHttp::new();
+        let zip = addin_zip("99.0.0");
+        http.pages.insert(zip_url("99.0.0"), if timeout {
+            Err("the GitHub download timed out".into())
+        } else {
+            Ok(b"wrong checksum".to_vec())
+        });
+        http = http.page(LATEST_RELEASE_INFO_URL, info("99.0.0", 1, &zip));
+        let offer = choose_offer(&http);
+        let error = install_offer(&http, &offer, &d.target(), &mut no_progress()).unwrap_err().to_string();
+        assert!(error.contains(if timeout { "timed out" } else { "checksum" }), "{error}");
+        assert_eq!(error.lines().count(), 1);
+        assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
+        assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+        assert!(!d.previous.exists());
+    }
+}
+
+#[test]
+fn older_metadata_explains_builtin_and_cannot_replace_newer_install() {
+    let d = dirs();
+    d.put_installed("99.0.0");
+    let http = FakeHttp::new().page(LATEST_RELEASE_INFO_URL, info("0.0.1", 1, BUILTIN_ZIP));
+    let offer = choose_offer(&http);
+    assert_eq!(offer.source, Source::BuiltIn);
+    let note = offer.note.as_ref().unwrap();
+    assert!(note.contains("older"), "{note}");
+    assert_eq!(note.lines().count(), 1);
+    let error = install_offer(&http, &offer, &d.target(), &mut no_progress()).unwrap_err().to_string();
+    assert!(error.contains("newer"), "{error}");
+    assert_eq!(error.lines().count(), 1);
+    assert_eq!(http.asked.borrow().len(), 1);
+    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
+}
+
+#[test]
+fn half_copied_staging_is_discarded_without_downgrading() {
+    let d = dirs();
+    d.put_installed("99.0.0");
+    let staging = d.addins.join(".FusionBulkExport-installing");
+    fs::create_dir_all(&staging).unwrap();
+    fs::write(staging.join("FusionBulkExport.py"), b"partial").unwrap();
+    let error = install_offer(&FakeHttp::new(), &Offer::built_in(None), &d.target(), &mut no_progress())
+        .unwrap_err().to_string();
+    assert!(error.contains("newer"), "{error}");
+    assert_eq!(error.lines().count(), 1);
+    assert!(!staging.exists());
+    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
+    assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+}
