@@ -944,3 +944,16 @@ test('Fusion live steps use fixed labels and elapsed time and clear between desi
   a.run('renderFusionJob(null)');
   assert.equal(a.el('f-job').hidden, true);
 });
+
+test('Fusion terminal outcomes render guidance and unknown codes have a next step', () => {
+  const a = app();
+  for (const code of a.run('Object.keys(fusionGuidance)')) {
+    a.run(`renderFusionResult({state:${JSON.stringify(code)}})`);
+    assert.equal(a.el('f-result').hidden, false);
+    assert.equal(a.el('f-result').textContent, a.run(`fusionGuidance[${JSON.stringify(code)}].join('\\n')`));
+  }
+  a.run("renderFusionResult({state:'failed',stopped_code:'disk_full'})");
+  assert.match(a.el('f-result').textContent, /disk is full/);
+  a.run("renderFusionResult({reason:'future_code'})");
+  assert.equal(a.el('f-result').textContent, a.run("fusionGuidance.error.join('\\n')"));
+});

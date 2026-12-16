@@ -313,10 +313,34 @@ $('f-copy-diagnostics').addEventListener('click', async () => {
   }
 });
 
+// Fixed guidance keeps protocol details and account names out of the explanation.
+const fusionGuidance = {
+  disk_full: ['The export stopped because the disk is full.', 'Free space on the output disk, then export again.'],
+  failing: ['The export stopped after several designs failed in a row.', 'Check that Fusion is online and signed in, then export again.'],
+  output_missing: ['The output folder is no longer available.', 'Reconnect the output drive, then export again.'],
+  output_unwritable: ['Fusion cannot write to the output folder.', 'Choose a writable output folder, then export again.'],
+  output_unusable: ['Fusion cannot create or use the output folder.', 'Choose another output folder, then export again.'],
+  memory: ['The export stopped because Fusion is using too much memory.', 'Restart Fusion, then export again to carry on.'],
+  account_changed: ['The export stopped to be safe: a design changed in your Fusion account while it was exported.', 'Find the design in the export report, check its version history in Fusion, then export again.'],
+  folder_busy: ['Another export is using the output folder.', 'Wait for that export to finish, then export again.'],
+  not_signed_in: ['Fusion could not find any hubs for the export.', 'Sign in to Fusion, then export again.'],
+  interrupted: ['Fusion closed before the export finished.', 'Reopen Fusion, then export again to carry on.'],
+  invalid_job: ['The export request has invalid settings.', 'Correct the request settings, then submit it again.'],
+  unsupported_protocol: ['This add-in cannot read the request version.', 'Update the add-in before submitting the request again.'],
+  not_found: ['The requested design could not be found.', 'Check the design selection, then export again.'],
+  error: ['The export could not finish.', 'Check the export report in the output folder before trying again.'],
+  canceled: ['The export was stopped; files already saved are kept.', 'Export again to carry on.'],
+  cancelled: ['The export was stopped; files already saved are kept.', 'Export again to carry on.'],
+  failed: ['The export failed; files already saved are kept.', 'Check the export report in the output folder before trying again.'],
+  done: ['The export finished.', 'Open the output folder to review the saved files.'],
+};
+
 function renderFusionResult(result) {
   fusionResult = result;
   const lines = [];
   if (result) {
+    const code = result.stopped_code || result.reason || result.state;
+    if (code) lines.push(...(Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
     if (result.counts) lines.push(Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join('; '));
     const steps = result.seconds_per_step;
     const seconds = value => Number(value).toFixed(1);
