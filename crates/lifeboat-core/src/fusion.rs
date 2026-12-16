@@ -458,7 +458,7 @@ pub trait Http {
 
 fn get_json<T: for<'de> Deserialize<'de>>(http: &dyn Http, url: &str) -> Result<T, String> {
     let bytes = http.get(url, MAX_INFO_BYTES, &mut |_, _| {})?;
-    serde_json::from_slice(&bytes).map_err(|e| format!("unreadable answer from GitHub ({e})"))
+    serde_json::from_slice(&bytes).map_err(|_| "unreadable answer from GitHub".into())
 }
 
 #[derive(Deserialize)]
@@ -1249,6 +1249,72 @@ mod regression_tests {
         assert!(bypass_proxy("api.github.com", ".github.com:443"));
         assert!(!bypass_proxy("api.github.com", "hub.com"));
         assert!(github_url("https://objects.githubusercontent.com/asset"));
+    }
+
+    // Keep production URL restrictions intact: only the test transport uses loopback.
+    #[cfg(feature = "net")]
+    struct LocalHttp {
+        wire: String,
+    }
+
+    #[cfg(feature = "net")]
+    impl Http for LocalHttp {
+        fn get(&self, _: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+            read_download(local_response(&self.wire), limit, progress)
+        }
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn local_portal_and_disconnected_feed_offer_working_builtin() {
+        for wire in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n<html>login</html>",
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort",
+        ] {
+            let http = LocalHttp { wire: wire.into() };
+            let offer = choose_offer(&http);
+            assert_eq!(offer.source, Source::BuiltIn);
+            let note = offer.note.as_ref().unwrap();
+            assert!(note.contains("built"), "{note}");
+            assert!(!note.contains("line 1"), "parser detail: {note}");
+            let dir = tempfile::tempdir().unwrap();
+            let target = Target {
+                addins: &dir.path().join("AddIns"),
+                home: dir.path(),
+                previous_dir: &dir.path().join("previous"),
+            };
+            let done = install_offer(&http, &offer, &target, &mut |_, _, _| {}).unwrap();
+            assert_eq!(done.version, BUILTIN_VERSION);
+            assert!(done.installed.join("FusionBulkExport.py").is_file());
+        }
+    }
+
+    #[cfg(feature = "net")]
+    #[test]
+    fn local_bad_asset_preserves_installed_entry_point() {
+        for wire in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwrong",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let addins = dir.path().join("AddIns");
+            let old = addins.join(ADDIN_NAME);
+            fs::create_dir_all(&old).unwrap();
+            fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
+            fs::write(old.join("FusionBulkExport.py"), b"working copy").unwrap();
+            let target = Target {
+                addins: &addins,
+                home: dir.path(),
+                previous_dir: &dir.path().join("previous"),
+            };
+            let mut offer = Offer::built_in(None);
+            offer.zip_url = Some(format!("{DOWNLOAD_PREFIX}asset.zip"));
+            let http = LocalHttp { wire: wire.into() };
+            let error = install_offer(&http, &offer, &target, &mut |_, _, _| {}).unwrap_err();
+            assert!(error.to_string().contains("ry again"), "{error}");
+            assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working copy");
+            assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("0.0.1"));
+        }
     }
 
     #[test]
