@@ -1097,10 +1097,15 @@ fn backward_wall_clock_does_not_steal_live_owner_or_replay_final_jobs() {
     assert_eq!(fake.seen.lock().unwrap().len(), 1);
 }
 
+/// Git may check the file out with Windows line ends.
+fn protocol_doc() -> String {
+    include_str!("../../../docs/job-protocol.md").replace("\r\n", "\n")
+}
+
 /// Read the actual fenced examples so documentation edits cannot silently drift.
 #[test]
 fn documented_json_examples_match_the_wire_protocol() {
-    let examples: Vec<Value> = include_str!("../../../docs/job-protocol.md")
+    let examples: Vec<Value> = protocol_doc()
         .split("```json\n")
         .skip(1)
         .map(|block| serde_json::from_str(block.split("```").next().unwrap()).unwrap())
@@ -1156,7 +1161,7 @@ fn host_absolute_paths_and_windows_path_rules() {
 
 #[test]
 fn documented_job_rejections_have_the_documented_reason() {
-    let text = include_str!("../../../docs/job-protocol.md");
+    let text = protocol_doc();
     let example: Value = serde_json::from_str(
         text.split("```json\n").nth(2).unwrap().split("```").next().unwrap(),
     ).unwrap();
