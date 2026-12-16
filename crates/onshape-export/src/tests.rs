@@ -3676,7 +3676,9 @@ fn readonly_log_notices_once_and_preserves_contents() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
     std::fs::set_permissions(&path, original).unwrap();
     std::fs::remove_dir_all(out).unwrap();
+}
 
+#[test]
 fn cancel_at_every_request_download_and_progress_write() {
     use crash_fixture::*;
     let baseline = dir();
