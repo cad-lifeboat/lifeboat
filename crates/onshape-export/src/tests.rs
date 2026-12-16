@@ -3445,11 +3445,7 @@ fn missing_or_inaccessible_documents_keep_later_good_links() {
         let mut opts = Options::new(p.join("profile"), p.clone());
         opts.min_interval = Duration::ZERO;
         opts.save_step = false;
-        let links: Vec<_> = (0..8).map(|n| {
-            let mut l = link();
-            l.document_id = format!("{n:024x}");
-            l
-        }).collect();
+        let links: Vec<_> = (0..8).map(|n| link().replacen(ID, &format!("{n:024x}"), 1)).collect();
         let mut server = Documents { fake: Fake { limited: false, missing_configuration: false, step: false, downloaded: false }, status };
         let requests = std::cell::Cell::new(0);
         let summary = export_with_transport(&links, &opts, &|e| { if let Event::Request { count } = e { requests.set(count); } }, Arc::new(AtomicBool::new(false)), &mut server, &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap();
