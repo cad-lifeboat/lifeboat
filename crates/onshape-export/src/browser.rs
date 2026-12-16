@@ -299,9 +299,21 @@ pub(crate) fn runnable(path: &Path) -> bool {
 }
 
 pub fn find_browser() -> Option<PathBuf> {
-    browser_candidates(std::env::consts::OS, &|key| std::env::var_os(key))
+    select_browser(
+        browser_candidates(std::env::consts::OS, &|key| std::env::var_os(key)),
+        runnable,
+    )
+    .ok()
+}
+
+fn select_browser(
+    candidates: Vec<PathBuf>,
+    available: impl Fn(&Path) -> bool,
+) -> Result<PathBuf, String> {
+    candidates
         .into_iter()
-        .find(|p| runnable(p))
+        .find(|p| available(p))
+        .ok_or_else(|| install_browser_message().to_owned())
 }
 
 fn install_browser_message() -> &'static str {
@@ -772,9 +784,14 @@ fn launch_executable_tracked(
         }
         if let Process::Child(child) = &mut process {
             match child.try_wait() {
-                Ok(Some(status)) => return Err(format!(
-                    "The browser closed before it was ready. Close the browser window CAD Lifeboat opened, then try again. ({status})"
-                )),
+                Ok(Some(status)) => {
+                    if let Some(cleanup) = &cleanup {
+                        cleanup.state.lock().unwrap().process = None;
+                    }
+                    return Err(format!(
+                        "The browser closed before it was ready. Close the browser window CAD Lifeboat opened, then try again. ({status})"
+                    ));
+                }
                 Ok(None) => {}
                 Err(e) => {
                     process.stop();
@@ -870,7 +887,7 @@ pub(crate) struct Tab {
 impl Tab {
     pub(crate) fn onshape(port: u16) -> Result<Tab, String> {
         let list: Value =
-            serde_json::from_str(&http(port, "GET", "/json/list")?).map_err(|e| e.to_string())?;
+            serde_json::from_str(&http(port, "GET", "/json/list").map_err(|_| WINDOW_CLOSED.to_owned())?).map_err(|e| e.to_string())?;
         if !list
             .as_array()
             .is_some_and(|tabs| tabs.iter().any(|t| t["type"] == "page"))
@@ -1253,6 +1270,68 @@ impl Tab {
 #[cfg(test)]
 mod launch_tests {
     use super::*;
+
+    #[test]
+    fn missing_browser_has_one_line_install_guidance() {
+        let error = select_browser(vec![PathBuf::from("fake-chrome")], |_| false).unwrap_err();
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.starts_with("Install "));
+        assert!(error.contains("Chrome"));
+    }
+
+    #[test]
+    fn older_profile_keeps_sign_in_and_discards_stale_port() {
+        let profile = crate::test_support::tmp_dir("older-profile");
+        let preferences = profile.join("Local State");
+        let old = br#"{"browser":{"last_version":"100.0"}}"#;
+        std::fs::write(&preferences, old).unwrap();
+        std::fs::write(profile.join("DevToolsActivePort"), "1\n/devtools/browser/old\n").unwrap();
+        prepare_profile(&profile).unwrap();
+        assert_eq!(std::fs::read(preferences).unwrap(), old);
+        assert!(!profile.join("DevToolsActivePort").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn early_exit_clears_emergency_pid() {
+        let profile = crate::test_support::tmp_dir("early-exit");
+        let cleanup = Arc::new(BrowserCleanup::default());
+        assert!(launch_executable_tracked(&profile, Path::new("/usr/bin/false"), true,
+            Duration::from_secs(2), Some(cleanup.clone()), None).is_err());
+        assert!(cleanup.state.lock().unwrap().process.is_none());
+    }
+
+    #[test]
+    fn closed_browser_control_port_offers_resume() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        assert_eq!(Tab::onshape(port).err().unwrap(), WINDOW_CLOSED);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn browser_closing_during_request_offers_resume_and_reaps_process() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            drop(listener);
+            let mut ws = tungstenite::accept(stream).unwrap();
+            ws.read().unwrap();
+            ws.close(None).unwrap();
+        });
+        let (ws, _) = tungstenite::connect(format!("ws://{address}").as_str()).unwrap();
+        let child = Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = child.id();
+        let browser = Browser { process: Process::Child(child), port: address.port(), cleanup: None };
+        let mut tab = Tab { port: address.port(), ws, next: 1, cancel: None, activate_after_navigation: None };
+        let error = tab.request("https://cad.onshape.com", "GET", "/api/documents", "", None, false).unwrap_err();
+        assert!(error.contains("Resume"));
+        drop(browser);
+        assert!(!signal(pid, "-0"));
+        server.join().unwrap();
+    }
 
     #[test]
     fn recorded_browser_is_stopped_once() {
