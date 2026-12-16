@@ -129,10 +129,16 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
 
     get = get or (fetch_draft if draft else fetch)
     repo = os.environ.get('GH_REPO') or os.environ.get('GITHUB_REPOSITORY') or 'cad-lifeboat/lifeboat'
-    url = f'https://api.github.com/repos/{repo}/releases/tags/{tag}' if draft else LATEST_URL
+    # GitHub answers 404 for a draft asked for by its tag: look it up in the list.
+    url = f'https://api.github.com/repos/{repo}/releases?per_page=30' if draft else LATEST_URL
     label = 'draft' if draft else 'latest'
     try:
         release = json.loads(get(url))
+        if draft:
+            found = [item for item in release if item.get('tag_name') == tag]
+            if len(found) != 1:
+                raise ValueError(f'expected one release for {tag}, found {len(found)}')
+            release = found[0]
     except Exception as error:
         record(False, f'{label} release fetch: {error}')
         return results
