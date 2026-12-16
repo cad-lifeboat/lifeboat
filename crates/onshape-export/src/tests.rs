@@ -3354,6 +3354,16 @@ fn cancellation_keeps_completed_bundle_and_next_run_resumes() {
 // change to the current code cannot change them too.
 #[test]
 fn released_folders_resume_twice_without_replacing_saved_files() {
+    for fixture in [
+        include_str!("../tests/fixtures/resume-0.1.7.json"),
+        include_str!("../tests/fixtures/resume-0.1.8.json"),
+        include_str!("../tests/fixtures/resume-0.1.9.json"),
+    ] {
+        released_folder_resumes(fixture);
+    }
+}
+
+fn released_folder_resumes(fixture: &str) {
     const OTHER: &str = "abcdef0123456789abcdef01";
     struct ReleasedBrowser {
         inner: Fake,
@@ -3378,14 +3388,7 @@ fn released_folders_resume_twice_without_replacing_saved_files() {
         }
     }
     let p = dir();
-    let mut rows = json!([
-        {"document": ID, "element": ID, "microversion": "mid",
-         "path": "Example - Part Studio.onshape-bundle",
-         "step_path": "Example - Part Studio.step"},
-        {"document": ID, "element": OTHER, "microversion": "old",
-         "path": "Example - Part Studio (2).onshape-bundle",
-         "step_path": "Example - Part Studio (2).step"}
-    ]);
+    let mut rows: Value = serde_json::from_str(fixture).unwrap();
     let mut originals = Vec::new();
     for row in rows.as_array_mut().unwrap() {
         let element = row["element"].as_str().unwrap();
@@ -3588,4 +3591,42 @@ fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
     assert!(!fake.downloaded);
     drop(held);
     assert!(resume::lock(opts.state_file.as_deref()).is_ok());
+}
+
+#[test]
+fn future_resume_formats_refuse_without_transport_or_reset() {
+    struct NoRequests;
+    impl Transport for NoRequests {
+        fn call(&mut self, _: &str, _: &str, _: &str, _: Option<Value>, _: bool) -> Result<Response, String> {
+            panic!("unsupported progress must stop before transport");
+        }
+    }
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.state_file = Some(p.join("state.json"));
+    let fixture: Value = serde_json::from_str(include_str!("../tests/fixtures/resume-0.1.9.json")).unwrap();
+    let mut unknown = fixture.clone();
+    unknown[1]["future_field"] = json!(true);
+    let mut versioned_row = fixture.clone();
+    versioned_row[0]["version"] = json!(999);
+    for state in [unknown, versioned_row, json!({"version": 999, "records": fixture})] {
+        let bytes = serde_json::to_vec(&state).unwrap();
+        std::fs::write(opts.state_file.as_ref().unwrap(), &bytes).unwrap();
+        let mut browser = NoRequests;
+        let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+        let errors = RefCell::new(Vec::new());
+        let result = export_with_transport(&[link()], &opts, &|event| {
+            if let Event::Error { plain } = event {
+                errors.borrow_mut().push(plain);
+            }
+        }, Arc::new(AtomicBool::new(false)), &mut browser, &clock).unwrap();
+        assert_eq!(result.failed, 1);
+        assert_eq!(result.saved, 0);
+        let errors = errors.borrow();
+        assert_eq!(errors.len(), 1);
+        let error = &errors[0];
+        assert_eq!(error, "Cannot resume: the saved progress format is not supported by this version. Update CAD Lifeboat; the progress file has been kept.");
+        assert_eq!(error.lines().count(), 1);
+        assert_eq!(std::fs::read(opts.state_file.as_ref().unwrap()).unwrap(), bytes);
+    }
 }

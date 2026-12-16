@@ -32,6 +32,7 @@ impl std::ops::DerefMut for HostedRecord {
         &mut self.record
     }
 }
+const UNSUPPORTED: &str = "Cannot resume: the saved progress format is not supported by this version. Update CAD Lifeboat; the progress file has been kept.";
 const UNREADABLE: &str = "The list of saved files could not be read completely. Saved files are kept; some may be saved again under a new name.";
 
 #[derive(Default)]
@@ -150,6 +151,11 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
         None => Ok(State::default()),
         Some(p) => match std::fs::read(p) {
             Ok(b) => {
+                // Released formats are arrays. Refuse a future versioned envelope rather
+                // than treating it as interrupted progress and overwriting it.
+                if b.trim_ascii_start().first() == Some(&b'{') {
+                    return Err(UNSUPPORTED.into());
+                }
                 // Keep complete rows even when the last write was interrupted.
                 let rows = serde_json::from_slice::<Vec<Value>>(&b).unwrap_or_else(|_| {
                     let mut rows = Vec::new();
@@ -177,6 +183,18 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                     state.notice = Some(UNREADABLE);
                 }
                 for row in rows {
+                    // Check explicitly because serde flatten tolerates unknown fields.
+                    if row.as_object().is_some_and(|fields| {
+                        fields.keys().any(|key| {
+                            !matches!(
+                                key.as_str(),
+                                "host" | "document" | "element" | "microversion" | "path"
+                                    | "step_path" | "file_size"
+                            )
+                        })
+                    }) {
+                        return Err(UNSUPPORTED.into());
+                    }
                     let Ok(record) = serde_json::from_value::<HostedRecord>(row.clone()) else {
                         state.notice = Some(UNREADABLE);
                         continue;
