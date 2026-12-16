@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class FusionGuidanceTests(unittest.TestCase):
     def test_bundled_protocol_codes_have_explanation_and_next_step(self):
         codes = set()
-        with zipfile.ZipFile(ROOT / 'crates/lifeboat-core/assets/FusionBulkExport-0.7.0.zip') as archive:
+        (addin,) = (ROOT / 'crates/lifeboat-core/assets').glob('FusionBulkExport-*.zip')
+        with zipfile.ZipFile(addin) as archive:
             for suffix in ('/jobs.py', '/core.py'):
                 name = next(n for n in archive.namelist() if n.endswith(suffix))
                 tree = ast.parse(archive.read(name).decode('utf-8'))
