@@ -1103,3 +1103,72 @@ test('Fusion damaged manifest offers repair through update and an unwritable fol
   assert.equal(a.el('f-installed').textContent, 'Fusion Bulk Export (version unknown)');
   assert.equal(a.el('f-install').disabled, false);
 });
+
+
+test('Onshape state table shows the right buttons, at most one primary, visible focus, and failure guidance', async t => {
+  const back = 'onshape[data-back]';
+  const form = [back, 'o-choose', 'o-start', 'o-forget'];
+  const running = [back, 'o-stop', 'o-forget'];
+  const stopped = [back, 'o-resume', 'o-open', 'o-again', 'o-forget'];
+  const rows = [
+    { name: 'empty', buttons: form, primary: 'o-start' },
+    { name: 'invalid links', error: 'Line 1 is not an Onshape document link. Open the document in Onshape and copy the address bar.', buttons: form, primary: 'o-start', next: /Open the document in Onshape and copy the address bar\./ },
+    { name: 'sign-in needed', event: { type: 'sign_in_needed' }, buttons: running, next: /Sign in to Onshape in the browser window CAD Lifeboat opened\./ },
+    { name: 'running', event: { type: 'progress', n: 1, total: 2 }, buttons: running },
+    { name: 'paused', event: { type: 'paused', until: '2026-12-16T12:00:00Z' }, buttons: running, next: /CAD Lifeboat carries on by itself\./ },
+    { name: 'stopped', event: { type: 'ended', state: 'canceled' }, buttons: stopped, primary: 'o-resume' },
+    { name: 'finished', event: { type: 'ended', state: 'done' }, buttons: [back, 'o-open', 'o-again', 'o-forget'] },
+    { name: 'finished with failures', event: { type: 'ended', state: 'failed', message: 'Saved 1 Part Studio; 1 could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.' }, buttons: stopped, primary: 'o-resume', next: /Run it again to retry them\./ },
+    { name: 'disk full', event: { type: 'ended', state: 'failed', message: 'The output disk is full. The export stopped; finished files are kept. Free some space or choose another folder, then run the export again.' }, buttons: stopped, primary: 'o-resume', next: /Free some space or choose another folder, then run the export again\./ },
+    { name: 'browser missing', event: { type: 'ended', state: 'failed', message: 'Install Google Chrome, Microsoft Edge, or Chromium, then open this app again.' }, buttons: stopped, primary: 'o-resume', next: /Install Google Chrome, Microsoft Edge, or Chromium, then open this app again\./ },
+  ];
+  for (const row of rows) await t.test(row.name, async () => {
+    const a = app(async cmd => {
+      if (cmd === 'onshape_available') return true;
+      if (cmd === 'default_folder') return '/exports';
+      if (cmd === 'onshape_start' && row.error) throw Error(row.error);
+      return {};
+    });
+    const ids = [back];
+    const section = html.split('<section id="onshape"')[1].split('</section>')[0];
+    // Model initial HTML attributes and hidden ancestors, as in the Fusion table.
+    for (const match of section.matchAll(/<(?:button|input|textarea|select|form|div)\b([^>]*)>/g)) {
+      const attrs = match[1];
+      const id = attrs.match(/id="([^"]+)"/)?.[1];
+      if (!id) continue;
+      a.el(id).hidden = /\bhidden\b/.test(attrs);
+      a.el(id).disabled = /\bdisabled\b/.test(attrs);
+      if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
+      if (match[0].startsWith('<button')) ids.push(id);
+      const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-message'].includes(id) ? 'o-form'
+        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : null;
+      a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
+    }
+    const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
+    const assertFocus = () => {
+      assert.ok(visible(a.active()), 'focused control must be visible');
+      assert.ok(ids.includes(a.active()) || ['o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on a control');
+      assert.equal(a.el(a.active()).disabled, false);
+    };
+    await a.run('eventsReady');
+    a.run("show('onshape')");
+    await new Promise(setImmediate);
+    assertFocus();
+    if (row.event || row.error) {
+      await a.run("startOnshape({links:['invalid'], outputDir:'/exports'})");
+      assertFocus();
+      if (row.event) a.run('handleEvent(' + JSON.stringify(row.event) + ')');
+    }
+    assert.deepEqual(ids.filter(visible), row.buttons);
+    const primary = ids.filter(id => visible(id) && a.el(id).classList.contains('primary'));
+    assert.ok(primary.length <= 1);
+    assert.deepEqual(primary, row.primary ? [row.primary] : []);
+    assert.equal(a.el(back).classList.contains('primary'), false);
+    assert.ok(primary.every(id => !/copy|back/i.test(id)));
+    assertFocus();
+    if (row.next) {
+      const feedback = ['o-message', 'o-step-text', 'o-paused'].filter(visible).map(id => a.el(id).textContent).join('\n');
+      assert.match(feedback, row.next, 'show a plain next step');
+    }
+  });
+});
