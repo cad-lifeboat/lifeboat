@@ -97,8 +97,23 @@ function clock(iso) {
 let fusionWatch = null;
 let fusionBusy = false;
 
+// At most one highlighted button: what a person most likely wants next. Copy and Back never are.
+// When a button that has the focus disappears, the focus moves to the first one still there.
+function fusionActions() {
+  const next = [$('f-install'), $('f-open-report'), $('f-open-folder')];
+  const actions = [...next, $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
+  const visible = element => !element.hidden && !element.closest?.('[hidden]');
+  const primary = next.find(visible);
+  for (const element of next) element.classList.toggle('primary', element === primary);
+  if (!$('fusion').hidden && actions.includes(document.activeElement) && !visible(document.activeElement)) {
+    actions.find(element => visible(element) && !element.disabled)?.focus();
+  }
+}
+
 async function fusionOpen() {
   if (fusionBusy) return;
+  $('fusion-unsupported').hidden = true;
+  $('fusion-main').hidden = false;
   $('f-done').hidden = true;
   $('f-progress').hidden = true;
   message($('f-message'), '');
@@ -118,6 +133,7 @@ async function fusionOpen() {
   if (!status.supported) {
     $('fusion-unsupported').hidden = false;
     $('fusion-main').hidden = true;
+    fusionActions();
     return;
   }
   renderFusionJob(await invoke('fusion_job_progress').catch(() => null));
@@ -165,6 +181,7 @@ async function fusionOpen() {
     button.disabled = true;
     message($('f-message'), 'Fusion is exporting right now. Update after the export has finished.');
   }
+  fusionActions();
 }
 
 $('f-install').addEventListener('click', async () => {
@@ -186,6 +203,7 @@ $('f-install').addEventListener('click', async () => {
     const done = await invoke('fusion_install');
     progress.hidden = true;
     button.hidden = true;
+    fusionActions();
     fusionAddinVersion = done.version;
     $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
     const panel = $('f-done');
@@ -359,6 +377,7 @@ function renderFusionResult(result) {
   $('f-result').textContent = lines.filter(Boolean).join('\n');
   $('f-result').style.whiteSpace = 'pre-line';
   $('f-result').hidden = !lines.some(Boolean);
+  fusionActions();
 }
 
 for (const [id, report] of [['f-open-report', true], ['f-open-folder', false]]) {
