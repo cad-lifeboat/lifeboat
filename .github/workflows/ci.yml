@@ -42,6 +42,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p lifeboat-core -p onshape-export
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Reference requester protocol tests
+        run: python -m unittest discover -s scripts -p "test_job_requester.py"
       - name: UI tests
         run: node --test ui/app.test.cjs
       - name: Real browser tests (Chrome on all platforms)

@@ -1096,3 +1096,93 @@ fn backward_wall_clock_does_not_steal_live_owner_or_replay_final_jobs() {
     assert_eq!(status(home, "future"), final_status);
     assert_eq!(fake.seen.lock().unwrap().len(), 1);
 }
+
+/// Read the actual fenced examples so documentation edits cannot silently drift.
+#[test]
+fn documented_json_examples_match_the_wire_protocol() {
+    let examples: Vec<Value> = include_str!("../../../docs/job-protocol.md")
+        .split("```json\n")
+        .skip(1)
+        .map(|block| serde_json::from_str(block.split("```").next().unwrap()).unwrap())
+        .collect();
+    assert_eq!(examples.len(), 3);
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let mut request = examples[1].clone();
+    let id = request["id"].as_str().unwrap().to_owned();
+    // The literal example uses a macOS path; use the host's absolute path for execution.
+    request["output_dir"] = json!(home.join("export with spaces"));
+    fs::create_dir_all(jobs_dir(home)).unwrap();
+    write_atomic(&jobs_dir(home).join(format!("{id}.json")), &request).unwrap();
+    let fake = Fake::ok(vec![]);
+    let agent = Agent::new(home, "0.1.0");
+    let result = run_next(home, &agent, &fake, &|_, _| {}).unwrap();
+    assert_eq!(result["state"], "done");
+    assert_eq!(fake.seen.lock().unwrap().as_slice(), &[DOC.to_owned()]);
+    let announcement: Value =
+        serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap();
+    for key in examples[0].as_object().unwrap().keys() {
+        assert!(announcement.get(key).is_some(), "{key}");
+    }
+    for key in examples[2].as_object().unwrap().keys() {
+        assert!(result.get(key).is_some(), "{key}");
+    }
+    assert_eq!(announcement["features"], examples[0]["features"]);
+    assert_eq!(announcement["protocols"], examples[0]["protocols"]);
+}
+
+#[test]
+fn host_absolute_paths_and_windows_path_rules() {
+    let paths: &[&str] = if cfg!(windows) {
+        &[r"C:\Users\Example User\exports", r"\\server\shared folder\exports"]
+    } else {
+        &["/home/Example User/exports", "//server/shared folder/exports"]
+    };
+    for path in paths {
+        let value = json!({"id":"paths", "requested":"", "output_dir":path, "documents":[DOC]});
+        assert!(parse_job("paths", &value).is_ok(), "{path}");
+    }
+    let bad: &[&str] = if cfg!(windows) {
+        &[r"C:relative", r"\root-relative", r"C:\out\..\escape", "C:\\out\0bad", r"C:\"]
+    } else {
+        &["relative", "/out/../escape", "/out\0bad", "/"]
+    };
+    for path in bad {
+        let value = json!({"id":"paths", "requested":"", "output_dir":path, "documents":[DOC]});
+        assert_eq!(parse_job("paths", &value).err().unwrap(),
+            "\"output_dir\" must be an absolute folder path without \"..\" steps.");
+    }
+}
+
+#[test]
+fn documented_job_rejections_have_the_documented_reason() {
+    let text = include_str!("../../../docs/job-protocol.md");
+    let example: Value = serde_json::from_str(
+        text.split("```json\n").nth(2).unwrap().split("```").next().unwrap(),
+    ).unwrap();
+    let cases = [
+        ("protocol", json!(2), "unsupported_protocol", "This version of CAD Lifeboat speaks job protocol 1."),
+        ("protocol", json!("1"), "invalid_job", "\"protocol\" must be an integer."),
+        ("id", json!("different"), "invalid_job", "\"id\" must equal the file name without .json."),
+        ("pace", json!("fast"), "invalid_job", "\"pace\" must be \"normal\" or \"slow\"."),
+        ("step", json!(1), "invalid_job", "\"step\" must be true or false."),
+        ("action", json!("other"), "invalid_job", "\"action\" must be \"export\"."),
+        ("extra", json!(true), "invalid_job", "Unknown field \"extra\"."),
+        ("documents", json!(["https://example.org"]), "invalid_job", "Document 1 is not an Onshape document link."),
+    ];
+    for (field, value, reason, message) in cases {
+        let temp = tempfile::tempdir().unwrap();
+        let mut request = example.clone();
+        request["output_dir"] = json!(temp.path().join("export with spaces"));
+        request[field] = value;
+        let id = example["id"].as_str().unwrap();
+        fs::create_dir_all(jobs_dir(temp.path())).unwrap();
+        write_atomic(&jobs_dir(temp.path()).join(format!("{id}.json")), &request).unwrap();
+        let fake = Fake::ok(vec![]);
+        let result = run_next(temp.path(), &Agent::new(temp.path(), "1"), &fake, &|_, _| {}).unwrap();
+        assert_eq!(result["state"], "failed", "{field}");
+        assert_eq!(result["reason"], reason, "{field}");
+        assert_eq!(result["message"], message, "{field}");
+        assert!(fake.seen.lock().unwrap().is_empty());
+    }
+}
