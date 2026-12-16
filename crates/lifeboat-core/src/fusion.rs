@@ -187,9 +187,9 @@ pub const DOWNLOAD_PREFIX: &str = "https://github.com/cad-lifeboat/fusion-bulk-e
 pub const SUPPORTED_PROTOCOLS: &[u32] = &[1];
 
 /// The release built into Lifeboat, used when the network or GitHub is not there.
-pub const BUILTIN_VERSION: &str = "0.7.2";
-pub const BUILTIN_SHA256: &str = "d1589dfa7e9e2e8debef198ed7996be4425a02384b4b3021653b75a1526df027";
-pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.7.2.zip");
+pub const BUILTIN_VERSION: &str = "0.7.3";
+pub const BUILTIN_SHA256: &str = "bbc5f621914c81c6c22dbaaff7203e3e4c61ff86e0cd2f38c4604161beb1857e";
+pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.7.3.zip");
 
 const MANIFEST: &str = "FusionBulkExport.manifest";
 const STAMP: &str = "install-stamp.json";
