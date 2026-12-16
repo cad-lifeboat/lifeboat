@@ -163,6 +163,15 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release_notes('No table', True)
 
+    def test_named_mac_fallback(self):
+        notes = '| Mac | installer.dmg |'
+        result = release_notes(notes, True, 'v1.2.0', 'v1.2.3')
+        self.assertIn("use v1.2.0's .dmg", result)
+        self.assertEqual(list(findings(result)), [])
+        for tag in ('v1.2.3', 'v1.2.4', '1.2.0', 'v1.2.0-rc.1'):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                release_notes(notes, True, tag, 'v1.2.3')
+
     def test_missing_extra_or_wrong_version_installer_is_rejected(self):
         source = self.installers()
         extra = source / 'extra.dmg'
@@ -211,7 +220,7 @@ class VerifyTests(unittest.TestCase):
 
     def test_explicit_missing_mac_verification(self):
         names = installer_names('1.2.3', allow_missing_mac=True)
-        get = self.canned(names=names, body='Release notes\n' + MAC_UNAVAILABLE)
+        get = self.canned(names=names, body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
         self.assertTrue(self.failed(get))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True)
         self.assertTrue(all(ok for ok, _ in results), results)
@@ -221,6 +230,16 @@ class VerifyTests(unittest.TestCase):
             self.assertTrue(any(not ok for ok, _ in results))
         results = verify(self.root, 'v1.2.3', get=self.canned(names=names), allow_missing_mac=True)
         self.assertTrue(any(not ok for ok, _ in results))
+
+    def test_named_fallback_verification(self):
+        body = release_notes('Release notes\n| Mac | installer.dmg |',
+                             True, 'v1.2.0', 'v1.2.3')
+        get = self.canned(names=installer_names('1.2.3', True), body=body)
+        for fallback in (None, 'v1.2.0', 'v1.2.1', 'bad'):
+            results = verify(self.root, 'v1.2.3', get=get, allow_missing_mac=True,
+                             mac_fallback_tag=fallback)
+            self.assertEqual(all(ok for ok, _ in results),
+                             fallback in (None, 'v1.2.0'), results)
 
     def test_wrong_latest_tag(self):
         self.assertTrue(self.failed(self.canned(tag='v1.2.2')))
@@ -244,7 +263,7 @@ class VerifyTests(unittest.TestCase):
     @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
     def test_draft_missing_mac_requires_flag_and_disclosure(self):
         get = self.canned(draft=True, names=installer_names('1.2.3', True),
-                          body='Release notes\n' + MAC_UNAVAILABLE)
+                          body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
         results = verify(self.root, 'v1.2.3', True, get, draft=True)
         self.assertTrue(any(not ok for ok, _ in results))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True, draft=True)
@@ -322,6 +341,24 @@ class AddMacTests(unittest.TestCase):
         self.assertIn('gh release upload v1.2.3', commands[0])
         self.assertIn('--clobber --repo', commands[0])
         self.assertIn('gh release edit v1.2.3 --notes-file', commands[1])
+
+    def test_restores_named_fallback_row(self):
+        body = "Edited public notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |\n"
+        get = self.fixture(body=body)
+        add_mac(self.root, 'v1.2.3', self.dmg, self.output, get)
+        notes = (self.output / 'release-notes.md').read_text()
+        self.assertTrue(notes.startswith('Edited public notes\n'))
+        self.assertNotIn('v1.2.0', notes)
+        self.assertIn(installer_names('1.2.3')[0], notes)
+
+    def test_restores_the_row_published_with_0_1_9(self):
+        body = ('Public notes\n| Mac (Apple silicon or Intel) | ' + MAC_UNAVAILABLE +
+                ' ([0.1.7](https://github.com/cad-lifeboat/lifeboat/releases/tag/v0.1.7)) |\n')
+        get = self.fixture(body=body)
+        add_mac(self.root, 'v1.2.3', self.dmg, self.output, get)
+        notes = (self.output / 'release-notes.md').read_text()
+        self.assertNotIn('0.1.7', notes)
+        self.assertIn(installer_names('1.2.3')[0], notes)
 
     def test_refuses_existing_dmg_and_changed_or_malformed_checksums(self):
         for kwargs in (

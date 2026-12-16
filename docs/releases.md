@@ -9,27 +9,35 @@ five installers. If the GitHub-hosted macOS job has not acquired a runner within
 2. Cancel the original **Draft release** workflow run and wait for cancellation
    to finish. This frees the release concurrency group and prevents competing drafts.
 3. Dispatch the workflow on the **same release tag**, with the exception enabled:
-   `gh workflow run release.yml --ref vX.Y.Z -f allow_missing_mac=true`.
+   `gh workflow run release.yml --ref vX.Y.Z -f allow_missing_mac=true -f mac_fallback_tag=vA.B.C`.
    The tagged revision must contain this workflow support, and the workflow must
    also be available on the default branch. This is a new run, not “Re-run jobs”:
    it rebuilds Windows and Linux and never queues a Mac job.
 4. Review the draft: exactly `.exe`, `.msi`, `.AppImage`, `.deb`, and `SHA256SUMS`
    must be present. The workflow generates notes from `docs/release-notes/vX.Y.Z.md`,
    replacing the Mac Download row with
-   "Not in this release yet; use the previous release's .dmg".
+   "Not in this release yet; use vA.B.C's .dmg". Choose vA.B.C as the
+   newest earlier published release with a .dmg; check its assets rather than
+   assuming the immediately preceding release has one.
    Keep the committed historical notes unchanged; confirm the generated draft
    table discloses the missing Mac installer before publishing.
 5. Publish the reviewed draft and mark it latest, then run
-   `python3 scripts/release.py verify --tag vX.Y.Z --allow-missing-mac --download`.
+   `python3 scripts/release.py verify --tag vX.Y.Z --allow-missing-mac --mac-fallback-tag vA.B.C --download`.
 
 For manual preparation, use `python3 scripts/release.py prepare --tag vX.Y.Z
---source installers --output release --allow-missing-mac --notes-output release-notes.md`
+--source installers --output release --allow-missing-mac --mac-fallback-tag vA.B.C --notes-output release-notes.md`
 (on one shell line). Use the generated notes file as the release body. The flag
 permits only the missing `.dmg`: all four other installers and their checksums
 remain mandatory; unexpected files and wrong versions fail validation. Without
 this flag, all five installers are required to prepare and verify. With it,
 a complete five-installer release is still accepted. Verification also requires
-the missing-Mac disclosure when the `.dmg` is absent.
+the missing-Mac disclosure when the `.dmg` is absent. The optional
+`--mac-fallback-tag vA.B.C` must be a stable tag earlier than the current release.
+Preparation writes that tag in the Mac row; verification checks that the row
+names the supplied tag. Select the newest earlier release with a .dmg manually;
+the scripts do not discover or fetch its assets. Without this option, the legacy
+"use the previous release's .dmg" wording remains supported for published releases.
+Verification and `add-mac` accept both forms.
 
 ## Mac installer later
 
