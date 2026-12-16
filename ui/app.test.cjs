@@ -87,7 +87,7 @@ test('retained events restore completion and ignore live duplicates', () => {
   a.run("receiveOrdered({sequence:1,output_dir:'/exports',event:{type:'step',text:'Saving'}})");
   a.run("receiveOrdered({sequence:2,event:{type:'ended',state:'canceled',message:'Stopped'}})");
   a.run("receiveOrdered({sequence:1,event:{type:'step',text:'Old'}})");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
+  assert.equal(a.el('o-step-text').textContent, 'Cancelled. Choose Resume to carry on.');
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-run').hidden, false);
 });
@@ -256,10 +256,10 @@ test('sign-in wait hides animated progress until export progress arrives', () =>
 });
 test('stopping mentions kept files only when a file was saved', () => {
   const a = app();
-  a.run("beginRun(null); endRun('canceled', 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.')");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
+  a.run("beginRun(null); endRun('canceled', 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.')");
+  assert.equal(a.el('o-step-text').textContent, 'Cancelled. Choose Resume to carry on.');
   a.run("beginRun(null); handleEvent({type:'saved',path:'/exports/part.step'}); endRun('canceled')");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.');
+  assert.equal(a.el('o-step-text').textContent, 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.');
 });
 test('forget sign-in feedback has its own spaced line', () => {
   assert.match(css, /#o-forget-msg:not\(:empty\) \{[^}]*display: block;[^}]*margin-top: 8px/);
@@ -737,11 +737,15 @@ test('Start errors show as an error and a link edit clears them', async () => {
   assert.equal(a.el('o-message').textContent, '');
 });
 
-test('Stop shows Stopping, and ends the run itself when nothing was running', async () => {
-  const a = app(async cmd => cmd === 'onshape_stop' ? false : {});
+test('a late Stop reply preserves the completed outcome', async () => {
+  let reply;
+  const a = app(cmd => cmd === 'onshape_stop' ? new Promise(resolve => { reply = resolve; }) : {});
   a.run('beginRun(null)');
-  await a.el('o-stop').click();
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
+  const stopping = a.el('o-stop').click();
+  a.run("endRun('done', 'Complete')");
+  reply(false);
+  await stopping;
+  assert.equal(a.el('o-step-text').textContent, 'Complete');
   assert.equal(a.run('onshapeRunning'), false);
 });
 
@@ -1463,7 +1467,7 @@ test('Onshape final summaries use exporter counts once and replace transient pro
     const text = a.el('o-step-text').textContent;
     assert.equal((text.match(/\d+ saved, \d+ failed, \d+ already saved\./g) || []).length, 1);
     assert.ok(text.includes(`${saved} saved, ${failed} failed, ${skipped} already saved.`));
-    assert.match(text, /Open the folder|Export more|Run it again|trying again/);
+    assert.match(text, /Open the folder|Export more|Run it again|trying again|Choose Resume/);
     assert.doesNotMatch(text, /Temporary error|Saving|Saved \d+ tabs/);
     assert.equal(a.el('o-paused').hidden, true);
     assert.equal(a.el('o-step-text').classList.contains('error'), state === 'failed');
@@ -1524,3 +1528,17 @@ test('Onshape halts keep their reason and single next step; a normal export clea
     }
   });
 });
+
+for (const point of ['before request', 'translation', 'download', 'progress save', 'twice']) {
+  test(`Onshape cancellation at ${point} shows Cancelled and Resume`, () => {
+    const a = app();
+    a.run("lastRequest = {documents:['document'], outputDir:'/exports'}; beginRun(null)");
+    if (point === 'progress save') a.run("handleEvent({type:'saved',path:'/exports/part.step'})");
+    a.run("handleEvent({type:'ended',state:'canceled'})");
+    if (point === 'twice') a.run("handleEvent({type:'ended',state:'canceled'})");
+    assert.match(a.el('o-step-text').textContent, /^Cancelled\./);
+    assert.equal(a.el('o-resume').hidden, false);
+    assert.equal(a.el('o-stop').hidden, true);
+    assert.equal(a.run('onshapeRunning'), false);
+  });
+}

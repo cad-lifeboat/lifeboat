@@ -154,6 +154,7 @@ impl<'a> Fetcher<'a> {
             .output_path(stem, extension))
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
+        self.check()?;
         self.host = links::valid_host(host).ok_or("The link does not name a supported Onshape website. Copy the document address from your Onshape browser window.")?;
         self.transport
             .navigate(&format!("https://{}/", self.host))
