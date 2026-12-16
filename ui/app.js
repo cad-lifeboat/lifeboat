@@ -248,12 +248,13 @@ async function pollFusion(restart = false) {
 
 function renderFusionJob(job, now = Date.now()) {
   const panel = $('f-job');
+  job = fusionRecord(job) ? job : null;
   panel.hidden = !job;
   panel.textContent = '';
   if (!job) return;
   // A job Fusion never finished writing (it crashed) keeps "running": not shown after a day.
   if (now - Date.parse(job.updated) > 86400000) { panel.hidden = true; return; }
-  const lines = [`${job.done ?? '?'} of ${job.total ?? '?'} items done; ${job.failed ?? '?'} failed.`];
+  const lines = [`${fusionCount(job.done)} of ${fusionCount(job.total)} items done; ${fusionCount(job.failed)} failed.`];
   const labels = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
     ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
     ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
@@ -282,7 +283,7 @@ function renderFusionJob(job, now = Date.now()) {
 
 function renderAgent(agent, restart) {
   const live = $('f-live');
-  const on = agent.state === 'running' && !restart;
+  const on = agent?.state === 'running' && !restart;
   live.classList.toggle('on', on);
   live.classList.toggle('waiting', !on);
   live.querySelector('.live-text').textContent = on
@@ -353,24 +354,36 @@ const fusionGuidance = {
   done: ['The export finished.', 'Open the output folder to review the saved files.'],
 };
 
+const fusionRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const fusionNumber = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const fusionKey = key => /^[a-z][a-z0-9_]{0,40}$/.test(key);
+const fusionCount = value => Number.isSafeInteger(value) && value >= 0 ? value : '?';
+
 function renderFusionResult(result) {
+  result = fusionRecord(result) ? result : null;
   fusionResult = result;
-  $('f-open-report').hidden = !result?.report_available;
-  $('f-open-folder').hidden = !result?.folder_available;
+  $('f-open-report').hidden = !(result?.report_available === true);
+  $('f-open-folder').hidden = !(result?.folder_available === true);
   const lines = [];
   if (result) {
     const code = result.stopped_code || result.reason || result.state;
-    if (code) lines.push(...(Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
-    if (result.counts) lines.push(Object.entries(result.counts).map(([key, value]) => `${key}: ${value}`).join('; '));
-    const steps = result.seconds_per_step;
+    if (code) lines.push(...(typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
+    if (fusionRecord(result.counts)) {
+      const counts = Object.entries(result.counts)
+        .filter(([key, value]) => fusionKey(key) && fusionCount(value) !== '?');
+      if (counts.length) lines.push(counts.map(([key, value]) => `${key.replaceAll('_', ' ')}: ${value}`).join('; '));
+    }
+    const rawSteps = result.seconds_per_step;
+    const steps = fusionRecord(rawSteps) ? Object.fromEntries(
+      Object.entries(rawSteps).filter(([, value]) => fusionNumber(value))) : null;
     const seconds = value => Number(value).toFixed(1);
-    if (steps != null) {
+    if (steps && Object.keys(steps).length) {
       const total = Object.values(steps).reduce((sum, value) => sum + value, 0);
       const other = Object.entries(steps).reduce((sum, [key, value]) =>
         sum + (['open', 'step', 'f3d', 'formats'].includes(key) ? 0 : value), 0);
       lines.push(`Time per design: ${seconds(total)} s (opening ${seconds(steps.open || 0)} s, STEP ${seconds(steps.step || 0)} s, .f3d ${seconds(steps.f3d || 0)} s, other ${seconds(other)} s)`);
     }
-    if (result.stall_max_seconds != null && result.stalls_over_5s != null) {
+    if (fusionNumber(result.stall_max_seconds) && fusionCount(result.stalls_over_5s) !== '?') {
       lines.push(`Fusion paused at most ${seconds(result.stall_max_seconds)} s; ${result.stalls_over_5s} times over 5 s`);
     }
   }

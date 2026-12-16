@@ -147,8 +147,7 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
         if name.starts_with('.') || !name.ends_with(".status.json") {
             continue;
         }
-        let Some(status) = fs::read(&path).ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok()) else {
+        let Some(status) = crate::jobs::read_job(&path).ok() else {
             continue;
         };
         if status["state"] != "running" {
@@ -281,8 +280,11 @@ pub fn agent(home: &Path) -> Agent {
 
 pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Agent {
     let file = home.join(".cad-export").join("agents").join(AGENT_FILE);
-    let Ok(text) = fs::read_to_string(&file) else { return Agent::NotRunning };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(bytes) = crate::jobs::read_regular(&file) else { return Agent::NotRunning };
+    if bytes.len() > crate::jobs::MAX_JOB_BYTES {
+        return Agent::NotRunning;
+    }
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         // Being rewritten right now: it exists, so the add-in is there.
         return Agent::Running { version: None, busy: None };
     };
