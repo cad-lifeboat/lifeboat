@@ -609,7 +609,7 @@ function beginRun(job) {
 }
 
 function endRun(state, text) {
-  if (state === 'canceled') text = hasSavedFiles ? 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.' : 'Stopped. Choose Export more to start again.';
+  if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
     const { saved, failed, skipped } = onshapeSummary;
     const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved.';
@@ -643,7 +643,7 @@ function endRun(state, text) {
   $('o-job').hidden = true;
   if (state !== 'done') {
     bar.removeAttribute('aria-valuenow');
-    bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Stopped');
+    bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Cancelled');
   }
   if (state === 'failed') message($('o-step-text'), text || 'The export failed. Check lifeboat-onshape.log in the output folder before trying again.', true);
   $('o-result-title').hidden = false;
@@ -774,7 +774,8 @@ $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
   message($('o-step-text'), 'Stopping…');
   try {
-    if (!await invoke('onshape_stop')) endRun('canceled');
+    // The ordered ended event owns the outcome, including a run that just finished.
+    await invoke('onshape_stop');
   } catch (e) {
     $('o-stop').disabled = false;
     message($('o-step-text'), e.message || String(e), true);

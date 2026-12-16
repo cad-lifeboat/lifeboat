@@ -850,11 +850,22 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 // Thread-local so unrelated tests cannot consume an interruption point.
 #[cfg(test)]
 mod fault {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    type CancelPoint = (usize, std::sync::Arc<std::sync::atomic::AtomicBool>);
     thread_local! {
         pub static COUNTER: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+        pub static CANCEL: RefCell<Option<CancelPoint>> = const { RefCell::new(None) };
     }
     pub fn point() {
+        CANCEL.with(|slot| {
+            if let Some((left, flag)) = slot.borrow_mut().as_mut() {
+                if *left == 0 {
+                    flag.store(true, super::Ordering::Relaxed);
+                } else {
+                    *left -= 1;
+                }
+            }
+        });
         COUNTER.with(|counter| {
             if let Some((seen, stop)) = counter.get() {
                 counter.set(Some((seen + 1, stop)));

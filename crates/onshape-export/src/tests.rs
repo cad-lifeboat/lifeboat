@@ -3677,3 +3677,97 @@ fn readonly_log_notices_once_and_preserves_contents() {
     std::fs::set_permissions(&path, original).unwrap();
     std::fs::remove_dir_all(out).unwrap();
 }
+
+#[test]
+fn cancel_at_every_request_download_and_progress_write() {
+    use crash_fixture::*;
+    let baseline = dir();
+    fault::COUNTER.with(|c| c.set(Some((0, usize::MAX))));
+    run(&baseline, &mut transport());
+    let points = fault::COUNTER.with(|c| c.replace(None).unwrap().0);
+    let expected = snapshot(&baseline);
+    for stop in 0..=points {
+        let path = dir();
+        let flag = Arc::new(AtomicBool::new(stop == 0));
+        let mut opts = Options::new(path.join("profile"), path.clone());
+        opts.state_file = Some(path.join("state"));
+        opts.min_interval = Duration::ZERO;
+        opts.save_step = true;
+        fault::CANCEL.with(|c| *c.borrow_mut() = Some((stop, flag.clone())));
+        let mut fake = transport();
+        let result = export_with_transport(
+            &[link()], &opts, &|_| {}, flag.clone(), &mut fake,
+            &FakeClock(RefCell::new(UNIX_EPOCH)),
+        ).unwrap();
+        fault::CANCEL.with(|c| *c.borrow_mut() = None);
+        if stop == 0 {
+            assert!(fake.requests.is_empty());
+        }
+        // A cancel after return cannot change the completed summary.
+        let stopped = flag.load(Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
+        // A cancel at the last write can land after the work is done: then it finished.
+        assert!(!result.stopped || stopped, "stopped without a cancel at {stop}");
+        if !result.stopped {
+            assert_eq!(snapshot(&path).len(), expected.len(), "unfinished without a stop at {stop}");
+        }
+        assert_eq!(result.failed, 0);
+        for (name, bytes) in snapshot(&path) {
+            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+        }
+        let state_path = path.join("state");
+        if state_path.exists() {
+            let _: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        }
+        let mut state = resume::load(Some(&state_path)).unwrap();
+        resume::recover(&path, &mut state);
+        let finished: Vec<_> = state.iter().map(|r| r.element.clone()).collect();
+        let mut fake = transport();
+        let result = run(&path, &mut fake);
+        assert_eq!(result.failed, 0);
+        assert_eq!(result.saved + result.skipped, 3);
+        for id in finished {
+            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{id}/"))));
+        }
+        assert_eq!(snapshot(&path), expected, "resume at {stop}");
+        assert_eq!(resume::load(Some(&state_path)).unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn cancel_while_waiting_for_translation_then_resume() {
+    struct CancelClock(Arc<AtomicBool>);
+    impl Clock for CancelClock {
+        fn now(&self) -> SystemTime { UNIX_EPOCH }
+        fn sleep(&self, _: Duration) {
+            self.0.store(true, Ordering::Relaxed);
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let path = dir();
+    let mut opts = Options::new(path.join("profile"), path.clone());
+    opts.state_file = Some(path.join("state"));
+    opts.min_interval = Duration::ZERO;
+    opts.save_step = true;
+    let fake = || AssemblyFake {
+        inner: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+        status: "DONE", requests: 0, translations: 0,
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    let result = export_with_transport(
+        &[link()], &opts, &|_| {}, flag.clone(), &mut fake(), &CancelClock(flag),
+    ).unwrap();
+    assert!(result.stopped);
+    assert_eq!((result.saved, result.failed), (0, 0));
+    assert!(crash_fixture::snapshot(&path).is_empty());
+    assert!(resume::load(opts.state_file.as_deref()).unwrap().is_empty());
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    for expected in [(2, 0), (0, 2)] {
+        let result = export_with_transport(
+            &[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut fake(), &clock,
+        ).unwrap();
+        assert_eq!((result.saved, result.skipped), expected);
+        assert_eq!(result.failed, 0);
+        assert_eq!(resume::load(opts.state_file.as_deref()).unwrap().len(), 2);
+    }
+}
