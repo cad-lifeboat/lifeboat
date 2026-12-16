@@ -83,7 +83,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 |---|---|---|---|
 | `protocol` | integer | required | `1`. |
 | `id` | string | required | Equal to the file name without `.json`. |
-| `requested` | string | required | When the job was written. Jobs sort by this text (then file time, then id); use the same UTC timestamp format for all requests. |
+| `requested` | string | required | When the job was written. Jobs sort by this text (then file time, then id); use the same UTC timestamp format for all requests. Any text is accepted. |
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
@@ -92,7 +92,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
 
-Job files must be regular files (not links) of at most 1 MiB, in UTF-8 with or without a byte-order mark; duplicate JSON keys are rejected. `output_dir` must be an absolute path without `..` steps; network folders and folders reached through links are fine.
+Job files must be regular files (not links) of at most 1 MiB, in UTF-8 with or without a byte-order mark; duplicate JSON keys are rejected. `output_dir` must be an absolute path without `..` steps or NUL characters, and cannot be a filesystem root; network folders and folders reached through links are fine.
 
 Any other field, a wrong type, or a link that is not an Onshape document link fails the job at
 once (`failed`, reason `invalid_job`, the message saying what is wrong). An integer `protocol` other than
