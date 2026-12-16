@@ -2552,6 +2552,10 @@ fn fake_server_resume_with_damaged_progress_and_missing_outputs() {
             "missing-step" => std::fs::remove_file(first.step_path.as_ref().unwrap()).unwrap(),
             _ => unreachable!(),
         }
+        if matches!(damage, "empty" | "partial" | "newer") {
+            let loaded = resume::load(Some(&state_path)).unwrap();
+            assert!(loaded.notice.unwrap().contains("Saved files are kept"));
+        }
         let mut fake = transport();
         let result = run(&path, &mut fake);
         assert_eq!(result.failed, 0, "{damage}");
@@ -2574,6 +2578,11 @@ fn fake_server_resume_with_damaged_progress_and_missing_outputs() {
                 std::fs::read(first.step_path.as_ref().unwrap()).unwrap());
         } else {
             assert_eq!(snapshot(&path), expected, "{damage}");
+            fake.requests.clear();
+            let again = run(&path, &mut fake);
+            assert_eq!((again.saved, again.skipped, again.failed), (0, 3, 0));
+            assert_eq!(snapshot(&path), expected, "{damage}");
+            assert!(!fake.requests.iter().any(|p| p.contains("/e/")));
         }
         std::fs::remove_dir_all(path).unwrap();
     }
@@ -3285,5 +3294,100 @@ fn cancellation_keeps_completed_bundle_and_next_run_resumes() {
     .unwrap();
     assert_eq!((next.saved, next.skipped, next.failed), (0, 1, 0));
     assert_eq!(std::fs::read(path).unwrap(), before);
+    std::fs::remove_dir_all(p).unwrap();
+}
+
+// The rows as 0.1.5 to 0.1.9 wrote them (resume.rs and bundle.rs at those tags), typed by hand so a
+// change to the current code cannot change them too.
+#[test]
+fn released_folders_resume_twice_without_replacing_saved_files() {
+    const OTHER: &str = "abcdef0123456789abcdef01";
+    struct ReleasedBrowser {
+        inner: Fake,
+        fetched: Vec<String>,
+    }
+    impl Transport for ReleasedBrowser {
+        fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+            if path.contains("/e/") || path.contains("/externaldata/") {
+                self.fetched.push(path.into());
+            }
+            let mut response = self.inner.call(method, path, query, body, binary)?;
+            if path.ends_with("elements") {
+                response.text = json!([
+                    {"id": ID, "name": "Part Studio", "elementType": "PARTSTUDIO"},
+                    {"id": OTHER, "name": "Part Studio", "elementType": "PARTSTUDIO"}
+                ]).to_string();
+            }
+            if path.ends_with(&format!("/documents/{ID}")) {
+                response.text = json!({"name": "Example"}).to_string();
+            }
+            Ok(response)
+        }
+    }
+    let p = dir();
+    let mut rows = json!([
+        {"document": ID, "element": ID, "microversion": "mid",
+         "path": "Example - Part Studio.onshape-bundle",
+         "step_path": "Example - Part Studio.step"},
+        {"document": ID, "element": OTHER, "microversion": "old",
+         "path": "Example - Part Studio (2).onshape-bundle",
+         "step_path": "Example - Part Studio (2).step"}
+    ]);
+    let mut originals = Vec::new();
+    for row in rows.as_array_mut().unwrap() {
+        let element = row["element"].as_str().unwrap();
+        let manifest = json!({
+            "schema": "onshape-bundle/1", "document": {
+                "host": "cad.onshape.com", "id": ID, "name": "Example",
+                "microversion": row["microversion"], "workspace_or_version": "w", "wvid": ID
+            }, "root_element": element,
+            "elements": [{"id": element, "name": "Part Studio", "type": "PARTSTUDIO",
+                "files": {"step": format!("partstudios/{element}/export.step")}}],
+            "external": [], "omitted": [], "consistent": true
+        });
+        let bytes = bundle::zip(&[
+            ("manifest.json".into(), serde_json::to_vec(&manifest).unwrap()),
+            (format!("partstudios/{element}/export.step"), b"ISO-10303-21;old".to_vec()),
+        ]);
+        for (field, data) in [("path", bytes.clone()), ("step_path", b"ISO-10303-21;old".to_vec())] {
+            let path = p.join(row[field].as_str().unwrap());
+            std::fs::write(&path, &data).unwrap();
+            row[field] = json!(path);
+            originals.push((path, data));
+        }
+        row["file_size"] = json!(bytes.len());
+    }
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join(".onshape-export-state.json"));
+    std::fs::write(opts.state_file.as_ref().unwrap(), serde_json::to_vec(&rows).unwrap()).unwrap();
+    let log = p.join("lifeboat-onshape.log");
+    let old_log = b"2026-01-01T00:00:00Z\tExample / Part Studio\tsaved\n";
+    std::fs::write(&log, old_log).unwrap();
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut browser = ReleasedBrowser {
+        inner: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+        fetched: Vec::new(),
+    };
+    for pass in 0..2 {
+        browser.fetched.clear();
+        let result = export_with_transport(&[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut browser, &clock).unwrap();
+        assert_eq!(result.failed, 0);
+        assert_eq!(result.saved, if pass == 0 { 1 } else { 0 });
+        assert!(!browser.fetched.iter().any(|path| path.contains(&format!("/e/{ID}"))));
+        if pass == 0 {
+            assert!(browser.fetched.iter().any(|path| path.contains(&format!("/e/{OTHER}"))));
+        } else {
+            assert!(browser.fetched.is_empty());
+        }
+        for (path, bytes) in &originals {
+            assert_eq!(&std::fs::read(path).unwrap(), bytes);
+        }
+        assert!(std::fs::read(&log).unwrap().starts_with(old_log));
+    }
+    let state = resume::load(opts.state_file.as_deref()).unwrap();
+    assert_eq!(state.len(), 3);
+    let paths: std::collections::HashSet<_> = state.iter().map(|row| &row.path).collect();
+    assert_eq!(paths.len(), 3);
     std::fs::remove_dir_all(p).unwrap();
 }

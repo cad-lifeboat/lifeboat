@@ -265,6 +265,9 @@ pub fn export_with_free_space(
             cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
         }
         let mut state = resume::load(opts.state_file.as_deref())?;
+        if let Some(text) = state.notice {
+            events(Event::Step { text: text.into() });
+        }
         resume::recover(&opts.out_dir, &mut state);
         let mut groups: Vec<(String, Vec<Link>)> = Vec::new();
         for raw in links {

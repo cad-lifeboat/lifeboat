@@ -32,9 +32,12 @@ impl std::ops::DerefMut for HostedRecord {
         &mut self.record
     }
 }
+const UNREADABLE: &str = "The list of saved files could not be read completely. Saved files are kept; some may be saved again under a new name.";
+
 #[derive(Default)]
 pub(crate) struct State {
     records: Vec<HostedRecord>,
+    pub(crate) notice: Option<&'static str>,
     sizes: std::collections::HashMap<PathBuf, u64>,
     by_key: std::collections::HashMap<[String; 4], Vec<usize>>,
 }
@@ -140,8 +143,12 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                     rows
                 });
                 let mut state = State::default();
+                if serde_json::from_slice::<Vec<Value>>(&b).is_err() {
+                    state.notice = Some(UNREADABLE);
+                }
                 for row in rows {
                     let Ok(record) = serde_json::from_value::<HostedRecord>(row.clone()) else {
+                        state.notice = Some(UNREADABLE);
                         continue;
                     };
                     let Ok(meta) = std::fs::metadata(&record.path) else {
@@ -608,9 +615,8 @@ mod unit_tests {
     fn recover_and_lookup_counts_for_two_thousand_bundles() {
         let dir = tmp_dir("recover-scale");
         for i in 0..2000 {
-            let manifest = format!(
-                r#"{{"document":{{"id":"d{i}","microversion":"m"}},"root_element":"e"}}"#
-            );
+            let manifest =
+                format!(r#"{{"document":{{"id":"d{i}","microversion":"m"}},"root_element":"e"}}"#);
             bundle_file(
                 &dir,
                 &format!("{i}.onshape-bundle"),
@@ -631,7 +637,13 @@ mod unit_tests {
         recover(&dir, &mut state);
         bundle::BUNDLE_OPENS.with(|count| assert_eq!(count.get(), 0));
         for i in 0..2000 {
-            assert!(saved_host(&state, "cad.onshape.com", &format!("d{i}"), "e", "m"));
+            assert!(saved_host(
+                &state,
+                "cad.onshape.com",
+                &format!("d{i}"),
+                "e",
+                "m"
+            ));
         }
         COMPARISONS.with(|count| assert_eq!(count.get(), 2000));
         // Known paths still undergo validation at load and lookup. A changed size
