@@ -87,7 +87,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
-| `documents` | array of strings | required | 1 to 500 Onshape links, one per entry, as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab, every Part Studio in the document is exported; with a Part Studio tab, that one; with an assembly tab, the assembly's STEP when `step` is true. |
+| `documents` | array of strings | required | 1 to 500 Onshape links, one per entry, as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab: every Part Studio and assembly in the document is exported (assemblies need `step: true`); with a Part Studio tab, that one; with an assembly tab, the assembly's STEP when `step` is true. |
 | `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). False also skips assemblies. A Part Studio with no parts or only sketches has no STEP; the status `message` says so. |
 | `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
@@ -105,8 +105,8 @@ once (`failed`, reason `invalid_job`, the message saying what is wrong). An inte
    final name; an exclusive create where hard links are not available), so a job runs once.
 3. It validates it, creates `output_dir`, and runs it while keeping the status file up to date, even during a quiet download.
 
-Write a job under a temporary name and rename it when it is complete: a half-written job fails with
-`invalid_job`. The job is read once, so changing or deleting its file later has no effect. An id that
+Write a job under a temporary name and rename it when it is complete: an incomplete JSON value gets up to three retries, 100 ms apart, then fails with
+`invalid_job` if it is still incomplete. Other invalid JSON fails at once. The job is read once, so changing or deleting its file later has no effect. An id that
 has a status file never runs again; use a new id to try again.
 
 ## The status file
