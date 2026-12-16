@@ -468,6 +468,7 @@ function fusionStopWatching() {
 
 let onshapeRunning = false;
 let onshapeSaved = 0;
+let onshapeSummary = null;
 let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
@@ -550,6 +551,7 @@ function beginRun(job) {
   onshapeRunning = true;
   countedProgress = false;
   onshapeSaved = 0;
+  onshapeSummary = null;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
@@ -575,6 +577,17 @@ function beginRun(job) {
 
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.' : 'Stopped. Choose Export more to start again.';
+  if (onshapeSummary) {
+    const { saved, failed, skipped } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved.';
+    // Finished supplies counts; ended supplies the outcome and guidance. Render once.
+    let guidance = (text || '').replace(/Saved [^.]*?\. |Saved [^;]*; /g, '');
+    if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
+    if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
+    if (state === 'failed' && !/run it again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
+    text = counts + ' ' + guidance;
+    message($('o-step-text'), '');
+  }
   const moveFocus = document.activeElement === $('o-stop') || document.activeElement === $('o-resume');
   onshapeRunning = false;
   $('o-stop').hidden = true;
@@ -620,7 +633,7 @@ function handleEvent(ev) {
       countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
       $('o-paused').hidden = true;
-      setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' Part Studios');
+      setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' items');
       break;
     case 'paused':
       $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
@@ -650,6 +663,9 @@ function handleEvent(ev) {
     case 'error':
       message($('o-step-text'), ev.plain, true);
       break;
+    case 'finished':
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0 };
+      break;
     case 'ended':
       endRun(ev.state, ev.message);
       break;
@@ -669,7 +685,7 @@ function receiveEvent(payload) {
         beginRun({ requester: payload.requester });
       }
       if (s.progress && s.progress.total) countedProgress = true;
-      if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' Part Studios');
+      if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' items');
       if (s.message) $('o-step-text').textContent = s.message;
       $('o-paused').hidden = !s.paused_until;
       if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';

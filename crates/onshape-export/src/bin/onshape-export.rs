@@ -174,6 +174,7 @@ fn plain_event(e: &Event) -> String {
             saved,
             failed,
             stopped,
+            ..
         } => format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}"),
     }
 }
@@ -518,6 +519,7 @@ mod tests {
                 plain: "Could not save".into(),
             },
             Event::Finished {
+                skipped: 0,
                 saved: 1,
                 failed: 0,
                 stopped: false,
