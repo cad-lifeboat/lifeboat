@@ -47,6 +47,76 @@ pub fn parse_link(link: &str) -> Option<Link> {
     })
 }
 
+/// Extract pasted document addresses while preserving physical line numbers in errors.
+/// Surrounding prose is allowed; every URL on a line must be a document link.
+pub fn parse_pasted_links(input: &str) -> Result<Vec<String>, String> {
+    let mut documents = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut errors = Vec::new();
+    for (n, line) in input.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let candidates: Vec<_> = if line.matches("://").count() == 1 && parse_link(line).is_some() {
+            vec![line]
+        } else {
+            line
+            .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`' | ',' | ';'))
+            .filter(|word| word.contains("://"))
+            .map(|word| word.trim_end_matches(['.', '!', '?', ':']))
+            .collect()
+        };
+        let mut bad = candidates.is_empty();
+        for candidate in candidates {
+            if let Some(link) = parse_link(candidate) {
+                // Queries and fragments only change the view.
+                let mut canonical = format!(
+                    "https://{}/documents/{}/{}/{}",
+                    link.host, link.document_id, link.kind, link.workspace_or_version_id
+                );
+                if let Some(element) = link.element_id {
+                    canonical.push_str(&format!("/e/{element}"));
+                }
+                if seen.insert(canonical.clone()) {
+                    documents.push(canonical);
+                }
+            } else {
+                bad = true;
+            }
+        }
+        if bad {
+            errors.push(n + 1);
+        }
+    }
+    if !errors.is_empty() {
+        return Err(bad_lines(&errors));
+    }
+    if documents.is_empty() {
+        return Err("Paste at least one Onshape document link.".into());
+    }
+    Ok(documents)
+}
+
+/// One sentence for all lines without a usable link; at most five are named.
+fn bad_lines(lines: &[usize]) -> String {
+    let named: Vec<String> = lines.iter().take(5).map(ToString::to_string).collect();
+    let what = match (lines, named.as_slice()) {
+        ([one], _) => format!("Line {one} is not an Onshape document link."),
+        (_, [first, second]) => {
+            format!("Lines {first} and {second} are not Onshape document links.")
+        }
+        (_, [start @ .., last]) if lines.len() <= 5 => {
+            format!("Lines {}, and {last} are not Onshape document links.", start.join(", "))
+        }
+        _ => format!(
+            "Lines {}, and {} more are not Onshape document links.",
+            named.join(", "),
+            lines.len() - 5
+        ),
+    };
+    format!("{what} Open the document in Onshape and copy the address bar.")
+}
+
 /// Accept a single Onshape DNS label, without ports or user information.
 pub fn valid_host(host: &str) -> Option<String> {
     let host = host.to_ascii_lowercase();
@@ -67,6 +137,52 @@ pub fn valid_host(host: &str) -> Option<String> {
 mod tests {
     use super::*;
     const IDS: &str = "/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn pasted_text_extracts_unique_addresses() {
+        let base = format!("https://cad.onshape.com{IDS}");
+        let version = base.replace("/w/", "/v/");
+        let microversion = base.replace("/w/", "/m/");
+        let company = base.replace("cad.onshape.com", "company.onshape.com");
+        let input = format!(
+            "Read {base}, {version}; then {microversion}.\n[design]({company}) and <{base}>!\n{base}?view=1#tab\n{}",
+            base.to_uppercase().replace("HTTPS://", "https://").replace("/DOCUMENTS/", "/documents/").replace("/W/", "/w/")
+        );
+        assert_eq!(parse_pasted_links(&input).unwrap(), vec![base, version, microversion, company]);
+    }
+
+    #[test]
+    fn pasted_errors_name_every_original_line_once() {
+        let good = format!("https://cad.onshape.com{IDS}");
+        let input = format!("\n{good}\nprivate text\n\n{good} https://example.com/nope ftp://cad.onshape.com{IDS}\nhttps://cad.onshape.com/documents/bad");
+        let error = parse_pasted_links(&input).unwrap_err();
+        assert!(error.starts_with("Lines 3, 5, and 6 are not Onshape document links. Open "));
+        assert_eq!(error.lines().count(), 1);
+        for (count, start) in [
+            (1, "Line 1 is not an Onshape document link. "),
+            (2, "Lines 1 and 2 are not "),
+            (5, "Lines 1, 2, 3, 4, and 5 are not "),
+            (200, "Lines 1, 2, 3, 4, 5, and 195 more are not "),
+        ] {
+            let error = parse_pasted_links(&"bad\n".repeat(count)).unwrap_err();
+            assert!(error.starts_with(start), "{error}");
+        }
+        assert!(!error.contains("private text"));
+        assert!(!error.contains("example.com"));
+        assert!(parse_pasted_links(" \n\n").unwrap_err().starts_with("Paste at least one"));
+    }
+
+    #[test]
+    fn thousand_pasted_lines_keep_order_and_deduplicate() {
+        let input = (0..1000)
+            .map(|n| format!("https://company.onshape.com/documents/{:024x}/m/{:024x}", n % 500, 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let links = parse_pasted_links(&input).unwrap();
+        assert_eq!(links.len(), 500);
+        assert_eq!(links[0], input.lines().next().unwrap());
+        assert_eq!(links[499], input.lines().nth(499).unwrap());
+    }
+
     #[test]
     fn pasted_link_forms() {
         for kind in ["w", "v", "m"] {

@@ -49,7 +49,7 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
-Paste document links, one per line, and click **Start export**. A link copied from a Part Studio
+Paste one or more document links and click **Start export**. A link copied from a Part Studio
 or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape

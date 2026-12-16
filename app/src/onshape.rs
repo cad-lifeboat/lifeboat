@@ -134,20 +134,9 @@ fn export_outcome(
     Ok(())
 }
 
-/// Trims the pasted lines and drops the empty ones, then checks each is an Onshape document link.
+/// Extracts pasted addresses and reports errors using the original line numbers.
 fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
-    let documents: Vec<String> = links
-        .iter()
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .collect();
-    if documents.is_empty() {
-        return Err("Paste at least one Onshape document link.".into());
-    }
-    if let Some(bad) = documents.iter().position(|l| !jobs::valid_document_link(l)) {
-        return Err(format!("Line {} is not an Onshape document link. Open the document in Onshape and copy the address bar.", bad + 1));
-    }
-    Ok(documents)
+    onshape_export::parse_pasted_links(&links.join("\n"))
 }
 
 /// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
@@ -661,6 +650,24 @@ mod tests {
         let good = "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/0123456789abcdef01234567";
         let got = clean_links(&["".into(), format!("  {good}  "), "   ".into()]).unwrap();
         assert_eq!(got, vec![good.to_owned()]);
+    }
+
+    #[test]
+    fn pasted_prose_and_errors_use_the_shared_parser() {
+        let good = "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        assert_eq!(
+            clean_links(&[format!("See [document]({good}). {good}!")]).unwrap(),
+            vec![good.to_owned()]
+        );
+        let error = clean_links(&[
+            String::new(),
+            good.into(),
+            "bad".into(),
+            String::new(),
+            "also bad".into(),
+        ])
+        .unwrap_err();
+        assert!(error.starts_with("Lines 3 and 5 are not Onshape document links."));
     }
 
     #[test]
