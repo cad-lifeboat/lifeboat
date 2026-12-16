@@ -98,6 +98,29 @@ pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     if disk::is_full(&error) {
         return disk::FULL.into();
     }
+    // The device or the network share is gone. "Not found" is not listed: it can also be about a
+    // single file, so the export checks for the output folder itself then.
+    let unavailable: &[&str] = if cfg!(windows) {
+        &[
+            "os error 21)",
+            "os error 53)",
+            "os error 55)",
+            "os error 64)",
+            "os error 67)",
+            "os error 1167)",
+        ]
+    } else {
+        &[
+            "os error 5)",
+            "os error 6)",
+            "os error 19)",
+            "os error 116)",
+            "os error 107)",
+        ]
+    };
+    if error == disk::UNAVAILABLE || unavailable.iter().any(|code| error.contains(code)) {
+        return disk::UNAVAILABLE.into();
+    }
     // "File too large" (os error 27) on Unix, ERROR_FILE_TOO_LARGE (os error 223) on Windows.
     let too_large = error.to_ascii_lowercase().contains("too large")
         || error.contains("os error 27)")

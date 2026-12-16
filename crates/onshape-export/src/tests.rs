@@ -2394,7 +2394,7 @@ fn unavailable_space_probe_warns_and_allows_export() {
 
 mod crash_fixture {
     use super::*;
-    const STUDIOS: [&str; 3] = [
+    pub(super) const STUDIOS: [&str; 3] = [
         "0123456789abcdef01234567",
         "0123456789abcdef01234568",
         "0123456789abcdef01234569",
@@ -2887,4 +2887,113 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
         assert_eq!(record.path, after.path);
         assert_eq!(record.step_path, after.step_path);
     }
+}
+
+// Windows does not rename a folder that holds an open file (the log).
+#[cfg(unix)]
+#[test]
+fn disconnected_output_stops_once_and_resumes_finished_files() {
+    struct Disconnect {
+        inner: crash_fixture::Three,
+        output: PathBuf,
+        away: PathBuf,
+        downloads: usize,
+    }
+    impl Transport for Disconnect {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            let response = self.inner.call(method, path, query, body, binary)?;
+            if binary {
+                self.downloads += 1;
+                if self.downloads == 2 {
+                    std::fs::rename(&self.output, &self.away).unwrap();
+                }
+            }
+            Ok(response)
+        }
+    }
+    let root = dir();
+    let output = root.join("output");
+    let away = root.join("disconnected");
+    let mut opts = Options::new(root.join("profile"), output.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(output.join("state"));
+    let mut fake = Disconnect {
+        inner: crash_fixture::transport(),
+        output: output.clone(),
+        away: away.clone(),
+        downloads: 0,
+    };
+    let events = RefCell::new(Vec::new());
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let summary = export_with_transport(
+        &[link()],
+        &opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        &mut fake,
+        &clock,
+    )
+    .unwrap();
+    assert_eq!(summary.saved, 1);
+    assert_eq!(summary.failed, 1);
+    assert_eq!(summary.halted.as_deref(), Some(disk::UNAVAILABLE));
+    let errors: Vec<_> = events
+        .borrow()
+        .iter()
+        .filter_map(|e| {
+            if let Event::Error { plain } = e {
+                Some(plain.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(errors, vec![disk::UNAVAILABLE]);
+    let progress = std::fs::read(away.join("state")).unwrap();
+    let rows: Value = serde_json::from_slice(&progress).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(fake.downloads, 2);
+    std::fs::rename(&away, &output).unwrap();
+    let before = crash_fixture::snapshot(&output);
+    let mut next = crash_fixture::transport();
+    let summary = crash_fixture::run(&output, &mut next);
+    assert_eq!(summary.saved, 2);
+    assert_eq!(summary.skipped, 1);
+    assert_eq!(summary.failed, 0);
+    assert_eq!(
+        resume::load(Some(&output.join("state"))).unwrap().len(),
+        3
+    );
+    assert!(!next.requests.iter().any(|p| {
+        p.contains(crash_fixture::STUDIOS[0]) && !p.ends_with("/elements")
+    }));
+    let after = crash_fixture::snapshot(&output);
+    for (name, bytes) in before {
+        assert_eq!(after.get(&name), Some(&bytes));
+    }
+}
+
+#[test]
+fn disconnected_save_errors_are_actionable() {
+    let codes: &[i32] = if cfg!(windows) {
+        &[21, 53, 55, 64, 67, 1167]
+    } else {
+        &[5, 6, 19, 116, 107]
+    };
+    for code in codes {
+        let error = bundle::save_error(std::io::Error::from_raw_os_error(*code));
+        assert_eq!(error, disk::UNAVAILABLE);
+        assert_eq!(disk::halt_reason(&error), Some(disk::UNAVAILABLE));
+    }
+    // One missing file does not mean that the disk is gone.
+    let error = bundle::save_error(std::io::Error::from_raw_os_error(2));
+    assert_eq!(disk::halt_reason(&error), None);
+    assert_eq!(disk::halt_reason("Onshape request failed"), None);
 }

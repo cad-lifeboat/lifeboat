@@ -114,6 +114,8 @@ impl Summary {
     fn record_failure(&mut self, error: &str) {
         let reason = if disk::is_full(error) {
             "the output disk is full. Free some space or choose another folder."
+        } else if error == disk::UNAVAILABLE {
+            "the output folder was no longer available. Reconnect the disk or network folder."
         } else if error.contains("refused access") {
             "Onshape refused access. Check that the signed-in account can open the document."
         } else if error.contains("Could not reach Onshape") {
@@ -473,7 +475,7 @@ pub fn export_with_free_space(
                             if e.starts_with("The browser window was closed.") {
                                 return Err(e);
                             }
-                            if disk::is_full(&e) {
+                            if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
                                 return Err(e);
                             }
                             item_log(
@@ -518,12 +520,13 @@ pub fn export_with_free_space(
                 events(Event::Error { plain: e.clone() });
                 return Err(e);
             }
-            if disk::is_full(&e) {
+            let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+            if let Some(reason) = disk::halt_reason(&e).or(gone) {
                 summary.failed += 1;
-                summary.record_failure(&e);
-                summary.halted = Some(disk::FULL.into());
+                summary.record_failure(reason);
+                summary.halted = Some(reason.into());
                 events(Event::Error {
-                    plain: disk::FULL.into(),
+                    plain: reason.into(),
                 });
             } else if let Some(reason) = e.strip_prefix(fetch::LIMIT_REACHED) {
                 let continuation = if reason.contains("nearly used up") {
@@ -566,13 +569,13 @@ pub fn export_with_free_space(
         ),
     );
     if let Err(e) = log_result {
-        if disk::is_full(&e) {
-            if summary.halted.as_deref() != Some(disk::FULL) {
+        if let Some(reason) = disk::halt_reason(&e) {
+            if summary.halted.as_deref() != Some(reason) {
                 summary.failed += 1;
-                summary.record_failure(&e);
-                summary.halted = Some(disk::FULL.into());
+                summary.record_failure(reason);
+                summary.halted = Some(reason.into());
                 events(Event::Error {
-                    plain: disk::FULL.into(),
+                    plain: reason.into(),
                 });
             }
         } else {
