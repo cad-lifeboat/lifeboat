@@ -2751,6 +2751,7 @@ fn resume_after_hard_kill() {
 fn seeded_export_names_are_portable_unique_and_resume_stable() {
     struct Named {
         fake: Fake,
+        id: String,
         document: String,
         tab: String,
     }
@@ -2764,11 +2765,11 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
             binary: bool,
         ) -> Result<Response, String> {
             let mut response = self.fake.call(method, path, query, body, binary)?;
-            if path == format!("/documents/{ID}") {
+            if path == format!("/documents/{}", self.id) {
                 response.text = json!({"name": self.document}).to_string();
             } else if path.ends_with("elements") {
                 response.text =
-                    json!([{"id":ID,"name":self.tab,"elementType":"PARTSTUDIO"}]).to_string();
+                    json!([{"id":self.id,"name":self.tab,"elementType":"PARTSTUDIO"}]).to_string();
             }
             Ok(response)
         }
@@ -2823,7 +2824,11 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
     for (i, (document, tab)) in names.into_iter().enumerate() {
         let mut opts = Options::new(out.join("profile"), out.clone());
         opts.min_interval = Duration::ZERO;
-        opts.state_file = Some(out.join(format!("state-{i}")));
+        opts.state_file = Some(out.join("state"));
+        // Its own document each time: a run finds earlier exports of the same one in the folder.
+        let id = format!("{:024x}", i + 1);
+        let mut link = link();
+        link.document_id = id.clone();
         let mut transport = Named {
             fake: Fake {
                 limited: false,
@@ -2831,13 +2836,14 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
                 step: true,
                 downloaded: false,
             },
+            id: id.clone(),
             document,
             tab,
         };
         let clock = FakeClock(RefCell::new(UNIX_EPOCH));
         let run = |transport: &mut Named| {
             export_with_transport(
-                &[link()],
+                std::slice::from_ref(&link),
                 &opts,
                 &|_| {},
                 Arc::new(AtomicBool::new(false)),
@@ -2848,7 +2854,7 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
         };
         assert_eq!(run(&mut transport).saved, 1, "case {i}");
         let before = resume::load(opts.state_file.as_deref()).unwrap();
-        let record = &before[0];
+        let record = before.iter().find(|r| r.document == id).unwrap();
         for path in [&record.path, record.step_path.as_ref().unwrap()] {
             let name = path.file_name().unwrap().to_str().unwrap();
             assert!(name.len() <= 255);
@@ -2875,7 +2881,8 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
             state_bytes
         );
         let after = resume::load(opts.state_file.as_deref()).unwrap();
-        assert_eq!(record.path, after[0].path);
-        assert_eq!(record.step_path, after[0].step_path);
+        let after = after.iter().find(|r| r.document == id).unwrap();
+        assert_eq!(record.path, after.path);
+        assert_eq!(record.step_path, after.step_path);
     }
 }
