@@ -307,6 +307,109 @@ class VerifyTests(unittest.TestCase):
         self.assertTrue(self.failed(boom))
 
 
+class ReleaseCheckTests(unittest.TestCase):
+    setUp = ReleaseTests.setUp
+    canned = VerifyTests.canned
+    def listing(self, **kwargs):
+        original = self.canned(**kwargs)
+        release = json.loads(original(LATEST_URL))
+        for asset in release['assets']:
+            asset['size'] = len(original(asset['browser_download_url']))
+        self.release = release
+        self.releases = [release]
+        self.requests = []
+
+        def get(url):
+            self.requests.append(url)
+            if '/releases?per_page=30' in url:
+                return json.dumps(self.releases).encode()
+            return original(url)
+        return get
+
+    def check_listing(self, get):
+        from release import release_check
+        return release_check(self.root, 'v1.2.3', get)
+
+    def platform_body(self):
+        names = installer_names('1.2.3')
+        return ('Release notes\n' + '\n'.join(
+            f'| {platform} | `{names[index]}` |'
+            for platform, index in (('Mac', 0), ('Windows', 1), ('Linux', 3))))
+
+    def test_check_draft_and_published(self):
+        for draft in (True, False):
+            get = self.listing(body=self.platform_body(), draft=draft)
+            results = self.check_listing(get)
+            self.assertTrue(all(ok for ok, _ in results), results)
+            self.assertNotIn(LATEST_URL, self.requests)
+
+    def test_listing_pagination_and_duplicate_checksums(self):
+        get = self.listing(body=self.platform_body())
+        def paginated(url):
+            if url.endswith('per_page=30'):
+                return json.dumps([dict(self.release, tag_name='v9.0.0')] * 30).encode()
+            if url.endswith('&page=2'):
+                return json.dumps([self.release]).encode()
+            return get(url)
+        results = self.check_listing(paginated)
+        self.assertTrue(all(ok for ok, _ in results), results)
+        sums = ''.join(f'{hashlib.sha256(n.encode()).hexdigest()}  {n}\n'
+                       for n in installer_names('1.2.3'))
+        get = self.listing(body=self.platform_body(), sums=sums + sums.splitlines(True)[0])
+        results = self.check_listing(get)
+        self.assertIn((False, 'checksum entries are valid and unique'), results)
+
+    def test_check_failures(self):
+        for damage in ('size', 'duplicate', 'checksum', 'notes', 'missing', 'download'):
+            with self.subTest(damage=damage):
+                get = self.listing(body=self.platform_body())
+                if damage == 'size':
+                    self.release['assets'][0]['size'] += 1
+                elif damage == 'duplicate':
+                    self.release['assets'].append(self.release['assets'][0])
+                elif damage == 'checksum':
+                    get = self.listing(body=self.platform_body(), sums='bad manifest')
+                elif damage == 'notes':
+                    self.release['body'] = 'Release notes'
+                elif damage == 'missing':
+                    self.releases.clear()
+                elif damage == 'download':
+                    self.release['assets'][0]['browser_download_url'] = 'https://example.test/missing'
+                self.assertTrue(any(not ok for ok, _ in self.check_listing(get)))
+
+    def test_check_mac_fallback(self):
+        names = installer_names('1.2.3', True)
+        body = release_notes(self.platform_body(), True, 'v1.2.0', 'v1.2.3')
+        get = self.listing(names=names, body=body)
+        self.releases.append({'tag_name': 'v1.2.0', 'draft': False, 'prerelease': False,
+                              'assets': [dict(self.release['assets'][0], name='older.dmg')]})
+        results = self.check_listing(get)
+        self.assertTrue(all(ok for ok, _ in results), results)
+        self.releases[-1]['tag_name'] = 'v1.2.1'
+        self.assertTrue(any(not ok for ok, _ in self.check_listing(get)))
+
+    def test_check_cli_exit_and_read_only_requests(self):
+        import contextlib
+        import io
+        import runpy
+        script = Path(__file__).with_name('release.py')
+        for valid in (True, False):
+            get = self.listing(body=self.platform_body() if valid else 'Release notes')
+            output = io.StringIO()
+            with patch.object(sys, 'argv', [str(script), 'review', '--tag', 'v1.2.3']), \
+                    patch('pathlib.Path.cwd', return_value=self.root), \
+                    patch('subprocess.run') as run, contextlib.redirect_stdout(output):
+                run.side_effect = lambda args, **kwargs: subprocess.CompletedProcess(
+                    args, 0, stdout=get(args[2]))
+                with self.assertRaises(SystemExit) as exit_status:
+                    runpy.run_path(str(script), run_name='__main__')
+            self.assertEqual(exit_status.exception.code, 0 if valid else 1)
+            self.assertTrue(all(line.startswith(('OK:', 'FAIL:'))
+                                for line in output.getvalue().splitlines()))
+            self.assertTrue(all(call.args[0][:2] == ['gh', 'api']
+                                for call in run.call_args_list))
+
+
 class AddMacTests(unittest.TestCase):
     setUp = ReleaseTests.setUp
 
