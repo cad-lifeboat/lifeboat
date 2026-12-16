@@ -103,6 +103,7 @@ impl Clock for SystemClock {
     }
 }
 pub struct Fetcher<'a> {
+    output_names: Option<bundle::OutputNames>,
     transport: &'a mut dyn Transport,
     host: String,
     clock: &'a dyn Clock,
@@ -124,6 +125,7 @@ impl<'a> Fetcher<'a> {
     ) -> Self {
         transport.set_cancel(cancel.clone());
         Self {
+            output_names: None,
             transport,
             host: "cad.onshape.com".into(),
             clock,
@@ -135,6 +137,21 @@ impl<'a> Fetcher<'a> {
             allowances: Default::default(),
             holds: Default::default(),
         }
+    }
+    pub(crate) fn output_path(
+        &mut self,
+        dir: &Path,
+        stem: &str,
+        extension: &str,
+    ) -> Result<PathBuf, String> {
+        if self.output_names.is_none() {
+            self.output_names = Some(bundle::OutputNames::new(dir)?);
+        }
+        Ok(self
+            .output_names
+            .as_mut()
+            .unwrap()
+            .output_path(stem, extension))
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.host = links::valid_host(host).ok_or("Invalid Onshape host.")?;
