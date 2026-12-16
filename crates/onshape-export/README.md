@@ -18,3 +18,5 @@ Assemblies produce only `<document name> - <assembly tab name>.step`, with the s
 
 
 Enterprise document links such as `https://acme.onshape.com/documents/…` are supported. Sign in on your company's Onshape address in the window that opens. Links from multiple hosts are processed in groups, with a separate sign-in check and resume identity for each host. Custom transports can implement `navigate` and `call_origin` to receive the selected origin; the existing `call` method remains the compatibility fallback.
+
+When the remaining-allowance header is present, `Fetcher` emits an `Allowance` event. It carries the UTC day, the remaining requests, and two flags: low, and dropping fast. The window warns once per UTC day and suggests pace Slower. Missing headers produce no allowance event. The reserve tracking clears on a new UTC day; zero stops before the next request to that endpoint with guidance to try tomorrow. A known long retry delay includes its time.

@@ -658,8 +658,34 @@ function resultRow(text, fullText = text) {
   return li;
 }
 
+let allowanceDay = '';
+let allowanceWarned = false;
+function clearOldAllowance(day = new Date().toISOString().slice(0, 10)) {
+  if (allowanceDay !== day) {
+    allowanceDay = day;
+    allowanceWarned = false;
+    $('o-allowance').hidden = true;
+    $('o-allowance').textContent = '';
+  }
+}
+setInterval(clearOldAllowance, 60000);
+
 function handleEvent(ev) {
   switch (ev.type) {
+    case 'allowance': {
+      clearOldAllowance();
+      if (ev.day !== allowanceDay) break;
+      const warning = $('o-allowance');
+      if (ev.remaining === 0) {
+        warning.textContent = "Onshape's daily allowance is used up. Try tomorrow.";
+        warning.hidden = false;
+      } else if ((ev.low || ev.dropping_fast) && !allowanceWarned) {
+        warning.textContent = (ev.low ? 'Onshape’s daily allowance is running low.' : 'Onshape’s daily allowance is dropping quickly.') + ' Choose pace Slower for the next run.';
+        warning.hidden = false;
+        allowanceWarned = true;
+      }
+      break;
+    }
     case 'request':
       // Request counts remain in the export log.
       break;

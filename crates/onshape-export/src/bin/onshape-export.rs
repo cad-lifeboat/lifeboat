@@ -190,6 +190,7 @@ fn plain_event(e: &Event) -> String {
         Event::Step { text } => text.clone(),
         Event::Progress { n, total } => format!("{n}/{total} Part Studios done"),
         Event::Request { count } => format!("Request {count}"),
+        Event::Allowance { remaining, .. } => format!("Onshape daily allowance remaining: {remaining}"),
         Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
         Event::Paused { until } => format!("Paused until {until}"),
         Event::Saved { path } => format!("Saved {}", path.display()),
