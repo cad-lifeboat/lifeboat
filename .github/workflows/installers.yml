@@ -55,6 +55,8 @@ jobs:
       - name: Test DMG retry handling
         if: runner.os == 'macOS'
         run: python3 -m unittest discover -s scripts -p test_bundle_dmg.py
+      - name: Test macOS smoke handling with fakes
+        run: python3 -m unittest discover -s scripts -p test_smoke_macos.py
       - name: Build the app
         working-directory: app
         run: npx -y ${{ env.TAURI_CLI }} build ${{ matrix.args }}
@@ -149,12 +151,18 @@ jobs:
         # A D-Bus session of its own, inside xvfb: the runner's desktop portal has no display, and
         # the app's window stays hidden while it waits for that portal.
         run: xvfb-run -a dbus-run-session -- python3 scripts/smoke_appimage.py
+      - name: Smoke test the macOS disk image
+        if: runner.os == 'macOS'
+        timeout-minutes: 2
+        run: python3 scripts/smoke_macos.py
       - name: Smoke test Windows install and uninstall
         if: runner.os == 'Windows'
         timeout-minutes: 3
         shell: pwsh
         run: ./scripts/smoke_windows.ps1
+      # On macOS also after a failed smoke test: Mac builders are scarce, and the job still fails.
       - uses: actions/upload-artifact@v7
+        if: ${{ success() || (runner.os == 'macOS' && !cancelled()) }}
         with:
           name: Lifeboat-${{ runner.os }}
           path: out/*
