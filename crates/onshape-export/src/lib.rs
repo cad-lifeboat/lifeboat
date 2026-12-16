@@ -256,6 +256,7 @@ pub fn export_with_free_space(
     let opts = &normalized;
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
+    let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
     let mut log = std::fs::OpenOptions::new()
         .create(true)
