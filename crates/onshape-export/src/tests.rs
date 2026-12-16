@@ -799,7 +799,7 @@ fn damaged_progress_preserves_readable_rows() {
     let file = p.join("saved");
     std::fs::write(&file, b"saved").unwrap();
     let row = json!({"document": ID, "element": ID, "microversion": "mid", "path": file});
-    std::fs::write(&state, format!("[{row},{{")).unwrap();
+    std::fs::write(&state, format!(" \n[{row},{{")).unwrap();
     let records = resume::load(Some(&state)).unwrap();
     assert_eq!(records.len(), 1);
     std::fs::write(&state, b"").unwrap();
@@ -2527,6 +2527,81 @@ fn resume_after_every_write_and_request_in_three_studios() {
         std::fs::remove_dir_all(path).unwrap();
     }
     std::fs::remove_dir_all(baseline).unwrap();
+}
+
+#[test]
+fn fake_server_resume_with_damaged_progress_and_missing_outputs() {
+    use crash_fixture::*;
+    for damage in ["empty", "partial", "newer", "deleted", "truncated", "missing-step"] {
+        let path = dir();
+        assert_eq!(run(&path, &mut transport()).saved, 3);
+        let expected = snapshot(&path);
+        let state_path = path.join("state");
+        let state = resume::load(Some(&state_path)).unwrap();
+        let first = &state[0];
+        let target = first.element.clone();
+        match damage {
+            "empty" => std::fs::write(&state_path, b"").unwrap(),
+            "partial" => {
+                let rows: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+                std::fs::write(&state_path, format!(" \n[{},{{", rows[0])).unwrap();
+            }
+            "newer" => std::fs::write(&state_path, br#"{"version":999,"records":[]}"#).unwrap(),
+            "deleted" => std::fs::remove_file(&first.path).unwrap(),
+            "truncated" => std::fs::write(&first.path, b"incomplete").unwrap(),
+            "missing-step" => std::fs::remove_file(first.step_path.as_ref().unwrap()).unwrap(),
+            _ => unreachable!(),
+        }
+        let mut fake = transport();
+        let result = run(&path, &mut fake);
+        assert_eq!(result.failed, 0, "{damage}");
+        let needs_export = matches!(damage, "deleted" | "truncated");
+        assert_eq!(result.saved, usize::from(needs_export), "{damage}");
+        assert_eq!(result.skipped, 3 - result.saved, "{damage}");
+        for row in state.iter() {
+            if needs_export && row.element == target {
+                continue;
+            }
+            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{}/", row.element))),
+                "downloaded finished studio after {damage}");
+        }
+        if needs_export {
+            let repaired = resume::load(Some(&state_path)).unwrap();
+            assert_eq!(repaired.len(), 3, "{damage}");
+            let row = repaired.iter().find(|row| row.element == target).unwrap();
+            assert!(bundle::valid_tail(&row.path));
+            assert_eq!(std::fs::read(row.step_path.as_ref().unwrap()).unwrap(),
+                std::fs::read(first.step_path.as_ref().unwrap()).unwrap());
+        } else {
+            assert_eq!(snapshot(&path), expected, "{damage}");
+        }
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
+#[test]
+fn fake_server_resume_fetches_a_new_document_revision() {
+    use crash_fixture::*;
+    struct Edited(Three);
+    impl Transport for Edited {
+        fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+            let mut response = self.0.call(method, path, query, body, binary)?;
+            if path.ends_with("currentmicroversion") {
+                response.text = json!({"microversion":"edited"}).to_string();
+            }
+            Ok(response)
+        }
+    }
+    let path = dir();
+    assert_eq!(run(&path, &mut transport()).saved, 3);
+    let mut edited = Edited(transport());
+    let result = run(&path, &mut edited);
+    assert_eq!((result.saved, result.skipped, result.failed), (3, 0, 0));
+    let state = resume::load(Some(&path.join("state"))).unwrap();
+    assert_eq!(state.iter().filter(|row| row.microversion == "edited").count(), 3);
+    let result = run(&path, &mut Edited(transport()));
+    assert_eq!((result.saved, result.skipped, result.failed), (0, 3, 0));
+    std::fs::remove_dir_all(path).unwrap();
 }
 
 #[test]

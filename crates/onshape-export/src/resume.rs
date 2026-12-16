@@ -120,7 +120,7 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                 // Keep complete rows even when the last write was interrupted.
                 let rows = serde_json::from_slice::<Vec<Value>>(&b).unwrap_or_else(|_| {
                     let mut rows = Vec::new();
-                    let mut rest = b.as_slice();
+                    let mut rest = b.trim_ascii_start();
                     if rest.first() != Some(&b'[') {
                         return rows;
                     }
