@@ -98,6 +98,8 @@ fn json_startup_failure_and_unicode_paths() {
         .collect();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0]["type"], "error");
+    assert_eq!(events[0]["reason"], "export_error");
+    assert!(events[0]["message"].as_str().unwrap().starts_with("Check"));
     assert_eq!(events[1]["type"], "finished");
 }
 
@@ -119,4 +121,53 @@ fn help_documents_exit_codes() {
         assert!(help.contains(code), "{code}");
     }
     assert!(temp.run(&["--version"]).status.success());
+}
+
+#[test]
+fn json_preflight_errors_have_stable_reasons() {
+    let temp = Temp::new();
+    std::fs::write(temp.0.join("occupied"), b"keep").unwrap();
+    for (args, reason) in [
+        (vec!["--unknown", "--json"], "invalid_arguments"),
+        (vec!["--out", "--json"], "invalid_arguments"),
+        (
+            vec!["--json", "--out", "out", "bad link"],
+            "invalid_arguments",
+        ),
+        (
+            vec!["--json", "--out", "out", "--links-file", "absent"],
+            "invalid_arguments",
+        ),
+        (
+            vec!["--json", "--out", "occupied", LINK],
+            "output_unwritable",
+        ),
+    ] {
+        let out = temp.run(&args);
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let text = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(value["type"], "error");
+        assert_eq!(value["reason"], reason);
+        assert!(!value["message"].as_str().unwrap().is_empty());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn missing_default_profile_is_json() {
+    let temp = Temp::new();
+    let out = Command::new(env!("CARGO_BIN_EXE_onshape-export"))
+        .current_dir(&temp.0)
+        .env_remove("HOME")
+        .env_remove("XDG_DATA_HOME")
+        .args(["--json", "--out", "out", LINK])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let value: serde_json::Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(value["reason"], "profile_unavailable");
+    assert!(value["message"].as_str().unwrap().contains("--profile DIR"));
 }

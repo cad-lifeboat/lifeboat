@@ -173,14 +173,19 @@ class DocsDriftTests(unittest.TestCase):
         self.assertEqual(flags, documented)
         library = (ROOT / 'crates/onshape-export/src/lib.rs').read_text()
         events = library.split('pub enum Event {', 1)[1].split('/// Prepare', 1)[0]
-        rows = dict(re.findall(r'^\| `(\w+)` \| (.*?) \|$', doc, re.M))
+        rows = dict(re.findall(r'^\| `(\w+)` \| (.*?) \|$',
+                               doc.split('## JSON output', 1)[1].split('Texts, paths', 1)[0], re.M))
         expected = set()
         for name, body in re.findall(r'^    (\w+)(?: \{(.*?)\n    \})?,', events, re.M | re.S):
             name = re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
             expected.add(name)
             self.assertIn(name, rows)
-            self.assertEqual(set(re.findall(r'`(\w+)`', rows[name])),
-                             set(re.findall(r'(\w+):', body)))
+            fields = set(re.findall(r'(\w+):', body))
+            if name == 'error':
+                # The CLI adapts library errors without changing the app's Event schema.
+                error_line = cli.split('fn error_line', 1)[1].split('fn json_event', 1)[0]
+                fields = set(re.findall(r'"(\w+)":', error_line)) - {'type'}
+            self.assertEqual(set(re.findall(r'`(\w+)`', rows[name])), fields)
         self.assertEqual(expected, set(rows))
 
     def test_documented_app_labels_and_paths(self):

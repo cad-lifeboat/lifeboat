@@ -30,7 +30,7 @@ Each line has a `type`. Ignore types and fields you do not know.
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
-| `error` | `plain` (string) |
+| `error` | `reason`, `message` (strings) |
 | `finished` | `saved`, `failed` (integers), `stopped` (boolean) |
 
 Texts, paths, and names can hold document names: keep them on the computer.
@@ -48,3 +48,26 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
+
+## Error reasons
+
+In JSON mode every error is one object with `type: "error"`, a stable snake_case
+`reason`, and a plain `message` that suggests the first step. Messages can change;
+branch on the reason instead. Argument errors honor `--json` anywhere in the arguments,
+even after a rejected option. Export errors appear on stdout among the events.
+Preflight errors, unexpected panics, and failures writing stdout appear on stderr.
+A closed pipe cannot receive an error object; read stderr for that error.
+Help and version remain successful plain output.
+
+| Reason | First step |
+|---|---|
+| `invalid_arguments` | Check options and links with `--help`, including links-file readability and Unicode arguments. |
+| `output_unwritable` | Choose a writable folder with `--out DIR`. |
+| `profile_unavailable` | Supply `--profile DIR` when the default user data directory is unavailable. |
+| `export_error` | The message says what to do. Covers browser startup, sign-in, network, allowance, export, state, and disk failures. |
+| `output_closed` | Keep the output reader open, then run again (exit 130). |
+| `output_error` | Check the destination receiving command output (exit 5). |
+| `internal_error` | Retry and report the problem if it repeats. Panic details are suppressed in JSON mode. |
+
+Export errors also keep their `plain` field, with the same text as `message`.
+Plain mode messages and exit codes are unchanged.
