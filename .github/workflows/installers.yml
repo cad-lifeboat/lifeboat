@@ -160,9 +160,9 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: ./scripts/smoke_windows.ps1
-      # Also after a failed smoke test: Mac builders are scarce, and the job still fails.
+      # On macOS also after a failed smoke test: Mac builders are scarce, and the job still fails.
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ success() || (runner.os == 'macOS' && !cancelled()) }}
         with:
           name: Lifeboat-${{ runner.os }}
           path: out/*

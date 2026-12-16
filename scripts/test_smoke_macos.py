@@ -91,7 +91,7 @@ class SmokeTests(unittest.TestCase):
                     smoke.main()
             else:
                 smoke.main()
-            self.assertIn('/Contents/MacOS/lifeboat', popen.call_args.args[0][0])
+            self.assertIn('/Contents/MacOS/lifeboat', Path(popen.call_args.args[0][0]).as_posix())
             self.assertEqual(cleanup.call_args.args[0][:3], ['hdiutil', 'detach', '-force'])
             process.terminate.assert_called()
 
