@@ -1014,3 +1014,69 @@ test('Fusion output actions use backend availability and never page paths', asyn
   await a.el('f-open-folder').click();
   assert.deepEqual(plain(calls), [['fusion_open_output', {report: true}], ['fusion_open_output', {report: false}]]);
 });
+
+test('Fusion state table shows the right buttons, at most one primary, and focus on a visible control', async t => {
+  const back = 'fusion[data-back]';
+  const copy = 'f-copy-diagnostics';
+  const install = 'f-install';
+  const report = 'f-open-report';
+  const folder = 'f-open-folder';
+  const ready = { installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } };
+  const rows = [
+    { name: 'Fusion missing on this platform', status: { supported: false }, buttons: [back], primary: null },
+    { name: 'add-in missing', status: {}, buttons: [back, copy, install], primary: install },
+    { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install], primary: install },
+    { name: 'newer', status: { plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy], primary: null },
+    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: true } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, copy], primary: null },
+    { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
+    { name: 'done with report', status: ready, result: { state: 'done', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
+    { name: 'done without report', status: ready, result: { state: 'done', folder_available: true }, buttons: [back, copy, folder], primary: folder },
+    { name: 'job file damaged', status: ready, damaged: true, buttons: [back, copy], primary: null },
+  ];
+  for (const row of rows) await t.test(row.name, async () => {
+    let status = fusionStatus(row.status);
+    const a = app(async cmd => {
+      if (cmd === 'fusion_status') return status;
+      if (cmd === 'fusion_job_progress') {
+        if (row.damaged) throw Error('Invalid job data');
+        return row.job || null;
+      }
+      if (cmd === 'fusion_result') return row.result || null;
+      return {};
+    });
+    // Read initial button attributes from the page; model hidden ancestors as well.
+    const ids = [back];
+    const section = html.split('<section id="fusion"')[1].split('</section>')[0];
+    for (const match of section.matchAll(/<button\b([^>]*)>/g)) {
+      const attrs = match[1];
+      const id = attrs.match(/id="([^"]+)"/)?.[1];
+      if (!id) continue;
+      ids.push(id);
+      a.el(id).hidden = /\bhidden\b/.test(attrs);
+      a.el(id).disabled = /\bdisabled\b/.test(attrs);
+      if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
+      a.el(id).closest = () => a.el('fusion').hidden || a.el('fusion-main').hidden ? {} : null;
+    }
+    const visible = id => !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
+    const assertFocus = () => assert.ok(visible(a.active()), 'focused control must be visible');
+    a.run("show('fusion')");
+    assertFocus();
+    await new Promise(setImmediate);
+    assert.deepEqual(ids.filter(visible), row.buttons);
+    assert.deepEqual(ids.filter(id => visible(id) && a.el(id).classList.contains('primary')), row.primary ? [row.primary] : []);
+    assertFocus();
+    // Polling can remove a previously focused output action.
+    if (row.result) {
+      a.el(row.primary).focus();
+      a.run('renderFusionResult(null)');
+      assertFocus();
+    }
+    // Rechecking can hide a previously focused install action.
+    if (row.primary === install) {
+      a.el(install).focus();
+      status = fusionStatus(ready);
+      await a.run('fusionOpen()');
+      assertFocus();
+    }
+  });
+});
