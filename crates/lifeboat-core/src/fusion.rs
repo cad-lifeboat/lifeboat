@@ -256,13 +256,25 @@ fn read_version(file: &Path) -> Option<String> {
     value.get("version")?.as_str().map(str::to_owned)
 }
 
+/// One long-running Fusion API call, reported by the add-in after fifteen minutes.
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct FusionCall {
+    pub kind: String,
+    pub seconds: f64,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Agent {
     /// No agent file: Fusion is closed, or the add-in is not switched on.
     NotRunning,
     /// The add-in is on in a running Fusion. `busy`: "button" or "job" while it exports.
-    Running { version: Option<String>, busy: Option<String> },
+    Running {
+        version: Option<String>,
+        busy: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        fusion_call: Option<FusionCall>,
+    },
 }
 
 impl Agent {
@@ -286,7 +298,7 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         // Being rewritten right now: it exists, so the add-in is there.
-        return Agent::Running { version: None, busy: None };
+        return Agent::Running { version: None, busy: None, fusion_call: None };
     };
     let fresh = value
         .get("updated")
@@ -304,6 +316,10 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
     Agent::Running {
         version: value.get("version").and_then(|v| v.as_str()).map(str::to_owned),
         busy: value.get("busy").and_then(|v| v.as_str()).map(str::to_owned),
+        fusion_call: value.get("fusion_call")
+            .and_then(|v| serde_json::from_value::<FusionCall>(v.clone()).ok())
+            .filter(|call| matches!(call.kind.as_str(), "open" | "export" | "close" | "listing" | "references")
+                && call.seconds.is_finite() && call.seconds >= 0.0),
     }
 }
 

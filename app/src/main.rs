@@ -76,7 +76,8 @@ async fn fusion_status(state: State<'_, AppState>, check_online: bool) -> Result
 }
 
 /// Is the add-in switched on in a running Fusion? Reads one local file; the window asks every
-/// few seconds while it shows the step the person does in Fusion.
+/// few seconds while it shows the step the person does in Fusion. The serialized agent also
+/// carries the optional long-running Fusion call for the progress panel.
 #[tauri::command]
 fn fusion_agent() -> Result<fusion::Agent, String> {
     Ok(fusion::agent(&home()?))

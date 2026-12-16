@@ -426,6 +426,35 @@ fn agent_file_rules() {
 }
 
 #[test]
+fn agent_reports_optional_fusion_call() {
+    let d = dirs();
+    d.agent_file(Some("job"), &now_iso(), 1);
+    let path = d.home.join(".cad-export/agents/fusion-bulk-export.json");
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let old = serde_json::to_value(agent_at(&d.home, SystemTime::now(), &|_| true)).unwrap();
+    assert!(old.get("fusion_call").is_none());
+    for kind in ["open", "export", "close", "listing", "references"] {
+        value["fusion_call"] = serde_json::json!({"kind": kind, "seconds": 961});
+        fs::write(&path, value.to_string()).unwrap();
+        let agent = agent_at(&d.home, SystemTime::now(), &|_| true);
+        assert!(matches!(&agent, Agent::Running { fusion_call: Some(call), .. }
+            if call.kind == kind && call.seconds == 961.0));
+        assert_eq!(serde_json::to_value(agent).unwrap()["fusion_call"],
+            serde_json::json!({"kind": kind, "seconds": 961.0}));
+    }
+    for call in [serde_json::Value::Null, serde_json::json!({"kind": "unknown", "seconds": 900}),
+        serde_json::json!({"kind": "open", "seconds": -1}),
+        serde_json::json!({"kind": "open", "seconds": "900"})] {
+        value["fusion_call"] = call;
+        fs::write(&path, value.to_string()).unwrap();
+        assert!(matches!(agent_at(&d.home, SystemTime::now(), &|_| true),
+            Agent::Running { fusion_call: None, .. }));
+    }
+    d.agent_file(Some("job"), &now_iso(), 1);
+    assert_eq!(serde_json::to_value(agent_at(&d.home, SystemTime::now(), &|_| true)).unwrap(), old);
+}
+
+#[test]
 fn parses_the_add_ins_timestamps() {
     let t = parse_utc("1970-01-02T00:00:01.500000+00:00").unwrap();
     assert_eq!(t.duration_since(SystemTime::UNIX_EPOCH).unwrap(), Duration::from_millis(86_401_500));

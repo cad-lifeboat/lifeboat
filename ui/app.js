@@ -332,6 +332,14 @@ function renderFusionJob(job, now = Date.now()) {
 }
 
 function renderAgent(agent, restart) {
+  const call = agent?.state === 'running' ? agent.fusion_call : null;
+  const showCall = ['open', 'export', 'close', 'listing', 'references'].includes(call?.kind) &&
+    typeof call.seconds === 'number' && Number.isFinite(call.seconds) && call.seconds >= 0;
+  $('f-call').hidden = !showCall;
+  $('f-call').textContent = showCall
+    ? `Fusion has been ${{ open: 'opening a design', export: 'exporting a design', close: 'closing a design',
+      listing: 'listing folders', references: 'reading links between designs' }[call.kind]} for ${Math.floor(call.seconds / 60)} minutes. Large designs can take this long.`
+    : '';
   const live = $('f-live');
   const on = agent?.state === 'running' && !restart;
   live.classList.toggle('on', on);
