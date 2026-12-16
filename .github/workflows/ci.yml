@@ -22,12 +22,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Serial comma check
-        run: |
-          python scripts/check_serial_commas.py
-          python -m unittest discover -s scripts -p "test_serial_commas.py"
-      - run: python -m unittest discover -s scripts -p "test_docs_drift.py"
+        run: python scripts/check_serial_commas.py
       - run: python scripts/release.py check
-      - run: python -m unittest discover -s scripts -p "test_release.py"
+      - name: All script tests
+        run: python -m unittest discover -s scripts -p "test_*.py"
 
   core:
     name: Tests (${{ matrix.os }})
