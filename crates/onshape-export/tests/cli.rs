@@ -72,6 +72,25 @@ fn arguments_and_links_files() {
 }
 
 #[test]
+fn unsupported_links_file_encodings_name_the_line() {
+    let temp = Temp::new();
+    let mut little = vec![0xff, 0xfe];
+    little.extend(LINK.encode_utf16().flat_map(u16::to_le_bytes));
+    let mut big = vec![0xfe, 0xff];
+    big.extend(LINK.encode_utf16().flat_map(u16::to_be_bytes));
+    let mut windows = format!("{LINK}\r\n{LINK} # ").into_bytes();
+    windows.push(0x96);
+    for (bytes, line) in [(little, 1), (big, 1), (windows, 2)] {
+        std::fs::write(temp.0.join("links"), bytes).unwrap();
+        let out = temp.run(&["--out", "out", "--links-file", "links"]);
+        let message = String::from_utf8(out.stderr.clone()).unwrap();
+        assert!(message.contains(&format!("line {line}")), "{message}");
+        assert!(message.contains("UTF-8"));
+        invalid(out);
+    }
+}
+
+#[test]
 fn json_startup_failure_and_unicode_paths() {
     let temp = Temp::new();
     // A file in place of the profile guarantees an offline startup failure.

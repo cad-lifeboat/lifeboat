@@ -105,6 +105,16 @@ fn validate_lines(input: &str, links: &mut Vec<String>) -> Result<(), String> {
     }
     Ok(())
 }
+// Reject unsupported encodings before parsing, without echoing file contents.
+fn links_file_text(bytes: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(bytes).map_err(|error| {
+        let line = bytes[..error.valid_up_to()]
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count() + 1;
+        format!("Invalid text encoding on line {line}. Save the links file as UTF-8.")
+    })
+}
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
@@ -151,9 +161,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         if !links.is_empty() {
             return Err("Use either --links-file or command-line links.".into());
         }
-        let input = std::fs::read_to_string(file)
+        let input = std::fs::read(file)
             .map_err(|_| "Use --links-file with a readable text file.")?;
-        validate_lines(&input, &mut links)?;
+        validate_lines(links_file_text(&input)?, &mut links)?;
     } else {
         let mut validated = Vec::new();
         validate_lines(&links.join("\n"), &mut validated)?;
@@ -461,6 +471,49 @@ mod tests {
             .unwrap_err()
             .contains("line 1"));
     }
+    #[test]
+    fn unusual_file_text_keeps_line_numbers() {
+        let mut links = Vec::new();
+        validate_lines(&format!("\u{feff}{LINK}\r\n{LINK}\r\n"), &mut links).unwrap();
+        assert_eq!(links.len(), 2);
+        for suffix in [" # note", " notes", ">", "\"", ")"] {
+            let input = format!("{LINK}\r\n{LINK}{suffix}");
+            // Trailing punctuation may be trimmed by the link parser; a refusal names the line.
+            if let Err(error) = validate_lines(&input, &mut Vec::new()) {
+                assert!(error.contains("line 2"));
+                assert_eq!(error.lines().count(), 1);
+            }
+        }
+        for wrapped in [format!("<{LINK}>"), format!("\"{LINK}\""), format!("[text]({LINK})")] {
+            if let Err(error) = validate_lines(&wrapped, &mut Vec::new()) {
+                assert!(error.contains("line 1"));
+                assert_eq!(error.lines().count(), 1);
+            }
+        }
+        let mut windows = format!("{LINK}\r\n{LINK} # ").into_bytes();
+        windows.push(0x96);
+        for (bytes, line) in [
+            (windows, 2),
+            (vec![0xff, 0xfe, b'h', 0], 1),
+            (vec![0xfe, 0xff, 0, b'h'], 1),
+        ] {
+            let error = links_file_text(&bytes).unwrap_err();
+            assert!(error.contains(&format!("line {line}")));
+            assert_eq!(error.lines().count(), 1);
+        }
+    }
+
+    #[test]
+    fn large_links_file_accepts_499_unique_links() {
+        let input = (0..100_000)
+            .map(|n| format!("https://cad.onshape.com/documents/{:024x}/w/{:024x}\r\n", n % 499, 1))
+            .collect::<String>();
+        let mut links = Vec::new();
+        validate_lines(links_file_text(input.as_bytes()).unwrap(), &mut links).unwrap();
+        assert_eq!(links.len(), 100_000);
+        assert_eq!(links.iter().collect::<std::collections::HashSet<_>>().len(), 499);
+    }
+
     #[test]
     fn links_file_and_inline_links_are_exclusive() {
         assert!(args(&["--out", "exports", "--links-file", "links.txt", LINK]).is_err());
