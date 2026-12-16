@@ -113,3 +113,13 @@ the deleted old archive and the Rust changes in the release commit. A failed
 download, invalid metadata, or checksum mismatch leaves the checkout unchanged.
 
 Offline regression checks: `python3 -m unittest discover -s scripts -p 'test_bump_fusion_addin.py'`.
+
+## In-place upgrade review
+
+See [upgrading in place](upgrading.md) for user instructions and code references.
+Before release, smoke-test each installer over the previous release with the
+same user and installation scope. Confirm that pace and browser sign-in remain,
+then reselect an existing Onshape output folder and verify resume skips valid
+unchanged files. Confirm that Fusion offers the new add-in without replacing
+it until Update is clicked. Check EXE and MSI separately, plus DEB, AppImage,
+and the Mac app replacement. Record the old and new versions and results.
