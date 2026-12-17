@@ -109,7 +109,9 @@ fn valid_directory(path: &Path) -> bool {
 
 /// Check every file recorded in `state_file`. Reads only; counts files, never names.
 pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
-    let state_file = output_folder(state_file)?;
+    // Windows long paths need a full path, so a relative folder is resolved first.
+    let state_file = std::path::absolute(state_file).map_err(|_| UNREADABLE.to_owned())?;
+    let state_file = output_folder(&state_file)?;
     let bytes = std::fs::read(&state_file).map_err(|_| UNREADABLE.to_owned())?;
     let rows: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE.to_owned())?;
     let mut report = VerifyReport::default();
