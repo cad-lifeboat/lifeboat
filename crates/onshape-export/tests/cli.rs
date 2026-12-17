@@ -38,8 +38,8 @@ fn invalid(out: Output) {
         assert_eq!(event["type"], "finished");
         assert_eq!(event["exit_code"], 2);
     } else {
-        assert!(stdout.starts_with("Finished:"));
-        assert_eq!(stdout.lines().count(), 1);
+        // Without --json an argument error prints its one line on stderr and nothing on stdout.
+        assert!(stdout.is_empty(), "{stdout}");
     }
     let text = String::from_utf8(out.stderr).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
