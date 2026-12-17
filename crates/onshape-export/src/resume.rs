@@ -202,6 +202,10 @@ pub(crate) fn rename_saved(
     let Some(record) = state.saved_record_mut(host, document, element, mid) else {
         return Ok(false);
     };
+    // Only a saved bundle (with its STEP beside it) is renamed; other records keep their name.
+    if record.path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle") {
+        return Ok(false);
+    }
     let old_stem = record
         .path
         .file_stem()

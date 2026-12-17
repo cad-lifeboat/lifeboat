@@ -3848,46 +3848,13 @@ fn rename_run(opts: &Options, fake: &mut RenameFake) -> Summary {
 }
 
 #[test]
-fn rename_clash_preserves_pair_counts_once_and_retries() {
-    // A taken STEP name fails the pair: neither old file may move; the next run retries.
-    // (A taken bundle name gets a numbered name instead: see the test below.)
-    for extension in ["step"] {
-        let opts = rename_options();
-        let mut fake = RenameFake::new();
-        assert_eq!(rename_run(&opts, &mut fake).saved, 1);
-        let before = resume::load(opts.state_file.as_deref()).unwrap();
-        let old = &before[0];
-        let bundle = std::fs::read(&old.path).unwrap();
-        let step = std::fs::read(old.step_path.as_ref().unwrap()).unwrap();
-        let clash = opts.out_dir.join(format!("Private document - Private tab.{extension}"));
-        std::fs::write(&clash, b"unrelated").unwrap();
-        fake.renamed = true;
-        fake.fake.downloaded = false;
-        let failed = rename_run(&opts, &mut fake);
-        assert_eq!((failed.failed, failed.saved, failed.renamed), (1, 0, 0));
-        assert!(!fake.fake.downloaded);
-        assert_eq!(std::fs::read(&clash).unwrap(), b"unrelated");
-        assert_eq!(std::fs::read(&old.path).unwrap(), bundle);
-        assert_eq!(std::fs::read(old.step_path.as_ref().unwrap()).unwrap(), step);
-        assert!(!opts.out_dir.join("state.rename").exists());
-        std::fs::remove_file(&clash).unwrap();
-        let retried = rename_run(&opts, &mut fake);
-        assert_eq!((retried.failed, retried.saved, retried.renamed), (0, 0, 1));
-        assert!(!fake.fake.downloaded);
-        let after = resume::load(opts.state_file.as_deref()).unwrap();
-        assert_eq!(std::fs::read(&after[0].path).unwrap(), bundle);
-        assert_eq!(std::fs::read(after[0].step_path.as_ref().unwrap()).unwrap(), step);
-        assert!(!old.path.exists());
-        assert!(!old.step_path.as_ref().unwrap().exists());
-    }
-}
-
-#[test]
-fn rename_onto_a_taken_bundle_name_uses_a_numbered_name() {
+fn rename_onto_a_taken_name_uses_a_numbered_name() {
+  // A taken bundle or STEP name: the pair moves to a numbered name; nothing is overwritten.
+  for extension in ["onshape-bundle", "step"] {
     let opts = rename_options();
     let mut fake = RenameFake::new();
     assert_eq!(rename_run(&opts, &mut fake).saved, 1);
-    let clash = opts.out_dir.join("Private document - Private tab.onshape-bundle");
+    let clash = opts.out_dir.join(format!("Private document - Private tab.{extension}"));
     std::fs::write(&clash, b"unrelated").unwrap();
     fake.renamed = true;
     fake.fake.downloaded = false;
@@ -3897,7 +3864,9 @@ fn rename_onto_a_taken_bundle_name_uses_a_numbered_name() {
     assert_eq!(std::fs::read(&clash).unwrap(), b"unrelated");
     let after = resume::load(opts.state_file.as_deref()).unwrap();
     assert_ne!(after[0].path, clash);
+    assert_ne!(after[0].step_path.as_ref(), Some(&clash));
     assert!(after[0].path.exists());
+  }
 }
 
 #[test]
