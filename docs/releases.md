@@ -1,4 +1,4 @@
-## Change notes before release
+# Change notes before release
 
 For each change, add a fragment, never a CHANGELOG.md: create
 `docs/release-notes/unreleased/<topic>.md` with one nonempty Markdown bullet
