@@ -420,6 +420,7 @@ fn event_json_contract() {
                 saved: 1,
                 failed: 0,
                 stopped: false,
+                halted: None,
             },
             "finished",
         ),
@@ -2425,6 +2426,7 @@ fn long_limit_halts_export_without_counting_untried_items() {
         Some(Event::Finished {
             failed: 0,
             stopped: false,
+            halted: Some("limit"),
             ..
         })
     ));
@@ -2498,7 +2500,7 @@ fn injected_disk_space_warns_and_stops_after_finished_files() {
             assert!(events
                 .borrow()
                 .iter()
-                .any(|e| matches!(e, Event::Finished { saved: 1, .. })));
+                .any(|e| matches!(e, Event::Finished { saved: 1, halted: Some("disk_full"), .. })));
         }
         assert_eq!(
             events
