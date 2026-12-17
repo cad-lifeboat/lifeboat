@@ -608,6 +608,15 @@ function beginRun(job) {
   }
 }
 
+// One plain sentence per fixed halt code the CLI and window report with `finished`.
+const ONSHAPE_HALT = {
+  limit: "Onshape's request allowance is used up; continue later.",
+  disk_full: 'The output disk is full. Free some space or choose another folder, then run it again.',
+  signed_out: 'Onshape stopped giving access. Sign in to Onshape again, then run it again.',
+  network: 'Onshape could not be reached. Check the internet connection, then run it again.',
+  other: 'The export stopped early. Check lifeboat-onshape.log in the output folder, then run it again.',
+};
+
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
@@ -616,6 +625,7 @@ function endRun(state, text) {
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
+    if (state === 'failed' && onshapeSummary.halted) guidance = ONSHAPE_HALT[onshapeSummary.halted] || ONSHAPE_HALT.other;
     if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
     if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
@@ -727,7 +737,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0 };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '' };
       break;
     case 'ended':
       endRun(ev.state, ev.message);

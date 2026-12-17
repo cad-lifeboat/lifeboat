@@ -61,7 +61,9 @@ finished summary (or the requested help or version).
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
-| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted) |
+
+`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `signed_out`, `network`, or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 

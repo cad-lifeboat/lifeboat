@@ -484,6 +484,7 @@ fn main() {
             skipped: 0,
             renamed: 0,
             stopped: false,
+            halted: None,
         });
         let line = if json {
             finished_line(&event, code)
@@ -525,6 +526,7 @@ mod tests {
             skipped: 0,
             renamed: 0,
             stopped: false,
+            halted: None,
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -558,6 +560,7 @@ mod tests {
                 skipped: 3,
                 renamed: 0,
                 stopped: true,
+                halted: Some("limit"),
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -589,6 +592,7 @@ mod tests {
             }
             if kind == "finished" {
                 assert_eq!(value["exit_code"], 130);
+                assert_eq!(value["halted"], "limit");
             }
         }
     }
@@ -792,6 +796,7 @@ mod tests {
                 saved: 1,
                 failed: 0,
                 stopped: false,
+                halted: None,
             },
         ];
         let types = [

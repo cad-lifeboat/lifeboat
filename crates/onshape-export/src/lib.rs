@@ -71,6 +71,9 @@ pub enum Event {
         saved: usize,
         failed: usize,
         stopped: bool,
+        /// Why the run halted: a fixed code, never the message. Absent otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        halted: Option<&'static str>,
     },
 }
 /// Prepare a selected output folder for filesystem operations.
@@ -271,6 +274,7 @@ pub fn export(
             saved: 0,
             failed: 1,
             stopped: false,
+            halted: None,
         });
     }
     result
@@ -687,6 +691,11 @@ pub fn export_with_free_space(
                 summary.failed += 1;
                 summary.record_failure(reason);
                 summary.halted = Some(reason.into());
+                halt_code = if reason == disk::FULL {
+                    HaltCode::DiskFull
+                } else {
+                    HaltCode::Other
+                };
                 events(Event::Error {
                     plain: reason.into(),
                 });
@@ -701,6 +710,7 @@ pub fn export_with_free_space(
         saved: summary.saved,
         failed: summary.failed,
         stopped: summary.stopped,
+        halted: (summary.halted.is_some() && !summary.stopped).then(|| halt_code.as_str()),
     });
     Ok(summary)
 }
