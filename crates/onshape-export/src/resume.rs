@@ -906,7 +906,8 @@ mod rename_tests {
         let dir = crate::test_support::tmp_dir("rename-pair");
         let progress = dir.join("state");
         let old = dir.join("old.onshape-bundle");
-        std::fs::write(&old, b"bundle payload").unwrap();
+        std::fs::write(&old, bundle::zip(&[("manifest.json".to_owned(), b"{}".to_vec())])).unwrap();
+        let payload = std::fs::read(&old).unwrap();
         let mut state = State::default();
         state.push(HostedRecord {
             host: "cad.onshape.com".into(),
@@ -963,7 +964,7 @@ mod rename_tests {
         let recovered = load(Some(&progress)).unwrap();
         assert_eq!(recovered[0].path, new);
         assert!(!old.exists());
-        assert_eq!(std::fs::read(&recovered[0].path).unwrap(), b"STEP payload");
+        assert_eq!(std::fs::read(&recovered[0].path).unwrap(), payload);
     }
 
     #[test]
