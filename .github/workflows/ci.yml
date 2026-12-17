@@ -47,6 +47,9 @@ jobs:
           python-version: "3.12"
       - name: Reference requester protocol tests
         run: python -m unittest discover -s scripts -p "test_job_requester.py"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - name: UI tests
         run: node --test --experimental-test-isolation=none --test-reporter=tap ui/app.test.cjs
       - name: Real browser tests (Chrome on all platforms)
