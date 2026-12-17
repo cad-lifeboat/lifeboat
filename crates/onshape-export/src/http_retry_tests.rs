@@ -327,7 +327,7 @@ fn http_expired_credentials_mid_run() {
         (200, Ok("renewed")),
         (
             401,
-            Err("Onshape refused access to this document. Check that this account can open it."),
+            Err("Onshape refused access to this document: the Onshape account you're signed in as has no access to it. Ask the owner to share it with that account, or sign in with one that has access."),
         ),
     ] {
         run(

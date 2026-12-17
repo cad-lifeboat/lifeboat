@@ -537,7 +537,7 @@ fn sign_in_lost_retries_once_after_polling() {
                 ("/document", status, ""),
                 ("/users/sessioninfo", status, ""),
                 ("/users/sessioninfo", 200, ""),
-                ("/users/sessioninfo", 200, "{}"),
+                ("/users/sessioninfo", 200, r#"{"name":"Test Person"}"#),
                 ("/document", retry_status, "ok"),
             ]));
             let clock = FakeClock(RefCell::new(UNIX_EPOCH));
@@ -556,7 +556,9 @@ fn sign_in_lost_retries_once_after_polling() {
             } else {
                 assert_eq!(
                     result.unwrap_err(),
-                    "Onshape refused access to this document. Check that this account can open it."
+                    "Onshape refused access to this document: the Onshape account you're signed in as \
+                     (Test Person) has no access to it. Ask the owner to share it with that account, \
+                     or sign in with one that has access."
                 );
             }
             assert_eq!(clock.now(), UNIX_EPOCH + Duration::from_secs(10));
@@ -571,6 +573,81 @@ fn sign_in_lost_retries_once_after_polling() {
             assert!(transport.0.is_empty());
         }
     }
+}
+
+#[test]
+fn not_found_names_no_cause_and_names_the_account() {
+    const DOC: &str = "/documents/0123456789abcdef01234567";
+    const TAB: &str = "/partstudios/d/0123456789abcdef01234567/m/m/e/e/features";
+    let account_text =
+        "Onshape couldn't find this document. The link may be wrong, the document may \
+        have been deleted, or it isn't shared with the Onshape account you're signed in as \
+        (Test Person). Open the link in a browser to check. (Onshape answered 404)";
+    let tab_text =
+        "Onshape couldn't find this document or tab. The link may be wrong, the document \
+        or tab may have been deleted, or it isn't shared with the Onshape account you're signed in \
+        as (Test Person). Open the link in a browser to check. (Onshape answered 404)";
+    let unknown_text =
+        "Onshape couldn't find this document. The link may be wrong, the document may \
+        have been deleted, or it isn't shared with the Onshape account you're signed in as. Open \
+        the link in a browser to check. (Onshape answered 404)";
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let sink = |_: Event| {};
+    let mut transport = Scripted(std::collections::VecDeque::from([
+        ("/users/sessioninfo", 200, r#"{"name":" Test Person "}"#),
+        (DOC, 404, ""),
+        (TAB, 404, ""),
+    ]));
+    let mut f = Fetcher::new(
+        &mut transport,
+        &clock,
+        &sink,
+        Arc::new(AtomicBool::new(false)),
+        Duration::ZERO,
+    );
+    f.wait_for_sign_in(false).unwrap();
+    let error = f.text("GET", DOC, "", None).unwrap_err();
+    assert_eq!(error, account_text);
+    assert!(fetch::only_this_item(&error));
+    assert_eq!(f.text("GET", TAB, "", None).unwrap_err(), tab_text);
+    // No usable name (none, or one with a line break): the sentence still reads right.
+    for body in ["{}", r#"{"name":"Two\nlines"}"#] {
+        let mut transport = Scripted(std::collections::VecDeque::from([
+            ("/users/sessioninfo", 200, body),
+            (DOC, 404, ""),
+        ]));
+        let mut f = Fetcher::new(
+            &mut transport,
+            &clock,
+            &sink,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.wait_for_sign_in(false).unwrap();
+        assert_eq!(f.text("GET", DOC, "", None).unwrap_err(), unknown_text);
+    }
+    // The window's counted summary carries no name, and says the same three causes.
+    let mut summary = Summary {
+        failed: 1,
+        ..Default::default()
+    };
+    summary.record_failure(&error);
+    assert_eq!(
+        summary.failure_guidance(),
+        "1 failed: Onshape couldn't find the document. The link may be wrong, the document may \
+         have been deleted, or it isn't shared with the Onshape account you're signed in as. Open \
+         the link in a browser to check."
+    );
+    let mut summary = Summary {
+        failed: 1,
+        ..Default::default()
+    };
+    summary.record_failure(&fetch::refused_message(" (Test Person)"));
+    assert_eq!(
+        summary.failure_guidance(),
+        "1 failed: Onshape refused access: the Onshape account you're signed in as has no access \
+         to the document."
+    );
 }
 
 #[test]
