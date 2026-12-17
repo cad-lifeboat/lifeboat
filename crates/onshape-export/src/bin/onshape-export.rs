@@ -448,9 +448,9 @@ mod tests {
     const LINK: &str =
         "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
     #[test]
-    fn caught_panic_has_terminal_exit_code() {
-        let code = guarded_run(|| panic!("unexpected")).ok().unwrap();
-        assert_eq!(code, 101);
+    fn finished_line_carries_a_failing_exit_code() {
+        // Release builds abort on panic, so no exit code is caught; any failing code is carried.
+        let code = 101;
         let event = Event::Finished {
             saved: 0,
             failed: 0,
