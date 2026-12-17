@@ -415,6 +415,7 @@ fn event_json_contract() {
         ),
         (
             Event::Finished {
+                renamed: 2,
                 skipped: 0,
                 saved: 1,
                 failed: 0,
@@ -426,6 +427,9 @@ fn event_json_contract() {
     for (event, tag) in events {
         let value = serde_json::to_value(event).unwrap();
         assert_eq!(value["type"], tag);
+        if tag == "finished" {
+            assert_eq!(value["renamed"], 2);
+        }
         assert!(value.get("event").is_none());
         if tag == "no_step" {
             assert_eq!(value, json!({"type":"no_step","part_studio":"Sketches"}));
@@ -3933,8 +3937,17 @@ fn rename_options() -> Options {
     opts
 }
 fn rename_run(opts: &Options, fake: &mut RenameFake) -> Summary {
-    export_with_transport(&[link()], opts, &|_| {}, Arc::new(AtomicBool::new(false)),
-        fake, &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap()
+    let events = RefCell::new(Vec::new());
+    let summary = export_with_transport(
+        &[link()], opts, &|event| events.borrow_mut().push(event),
+        Arc::new(AtomicBool::new(false)), fake,
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+    ).unwrap();
+    let events = events.borrow();
+    let finished = serde_json::to_value(events.last().unwrap()).unwrap();
+    assert_eq!(finished["type"], "finished");
+    assert_eq!(finished["renamed"], summary.renamed);
+    summary
 }
 
 #[test]

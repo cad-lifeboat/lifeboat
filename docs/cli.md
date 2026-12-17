@@ -38,7 +38,9 @@ Each line has a `type`. Ignore types and fields you do not know.
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
-| `finished` | `saved`, `failed`, `skipped` (integers), `stopped` (boolean) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean) |
+
+`renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 
 Texts, paths, and names can hold document names: keep them on the computer.
 

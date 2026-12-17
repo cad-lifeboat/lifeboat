@@ -1680,3 +1680,23 @@ test('local socket helper allows a successful listener', async () => {
   assert.equal(await listenLocally({ skip() { assert.fail('unexpected skip'); } }, server), true);
   assert.equal(server.listenerCount('error'), 0);
 });
+
+
+test('Onshape summaries include renamed counts only when nonzero', () => {
+  for (const state of ['done', 'failed', 'canceled']) {
+    for (const renamed of [undefined, 0, 1, 500]) {
+      const a = app();
+      a.run('beginRun(null)');
+      a.run('handleEvent(' + JSON.stringify({
+        type: 'finished', saved: 2, failed: 1, skipped: 3, renamed,
+      }) + ')');
+      a.run('handleEvent(' + JSON.stringify({type: 'ended', state}) + ')');
+      const text = a.el('o-step-text').textContent;
+      const counts = '2 saved, 1 failed, 3 already saved' +
+        (renamed ? ', ' + renamed + ' renamed' : '') + '.';
+      assert.ok(text.includes(counts), text);
+      assert.equal((text.match(/renamed/g) || []).length, renamed ? 1 : 0);
+      assert.equal(a.el('o-step-text').classList.contains('error'), state === 'failed');
+    }
+  }
+});
