@@ -36,9 +36,65 @@ class NewNotesTests(unittest.TestCase):
                          self.template[self.template.index('## Download'):].replace('0.1.7', '0.2.0'))
         self.assertEqual(list(findings(text)), [])
 
+    def test_collects_fragments_in_filename_order_and_removes_only_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        (pending / 'z-last.md').write_text('- Last change.\n')
+        (pending / 'a-first.md').write_text('- First change.\n')
+        (pending / '.gitkeep').touch()
+        original = (self.notes / 'v0.1.10.md').read_text()
+        text = new_notes(self.root, '0.2.0').read_text()
+        self.assertIn('## Changes\n\n- First change.\n- Last change.\n', text)
+        self.assertEqual([p.name for p in pending.iterdir()], ['.gitkeep'])
+        self.assertEqual((self.notes / 'v0.1.10.md').read_text(), original)
+
+    def test_invalid_fragments_leave_all_inputs_untouched(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        good = pending / 'a-good.md'
+        good.write_text('- Keep this change.\n')
+        bad = pending / 'z-bad.md'
+        for invalid in ('', 'Plain text', '- ', '- First\n- Second', '- First\ncontinued'):
+            with self.subTest(invalid=invalid):
+                bad.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    new_notes(self.root, '0.2.0')
+                self.assertFalse((self.notes / 'v0.2.0.md').exists())
+                self.assertEqual(good.read_text(), '- Keep this change.\n')
+                self.assertEqual(bad.read_text(), invalid)
+
+    def test_existing_notes_preserve_pending_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        fragment = pending / 'keep.md'
+        fragment.write_text('- Keep this change.\n')
+        with self.assertRaises(FileExistsError):
+            new_notes(self.root, '0.1.10')
+        self.assertTrue(fragment.exists())
+
+    def test_notes_cli_requires_stable_tag_and_collects_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        fragment = pending / 'change.md'
+        fragment.write_text('- A change.\n')
+        script = Path(__file__).with_name('release.py').resolve()
+        for args in ([], ['--tag', '../escape'], ['--tag', '1.2.3'],
+                     ['--tag', 'v1.2.3-rc.1']):
+            result = subprocess.run([sys.executable, str(script), 'notes', *args],
+                                    cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(fragment.exists())
+        result = subprocess.run([sys.executable, str(script), 'notes',
+                                 '--tag', 'v0.2.0', '--fbe', '0.7.0'],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('## Changes\n\n- A change.', (self.notes / 'v0.2.0.md').read_text())
+        self.assertFalse(fragment.exists())
+
     def test_optional_fbe_has_placeholder_without_stale_version(self):
         text = new_notes(self.root, '0.2.0').read_text()
         self.assertIn('## Fusion\n\nTODO:', text)
+        self.assertIn('## Changes\n\nTODO: Describe changes.', text)
         self.assertNotIn('0.6.1', text)
         self.assertEqual(list(findings(text)), [])
 
