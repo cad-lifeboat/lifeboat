@@ -2369,14 +2369,16 @@ fn log_keeps_item_names_status_and_one_line_per_item() {
     item_log(
         &mut log,
         &FakeClock(RefCell::new(UNIX_EPOCH)),
-        "Document",
-        "Tab",
+        ("private-host", "private-document-id", "private-element-id"),
         "failed: refusal\n(Onshape answered 400)",
+        None,
+        UNIX_EPOCH,
     )
     .unwrap();
     let text = std::fs::read_to_string(path).unwrap();
     assert_eq!(text.lines().count(), 1);
-    assert!(text.contains("1970-01-01T00:00:00Z\tDocument / Tab\tfailed"));
+    assert!(text.starts_with("1970-01-01T00:00:00Z\t"));
+    assert!(text.ends_with("\tfailed\t-\t0.000\n"));
     assert!(!text.contains("Onshape answered 400"));
     std::fs::remove_dir_all(out).unwrap();
 }
@@ -3756,8 +3758,8 @@ fn competing_run_does_not_interleave_and_notices_once() {
 fn log_does_not_persist_transport_credentials() {
     let out = dir();
     let mut log = run_log::RunLog::open(&out, &|_| {});
-    item_log(&mut log, &FakeClock(RefCell::new(UNIX_EPOCH)), "Document", "Tab",
-        "failed: Cookie: onshape-session=COOKIE_MARKER Authorization: Bearer TOKEN_MARKER").unwrap();
+    item_log(&mut log, &FakeClock(RefCell::new(UNIX_EPOCH)), ("host", "document", "element"),
+        "failed: Cookie: onshape-session=COOKIE_MARKER Authorization: Bearer TOKEN_MARKER", None, UNIX_EPOCH).unwrap();
     let text = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
     assert!(!text.contains("COOKIE_MARKER"));
     assert!(!text.contains("TOKEN_MARKER"));
@@ -4005,9 +4007,31 @@ fn rename_log_omits_document_and_tab_names() {
     fake.renamed = true;
     assert_eq!(rename_run(&opts, &mut fake).renamed, 1);
     let log = std::fs::read_to_string(opts.out_dir.join("lifeboat-onshape.log")).unwrap();
-    let lines: Vec<_> = log.lines().filter(|line| line.ends_with("renamed")).collect();
+    let lines: Vec<_> = log.lines().filter(|line| line.split('\t').nth(2) == Some("renamed")).collect();
     assert_eq!(lines.len(), 1);
-    for name in ["Private document", "Private tab", "Part Studio"] {
-        assert!(!lines[0].contains(name));
+    for name in ["Private document", "Private tab", "Part Studio", ID] {
+        assert!(!log.contains(name));
+    }
+}
+
+#[test]
+fn item_log_format_has_stable_private_id_bytes_and_seconds() {
+    let out = dir();
+    let mut log = run_log::RunLog::open(&out, &|_| {});
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH + Duration::from_millis(1250)));
+    for outcome in ["saved", "skipped", "renamed", "failed"] {
+        item_log(&mut log, &clock,
+            ("private-host", "private-document-id", "private-element-id"),
+            outcome, (outcome == "saved").then_some(12345), UNIX_EPOCH).unwrap();
+    }
+    let text = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
+    assert_eq!(text.lines().count(), 4);
+    for (line, outcome) in text.lines().zip(["saved", "skipped", "renamed", "failed"]) {
+        let columns: Vec<_> = line.split('\t').collect();
+        assert_eq!(columns, vec!["1970-01-01T00:00:01Z", "7ed7f660", outcome,
+            if outcome == "saved" { "12345" } else { "-" }, "1.250"]);
+    }
+    for secret in ["private-host", "private-document-id", "private-element-id", "Private document", "Private tab"] {
+        assert!(!text.contains(secret));
     }
 }
