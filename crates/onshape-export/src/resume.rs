@@ -234,6 +234,10 @@ pub(crate) fn rename_saved(
             moves.push((step.clone(), destination.with_extension("step")));
         }
     }
+    // Check the whole pair before moving either file. A clash is retried next run.
+    if moves.iter().any(|(_, new)| new.exists()) {
+        return Err(RENAME_ERROR.into());
+    }
     let mut next = serde_json::to_value(&*state).map_err(bundle::save_error)?;
     for row in next.as_array_mut().unwrap() {
         if row["host"].as_str().unwrap_or("cad.onshape.com") == host
@@ -511,6 +515,43 @@ mod unit_tests {
     }
     const MANIFEST: &[u8] =
         br#"{"document":{"id":"d1","microversion":"m1","host":"acme.onshape.com"},"root_element":"e1"}"#;
+
+    #[test]
+    fn interrupted_rename_finishes_linked_pair_on_next_load() {
+        let dir = tmp_dir("interrupted-rename");
+        let old = bundle_file(&dir, "old.onshape-bundle", &[("manifest.json", b"{}")]);
+        let old_step = dir.join("old.step");
+        std::fs::write(&old_step, b"STEPDATA").unwrap();
+        let bytes = std::fs::read(&old).unwrap();
+        let new = dir.join("new.onshape-bundle");
+        let new_step = dir.join("new.step");
+        let progress = dir.join("state.json");
+        let mut state = State::default();
+        let mut row = record(&old);
+        row.step_path = Some(old_step.clone());
+        state.push(row);
+        store(Some(&progress), &state).unwrap();
+        let mut next = serde_json::to_value(&state).unwrap();
+        next[0]["path"] = json!(new);
+        next[0]["step_path"] = json!(new_step);
+        let plan = Rename {
+            moves: vec![(old.clone(), new.clone()), (old_step.clone(), new_step.clone())],
+            state: next,
+        };
+        store(Some(&journal(&progress)), &plan).unwrap();
+        // Exact crash boundary: the bundle link exists but its old name still exists.
+        std::fs::hard_link(&old, &new).unwrap();
+        let recovered = load(Some(&progress)).unwrap();
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].path, new);
+        assert_eq!(recovered[0].step_path.as_ref(), Some(&new_step));
+        assert_eq!(std::fs::read(&new).unwrap(), bytes);
+        assert_eq!(std::fs::read(&new_step).unwrap(), b"STEPDATA");
+        assert!(!old.exists());
+        assert!(!old_step.exists());
+        assert!(!journal(&progress).exists());
+        assert_eq!(load(Some(&progress)).unwrap()[0].path, new);
+    }
 
     #[test]
     fn default_host_is_left_out_of_the_file_and_filled_on_read() {
