@@ -16,7 +16,10 @@ struct FakeHttp {
 
 impl FakeHttp {
     fn new() -> FakeHttp {
-        FakeHttp { pages: HashMap::new(), asked: RefCell::new(Vec::new()) }
+        FakeHttp {
+            pages: HashMap::new(),
+            asked: RefCell::new(Vec::new()),
+        }
     }
     fn page(mut self, url: &str, body: impl Into<Vec<u8>>) -> FakeHttp {
         self.pages.insert(url.into(), Ok(body.into()));
@@ -25,9 +28,18 @@ impl FakeHttp {
 }
 
 impl Http for FakeHttp {
-    fn get(&self, url: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+    fn get(
+        &self,
+        url: &str,
+        limit: usize,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Vec<u8>, String> {
         self.asked.borrow_mut().push(url.into());
-        let body = self.pages.get(url).cloned().unwrap_or_else(|| Err("no connection".into()))?;
+        let body = self
+            .pages
+            .get(url)
+            .cloned()
+            .unwrap_or_else(|| Err("no connection".into()))?;
         if body.len() > limit {
             return Err("too large".into());
         }
@@ -37,7 +49,10 @@ impl Http for FakeHttp {
 }
 
 fn sha(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn addin_zip(version: &str) -> Vec<u8> {
@@ -46,15 +61,32 @@ fn addin_zip(version: &str) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(&mut buffer);
         let options = zip::write::SimpleFileOptions::default();
         let top = format!("FusionBulkExport-{version}");
-        zip.start_file(format!("{top}/README.txt"), options).unwrap();
+        zip.start_file(format!("{top}/README.txt"), options)
+            .unwrap();
         zip.write_all(b"readme").unwrap();
-        zip.start_file(format!("{top}/FusionBulkExport/FusionBulkExport.manifest"), options).unwrap();
+        zip.start_file(
+            format!("{top}/FusionBulkExport/FusionBulkExport.manifest"),
+            options,
+        )
+        .unwrap();
         write!(zip, "{{\"type\": \"addin\", \"version\": \"{version}\"}}").unwrap();
-        zip.start_file(format!("{top}/FusionBulkExport/FusionBulkExport.py"), options).unwrap();
+        zip.start_file(
+            format!("{top}/FusionBulkExport/FusionBulkExport.py"),
+            options,
+        )
+        .unwrap();
         zip.write_all(b"# add-in").unwrap();
-        zip.start_file(format!("{top}/FusionBulkExport/fusion_bulk_export/core.py"), options).unwrap();
+        zip.start_file(
+            format!("{top}/FusionBulkExport/fusion_bulk_export/core.py"),
+            options,
+        )
+        .unwrap();
         zip.write_all(b"# core").unwrap();
-        zip.start_file(format!("{top}/FusionBulkExport/install-stamp.json"), options).unwrap();
+        zip.start_file(
+            format!("{top}/FusionBulkExport/install-stamp.json"),
+            options,
+        )
+        .unwrap();
         write!(zip, "{{\"version\": \"{version}\", \"sha256\": \"x\"}}").unwrap();
         for required in [
             "fusion_bulk_export/__init__.py",
@@ -132,17 +164,30 @@ struct Dirs {
 fn dirs() -> Dirs {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().to_path_buf();
-    Dirs { addins: root.join("AddIns"), home: root.join("home"), previous: root.join("previous"), _temp: temp }
+    Dirs {
+        addins: root.join("AddIns"),
+        home: root.join("home"),
+        previous: root.join("previous"),
+        _temp: temp,
+    }
 }
 
 impl Dirs {
     fn target(&self) -> Target<'_> {
-        Target { addins: &self.addins, home: &self.home, previous_dir: &self.previous }
+        Target {
+            addins: &self.addins,
+            home: &self.home,
+            previous_dir: &self.previous,
+        }
     }
     fn put_installed(&self, version: &str) {
         let dir = self.addins.join(ADDIN_NAME);
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("FusionBulkExport.manifest"), format!("{{\"version\": \"{version}\"}}")).unwrap();
+        fs::write(
+            dir.join("FusionBulkExport.manifest"),
+            format!("{{\"version\": \"{version}\"}}"),
+        )
+        .unwrap();
         fs::write(dir.join("errors.log"), "old run").unwrap();
     }
     fn agent_file(&self, busy: Option<&str>, updated: &str, pid: u32) {
@@ -155,7 +200,10 @@ impl Dirs {
 
 fn now_iso() -> String {
     // Seconds since the epoch -> a UTC ISO time string, through the library's own parser's inverse.
-    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
     let days = secs.div_euclid(86400);
     let rem = secs.rem_euclid(86400);
     // civil_from_days
@@ -169,7 +217,12 @@ fn now_iso() -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000000+00:00", rem / 3600, rem % 3600 / 60, rem % 60)
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000000+00:00",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
 }
 
 fn no_progress() -> impl FnMut(&str, u64, Option<u64>) {
@@ -195,7 +248,16 @@ fn an_unknown_protocol_falls_back_to_the_newest_older_compatible_release() {
     let old = addin_zip("9.5.1");
     let http = FakeHttp::new()
         .page(LATEST_RELEASE_INFO_URL, info("9.6.0", 2, &new))
-        .page(RELEASES_API_URL, api_list(&[("9.7.0", true, false), ("9.6.1", false, true), ("9.6.0", false, false), ("9.5.1", false, false), ("9.5.0", false, false)]))
+        .page(
+            RELEASES_API_URL,
+            api_list(&[
+                ("9.7.0", true, false),
+                ("9.6.1", false, true),
+                ("9.6.0", false, false),
+                ("9.5.1", false, false),
+                ("9.5.0", false, false),
+            ]),
+        )
         .page(&info_url("9.6.0"), info("9.6.0", 2, &new))
         .page(&info_url("9.5.1"), info("9.5.1", 1, &old));
     let offer = choose_offer(&http);
@@ -204,7 +266,9 @@ fn an_unknown_protocol_falls_back_to_the_newest_older_compatible_release() {
     assert!(offer.note.unwrap().contains("9.6.0"));
     // Drafts and pre-releases were never read.
     let asked = http.asked.borrow();
-    assert!(!asked.iter().any(|u| u.contains("9.7.0") || u.contains("9.6.1")));
+    assert!(!asked
+        .iter()
+        .any(|u| u.contains("9.7.0") || u.contains("9.6.1")));
 }
 
 #[test]
@@ -291,9 +355,18 @@ fn the_built_in_zip_matches_its_published_checksum_and_version() {
         serde_json::from_reader(archive.by_name(&manifest_name).unwrap()).unwrap();
     assert_eq!(manifest["version"].as_str(), Some(BUILTIN_VERSION));
     let d = dirs();
-    let done = install_offer(&FakeHttp::new(), &Offer::built_in(None), &d.target(), &mut no_progress()).unwrap();
+    let done = install_offer(
+        &FakeHttp::new(),
+        &Offer::built_in(None),
+        &d.target(),
+        &mut no_progress(),
+    )
+    .unwrap();
     assert_eq!(done.version, BUILTIN_VERSION);
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some(BUILTIN_VERSION)
+    );
 }
 
 // --- installing -------------------------------------------------------------------------------
@@ -302,16 +375,24 @@ fn the_built_in_zip_matches_its_published_checksum_and_version() {
 fn installs_into_an_empty_addins_folder() {
     let d = dirs();
     let zip = addin_zip("9.5.0");
-    let http = FakeHttp::new().page(&zip_url("9.5.0"), zip.clone()).page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &zip));
+    let http = FakeHttp::new()
+        .page(&zip_url("9.5.0"), zip.clone())
+        .page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &zip));
     let offer = choose_offer(&http);
     let mut phases = Vec::new();
-    let done = install_offer(&http, &offer, &d.target(), &mut |phase, _, _| phases.push(phase.to_owned())).unwrap();
+    let done = install_offer(&http, &offer, &d.target(), &mut |phase, _, _| {
+        phases.push(phase.to_owned())
+    })
+    .unwrap();
     assert_eq!(done.previous, None);
     assert!(!done.restart_fusion);
     let dir = d.addins.join(ADDIN_NAME);
     assert!(dir.join("FusionBulkExport.py").is_file());
     assert!(dir.join("fusion_bulk_export").join("core.py").is_file());
-    assert!(!dir.join("README.txt").exists(), "only the add-in folder is installed");
+    assert!(
+        !dir.join("README.txt").exists(),
+        "only the add-in folder is installed"
+    );
     assert!(!d.addins.join(".FusionBulkExport-installing").exists());
     assert!(phases.contains(&"download".to_owned()) && phases.contains(&"install".to_owned()));
 }
@@ -324,10 +405,20 @@ fn an_update_moves_the_old_folder_out_of_addins_and_keeps_it() {
     let done = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap();
     let previous = done.previous.unwrap();
     assert!(previous.starts_with(&d.previous));
-    assert_eq!(fs::read_to_string(previous.join("errors.log")).unwrap(), "old run");
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("9.5.0"));
+    assert_eq!(
+        fs::read_to_string(previous.join("errors.log")).unwrap(),
+        "old run"
+    );
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("9.5.0")
+    );
     // Only one add-in folder is left in AddIns for Fusion to list.
-    let names: Vec<_> = fs::read_dir(&d.addins).unwrap().flatten().map(|e| e.file_name()).collect();
+    let names: Vec<_> = fs::read_dir(&d.addins)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
     assert_eq!(names, vec![std::ffi::OsString::from(ADDIN_NAME)]);
 }
 
@@ -336,9 +427,22 @@ fn a_bad_checksum_is_refused_and_nothing_is_written() {
     let d = dirs();
     d.put_installed("0.4.2");
     let zip = addin_zip("9.5.0");
-    let error = install_zip(&zip, &"0".repeat(64), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
-    assert!(matches!(&error, InstallError::Refused(t) if t.contains("checksum")), "{error}");
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.4.2"));
+    let error = install_zip(
+        &zip,
+        &"0".repeat(64),
+        "9.5.0",
+        &d.target(),
+        &mut no_progress(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&error, InstallError::Refused(t) if t.contains("checksum")),
+        "{error}"
+    );
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.4.2")
+    );
     assert!(!d.previous.exists());
 }
 
@@ -346,7 +450,8 @@ fn a_bad_checksum_is_refused_and_nothing_is_written() {
 fn a_zip_with_another_version_inside_is_refused() {
     let d = dirs();
     let zip = addin_zip("0.4.9");
-    let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    let error =
+        install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
     assert!(matches!(error, InstallError::Refused(_)));
     assert!(installed(&d.addins).is_none());
 }
@@ -356,10 +461,22 @@ fn a_newer_installed_add_in_is_never_downgraded() {
     let d = dirs();
     d.put_installed("99.0.0");
     let zip = addin_zip("9.5.0");
-    let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
-    assert!(matches!(&error, InstallError::Refused(t) if t.contains("newer")), "{error}");
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
-    assert_eq!(plan(installed(&d.addins).as_ref(), "9.5.0"), Plan::InstalledIsNewer { installed: "99.0.0".into() });
+    let error =
+        install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    assert!(
+        matches!(&error, InstallError::Refused(t) if t.contains("newer")),
+        "{error}"
+    );
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("99.0.0")
+    );
+    assert_eq!(
+        plan(installed(&d.addins).as_ref(), "9.5.0"),
+        Plan::InstalledIsNewer {
+            installed: "99.0.0".into()
+        }
+    );
 }
 
 #[test]
@@ -368,9 +485,16 @@ fn nothing_is_replaced_while_fusion_exports() {
     d.put_installed("0.4.2");
     d.agent_file(Some("button"), &now_iso(), std::process::id());
     let zip = addin_zip("9.5.0");
-    let error = install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
-    assert!(matches!(&error, InstallError::Refused(t) if t.contains("exporting")), "{error}");
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.4.2"));
+    let error =
+        install_zip(&zip, &sha(&zip), "9.5.0", &d.target(), &mut no_progress()).unwrap_err();
+    assert!(
+        matches!(&error, InstallError::Refused(t) if t.contains("exporting")),
+        "{error}"
+    );
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.4.2")
+    );
 }
 
 #[test]
@@ -389,7 +513,11 @@ fn a_developer_link_is_left_alone() {
     let d = dirs();
     let checkout = d.home.join("checkout");
     fs::create_dir_all(&checkout).unwrap();
-    fs::write(checkout.join("FusionBulkExport.manifest"), "{\"version\": \"0.1.0\"}").unwrap();
+    fs::write(
+        checkout.join("FusionBulkExport.manifest"),
+        "{\"version\": \"0.1.0\"}",
+    )
+    .unwrap();
     fs::create_dir_all(&d.addins).unwrap();
     std::os::unix::fs::symlink(&checkout, d.addins.join(ADDIN_NAME)).unwrap();
     let zip = addin_zip("9.5.0");
@@ -400,7 +528,10 @@ fn a_developer_link_is_left_alone() {
 #[test]
 fn old_copies_are_pruned_to_the_newest_three() {
     let d = dirs();
-    for (i, version) in ["0.4.0", "0.4.1", "0.4.2", "0.4.3", "9.5.0"].iter().enumerate() {
+    for (i, version) in ["0.4.0", "0.4.1", "0.4.2", "0.4.3", "9.5.0"]
+        .iter()
+        .enumerate()
+    {
         if i > 0 {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -417,12 +548,25 @@ fn agent_file_rules() {
     let d = dirs();
     let never = |_: u32| false;
     let always = |_: u32| true;
-    assert_eq!(agent_at(&d.home, SystemTime::now(), &never), Agent::NotRunning);
+    assert_eq!(
+        agent_at(&d.home, SystemTime::now(), &never),
+        Agent::NotRunning
+    );
     d.agent_file(Some("job"), &now_iso(), 1);
-    assert!(agent_at(&d.home, SystemTime::now(), &never).is_busy(), "fresh heartbeat: running");
+    assert!(
+        agent_at(&d.home, SystemTime::now(), &never).is_busy(),
+        "fresh heartbeat: running"
+    );
     let later = SystemTime::now() + Duration::from_secs(600);
-    assert!(agent_at(&d.home, later, &always).is_busy(), "stale heartbeat, Fusion alive: still busy");
-    assert_eq!(agent_at(&d.home, later, &never), Agent::NotRunning, "stale heartbeat, Fusion gone");
+    assert!(
+        agent_at(&d.home, later, &always).is_busy(),
+        "stale heartbeat, Fusion alive: still busy"
+    );
+    assert_eq!(
+        agent_at(&d.home, later, &never),
+        Agent::NotRunning,
+        "stale heartbeat, Fusion gone"
+    );
 }
 
 #[test]
@@ -437,27 +581,45 @@ fn agent_reports_optional_fusion_call() {
         value["fusion_call"] = serde_json::json!({"kind": kind, "seconds": 961});
         fs::write(&path, value.to_string()).unwrap();
         let agent = agent_at(&d.home, SystemTime::now(), &|_| true);
-        assert!(matches!(&agent, Agent::Running { fusion_call: Some(call), .. }
-            if call.kind == kind && call.seconds == 961.0));
-        assert_eq!(serde_json::to_value(agent).unwrap()["fusion_call"],
-            serde_json::json!({"kind": kind, "seconds": 961.0}));
+        assert!(
+            matches!(&agent, Agent::Running { fusion_call: Some(call), .. }
+            if call.kind == kind && call.seconds == 961.0)
+        );
+        assert_eq!(
+            serde_json::to_value(agent).unwrap()["fusion_call"],
+            serde_json::json!({"kind": kind, "seconds": 961.0})
+        );
     }
-    for call in [serde_json::Value::Null, serde_json::json!({"kind": "unknown", "seconds": 900}),
+    for call in [
+        serde_json::Value::Null,
+        serde_json::json!({"kind": "unknown", "seconds": 900}),
         serde_json::json!({"kind": "open", "seconds": -1}),
-        serde_json::json!({"kind": "open", "seconds": "900"})] {
+        serde_json::json!({"kind": "open", "seconds": "900"}),
+    ] {
         value["fusion_call"] = call;
         fs::write(&path, value.to_string()).unwrap();
-        assert!(matches!(agent_at(&d.home, SystemTime::now(), &|_| true),
-            Agent::Running { fusion_call: None, .. }));
+        assert!(matches!(
+            agent_at(&d.home, SystemTime::now(), &|_| true),
+            Agent::Running {
+                fusion_call: None,
+                ..
+            }
+        ));
     }
     d.agent_file(Some("job"), &now_iso(), 1);
-    assert_eq!(serde_json::to_value(agent_at(&d.home, SystemTime::now(), &|_| true)).unwrap(), old);
+    assert_eq!(
+        serde_json::to_value(agent_at(&d.home, SystemTime::now(), &|_| true)).unwrap(),
+        old
+    );
 }
 
 #[test]
 fn parses_the_add_ins_timestamps() {
     let t = parse_utc("1970-01-02T00:00:01.500000+00:00").unwrap();
-    assert_eq!(t.duration_since(SystemTime::UNIX_EPOCH).unwrap(), Duration::from_millis(86_401_500));
+    assert_eq!(
+        t.duration_since(SystemTime::UNIX_EPOCH).unwrap(),
+        Duration::from_millis(86_401_500)
+    );
     assert!(parse_utc("2026-11-23T09:30:11Z").is_some());
     assert!(parse_utc("2026-11-23T09:30:11+02:00").is_none());
     assert!(parse_utc("yesterday").is_none());
@@ -470,8 +632,12 @@ fn addins_folder_per_system() {
         "HOME" => Some(Path::new("/Users/x").to_path_buf()),
         _ => None,
     };
-    assert!(addins_dir_for("windows", &env).unwrap().ends_with("Autodesk/Autodesk Fusion 360/API/AddIns"));
-    assert!(addins_dir_for("macos", &env).unwrap().starts_with("/Users/x/Library/Application Support"));
+    assert!(addins_dir_for("windows", &env)
+        .unwrap()
+        .ends_with("Autodesk/Autodesk Fusion 360/API/AddIns"));
+    assert!(addins_dir_for("macos", &env)
+        .unwrap()
+        .starts_with("/Users/x/Library/Application Support"));
     assert_eq!(addins_dir_for("linux", &env), None);
 }
 
@@ -502,7 +668,8 @@ fn github_faults_explain_fallback_and_asset_failure_keeps_old_copy() {
         http.pages.insert(zip_url("9.6.0"), Err(fault.clone()));
         let d = dirs();
         d.put_installed("0.4.2");
-        let done = install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).unwrap();
+        let done =
+            install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).unwrap();
         assert_eq!(done.version, BUILTIN_VERSION);
         assert!(done.built_in_instead);
         assert_eq!(
@@ -559,7 +726,12 @@ fn damaged_downloads_keep_old_copy() {
         let http = FakeHttp::new()
             .page(LATEST_RELEASE_INFO_URL, info("9.5.0", 1, &valid))
             .page(&zip_url("9.5.0"), bytes);
-        assert_eq!(install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress()).unwrap().version, BUILTIN_VERSION);
+        assert_eq!(
+            install_offer(&http, &choose_offer(&http), &d.target(), &mut no_progress())
+                .unwrap()
+                .version,
+            BUILTIN_VERSION
+        );
         assert_eq!(
             installed(&d.addins).unwrap().version.as_deref(),
             Some(BUILTIN_VERSION)
@@ -832,11 +1004,14 @@ fn job_result_optional_diagnostics() {
     assert!(old.seconds_per_step.is_none());
     assert!(old.stall_max_seconds.is_none());
     assert!(old.stalls_over_5s.is_none());
-    let new: JobResult = serde_json::from_str(r#"{
+    let new: JobResult = serde_json::from_str(
+        r#"{
         "counts":{"exported":2},
         "seconds_per_step":{"open":1.5,"step":2,"f3d":3,"formats":4,"close":0.5},
         "stall_max_seconds":6.5,"stalls_over_5s":0,"stopped_code":"memory"
-    }"#).unwrap();
+    }"#,
+    )
+    .unwrap();
     assert_eq!(new.seconds_per_step.unwrap()["close"], 0.5);
     assert_eq!(new.stall_max_seconds, Some(6.5));
     assert_eq!(new.stalls_over_5s, Some(0));
@@ -849,32 +1024,51 @@ fn latest_finished_job_result_reaches_command_payload() {
     let jobs = home.path().join(".cad-export/jobs");
     fs::create_dir_all(&jobs).unwrap();
     let result = home.path().join("autorun-result.json");
-    fs::write(&result, r#"{"counts":{"exported":1},"seconds_per_step":{"open":2}}"#).unwrap();
-    fs::write(jobs.join("finished.status.json"), serde_json::to_vec(&serde_json::json!({
-        "state":"done", "finished":"2026-12-14T12:00:00Z", "result":result
-    })).unwrap()).unwrap();
+    fs::write(
+        &result,
+        r#"{"counts":{"exported":1},"seconds_per_step":{"open":2}}"#,
+    )
+    .unwrap();
+    fs::write(
+        jobs.join("finished.status.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "state":"done", "finished":"2026-12-14T12:00:00Z", "result":result
+        }))
+        .unwrap(),
+    )
+    .unwrap();
     let parsed = latest_job_result(home.path()).unwrap();
     assert_eq!(parsed.counts["exported"], 1);
     assert_eq!(parsed.seconds_per_step.unwrap()["open"], 2.0);
 }
 
-
 #[test]
 fn unavailable_release_check_plans_against_builtin_without_downgrading() {
-    for error in ["no connection", "GitHub rate limit reached. Try again later."] {
+    for error in [
+        "no connection",
+        "GitHub rate limit reached. Try again later.",
+    ] {
         let mut http = FakeHttp::new();
-        http.pages.insert(LATEST_RELEASE_INFO_URL.into(), Err(error.into()));
+        http.pages
+            .insert(LATEST_RELEASE_INFO_URL.into(), Err(error.into()));
         let offer = choose_offer(&http);
         assert_eq!(offer.version, BUILTIN_VERSION);
         assert!(offer.note.is_some());
         let installed = Installed {
-            path: "unused".into(), version: Some("99.0.0".into()), is_link: false,
+            path: "unused".into(),
+            version: Some("99.0.0".into()),
+            is_link: false,
         };
         assert_eq!(
             plan(Some(&installed), &offer.version),
-            Plan::InstalledIsNewer { installed: "99.0.0".into() }
+            Plan::InstalledIsNewer {
+                installed: "99.0.0".into()
+            }
         );
-        let installed = Installed { version: Some(BUILTIN_VERSION.into()), ..installed };
+        let installed = Installed {
+            version: Some(BUILTIN_VERSION.into()),
+            ..installed
+        };
         assert_eq!(plan(Some(&installed), &offer.version), Plan::UpToDate);
     }
 }
@@ -886,8 +1080,16 @@ fn running_progress_reads_status_fields_and_ignores_finished_or_partial_files() 
     fs::create_dir_all(&jobs).unwrap();
     assert!(running_job_progress(home.path()).is_none());
     fs::write(jobs.join("partial.status.json"), b"{").unwrap();
-    fs::write(jobs.join("done.status.json"), br#"{"state":"done","updated":"2099-01-01T00:00:00Z"}"#).unwrap();
-    fs::write(jobs.join("old.status.json"), br#"{"state":"running","updated":"2026-12-01T00:00:00Z"}"#).unwrap();
+    fs::write(
+        jobs.join("done.status.json"),
+        br#"{"state":"done","updated":"2099-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    fs::write(
+        jobs.join("old.status.json"),
+        br#"{"state":"running","updated":"2026-12-01T00:00:00Z"}"#,
+    )
+    .unwrap();
     fs::write(jobs.join("live.status.json"), br#"{"state":"running","updated":"2026-12-01T00:01:00Z","progress":{"done":3,"total":7},"counts":{"failed":0},"extra":true}"#).unwrap();
     let progress = running_job_progress(home.path()).unwrap();
     assert_eq!(progress.done, Some(3));
@@ -906,24 +1108,54 @@ fn live_step_reader_is_best_effort_and_allows_only_recent_known_steps() {
     let path = output.path().join("progress.json");
     assert!(read_job_step(output.path()).is_none());
     let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-    for step in ["references", "link_tree", "open", "inspect", "f3d", "step", "formats", "close", "thumbnail"] {
-        fs::write(&path, serde_json::json!({"step":step,"started":now - 65.0,"name":"private"}).to_string()).unwrap();
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    for step in [
+        "references",
+        "link_tree",
+        "open",
+        "inspect",
+        "f3d",
+        "step",
+        "formats",
+        "close",
+        "thumbnail",
+    ] {
+        fs::write(
+            &path,
+            serde_json::json!({"step":step,"started":now - 65.0,"name":"private"}).to_string(),
+        )
+        .unwrap();
         let progress = read_job_step(output.path()).unwrap();
         assert_eq!(progress.step, step);
         // Reading a number back from JSON can change its last digit.
         assert!((progress.started - (now - 65.0)).abs() < 0.001);
         assert_eq!(progress.minutes_left, None);
     }
-    for (left, expected) in [(serde_json::json!(20), Some(20)), (serde_json::json!(0), None), (serde_json::json!("20"), None), (serde_json::json!(-5), None)] {
-        fs::write(&path, serde_json::json!({"step":"open","started":now,"minutes_left":left}).to_string()).unwrap();
+    for (left, expected) in [
+        (serde_json::json!(20), Some(20)),
+        (serde_json::json!(0), None),
+        (serde_json::json!("20"), None),
+        (serde_json::json!(-5), None),
+    ] {
+        fs::write(
+            &path,
+            serde_json::json!({"step":"open","started":now,"minutes_left":left}).to_string(),
+        )
+        .unwrap();
         assert_eq!(read_job_step(output.path()).unwrap().minutes_left, expected);
     }
-    for bad in [String::new(), "{".into(), "{}".into(), "[]".into(),
+    for bad in [
+        String::new(),
+        "{".into(),
+        "{}".into(),
+        "[]".into(),
         serde_json::json!({"step":"unknown","started":now}).to_string(),
         serde_json::json!({"step":"open","started":now - 86401.0}).to_string(),
         serde_json::json!({"step":"open","started":now + 3600.0}).to_string(),
-        serde_json::json!({"step":"open","started":"today"}).to_string()] {
+        serde_json::json!({"step":"open","started":"today"}).to_string(),
+    ] {
         fs::write(&path, bad).unwrap();
         assert!(read_job_step(output.path()).is_none());
     }
@@ -934,11 +1166,29 @@ fn running_job_reads_step_from_its_request_output() {
     let home = tempfile::tempdir().unwrap();
     let jobs = home.path().join(".cad-export/jobs");
     fs::create_dir_all(&jobs).unwrap();
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
-    fs::write(home.path().join("progress.json"), serde_json::json!({"step":"open","started":now}).to_string()).unwrap();
-    fs::write(jobs.join("live.json"), serde_json::json!({"output_dir":home.path()}).to_string()).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    fs::write(
+        home.path().join("progress.json"),
+        serde_json::json!({"step":"open","started":now}).to_string(),
+    )
+    .unwrap();
+    fs::write(
+        jobs.join("live.json"),
+        serde_json::json!({"output_dir":home.path()}).to_string(),
+    )
+    .unwrap();
     fs::write(jobs.join("live.status.json"), r#"{"state":"running"}"#).unwrap();
-    assert_eq!(running_job_progress(home.path()).unwrap().step.unwrap().step, "open");
+    assert_eq!(
+        running_job_progress(home.path())
+            .unwrap()
+            .step
+            .unwrap()
+            .step,
+        "open"
+    );
     fs::write(jobs.join("live.status.json"), r#"{"state":"done"}"#).unwrap();
     assert!(running_job_progress(home.path()).is_none());
 }
@@ -954,7 +1204,10 @@ fn finished_output_targets_exist_and_preserve_spaces_and_unicode() {
     assert_eq!(finished_output_path(&result, false).unwrap(), folder);
     assert!(finished_output_path(&result, true).is_err());
     fs::write(folder.join("index.html"), "report").unwrap();
-    assert_eq!(finished_output_path(&result, true).unwrap(), folder.join("index.html"));
+    assert_eq!(
+        finished_output_path(&result, true).unwrap(),
+        folder.join("index.html")
+    );
 }
 
 #[cfg(unix)]
@@ -979,20 +1232,32 @@ fn fake_home_version_matrix_with_fake_release_answers() {
             let d = dirs();
             d.put_installed(current.unwrap_or("damaged"));
             if current.is_none() {
-                fs::write(d.addins.join(ADDIN_NAME).join("FusionBulkExport.manifest"), b"{").unwrap();
+                fs::write(
+                    d.addins.join(ADDIN_NAME).join("FusionBulkExport.manifest"),
+                    b"{",
+                )
+                .unwrap();
             }
             let mut http = FakeHttp::new();
             if online {
-                http = http.page(LATEST_RELEASE_INFO_URL, info(BUILTIN_VERSION, 1, BUILTIN_ZIP))
+                http = http
+                    .page(
+                        LATEST_RELEASE_INFO_URL,
+                        info(BUILTIN_VERSION, 1, BUILTIN_ZIP),
+                    )
                     .page(&zip_url(BUILTIN_VERSION), BUILTIN_ZIP);
             }
             let offer = choose_offer(&http);
             let before = installed(&d.addins).unwrap();
             assert_eq!(before.version.as_deref(), current);
             let expected = match current {
-                Some("99.0.0") => Plan::InstalledIsNewer { installed: "99.0.0".into() },
+                Some("99.0.0") => Plan::InstalledIsNewer {
+                    installed: "99.0.0".into(),
+                },
                 Some(v) if v == BUILTIN_VERSION => Plan::UpToDate,
-                _ => Plan::Update { from: current.map(str::to_owned) },
+                _ => Plan::Update {
+                    from: current.map(str::to_owned),
+                },
             };
             assert_eq!(plan(Some(&before), &offer.version), expected);
             let result = install_offer(&http, &offer, &d.target(), &mut no_progress());
@@ -1001,8 +1266,15 @@ fn fake_home_version_matrix_with_fake_release_answers() {
                 assert_eq!(installed(&d.addins).unwrap(), before);
             } else {
                 result.unwrap();
-                assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
-                assert!(d.addins.join(ADDIN_NAME).join("FusionBulkExport.py").is_file());
+                assert_eq!(
+                    installed(&d.addins).unwrap().version.as_deref(),
+                    Some(BUILTIN_VERSION)
+                );
+                assert!(d
+                    .addins
+                    .join(ADDIN_NAME)
+                    .join("FusionBulkExport.py")
+                    .is_file());
             }
         }
     }
@@ -1014,21 +1286,36 @@ fn export_or_newer_install_during_staging_keeps_working_copy() {
         let d = dirs();
         d.put_installed("0.0.1");
         let mut changed = false;
-        let result = install_zip(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION, &d.target(), &mut |phase, _, _| {
-            if phase == "install" && !changed {
-                changed = true;
-                if export {
-                    d.agent_file(Some("job"), &now_iso(), std::process::id());
-                } else {
-                    d.put_installed("99.0.0");
+        let result = install_zip(
+            BUILTIN_ZIP,
+            BUILTIN_SHA256,
+            BUILTIN_VERSION,
+            &d.target(),
+            &mut |phase, _, _| {
+                if phase == "install" && !changed {
+                    changed = true;
+                    if export {
+                        d.agent_file(Some("job"), &now_iso(), std::process::id());
+                    } else {
+                        d.put_installed("99.0.0");
+                    }
                 }
-            }
-        });
+            },
+        );
         assert!(changed);
         let error = result.unwrap_err().to_string();
-        assert!(error.contains(if export { "exporting" } else { "newer" }), "{error}");
-        assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(if export { "0.0.1" } else { "99.0.0" }));
-        assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+        assert!(
+            error.contains(if export { "exporting" } else { "newer" }),
+            "{error}"
+        );
+        assert_eq!(
+            installed(&d.addins).unwrap().version.as_deref(),
+            Some(if export { "0.0.1" } else { "99.0.0" })
+        );
+        assert_eq!(
+            fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(),
+            "old run"
+        );
         assert!(!d.previous.exists());
         assert!(!d.addins.join(".FusionBulkExport-installing").exists());
     }
@@ -1041,8 +1328,14 @@ fn busy_export_leaves_pending_recovery_untouched() {
     let backup = d.addins.join(".FusionBulkExport-previous");
     fs::rename(d.addins.join(ADDIN_NAME), &backup).unwrap();
     d.agent_file(Some("job"), &now_iso(), std::process::id());
-    let error = install_offer(&FakeHttp::new(), &Offer::built_in(None), &d.target(), &mut no_progress())
-        .unwrap_err().to_string();
+    let error = install_offer(
+        &FakeHttp::new(),
+        &Offer::built_in(None),
+        &d.target(),
+        &mut no_progress(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("exporting"));
     assert!(backup.join("FusionBulkExport.manifest").is_file());
     assert!(!d.addins.join(ADDIN_NAME).exists());
@@ -1059,10 +1352,25 @@ fn fusion_file_edge_cases_are_best_effort() {
         ("partial", Some("{"), false, false),
         ("array", Some("[]"), false, false),
         ("null", Some("null"), false, false),
-        ("types", Some(r#"{"state":{},"updated":[],"counts":false}"#), false, false),
+        (
+            "types",
+            Some(r#"{"state":{},"updated":[],"counts":false}"#),
+            false,
+            false,
+        ),
         ("huge", Some(huge.as_str()), false, false),
-        ("future", Some(r#"{"state":"running","future":{"v":2},"progress":{"done":2}}"#), true, false),
-        ("finished", Some(r#"{"state":"done","future":true}"#), false, true),
+        (
+            "future",
+            Some(r#"{"state":"running","future":{"v":2},"progress":{"done":2}}"#),
+            true,
+            false,
+        ),
+        (
+            "finished",
+            Some(r#"{"state":"done","future":true}"#),
+            false,
+            true,
+        ),
     ] {
         let home = tempfile::tempdir().unwrap();
         let jobs = home.path().join(".cad-export/jobs");
@@ -1073,11 +1381,23 @@ fn fusion_file_edge_cases_are_best_effort() {
             fs::write(jobs.join("edge.status.json"), text).unwrap();
             fs::write(agents.join("fusion-bulk-export.json"), text).unwrap();
         }
-        assert_eq!(running_job_progress(home.path()).is_some(), running, "{label}");
-        assert_eq!(latest_job_result(home.path()).is_some(), finished, "{label}");
+        assert_eq!(
+            running_job_progress(home.path()).is_some(),
+            running,
+            "{label}"
+        );
+        assert_eq!(
+            latest_job_result(home.path()).is_some(),
+            finished,
+            "{label}"
+        );
         let agent = agent_at(home.path(), std::time::SystemTime::now(), &|_| false);
         // Partial JSON deliberately means the add-in is rewriting its heartbeat.
-        assert_eq!(matches!(agent, Agent::Running { .. }), label == "partial", "{label}");
+        assert_eq!(
+            matches!(agent, Agent::Running { .. }),
+            label == "partial",
+            "{label}"
+        );
     }
 }
 
@@ -1086,8 +1406,11 @@ fn fusion_result_file_edge_cases() {
     use lifeboat_core::fusion::latest_job_result;
     let huge = " ".repeat(1024 * 1024 + 1);
     for (contents, valid) in [
-        (None, false), (Some("{"), false), (Some("[]"), false),
-        (Some("null"), false), (Some(huge.as_str()), false),
+        (None, false),
+        (Some("{"), false),
+        (Some("[]"), false),
+        (Some("null"), false),
+        (Some(huge.as_str()), false),
         (Some(r#"{"counts":{"exported":{}}}"#), false),
         (Some(r#"{"counts":{"exported":2},"future":[]}"#), true),
     ] {
@@ -1095,8 +1418,14 @@ fn fusion_result_file_edge_cases() {
         let jobs = home.path().join(".cad-export/jobs");
         fs::create_dir_all(&jobs).unwrap();
         let result = home.path().join("result.json");
-        fs::write(jobs.join("edge.status.json"), serde_json::json!({"state":"done", "result":result}).to_string()).unwrap();
-        if let Some(text) = contents { fs::write(&result, text).unwrap(); }
+        fs::write(
+            jobs.join("edge.status.json"),
+            serde_json::json!({"state":"done", "result":result}).to_string(),
+        )
+        .unwrap();
+        if let Some(text) = contents {
+            fs::write(&result, text).unwrap();
+        }
         assert_eq!(latest_job_result(home.path()).is_some(), valid);
     }
 }
@@ -1108,18 +1437,32 @@ fn timeout_and_checksum_failure_keep_working_current_install() {
         d.put_installed(BUILTIN_VERSION);
         let mut http = FakeHttp::new();
         let zip = addin_zip("99.0.0");
-        http.pages.insert(zip_url("99.0.0"), if timeout {
-            Err("the GitHub download timed out".into())
-        } else {
-            Ok(b"wrong checksum".to_vec())
-        });
+        http.pages.insert(
+            zip_url("99.0.0"),
+            if timeout {
+                Err("the GitHub download timed out".into())
+            } else {
+                Ok(b"wrong checksum".to_vec())
+            },
+        );
         http = http.page(LATEST_RELEASE_INFO_URL, info("99.0.0", 1, &zip));
         let offer = choose_offer(&http);
-        let error = install_offer(&http, &offer, &d.target(), &mut no_progress()).unwrap_err().to_string();
-        assert!(error.contains(if timeout { "timed out" } else { "checksum" }), "{error}");
+        let error = install_offer(&http, &offer, &d.target(), &mut no_progress())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(if timeout { "timed out" } else { "checksum" }),
+            "{error}"
+        );
         assert_eq!(error.lines().count(), 1);
-        assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
-        assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+        assert_eq!(
+            installed(&d.addins).unwrap().version.as_deref(),
+            Some(BUILTIN_VERSION)
+        );
+        assert_eq!(
+            fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(),
+            "old run"
+        );
         assert!(!d.previous.exists());
     }
 }
@@ -1134,11 +1477,16 @@ fn older_metadata_explains_builtin_and_cannot_replace_newer_install() {
     let note = offer.note.as_ref().unwrap();
     assert!(note.contains("older"), "{note}");
     assert_eq!(note.lines().count(), 1);
-    let error = install_offer(&http, &offer, &d.target(), &mut no_progress()).unwrap_err().to_string();
+    let error = install_offer(&http, &offer, &d.target(), &mut no_progress())
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("newer"), "{error}");
     assert_eq!(error.lines().count(), 1);
     assert_eq!(http.asked.borrow().len(), 1);
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("99.0.0")
+    );
 }
 
 #[test]
@@ -1148,13 +1496,25 @@ fn half_copied_staging_is_discarded_without_downgrading() {
     let staging = d.addins.join(".FusionBulkExport-installing");
     fs::create_dir_all(&staging).unwrap();
     fs::write(staging.join("FusionBulkExport.py"), b"partial").unwrap();
-    let error = install_offer(&FakeHttp::new(), &Offer::built_in(None), &d.target(), &mut no_progress())
-        .unwrap_err().to_string();
+    let error = install_offer(
+        &FakeHttp::new(),
+        &Offer::built_in(None),
+        &d.target(),
+        &mut no_progress(),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("newer"), "{error}");
     assert_eq!(error.lines().count(), 1);
     assert!(!staging.exists());
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("99.0.0"));
-    assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("99.0.0")
+    );
+    assert_eq!(
+        fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(),
+        "old run"
+    );
 }
 
 #[test]
@@ -1162,8 +1522,19 @@ fn offering_a_new_builtin_does_not_replace_the_installed_addin() {
     let d = dirs();
     d.put_installed("0.0.1");
     let offer = Offer::built_in(None);
-    assert_eq!(plan(installed(&d.addins).as_ref(), &offer.version), Plan::Update { from: Some("0.0.1".into()) });
-    assert_eq!(installed(&d.addins).unwrap().version.as_deref(), Some("0.0.1"));
-    assert_eq!(fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(), "old run");
+    assert_eq!(
+        plan(installed(&d.addins).as_ref(), &offer.version),
+        Plan::Update {
+            from: Some("0.0.1".into())
+        }
+    );
+    assert_eq!(
+        installed(&d.addins).unwrap().version.as_deref(),
+        Some("0.0.1")
+    );
+    assert_eq!(
+        fs::read_to_string(d.addins.join(ADDIN_NAME).join("errors.log")).unwrap(),
+        "old run"
+    );
     assert!(!d.previous.exists());
 }

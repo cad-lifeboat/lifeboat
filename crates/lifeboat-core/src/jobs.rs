@@ -22,7 +22,17 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const PROTOCOL: u32 = 1;
 pub const AGENT_ID: &str = "lifeboat-onshape";
 pub const JOBS_FOLDER: &str = "onshape-jobs";
-pub const FEATURES: &[&str] = &["export", "documents", "step", "cancel", "canceled", "paused_until", "saved", "pace", "limit"];
+pub const FEATURES: &[&str] = &[
+    "export",
+    "documents",
+    "step",
+    "cancel",
+    "canceled",
+    "paused_until",
+    "saved",
+    "pace",
+    "limit",
+];
 const MAX_DOCUMENTS: usize = 500;
 
 // Bound both queue scanning and execution, including ignored extension fields.
@@ -31,9 +41,12 @@ pub(crate) const MAX_JOB_BYTES: usize = 1024 * 1024;
 /// The first MAX_JOB_BYTES + 1 bytes of a regular file, never following a link: a longer result
 /// means that the file is over the limit.
 pub(crate) fn read_regular(path: &Path) -> std::io::Result<Vec<u8>> {
-    retry_shared_read(|| read_regular_once(path), || {
-        std::thread::sleep(Duration::from_millis(100));
-    })
+    retry_shared_read(
+        || read_regular_once(path),
+        || {
+            std::thread::sleep(Duration::from_millis(100));
+        },
+    )
 }
 
 /// Windows refuses to open a file that another program is writing: access denied (5), sharing
@@ -98,7 +111,11 @@ fn read_submission_with(
             .map_err(|_| "The job file must be a readable regular file, not a link.".to_string())?;
         let result = parse_job_bytes(&bytes);
         // Only unexpected EOF suggests a requester is still writing.
-        if result.as_ref().is_err_and(|e| e == "The job file is incomplete.") && attempt < 3 {
+        if result
+            .as_ref()
+            .is_err_and(|e| e == "The job file is incomplete.")
+            && attempt < 3
+        {
             wait();
             continue;
         }
@@ -115,8 +132,8 @@ fn parse_job_bytes(bytes: &[u8]) -> Result<Value, String> {
     // Windows PowerShell 5 writes UTF-8 with a byte-order mark: accept it.
     let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let mut deserializer = serde_json::Deserializer::from_slice(json);
-    let value = <UniqueValue as serde::Deserialize>::deserialize(&mut deserializer)
-        .map_err(|e| {
+    let value =
+        <UniqueValue as serde::Deserialize>::deserialize(&mut deserializer).map_err(|e| {
             if e.is_eof() {
                 "The job file is incomplete.".to_string()
             } else {
@@ -222,9 +239,15 @@ fn ensure_dir(path: &Path) -> std::io::Result<()> {
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn tmp_beside(path: &Path) -> PathBuf {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
     path.with_file_name(format!(".{name}.{}-{n}-{nanos}.tmp", std::process::id()))
 }
 
@@ -233,7 +256,11 @@ pub fn write_atomic(path: &Path, value: &Value) -> std::io::Result<()> {
     let tmp = tmp_beside(path);
     {
         let mut file = fs::File::create(&tmp)?;
-        file.write_all(serde_json::to_string_pretty(value).unwrap_or_default().as_bytes())?;
+        file.write_all(
+            serde_json::to_string_pretty(value)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
         file.write_all(b"\n")?;
         file.sync_all()?;
     }
@@ -247,7 +274,11 @@ fn create_exclusive(path: &Path, value: &Value) -> std::io::Result<bool> {
     let tmp = tmp_beside(path);
     {
         let mut file = fs::File::create(&tmp)?;
-        file.write_all(serde_json::to_string_pretty(value).unwrap_or_default().as_bytes())?;
+        file.write_all(
+            serde_json::to_string_pretty(value)
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
         file.write_all(b"\n")?;
         file.sync_all()?;
     }
@@ -256,7 +287,11 @@ fn create_exclusive(path: &Path, value: &Value) -> std::io::Result<bool> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
         Err(_) => {
             // No hard links on this drive: an exclusive create, then the content.
-            match fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
                 Ok(mut file) => {
                     file.write_all(&fs::read(&tmp)?)?;
                     Ok(true)
@@ -314,7 +349,12 @@ pub struct Job {
 
 impl Job {
     pub fn request(&self) -> Request {
-        Request { documents: self.documents.clone(), output_dir: self.output_dir.clone(), step: self.step, slow: self.slow }
+        Request {
+            documents: self.documents.clone(),
+            output_dir: self.output_dir.clone(),
+            step: self.step,
+            slow: self.slow,
+        }
     }
 }
 
@@ -323,7 +363,9 @@ pub fn valid_id(id: &str) -> bool {
     !bytes.is_empty()
         && bytes.len() <= 64
         && bytes[0].is_ascii_alphanumeric()
-        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         && !id.ends_with(".status")
         && !id.ends_with(".cancel")
 }
@@ -336,10 +378,23 @@ pub fn valid_document_link(link: &str) -> bool {
 
 /// Read and check a job. Err(message) names what is wrong, for the status file.
 pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
-    let Some(object) = value.as_object() else { return Err("The job is not a JSON object.".into()) };
+    let Some(object) = value.as_object() else {
+        return Err("The job is not a JSON object.".into());
+    };
     for key in object.keys() {
         if !key.starts_with("x-")
-            && !["protocol", "id", "requested", "requester", "action", "output_dir", "documents", "step", "pace"].contains(&key.as_str())
+            && ![
+                "protocol",
+                "id",
+                "requested",
+                "requester",
+                "action",
+                "output_dir",
+                "documents",
+                "step",
+                "pace",
+            ]
+            .contains(&key.as_str())
         {
             return Err(format!("Unknown field \"{key}\"."));
         }
@@ -371,12 +426,23 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
     let documents: Vec<String> = match object.get("documents") {
         Some(Value::Array(items)) if !items.is_empty() && items.len() <= MAX_DOCUMENTS => items
             .iter()
-            .map(|v| v.as_str().map(str::to_owned).ok_or_else(|| "\"documents\" must hold links (text).".to_string()))
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "\"documents\" must hold links (text).".to_string())
+            })
             .collect::<Result<_, _>>()?,
-        _ => return Err(format!("\"documents\" must be a list of 1 to {MAX_DOCUMENTS} Onshape links.")),
+        _ => {
+            return Err(format!(
+                "\"documents\" must be a list of 1 to {MAX_DOCUMENTS} Onshape links."
+            ))
+        }
     };
     if let Some(bad) = documents.iter().position(|link| !valid_document_link(link)) {
-        return Err(format!("Document {} is not an Onshape document link.", bad + 1));
+        return Err(format!(
+            "Document {} is not an Onshape document link.",
+            bad + 1
+        ));
     }
     let step = match object.get("step") {
         None => true,
@@ -389,20 +455,32 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
         Some(Value::String(s)) if s == "slow" => true,
         Some(_) => return Err("\"pace\" must be \"normal\" or \"slow\".".into()),
     };
-    Ok(Job { id: id.to_owned(), requested, requester, output_dir, documents, step, slow })
+    Ok(Job {
+        id: id.to_owned(),
+        requested,
+        requester,
+        output_dir,
+        documents,
+        step,
+        slow,
+    })
 }
 
 /// Unclaimed jobs, oldest first (by `requested`, then file time, then id).
 pub fn pending(home: &Path) -> Vec<(String, PathBuf)> {
     let dir = jobs_dir(home);
-    let Ok(entries) = fs::read_dir(&dir) else { return Vec::new() };
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
     let mut found: Vec<(String, SystemTime, String, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name.ends_with(".tmp") || name.ends_with(".status.json") {
             continue;
         }
-        let Some(id) = name.strip_suffix(".json") else { continue };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
         if dir.join(format!("{id}.status.json")).exists() {
             continue;
         }
@@ -415,11 +493,17 @@ pub fn pending(home: &Path) -> Vec<(String, PathBuf)> {
                     .map(str::to_owned)
             })
             .unwrap_or_default();
-        let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+        let modified = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(UNIX_EPOCH);
         found.push((requested, modified, id.to_owned(), path));
     }
     found.sort();
-    found.into_iter().map(|(_, _, id, path)| (id, path)).collect()
+    found
+        .into_iter()
+        .map(|(_, _, id, path)| (id, path))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -464,7 +548,10 @@ impl Status {
         value.insert("paused_until".into(), Value::Null);
         value.insert("resume_at".into(), Value::Null);
         value.insert("saved".into(), json!([]));
-        Status { path: dir.join(format!("{id}.status.json")), value }
+        Status {
+            path: dir.join(format!("{id}.status.json")),
+            value,
+        }
     }
 
     pub fn value(&self) -> Value {
@@ -501,12 +588,20 @@ impl Status {
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
             "step" => {
-                if let Some(text) = event.get("text").or_else(|| event.get("message")).and_then(Value::as_str) {
+                if let Some(text) = event
+                    .get("text")
+                    .or_else(|| event.get("message"))
+                    .and_then(Value::as_str)
+                {
                     self.set("message", json!(text));
                 }
             }
             "progress" => {
-                let done = event.get("n").or_else(|| event.get("done")).cloned().unwrap_or(json!(0));
+                let done = event
+                    .get("n")
+                    .or_else(|| event.get("done"))
+                    .cloned()
+                    .unwrap_or(json!(0));
                 let total = event.get("total").cloned().unwrap_or(Value::Null);
                 self.set("progress", json!({"done": done, "total": total}));
                 if self.state() == State::Paused {
@@ -518,7 +613,10 @@ impl Status {
                 let until = event.get("until").cloned().unwrap_or(Value::Null);
                 self.set("state", json!(State::Paused));
                 self.set("paused_until", until.clone());
-                self.set("message", json!("Onshape asked to slow down; carrying on by itself later."));
+                self.set(
+                    "message",
+                    json!("Onshape asked to slow down; carrying on by itself later."),
+                );
             }
             "resumed" => {
                 self.set("state", json!(State::Running));
@@ -533,14 +631,24 @@ impl Status {
             }
             "no_step" => {
                 if let Some(name) = event.get("part_studio").and_then(Value::as_str) {
-                    self.set("message", json!(format!("{name} has only sketches, so it has no STEP file.")));
+                    self.set(
+                        "message",
+                        json!(format!("{name} has only sketches, so it has no STEP file.")),
+                    );
                 }
             }
             "sign_in_needed" => {
-                self.set("message", json!("Sign in to Onshape in the browser window CAD Lifeboat opened."));
+                self.set(
+                    "message",
+                    json!("Sign in to Onshape in the browser window CAD Lifeboat opened."),
+                );
             }
             "error" => {
-                if let Some(text) = event.get("plain").or_else(|| event.get("message")).and_then(Value::as_str) {
+                if let Some(text) = event
+                    .get("plain")
+                    .or_else(|| event.get("message"))
+                    .and_then(Value::as_str)
+                {
                     self.set("message", json!(text));
                 }
             }
@@ -553,7 +661,10 @@ impl Status {
     /// with reason "limit", the plain message, and `resume_at` when Onshape said when.
     fn finish_limit(&mut self, plain: &str) {
         let resume_at = limit_resume_at(plain);
-        self.set("resume_at", resume_at.map(|t| json!(t)).unwrap_or(Value::Null));
+        self.set(
+            "resume_at",
+            resume_at.map(|t| json!(t)).unwrap_or(Value::Null),
+        );
         self.finish(State::Failed, Some("limit"), plain);
     }
 
@@ -570,7 +681,10 @@ impl Status {
 /// The time after "until " in an allowance message, when it is a real UTC time.
 fn limit_resume_at(message: &str) -> Option<String> {
     let (_, rest) = message.split_once("until ")?;
-    let word = rest.split_whitespace().next()?.trim_end_matches(['.', ',', ')', ';']);
+    let word = rest
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(['.', ',', ')', ';']);
     crate::fusion::parse_utc(word).map(|_| word.to_owned())
 }
 
@@ -617,7 +731,11 @@ impl Agent {
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(root(&self.home).join("agents").join(".lifeboat-onshape.lock"))?;
+                .open(
+                    root(&self.home)
+                        .join("agents")
+                        .join(".lifeboat-onshape.lock"),
+                )?;
             file.try_lock().map_err(std::io::Error::other)?;
             *ownership = Some(file);
             self.interrupt_abandoned();
@@ -654,15 +772,19 @@ impl Agent {
             if !valid_id(id) {
                 continue;
             }
-            let Some(Value::Object(value)) =
-                read_job(&entry.path()).ok()
-            else {
+            let Some(Value::Object(value)) = read_job(&entry.path()).ok() else {
                 continue;
             };
-            if !matches!(value.get("state").and_then(Value::as_str), Some("queued" | "running" | "paused")) {
+            if !matches!(
+                value.get("state").and_then(Value::as_str),
+                Some("queued" | "running" | "paused")
+            ) {
                 continue;
             }
-            let mut status = Status { path: entry.path(), value };
+            let mut status = Status {
+                path: entry.path(),
+                value,
+            };
             status.finish(
                 State::Failed,
                 Some("interrupted"),
@@ -687,7 +809,12 @@ impl Agent {
 /// export halted for Onshape's allowance or a long wait: the job ends with reason "limit". Events are JSON objects with a "type" (step, progress, paused,
 /// resumed, saved, sign_in_needed, error, finished); the exporter stops soon after `cancel`.
 pub trait Exporter: Send + Sync {
-    fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String>;
+    fn export(
+        &self,
+        request: &Request,
+        events: &dyn Fn(Value),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String>;
 }
 
 /// What to export: the same for a job and for an export from Lifeboat's own window.
@@ -703,7 +830,12 @@ pub struct Request {
 
 /// Claim the oldest pending job and run it. Returns the finished status, or None when there was
 /// nothing to do (or someone else claimed it first).
-pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dyn Fn(&Job, &Value)) -> Option<Value> {
+pub fn run_next(
+    home: &Path,
+    agent: &Agent,
+    exporter: &dyn Exporter,
+    notify: &dyn Fn(&Job, &Value),
+) -> Option<Value> {
     let _running = agent.running.try_lock().ok()?;
     agent.write().ok()?;
     let (id, path) = pending(home).into_iter().next()?;
@@ -720,9 +852,12 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     if !create_exclusive(&status.path, &status.value()).unwrap_or(false) {
         return None;
     }
-    let parsed = read_submission_with(|| read_regular(&path), || {
-        std::thread::sleep(Duration::from_millis(100));
-    });
+    let parsed = read_submission_with(
+        || read_regular(&path),
+        || {
+            std::thread::sleep(Duration::from_millis(100));
+        },
+    );
     let job = match parsed {
         Ok(value) => {
             if !value.is_object() {
@@ -765,7 +900,11 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     };
     let cancel_file = dir.join(format!("{id}.cancel"));
     if cancel_file.exists() {
-        status.finish(State::Canceled, Some("canceled"), "Canceled. The documents saved so far are kept.");
+        status.finish(
+            State::Canceled,
+            Some("canceled"),
+            "Canceled. The documents saved so far are kept.",
+        );
         return Some(status.value());
     }
     if !safe_output(&job.output_dir) || fs::create_dir_all(&job.output_dir).is_err() {
@@ -823,15 +962,28 @@ pub fn run_next(home: &Path, agent: &Agent, exporter: &dyn Exporter, notify: &dy
     let mut status = status.into_inner().unwrap();
     let canceled = cancel.load(Ordering::SeqCst) || cancel_file.exists();
     match result {
-        _ if canceled => status.finish(State::Canceled, Some("canceled"), "Canceled. The documents saved so far are kept."),
+        _ if canceled => status.finish(
+            State::Canceled,
+            Some("canceled"),
+            "Canceled. The documents saved so far are kept.",
+        ),
         Ok(()) => {
             let n = status
                 .value
                 .get("saved")
                 .and_then(Value::as_array)
-                .map(|saved| saved.iter().filter(|p| p.as_str().is_some_and(|p| p.ends_with(".onshape-bundle"))).count())
+                .map(|saved| {
+                    saved
+                        .iter()
+                        .filter(|p| p.as_str().is_some_and(|p| p.ends_with(".onshape-bundle")))
+                        .count()
+                })
                 .unwrap_or(0);
-            status.finish(State::Done, None, &format!("Saved {n} Part Studio{}.", if n == 1 { "" } else { "s" }));
+            status.finish(
+                State::Done,
+                None,
+                &format!("Saved {n} Part Studio{}.", if n == 1 { "" } else { "s" }),
+            );
         }
         Err(message) => match message.strip_prefix(onshape_export::LIMIT_REACHED) {
             Some(plain) => status.finish_limit(plain),
@@ -864,7 +1016,10 @@ mod regression_tests {
             }
         });
         assert_eq!(winners.load(Ordering::SeqCst), 1);
-        assert_eq!(serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["state"], "queued");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap()["state"],
+            "queued"
+        );
     }
 
     #[test]
@@ -1030,11 +1185,17 @@ mod malformed_files {
         }
         let mut unknown = good.clone();
         unknown["unexpected"] = json!(true);
-        assert!(parse_job("good", &unknown).unwrap_err().contains("Unknown field"));
+        assert!(parse_job("good", &unknown)
+            .unwrap_err()
+            .contains("Unknown field"));
         unknown.as_object_mut().unwrap().remove("unexpected");
         unknown["x-future"] = json!({"anything": [1, null]});
         assert!(parse_job("good", &unknown).is_ok());
-        for (field, value) in [("documents", json!(42)), ("step", json!("yes")), ("requested", json!([]))] {
+        for (field, value) in [
+            ("documents", json!(42)),
+            ("step", json!("yes")),
+            ("requested", json!([])),
+        ] {
             let mut wrong = good.clone();
             wrong[field] = value;
             assert!(parse_job("good", &wrong).is_err(), "{field}");
@@ -1070,14 +1231,17 @@ mod observation_regressions {
     #[test]
     fn sharing_violation_is_not_a_missing_file() {
         let mut calls = 0;
-        let result = retry_shared_read(|| {
-            calls += 1;
-            if calls == 1 {
-                Err(std::io::Error::from_raw_os_error(32))
-            } else {
-                Ok(vec![1])
-            }
-        }, || {});
+        let result = retry_shared_read(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Err(std::io::Error::from_raw_os_error(32))
+                } else {
+                    Ok(vec![1])
+                }
+            },
+            || {},
+        );
         assert_eq!(result.unwrap(), vec![1]);
         assert_eq!(calls, 2);
     }
@@ -1102,7 +1266,11 @@ mod submission_regressions {
         let result = read_submission_with(
             || {
                 attempts += 1;
-                Ok(if attempts == 1 { b"{".to_vec() } else { b"{}".to_vec() })
+                Ok(if attempts == 1 {
+                    b"{".to_vec()
+                } else {
+                    b"{}".to_vec()
+                })
             },
             || {},
         );
@@ -1115,6 +1283,7 @@ mod submission_regressions {
         assert!(read_submission_with(
             || Ok(br#"{"protocol":1,"protocol":1}"#.to_vec()),
             || panic!("complete invalid JSON must not wait"),
-        ).is_err());
+        )
+        .is_err());
     }
 }

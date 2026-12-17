@@ -141,7 +141,10 @@ fn export_outcome(
         if reason.starts_with("Onshape's request allowance") {
             return Err(format!("{}{reason}", onshape_export::LIMIT_REACHED));
         }
-        return Err(format!("Saved {}. {reason} See lifeboat-onshape.log for details.", plural(saved, "tab")));
+        return Err(format!(
+            "Saved {}. {reason} See lifeboat-onshape.log for details.",
+            plural(saved, "tab")
+        ));
     }
     if failed > 0 && !stopped {
         return Err(format!(
@@ -622,7 +625,12 @@ mod tests {
         assert_eq!(min_interval(false), Duration::from_secs(2));
         assert_eq!(min_interval(true), Duration::from_secs(6));
         // Either the app setting or the job's pace makes it slow.
-        let cases = [(false, false, 2), (true, false, 6), (false, true, 6), (true, true, 6)];
+        let cases = [
+            (false, false, 2),
+            (true, false, 6),
+            (false, true, 6),
+            (true, true, 6),
+        ];
         for (app, job, secs) in cases {
             assert_eq!(min_interval(app || job), Duration::from_secs(secs));
         }
@@ -649,12 +657,17 @@ mod tests {
                 failed: total,
                 ..Default::default()
             };
-            summary.failure_reasons.insert("Onshape refused access.", total);
+            summary
+                .failure_reasons
+                .insert("Onshape refused access.", total);
             let result = summary_outcome(&summary);
             let message = result.as_ref().unwrap_err();
             assert!(message.contains(&format!("\n{total} failed: Onshape refused access.")));
             assert!(message.contains("lifeboat-onshape.log"));
-            assert_eq!(ended_event(result.clone(), false)["message"], message.as_str());
+            assert_eq!(
+                ended_event(result.clone(), false)["message"],
+                message.as_str()
+            );
             assert!(result.is_err());
         }
     }
@@ -692,7 +705,8 @@ mod tests {
 
     #[test]
     fn pasted_prose_and_errors_use_the_shared_parser() {
-        let good = "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        let good =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
         assert_eq!(
             clean_links(&[format!("See [document]({good}). {good}!")]).unwrap(),
             vec![good.to_owned()]
@@ -727,7 +741,10 @@ mod tests {
         assert_eq!(v["message"], "boom");
         // The limit tag is for the job queue; the window shows the plain message.
         let reason = "Onshape's request allowance is used up.";
-        let v = ended_event(Err(format!("{}{reason}", onshape_export::LIMIT_REACHED)), false);
+        let v = ended_event(
+            Err(format!("{}{reason}", onshape_export::LIMIT_REACHED)),
+            false,
+        );
         assert_eq!(v["state"], "failed");
         assert_eq!(v["message"], reason);
         // A stop wins over both a result and an error.

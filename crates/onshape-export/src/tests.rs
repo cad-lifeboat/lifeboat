@@ -838,7 +838,8 @@ fn assemblies_export_fail_disable_and_resume() {
             let record = records
                 .records_mut()
                 .iter_mut()
-                .find(|r| r.element == ASM).unwrap();
+                .find(|r| r.element == ASM)
+                .unwrap();
             let before = fake.requests;
             assert!(resume::saved(std::slice::from_ref(record), ID, ASM, "mid"));
             assert!(resume::restore_step(record).unwrap().is_none());
@@ -2163,7 +2164,8 @@ fn refusal_run(statuses: Vec<u16>) -> (Summary, usize, Vec<Event>) {
             if path.ends_with("/export/step") && self.statuses[self.tried - 1] == 1 {
                 return Ok(Response {
                     status: 200,
-                    text: json!({"requestState":"FAILED", "failureReason":"Invalid geometry"}).to_string(),
+                    text: json!({"requestState":"FAILED", "failureReason":"Invalid geometry"})
+                        .to_string(),
                     retry_after: None,
                     remaining: None,
                 });
@@ -2285,11 +2287,7 @@ fn allowance_stops_and_short_retry_holds() {
             "",
             30,
         ),
-        (
-            vec![response(200, None, Some(0))],
-            "Try tomorrow",
-            0,
-        ),
+        (vec![response(200, None, Some(0))], "Try tomorrow", 0),
         (
             vec![
                 response(200, None, Some(500)),
@@ -2497,10 +2495,14 @@ fn injected_disk_space_warns_and_stops_after_finished_files() {
             assert!(p.join("onshape - Assembly.step").is_file());
             assert!(!p.join("onshape - Part Studio.onshape-bundle").exists());
             assert_eq!(fake.translations, 1);
-            assert!(events
-                .borrow()
-                .iter()
-                .any(|e| matches!(e, Event::Finished { saved: 1, halted: Some("disk_full"), .. })));
+            assert!(events.borrow().iter().any(|e| matches!(
+                e,
+                Event::Finished {
+                    saved: 1,
+                    halted: Some("disk_full"),
+                    ..
+                }
+            )));
         }
         assert_eq!(
             events
@@ -2566,11 +2568,16 @@ mod crash_fixture {
             let mut response = self.fake.call(method, path, query, body, binary)?;
             if path.ends_with("/elements") {
                 response.text = Value::Array(
-                    STUDIOS.iter().enumerate().map(|(i, id)| {
-                        json!({"id": id, "name": format!("Studio {i}"),
+                    STUDIOS
+                        .iter()
+                        .enumerate()
+                        .map(|(i, id)| {
+                            json!({"id": id, "name": format!("Studio {i}"),
                             "elementType": "PARTSTUDIO"})
-                    }).collect(),
-                ).to_string();
+                        })
+                        .collect(),
+                )
+                .to_string();
             }
             fault::point();
             Ok(response)
@@ -2601,10 +2608,17 @@ mod crash_fixture {
                 let mut offset = 0;
                 let mut members = Vec::new();
                 while bytes[offset..offset + 4] == 0x04034b50u32.to_le_bytes() {
-                    let size = u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap()) as usize;
-                    let len = u16::from_le_bytes(bytes[offset + 26..offset + 28].try_into().unwrap()) as usize;
-                    let extra = u16::from_le_bytes(bytes[offset + 28..offset + 30].try_into().unwrap()) as usize;
-                    let member = std::str::from_utf8(&bytes[offset + 30..offset + 30 + len]).unwrap();
+                    let size =
+                        u32::from_le_bytes(bytes[offset + 18..offset + 22].try_into().unwrap())
+                            as usize;
+                    let len =
+                        u16::from_le_bytes(bytes[offset + 26..offset + 28].try_into().unwrap())
+                            as usize;
+                    let extra =
+                        u16::from_le_bytes(bytes[offset + 28..offset + 30].try_into().unwrap())
+                            as usize;
+                    let member =
+                        std::str::from_utf8(&bytes[offset + 30..offset + 30 + len]).unwrap();
                     let data = bundle::stored_member(&bytes, member).unwrap().unwrap();
                     let data = if member == "manifest.json" {
                         let mut manifest: Value = serde_json::from_slice(data).unwrap();
@@ -2631,9 +2645,14 @@ mod crash_fixture {
         opts.min_interval = Duration::ZERO;
         opts.save_step = true;
         export_with_transport(
-            &[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)),
-            fake, &FakeClock(RefCell::new(UNIX_EPOCH)),
-        ).unwrap()
+            &[link()],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            fake,
+            &FakeClock(RefCell::new(UNIX_EPOCH)),
+        )
+        .unwrap()
     }
 }
 
@@ -2657,7 +2676,11 @@ fn resume_after_every_write_and_request_in_three_studios() {
         assert!(interrupted.is_err(), "unreached interruption {stop}");
         // Check final names before repair, including the bundle/progress commit gap.
         for (name, bytes) in snapshot(&path) {
-            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+            assert_eq!(
+                expected.get(&name),
+                Some(&bytes),
+                "partial final file at {stop}"
+            );
         }
         let mut state = resume::load(Some(&path.join("state"))).unwrap();
         resume::recover(&path, &mut state);
@@ -2667,8 +2690,13 @@ fn resume_after_every_write_and_request_in_three_studios() {
         assert_eq!(result.failed, 0, "resume at {stop}");
         assert_eq!(result.saved + result.skipped, 3);
         for id in finished {
-            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{id}/"))),
-                "requested finished studio at {stop}");
+            assert!(
+                !fake
+                    .requests
+                    .iter()
+                    .any(|p| p.contains(&format!("/e/{id}/"))),
+                "requested finished studio at {stop}"
+            );
         }
         assert_eq!(snapshot(&path), expected, "output at {stop}");
         let state = resume::load(Some(&path.join("state"))).unwrap();
@@ -2681,7 +2709,14 @@ fn resume_after_every_write_and_request_in_three_studios() {
 #[test]
 fn fake_server_resume_with_damaged_progress_and_missing_outputs() {
     use crash_fixture::*;
-    for damage in ["empty", "partial", "newer", "deleted", "truncated", "missing-step"] {
+    for damage in [
+        "empty",
+        "partial",
+        "newer",
+        "deleted",
+        "truncated",
+        "missing-step",
+    ] {
         let path = dir();
         assert_eq!(run(&path, &mut transport()).saved, 3);
         let expected = snapshot(&path);
@@ -2692,7 +2727,8 @@ fn fake_server_resume_with_damaged_progress_and_missing_outputs() {
         match damage {
             "empty" => std::fs::write(&state_path, b"").unwrap(),
             "partial" => {
-                let rows: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+                let rows: Value =
+                    serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
                 std::fs::write(&state_path, format!(" \n[{},{{", rows[0])).unwrap();
             }
             "newer" => std::fs::write(&state_path, br#"{"version":999,"records":[]}"#).unwrap(),
@@ -2715,16 +2751,23 @@ fn fake_server_resume_with_damaged_progress_and_missing_outputs() {
             if needs_export && row.element == target {
                 continue;
             }
-            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{}/", row.element))),
-                "downloaded finished studio after {damage}");
+            assert!(
+                !fake
+                    .requests
+                    .iter()
+                    .any(|p| p.contains(&format!("/e/{}/", row.element))),
+                "downloaded finished studio after {damage}"
+            );
         }
         if needs_export {
             let repaired = resume::load(Some(&state_path)).unwrap();
             assert_eq!(repaired.len(), 3, "{damage}");
             let row = repaired.iter().find(|row| row.element == target).unwrap();
             assert!(bundle::valid_tail(&row.path));
-            assert_eq!(std::fs::read(row.step_path.as_ref().unwrap()).unwrap(),
-                std::fs::read(first.step_path.as_ref().unwrap()).unwrap());
+            assert_eq!(
+                std::fs::read(row.step_path.as_ref().unwrap()).unwrap(),
+                std::fs::read(first.step_path.as_ref().unwrap()).unwrap()
+            );
         } else {
             assert_eq!(snapshot(&path), expected, "{damage}");
             fake.requests.clear();
@@ -2742,7 +2785,14 @@ fn fake_server_resume_fetches_a_new_document_revision() {
     use crash_fixture::*;
     struct Edited(Three);
     impl Transport for Edited {
-        fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
             let mut response = self.0.call(method, path, query, body, binary)?;
             if path.ends_with("currentmicroversion") {
                 response.text = json!({"microversion":"edited"}).to_string();
@@ -2756,7 +2806,13 @@ fn fake_server_resume_fetches_a_new_document_revision() {
     let result = run(&path, &mut edited);
     assert_eq!((result.saved, result.skipped, result.failed), (3, 0, 0));
     let state = resume::load(Some(&path.join("state"))).unwrap();
-    assert_eq!(state.iter().filter(|row| row.microversion == "edited").count(), 3);
+    assert_eq!(
+        state
+            .iter()
+            .filter(|row| row.microversion == "edited")
+            .count(),
+        3
+    );
     let result = run(&path, &mut Edited(transport()));
     assert_eq!((result.saved, result.skipped, result.failed), (0, 3, 0));
     std::fs::remove_dir_all(path).unwrap();
@@ -2783,7 +2839,8 @@ fn export_diagnostics_do_not_publish_credentials() {
                 self.exercised = true;
                 return Ok(Response {
                     status: 200,
-                    text: json!({"requestState":"FAILED", "failureReason":self.diagnostic}).to_string(),
+                    text: json!({"requestState":"FAILED", "failureReason":self.diagnostic})
+                        .to_string(),
                     retry_after: None,
                     remaining: None,
                 });
@@ -2791,7 +2848,8 @@ fn export_diagnostics_do_not_publish_credentials() {
             if path.ends_with("/export/step") {
                 return Ok(Response {
                     status: 200,
-                    text: json!({"requestState":"DONE", "resultExternalDataIds":[self.diagnostic]}).to_string(),
+                    text: json!({"requestState":"DONE", "resultExternalDataIds":[self.diagnostic]})
+                        .to_string(),
                     retry_after: None,
                     remaining: None,
                 });
@@ -2825,12 +2883,19 @@ fn export_diagnostics_do_not_publish_credentials() {
             } else {
                 let bytes = std::fs::read(path).unwrap();
                 for secret in secrets {
-                    assert!(!bytes.windows(secret.len()).any(|window| window == secret.as_bytes()));
+                    assert!(!bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes()));
                 }
             }
         }
     }
-    let secrets = ["plantedCookieValue", "plantedApiKey", "plantedAuthValue", "plantedUrlToken"];
+    let secrets = [
+        "plantedCookieValue",
+        "plantedApiKey",
+        "plantedAuthValue",
+        "plantedUrlToken",
+    ];
     for diagnostic in [
         "Cookie: session=plantedCookieValue; other=plantedCookieValue",
         "X-API-Key: plantedApiKey",
@@ -2842,22 +2907,34 @@ fn export_diagnostics_do_not_publish_credentials() {
             let mut opts = Options::new(out.join("profile"), out.clone());
             opts.min_interval = Duration::ZERO;
             let mut transport = PrivateTransport {
-                fake: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+                fake: Fake {
+                    limited: false,
+                    missing_configuration: false,
+                    step: true,
+                    downloaded: false,
+                },
                 diagnostic: diagnostic.into(),
                 mode,
                 exercised: false,
             };
             let events = RefCell::new(Vec::new());
             let summary = export_with_transport(
-                &[link()], &opts, &|event| events.borrow_mut().push(event),
-                Arc::new(AtomicBool::new(false)), &mut transport,
+                &[link()],
+                &opts,
+                &|event| events.borrow_mut().push(event),
+                Arc::new(AtomicBool::new(false)),
+                &mut transport,
                 &FakeClock(RefCell::new(UNIX_EPOCH)),
-            ).unwrap();
+            )
+            .unwrap();
             assert!(transport.exercised);
             assert_eq!(summary.failed, 1);
             assert_eq!(summary.saved, 0);
             let visible = serde_json::to_string(&*events.borrow()).unwrap();
-            assert!(events.borrow().iter().any(|event| matches!(event, Event::Error { .. })));
+            assert!(events
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, Event::Error { .. })));
             for secret in secrets {
                 assert!(!visible.contains(secret));
                 assert!(!format!("{summary:?}").contains(secret));
@@ -2872,18 +2949,33 @@ fn export_diagnostics_do_not_publish_credentials() {
 // export, streaming writes and atomic commits run in the disposable child.
 struct CrashServerTransport(std::net::SocketAddr);
 impl Transport for CrashServerTransport {
-    fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
         use std::io::{BufRead, Write};
         fault::point();
         let mut socket = std::net::TcpStream::connect(self.0).unwrap();
-        socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
         writeln!(socket, "{}", json!([method, path, query, body, binary])).unwrap();
         let mut line = String::new();
-        std::io::BufReader::new(socket).read_line(&mut line).unwrap();
+        std::io::BufReader::new(socket)
+            .read_line(&mut line)
+            .unwrap();
         let reply: Value = serde_json::from_str(&line).unwrap();
         fault::point();
-        Ok(Response { status: reply[0].as_u64().unwrap() as u16,
-            text: reply[1].as_str().unwrap().into(), retry_after: None, remaining: None })
+        Ok(Response {
+            status: reply[0].as_u64().unwrap() as u16,
+            text: reply[1].as_str().unwrap().into(),
+            retry_after: None,
+            remaining: None,
+        })
     }
 }
 
@@ -2893,7 +2985,12 @@ fn hard_kill_export_child() {
     let path = PathBuf::from(std::env::var_os("ONSHAPE_KILL_ROOT").unwrap());
     let stop = std::env::var("ONSHAPE_KILL_STOP").unwrap().parse().unwrap();
     fault::COUNTER.with(|c| c.set(Some((0, stop))));
-    let mut http = CrashServerTransport(std::env::var("ONSHAPE_KILL_SERVER").unwrap().parse().unwrap());
+    let mut http = CrashServerTransport(
+        std::env::var("ONSHAPE_KILL_SERVER")
+            .unwrap()
+            .parse()
+            .unwrap(),
+    );
     crash_fixture::run(&path, &mut http);
 }
 
@@ -2928,29 +3025,58 @@ fn resume_after_hard_kill() {
             let mut fake = transport();
             for socket in listener.incoming() {
                 let mut socket = socket.unwrap();
-                socket.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(10)))
+                    .unwrap();
                 let mut line = String::new();
-                std::io::BufReader::new(socket.try_clone().unwrap()).read_line(&mut line).unwrap();
-                if line.is_empty() { break; }
+                std::io::BufReader::new(socket.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                if line.is_empty() {
+                    break;
+                }
                 let request: Value = serde_json::from_str(&line).unwrap();
-                let reply = fake.call(request[0].as_str().unwrap(), request[1].as_str().unwrap(),
-                    request[2].as_str().unwrap(), if request[3].is_null() { None } else { Some(request[3].clone()) },
-                    request[4].as_bool().unwrap()).unwrap();
+                let reply = fake
+                    .call(
+                        request[0].as_str().unwrap(),
+                        request[1].as_str().unwrap(),
+                        request[2].as_str().unwrap(),
+                        if request[3].is_null() {
+                            None
+                        } else {
+                            Some(request[3].clone())
+                        },
+                        request[4].as_bool().unwrap(),
+                    )
+                    .unwrap();
                 writeln!(socket, "{}", json!([reply.status, reply.text])).unwrap();
             }
         });
-        let mut child = Child(std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::hard_kill_export_child", "--ignored", "--nocapture"])
-            .env("ONSHAPE_KILL_CHILD", "1")
-            .env("ONSHAPE_KILL_ROOT", &path)
-            .env("ONSHAPE_KILL_STOP", stop.to_string())
-            .env("ONSHAPE_KILL_SERVER", address.to_string())
-            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap());
+        let mut child = Child(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::hard_kill_export_child",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("ONSHAPE_KILL_CHILD", "1")
+                .env("ONSHAPE_KILL_ROOT", &path)
+                .env("ONSHAPE_KILL_STOP", stop.to_string())
+                .env("ONSHAPE_KILL_SERVER", address.to_string())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
         let output = child.0.stdout.take().unwrap();
         let (send, receive) = std::sync::mpsc::channel();
         let reader = thread::spawn(move || {
             for line in std::io::BufReader::new(output).lines() {
-                if line.unwrap().trim_end().ends_with("kill-ready") { let _ = send.send(()); break; }
+                if line.unwrap().trim_end().ends_with("kill-ready") {
+                    let _ = send.send(());
+                    break;
+                }
             }
         });
         let ready = receive.recv_timeout(Duration::from_secs(30));
@@ -2962,13 +3088,21 @@ fn resume_after_hard_kill() {
         server.join().unwrap();
         ready.expect("child did not reach the interruption point");
         for (name, bytes) in snapshot(&path) {
-            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+            assert_eq!(
+                expected.get(&name),
+                Some(&bytes),
+                "partial final file at {stop}"
+            );
         }
         // Progress must also remain parseable across an interrupted atomic save.
         resume::load(Some(&path.join("state"))).unwrap();
-        let temps = || std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path())
-            .filter(|p| p.file_name().unwrap().to_string_lossy().contains(".tmp-"))
-            .collect::<Vec<_>>();
+        let temps = || {
+            std::fs::read_dir(&path)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.file_name().unwrap().to_string_lossy().contains(".tmp-"))
+                .collect::<Vec<_>>()
+        };
         saw_partial |= temps().iter().any(|p| p.metadata().unwrap().len() > 0);
         let result = run(&path, &mut transport());
         assert_eq!(result.failed, 0, "resume at {stop}");
@@ -2978,7 +3112,10 @@ fn resume_after_hard_kill() {
         assert_eq!(resume::load(Some(&path.join("state"))).unwrap().len(), 3);
         std::fs::remove_dir_all(&path).unwrap();
     }
-    assert!(saw_partial, "must kill with a partially written temporary file");
+    assert!(
+        saw_partial,
+        "must kill with a partially written temporary file"
+    );
     std::fs::remove_dir_all(baseline).unwrap();
 }
 
@@ -3118,7 +3255,8 @@ fn seeded_export_names_are_portable_unique_and_resume_stable() {
                     .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c)));
                 let base = name.split('.').next().unwrap().trim_end().to_uppercase();
                 assert!(![
-                    "CON", "PRN", "AUX", "NUL", "COM1", "COM¹", "COM²", "COM³", "LPT¹", "LPT²", "LPT³"
+                    "CON", "PRN", "AUX", "NUL", "COM1", "COM¹", "COM²", "COM³", "LPT¹", "LPT²",
+                    "LPT³"
                 ]
                 .contains(&base.as_str()));
                 assert!(
@@ -3224,10 +3362,7 @@ fn disconnected_output_stops_once_and_resumes_finished_files() {
     assert_eq!(summary.saved, 2);
     assert_eq!(summary.skipped, 1);
     assert_eq!(summary.failed, 0);
-    assert_eq!(
-        resume::load(Some(&output.join("state"))).unwrap().len(),
-        3
-    );
+    assert_eq!(resume::load(Some(&output.join("state"))).unwrap().len(), 3);
     let finished = format!("/e/{}/", crash_fixture::STUDIOS[0]);
     assert!(!next.requests.iter().any(|p| p.contains(&finished)));
     let after = crash_fixture::snapshot(&output);
@@ -3455,7 +3590,10 @@ fn cancellation_keeps_completed_bundle_and_next_run_resumes() {
     let path = saved.into_inner().expect("completed bundle");
     let before = std::fs::read(&path).unwrap();
     assert!(before.len() >= 22);
-    assert_eq!(&before[before.len() - 22..before.len() - 18], &0x06054b50u32.to_le_bytes());
+    assert_eq!(
+        &before[before.len() - 22..before.len() - 18],
+        &0x06054b50u32.to_le_bytes()
+    );
     let next = export_with_transport(
         &[link()],
         &opts,
@@ -3490,7 +3628,14 @@ fn released_folder_resumes(fixture: &str) {
         fetched: Vec<String>,
     }
     impl Transport for ReleasedBrowser {
-        fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
             if path.contains("/e/") || path.contains("/externaldata/") {
                 self.fetched.push(path.into());
             }
@@ -3499,7 +3644,8 @@ fn released_folder_resumes(fixture: &str) {
                 response.text = json!([
                     {"id": ID, "name": "Part Studio", "elementType": "PARTSTUDIO"},
                     {"id": OTHER, "name": "Part Studio", "elementType": "PARTSTUDIO"}
-                ]).to_string();
+                ])
+                .to_string();
             }
             if path.ends_with(&format!("/documents/{ID}")) {
                 response.text = json!({"name": "Example"}).to_string();
@@ -3522,10 +3668,19 @@ fn released_folder_resumes(fixture: &str) {
             "external": [], "omitted": [], "consistent": true
         });
         let bytes = bundle::zip(&[
-            ("manifest.json".into(), serde_json::to_vec(&manifest).unwrap()),
-            (format!("partstudios/{element}/export.step"), b"ISO-10303-21;old".to_vec()),
+            (
+                "manifest.json".into(),
+                serde_json::to_vec(&manifest).unwrap(),
+            ),
+            (
+                format!("partstudios/{element}/export.step"),
+                b"ISO-10303-21;old".to_vec(),
+            ),
         ]);
-        for (field, data) in [("path", bytes.clone()), ("step_path", b"ISO-10303-21;old".to_vec())] {
+        for (field, data) in [
+            ("path", bytes.clone()),
+            ("step_path", b"ISO-10303-21;old".to_vec()),
+        ] {
             let path = p.join(row[field].as_str().unwrap());
             std::fs::write(&path, &data).unwrap();
             row[field] = json!(path);
@@ -3536,23 +3691,46 @@ fn released_folder_resumes(fixture: &str) {
     let mut opts = Options::new(p.join("profile"), p.clone());
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(p.join(".onshape-export-state.json"));
-    std::fs::write(opts.state_file.as_ref().unwrap(), serde_json::to_vec(&rows).unwrap()).unwrap();
+    std::fs::write(
+        opts.state_file.as_ref().unwrap(),
+        serde_json::to_vec(&rows).unwrap(),
+    )
+    .unwrap();
     let log = p.join("lifeboat-onshape.log");
     let old_log = b"2026-01-01T00:00:00Z\tExample / Part Studio\tsaved\n";
     std::fs::write(&log, old_log).unwrap();
     let clock = FakeClock(RefCell::new(UNIX_EPOCH));
     let mut browser = ReleasedBrowser {
-        inner: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+        inner: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
         fetched: Vec::new(),
     };
     for pass in 0..2 {
         browser.fetched.clear();
-        let result = export_with_transport(&[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut browser, &clock).unwrap();
+        let result = export_with_transport(
+            &[link()],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            &mut browser,
+            &clock,
+        )
+        .unwrap();
         assert_eq!(result.failed, 0);
         assert_eq!(result.saved, if pass == 0 { 1 } else { 0 });
-        assert!(!browser.fetched.iter().any(|path| path.contains(&format!("/e/{ID}"))));
+        assert!(!browser
+            .fetched
+            .iter()
+            .any(|path| path.contains(&format!("/e/{ID}"))));
         if pass == 0 {
-            assert!(browser.fetched.iter().any(|path| path.contains(&format!("/e/{OTHER}"))));
+            assert!(browser
+                .fetched
+                .iter()
+                .any(|path| path.contains(&format!("/e/{OTHER}"))));
         } else {
             assert!(browser.fetched.is_empty());
         }
@@ -3571,7 +3749,8 @@ fn released_folder_resumes(fixture: &str) {
 #[test]
 fn item_specific_studio_failures_keep_later_good_items() {
     for status in [0, 1, 404, 410, 422] {
-        let (summary, tried, events) = refusal_run(vec![status, status, status, status, status, 200, 200, 200]);
+        let (summary, tried, events) =
+            refusal_run(vec![status, status, status, status, status, 200, 200, 200]);
         assert_eq!(tried, 8);
         assert_eq!(summary.failed, 5);
         assert_eq!(summary.saved, 3);
@@ -3593,9 +3772,21 @@ fn missing_or_inaccessible_documents_keep_later_good_links() {
         status: u16,
     }
     impl Transport for Documents {
-        fn call(&mut self, method: &str, path: &str, query: &str, body: Option<Value>, binary: bool) -> Result<Response, String> {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
             if path.contains("/documents/") && (0..5).any(|n| path.contains(&format!("{n:024x}"))) {
-                return Ok(Response { status: self.status, text: "Refused".into(), retry_after: None, remaining: None });
+                return Ok(Response {
+                    status: self.status,
+                    text: "Refused".into(),
+                    retry_after: None,
+                    remaining: None,
+                });
             }
             self.fake.call(method, path, query, body, binary)
         }
@@ -3605,10 +3796,32 @@ fn missing_or_inaccessible_documents_keep_later_good_links() {
         let mut opts = Options::new(p.join("profile"), p.clone());
         opts.min_interval = Duration::ZERO;
         opts.save_step = false;
-        let links: Vec<_> = (0..8).map(|n| link().replacen(ID, &format!("{n:024x}"), 1)).collect();
-        let mut server = Documents { fake: Fake { limited: false, missing_configuration: false, step: false, downloaded: false }, status };
+        let links: Vec<_> = (0..8)
+            .map(|n| link().replacen(ID, &format!("{n:024x}"), 1))
+            .collect();
+        let mut server = Documents {
+            fake: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: false,
+                downloaded: false,
+            },
+            status,
+        };
         let requests = std::cell::Cell::new(0);
-        let summary = export_with_transport(&links, &opts, &|e| { if let Event::Request { count } = e { requests.set(count); } }, Arc::new(AtomicBool::new(false)), &mut server, &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap();
+        let summary = export_with_transport(
+            &links,
+            &opts,
+            &|e| {
+                if let Event::Request { count } = e {
+                    requests.set(count);
+                }
+            },
+            Arc::new(AtomicBool::new(false)),
+            &mut server,
+            &FakeClock(RefCell::new(UNIX_EPOCH)),
+        )
+        .unwrap();
         assert_eq!(summary.failed, 5);
         assert!(requests.get() < 150);
         if matches!(status, 403 | 404) {
@@ -3649,11 +3862,18 @@ fn stalled_download_counts_toward_the_stop() {
 fn resume_moved_output_duplicate_links_and_renamed_tab() {
     struct Renamed(Fake);
     impl Transport for Renamed {
-        fn call(&mut self, method: &str, path: &str, body: &str,
-            value: Option<Value>, binary: bool) -> Result<Response, String> {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            body: &str,
+            value: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
             let mut response = self.0.call(method, path, body, value, binary)?;
             if path.ends_with("elements") {
-                response.text = json!([{"id":ID,"name":"Renamed tab","elementType":"PARTSTUDIO"}]).to_string();
+                response.text =
+                    json!([{"id":ID,"name":"Renamed tab","elementType":"PARTSTUDIO"}]).to_string();
             }
             Ok(response)
         }
@@ -3667,11 +3887,21 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     opts.state_file = Some(root.join("state"));
     let clock = FakeClock(RefCell::new(UNIX_EPOCH));
     let mut fake = Renamed(Fake {
-        limited: false, missing_configuration: false, step: true, downloaded: false,
+        limited: false,
+        missing_configuration: false,
+        step: true,
+        downloaded: false,
     });
     let run = |opts: &Options, fake: &mut dyn Transport| {
-        export_with_transport(&[link(), link()], opts, &|_| {},
-            Arc::new(AtomicBool::new(false)), fake, &clock).unwrap()
+        export_with_transport(
+            &[link(), link()],
+            opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            fake,
+            &clock,
+        )
+        .unwrap()
     };
     // Use the original tab name for the first export.
     let first = run(&opts, &mut fake.0);
@@ -3699,9 +3929,18 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     let again = run(&opts, &mut fake);
     assert_eq!((again.saved, again.failed), (0, 0));
     assert_eq!(std::fs::read(moved.join(bundle_name)).unwrap(), bytes);
-    assert_eq!(std::fs::read(moved.join(step_name)).unwrap(), b"ISO-10303-21;");
-    assert_eq!(std::fs::read_dir(&moved).unwrap().filter_map(Result::ok)
-        .filter(|e| e.path().extension().is_some_and(|x| x == "step")).count(), 1);
+    assert_eq!(
+        std::fs::read(moved.join(step_name)).unwrap(),
+        b"ISO-10303-21;"
+    );
+    assert_eq!(
+        std::fs::read_dir(&moved)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "step"))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -3711,11 +3950,21 @@ fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
     opts.state_file = Some(root.join("state"));
     let held = resume::lock(opts.state_file.as_deref()).unwrap();
     let mut fake = Fake {
-        limited: false, missing_configuration: false, step: true, downloaded: false,
+        limited: false,
+        missing_configuration: false,
+        step: true,
+        downloaded: false,
     };
     let clock = FakeClock(RefCell::new(UNIX_EPOCH));
-    let err = export_with_transport(&[link()], &opts, &|_| {},
-        Arc::new(AtomicBool::new(false)), &mut fake, &clock).unwrap_err();
+    let err = export_with_transport(
+        &[link()],
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut fake,
+        &clock,
+    )
+    .unwrap_err();
     assert!(err.contains("another export"));
     assert!(!fake.downloaded);
     drop(held);
@@ -3751,12 +4000,17 @@ fn competing_run_does_not_interleave_and_notices_once() {
     second.append("second again\n");
     first.append("first end\n");
     assert_eq!(notices.borrow().len(), 1);
-    assert_eq!(std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap(), "first start\nfirst end\n");
+    assert_eq!(
+        std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap(),
+        "first start\nfirst end\n"
+    );
     drop(first);
     drop(second);
     let mut next = run_log::RunLog::open(&out, &emit);
     next.append("next\n");
-    assert!(std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap().ends_with("next\n"));
+    assert!(std::fs::read_to_string(out.join("lifeboat-onshape.log"))
+        .unwrap()
+        .ends_with("next\n"));
     std::fs::remove_dir_all(out).unwrap();
 }
 
@@ -3764,8 +4018,15 @@ fn competing_run_does_not_interleave_and_notices_once() {
 fn log_does_not_persist_transport_credentials() {
     let out = dir();
     let mut log = run_log::RunLog::open(&out, &|_| {});
-    item_log(&mut log, &FakeClock(RefCell::new(UNIX_EPOCH)), ("host", "document", "element"),
-        "failed: Cookie: onshape-session=COOKIE_MARKER Authorization: Bearer TOKEN_MARKER", None, UNIX_EPOCH).unwrap();
+    item_log(
+        &mut log,
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+        ("host", "document", "element"),
+        "failed: Cookie: onshape-session=COOKIE_MARKER Authorization: Bearer TOKEN_MARKER",
+        None,
+        UNIX_EPOCH,
+    )
+    .unwrap();
     let text = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
     assert!(!text.contains("COOKIE_MARKER"));
     assert!(!text.contains("TOKEN_MARKER"));
@@ -3778,12 +4039,29 @@ fn unavailable_log_does_not_stop_export_and_notices_once() {
     // A directory fails to open for writing even when the test runs as root.
     std::fs::create_dir(out.join("lifeboat-onshape.log")).unwrap();
     let events = RefCell::new(Vec::new());
-    let result = export_with_transport(&[], &Options::new(out.join("profile"), out.clone()),
-        &|event| events.borrow_mut().push(event), Arc::new(AtomicBool::new(false)),
-        &mut Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
-        &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap();
+    let result = export_with_transport(
+        &[],
+        &Options::new(out.join("profile"), out.clone()),
+        &|event| events.borrow_mut().push(event),
+        Arc::new(AtomicBool::new(false)),
+        &mut Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+    )
+    .unwrap();
     assert_eq!(result.failed, 0);
-    assert_eq!(events.borrow().iter().filter(|e| matches!(e, Event::Step { text } if text.contains("without logging"))).count(), 1);
+    assert_eq!(
+        events
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, Event::Step { text } if text.contains("without logging")))
+            .count(),
+        1
+    );
     std::fs::remove_dir_all(out).unwrap();
 }
 
@@ -3825,9 +4103,14 @@ fn cancel_at_every_request_download_and_progress_write() {
         fault::CANCEL.with(|c| *c.borrow_mut() = Some((stop, flag.clone())));
         let mut fake = transport();
         let result = export_with_transport(
-            &[link()], &opts, &|_| {}, flag.clone(), &mut fake,
+            &[link()],
+            &opts,
+            &|_| {},
+            flag.clone(),
+            &mut fake,
             &FakeClock(RefCell::new(UNIX_EPOCH)),
-        ).unwrap();
+        )
+        .unwrap();
         fault::CANCEL.with(|c| *c.borrow_mut() = None);
         if stop == 0 {
             assert!(fake.requests.is_empty());
@@ -3836,13 +4119,24 @@ fn cancel_at_every_request_download_and_progress_write() {
         let stopped = flag.load(Ordering::Relaxed);
         flag.store(true, Ordering::Relaxed);
         // A cancel at the last write can land after the work is done: then it finished.
-        assert!(!result.stopped || stopped, "stopped without a cancel at {stop}");
+        assert!(
+            !result.stopped || stopped,
+            "stopped without a cancel at {stop}"
+        );
         if !result.stopped {
-            assert_eq!(snapshot(&path).len(), expected.len(), "unfinished without a stop at {stop}");
+            assert_eq!(
+                snapshot(&path).len(),
+                expected.len(),
+                "unfinished without a stop at {stop}"
+            );
         }
         assert_eq!(result.failed, 0);
         for (name, bytes) in snapshot(&path) {
-            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+            assert_eq!(
+                expected.get(&name),
+                Some(&bytes),
+                "partial final file at {stop}"
+            );
         }
         let state_path = path.join("state");
         if state_path.exists() {
@@ -3856,7 +4150,10 @@ fn cancel_at_every_request_download_and_progress_write() {
         assert_eq!(result.failed, 0);
         assert_eq!(result.saved + result.skipped, 3);
         for id in finished {
-            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{id}/"))));
+            assert!(!fake
+                .requests
+                .iter()
+                .any(|p| p.contains(&format!("/e/{id}/"))));
         }
         assert_eq!(snapshot(&path), expected, "resume at {stop}");
         assert_eq!(resume::load(Some(&state_path)).unwrap().len(), 3);
@@ -3867,7 +4164,9 @@ fn cancel_at_every_request_download_and_progress_write() {
 fn cancel_while_waiting_for_translation_then_resume() {
     struct CancelClock(Arc<AtomicBool>);
     impl Clock for CancelClock {
-        fn now(&self) -> SystemTime { UNIX_EPOCH }
+        fn now(&self) -> SystemTime {
+            UNIX_EPOCH
+        }
         fn sleep(&self, _: Duration) {
             self.0.store(true, Ordering::Relaxed);
             self.0.store(true, Ordering::Relaxed);
@@ -3879,13 +4178,26 @@ fn cancel_while_waiting_for_translation_then_resume() {
     opts.min_interval = Duration::ZERO;
     opts.save_step = true;
     let fake = || AssemblyFake {
-        inner: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
-        status: "DONE", requests: 0, translations: 0,
+        inner: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        status: "DONE",
+        requests: 0,
+        translations: 0,
     };
     let flag = Arc::new(AtomicBool::new(false));
     let result = export_with_transport(
-        &[link()], &opts, &|_| {}, flag.clone(), &mut fake(), &CancelClock(flag),
-    ).unwrap();
+        &[link()],
+        &opts,
+        &|_| {},
+        flag.clone(),
+        &mut fake(),
+        &CancelClock(flag),
+    )
+    .unwrap();
     assert!(result.stopped);
     assert_eq!((result.saved, result.failed), (0, 0));
     assert!(crash_fixture::snapshot(&path).is_empty());
@@ -3893,8 +4205,14 @@ fn cancel_while_waiting_for_translation_then_resume() {
     let clock = FakeClock(RefCell::new(UNIX_EPOCH));
     for expected in [(2, 0), (0, 2)] {
         let result = export_with_transport(
-            &[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut fake(), &clock,
-        ).unwrap();
+            &[link()],
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            &mut fake(),
+            &clock,
+        )
+        .unwrap();
         assert_eq!((result.saved, result.skipped), expected);
         assert_eq!(result.failed, 0);
         assert_eq!(resume::load(opts.state_file.as_deref()).unwrap().len(), 2);
@@ -3910,18 +4228,30 @@ struct RenameFake {
 impl RenameFake {
     fn new() -> Self {
         Self {
-            fake: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+            fake: Fake {
+                limited: false,
+                missing_configuration: false,
+                step: true,
+                downloaded: false,
+            },
             renamed: false,
             edited: false,
         }
     }
 }
 impl Transport for RenameFake {
-    fn call(&mut self, method: &str, path: &str, query: &str,
-        body: Option<Value>, binary: bool) -> Result<Response, String> {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
         let mut response = self.fake.call(method, path, query, body, binary)?;
         if self.renamed && path.ends_with("elements") {
-            response.text = json!([{"id":ID,"name":"Private tab","elementType":"PARTSTUDIO"}]).to_string();
+            response.text =
+                json!([{"id":ID,"name":"Private tab","elementType":"PARTSTUDIO"}]).to_string();
         } else if self.renamed && path == format!("/documents/{ID}") {
             response.text = json!({"name":"Private document"}).to_string();
         } else if self.edited && path.ends_with("currentmicroversion") {
@@ -3941,10 +4271,14 @@ fn rename_options() -> Options {
 fn rename_run(opts: &Options, fake: &mut RenameFake) -> Summary {
     let events = RefCell::new(Vec::new());
     let summary = export_with_transport(
-        &[link()], opts, &|event| events.borrow_mut().push(event),
-        Arc::new(AtomicBool::new(false)), fake,
+        &[link()],
+        opts,
+        &|event| events.borrow_mut().push(event),
+        Arc::new(AtomicBool::new(false)),
+        fake,
         &FakeClock(RefCell::new(UNIX_EPOCH)),
-    ).unwrap();
+    )
+    .unwrap();
     let events = events.borrow();
     let finished = serde_json::to_value(events.last().unwrap()).unwrap();
     assert_eq!(finished["type"], "finished");
@@ -3954,24 +4288,26 @@ fn rename_run(opts: &Options, fake: &mut RenameFake) -> Summary {
 
 #[test]
 fn rename_onto_a_taken_name_uses_a_numbered_name() {
-  // A taken bundle or STEP name: the pair moves to a numbered name; nothing is overwritten.
-  for extension in ["onshape-bundle", "step"] {
-    let opts = rename_options();
-    let mut fake = RenameFake::new();
-    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
-    let clash = opts.out_dir.join(format!("Private document - Private tab.{extension}"));
-    std::fs::write(&clash, b"unrelated").unwrap();
-    fake.renamed = true;
-    fake.fake.downloaded = false;
-    let run = rename_run(&opts, &mut fake);
-    assert_eq!((run.failed, run.saved, run.renamed), (0, 0, 1));
-    assert!(!fake.fake.downloaded);
-    assert_eq!(std::fs::read(&clash).unwrap(), b"unrelated");
-    let after = resume::load(opts.state_file.as_deref()).unwrap();
-    assert_ne!(after[0].path, clash);
-    assert_ne!(after[0].step_path.as_ref(), Some(&clash));
-    assert!(after[0].path.exists());
-  }
+    // A taken bundle or STEP name: the pair moves to a numbered name; nothing is overwritten.
+    for extension in ["onshape-bundle", "step"] {
+        let opts = rename_options();
+        let mut fake = RenameFake::new();
+        assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+        let clash = opts
+            .out_dir
+            .join(format!("Private document - Private tab.{extension}"));
+        std::fs::write(&clash, b"unrelated").unwrap();
+        fake.renamed = true;
+        fake.fake.downloaded = false;
+        let run = rename_run(&opts, &mut fake);
+        assert_eq!((run.failed, run.saved, run.renamed), (0, 0, 1));
+        assert!(!fake.fake.downloaded);
+        assert_eq!(std::fs::read(&clash).unwrap(), b"unrelated");
+        let after = resume::load(opts.state_file.as_deref()).unwrap();
+        assert_ne!(after[0].path, clash);
+        assert_ne!(after[0].step_path.as_ref(), Some(&clash));
+        assert!(after[0].path.exists());
+    }
 }
 
 #[test]
@@ -3988,10 +4324,16 @@ fn rename_with_new_version_downloads_and_keeps_previous_files() {
     assert_eq!((result.saved, result.failed, result.renamed), (1, 0, 0));
     assert!(fake.fake.downloaded);
     assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
-    assert_eq!(std::fs::read(before[0].step_path.as_ref().unwrap()).unwrap(), b"ISO-10303-21;");
+    assert_eq!(
+        std::fs::read(before[0].step_path.as_ref().unwrap()).unwrap(),
+        b"ISO-10303-21;"
+    );
     let after = resume::load(opts.state_file.as_deref()).unwrap();
     let new = after.iter().find(|r| r.microversion == "edited").unwrap();
-    assert_eq!(new.path.file_stem().unwrap(), "Private document - Private tab");
+    assert_eq!(
+        new.path.file_stem().unwrap(),
+        "Private document - Private tab"
+    );
     assert!(new.step_path.as_ref().unwrap().is_file());
 }
 
@@ -4007,11 +4349,17 @@ fn rename_without_progress_keeps_old_names_without_failure() {
     fake.renamed = true;
     fake.fake.downloaded = false;
     let result = rename_run(&opts, &mut fake);
-    assert_eq!((result.failed, result.saved, result.renamed, result.skipped), (0, 0, 0, 1));
+    assert_eq!(
+        (result.failed, result.saved, result.renamed, result.skipped),
+        (0, 0, 0, 1)
+    );
     assert!(!fake.fake.downloaded);
     assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
     assert!(before[0].path.with_extension("step").is_file());
-    assert!(!opts.out_dir.join("Private document - Private tab.onshape-bundle").exists());
+    assert!(!opts
+        .out_dir
+        .join("Private document - Private tab.onshape-bundle")
+        .exists());
 }
 
 #[test]
@@ -4022,7 +4370,10 @@ fn rename_log_omits_document_and_tab_names() {
     fake.renamed = true;
     assert_eq!(rename_run(&opts, &mut fake).renamed, 1);
     let log = std::fs::read_to_string(opts.out_dir.join("lifeboat-onshape.log")).unwrap();
-    let lines: Vec<_> = log.lines().filter(|line| line.split('\t').nth(2) == Some("renamed")).collect();
+    let lines: Vec<_> = log
+        .lines()
+        .filter(|line| line.split('\t').nth(2) == Some("renamed"))
+        .collect();
     assert_eq!(lines.len(), 1);
     for name in ["Private document", "Private tab", "Part Studio", ID] {
         assert!(!log.contains(name));
@@ -4035,18 +4386,38 @@ fn item_log_format_has_stable_private_id_bytes_and_seconds() {
     let mut log = run_log::RunLog::open(&out, &|_| {});
     let clock = FakeClock(RefCell::new(UNIX_EPOCH + Duration::from_millis(1250)));
     for outcome in ["saved", "skipped", "renamed", "failed"] {
-        item_log(&mut log, &clock,
+        item_log(
+            &mut log,
+            &clock,
             ("private-host", "private-document-id", "private-element-id"),
-            outcome, (outcome == "saved").then_some(12345), UNIX_EPOCH).unwrap();
+            outcome,
+            (outcome == "saved").then_some(12345),
+            UNIX_EPOCH,
+        )
+        .unwrap();
     }
     let text = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
     assert_eq!(text.lines().count(), 4);
     for (line, outcome) in text.lines().zip(["saved", "skipped", "renamed", "failed"]) {
         let columns: Vec<_> = line.split('\t').collect();
-        assert_eq!(columns, vec!["1970-01-01T00:00:01Z", "7ed7f660", outcome,
-            if outcome == "saved" { "12345" } else { "-" }, "1.250"]);
+        assert_eq!(
+            columns,
+            vec![
+                "1970-01-01T00:00:01Z",
+                "7ed7f660",
+                outcome,
+                if outcome == "saved" { "12345" } else { "-" },
+                "1.250"
+            ]
+        );
     }
-    for secret in ["private-host", "private-document-id", "private-element-id", "Private document", "Private tab"] {
+    for secret in [
+        "private-host",
+        "private-document-id",
+        "private-element-id",
+        "Private document",
+        "Private tab",
+    ] {
         assert!(!text.contains(secret));
     }
 }

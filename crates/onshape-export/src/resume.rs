@@ -309,7 +309,9 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                     };
                     let Ok(meta) = std::fs::metadata(&record.path) else {
                         // A damaged list says more; keep that notice.
-                        state.notice.get_or_insert("A saved file is missing; it will be exported again.");
+                        state
+                            .notice
+                            .get_or_insert("A saved file is missing; it will be exported again.");
                         continue;
                     };
                     let size = row
@@ -539,7 +541,10 @@ mod unit_tests {
         next[0]["path"] = json!(new);
         next[0]["step_path"] = json!(new_step);
         let plan = Rename {
-            moves: vec![(old.clone(), new.clone()), (old_step.clone(), new_step.clone())],
+            moves: vec![
+                (old.clone(), new.clone()),
+                (old_step.clone(), new_step.clone()),
+            ],
             state: next,
         };
         store(Some(&journal(&progress)), &plan).unwrap();
@@ -906,7 +911,11 @@ mod rename_tests {
         let dir = crate::test_support::tmp_dir("rename-pair");
         let progress = dir.join("state");
         let old = dir.join("old.onshape-bundle");
-        std::fs::write(&old, bundle::zip(&[("manifest.json".to_owned(), b"{}".to_vec())])).unwrap();
+        std::fs::write(
+            &old,
+            bundle::zip(&[("manifest.json".to_owned(), b"{}".to_vec())]),
+        )
+        .unwrap();
         let payload = std::fs::read(&old).unwrap();
         let mut state = State::default();
         state.push(HostedRecord {
@@ -933,10 +942,7 @@ mod rename_tests {
         )
         .unwrap());
         assert_eq!(state[0].path, dir.join("new (2).onshape-bundle"));
-        assert_eq!(
-            std::fs::read(dir.join("new.step")).unwrap(),
-            b"keep"
-        );
+        assert_eq!(std::fs::read(dir.join("new.step")).unwrap(), b"keep");
         assert!(!old.exists());
         assert!(!rename_saved(
             &mut state,

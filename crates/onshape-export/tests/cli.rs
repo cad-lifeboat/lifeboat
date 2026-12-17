@@ -276,9 +276,7 @@ fn verify_reports_counts_and_exit_codes() {
     let bad = out.join("b.step");
     std::fs::write(&bad, b"nothing").unwrap();
     let state = out.join(".onshape-export-state.json");
-    let row = |path: &std::path::Path| {
-        serde_json::json!({"document": "d", "element": "e", "microversion": "m", "path": path})
-    };
+    let row = |path: &std::path::Path| serde_json::json!({"document": "d", "element": "e", "microversion": "m", "path": path});
     std::fs::write(&state, serde_json::json!([row(&step)]).to_string()).unwrap();
     let ok = temp.run(&["--verify", "out"]);
     assert_eq!(ok.status.code(), Some(0));
@@ -286,7 +284,11 @@ fn verify_reports_counts_and_exit_codes() {
         String::from_utf8(ok.stdout).unwrap(),
         "Verified: 1 checked, 0 missing, 0 changed, 0 bad bundles, 0 bad STEP\n"
     );
-    std::fs::write(&state, serde_json::json!([row(&step), row(&bad)]).to_string()).unwrap();
+    std::fs::write(
+        &state,
+        serde_json::json!([row(&step), row(&bad)]).to_string(),
+    )
+    .unwrap();
     let out = temp.run(&["--verify", "out", "--json"]);
     assert_eq!(out.status.code(), Some(1));
     let stdout = String::from_utf8(out.stdout).unwrap();

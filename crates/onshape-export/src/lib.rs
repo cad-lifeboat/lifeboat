@@ -16,8 +16,8 @@ mod bundle;
 mod disk;
 mod fetch;
 mod links;
-mod run_log;
 mod name_key;
+mod run_log;
 mod text;
 pub use text::join_list;
 mod resume;
@@ -25,11 +25,11 @@ mod resume;
 mod test_support;
 mod time;
 mod verify;
-pub use verify::{verify, VerifyReport};
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 use time::utc_now;
+pub use verify::{verify, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -227,7 +227,13 @@ fn browser_running(p: &Path) -> bool {
     std::fs::read_to_string(p.join("DevToolsActivePort"))
         .ok()
         .and_then(|s| s.lines().next()?.parse::<u16>().ok())
-        .is_some_and(|port| std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(250)).is_ok())
+        .is_some_and(|port| {
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                Duration::from_millis(250),
+            )
+            .is_ok()
+        })
 }
 pub fn export(
     links: &[String],
@@ -438,7 +444,11 @@ pub fn export_with_free_space(
                         item_log(
                             &mut log,
                             clock,
-                            (&link.host, &link.document_id, link.element_id.as_deref().unwrap_or("")),
+                            (
+                                &link.host,
+                                &link.document_id,
+                                link.element_id.as_deref().unwrap_or(""),
+                            ),
                             "failed",
                             None,
                             started,
@@ -510,11 +520,7 @@ pub fn export_with_free_space(
                         &mut log,
                         clock,
                         identity,
-                        if renamed {
-                            "renamed"
-                        } else {
-                            "skipped"
-                        },
+                        if renamed { "renamed" } else { "skipped" },
                         None,
                         started,
                     )?;
@@ -558,14 +564,7 @@ pub fn export_with_free_space(
                             );
                             summary.saved += 1;
                             resume::store(opts.state_file.as_deref(), &state)?;
-                            item_log(
-                                &mut log,
-                                clock,
-                                identity,
-                                "saved",
-                                Some(file_size),
-                                started,
-                            )?;
+                            item_log(&mut log, clock, identity, "saved", Some(file_size), started)?;
                             refusal = None;
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
@@ -590,14 +589,7 @@ pub fn export_with_free_space(
                             if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
                                 return Err(e);
                             }
-                            item_log(
-                                &mut log,
-                                clock,
-                                identity,
-                                "failed",
-                                None,
-                                started,
-                            )?;
+                            item_log(&mut log, clock, identity, "failed", None, started)?;
                             if e.starts_with(fetch::LIMIT_REACHED) {
                                 return Err(e);
                             }
@@ -724,11 +716,12 @@ fn item_log(
 ) -> Result<(), String> {
     // Error text can quote Onshape's reply, so callers pass fixed outcomes only;
     // the window shows the full reason. Summary text contains counts and fixed states.
-    let result = if result.starts_with("summary ") || matches!(result, "saved" | "skipped" | "renamed") {
-        result
-    } else {
-        "failed"
-    };
+    let result =
+        if result.starts_with("summary ") || matches!(result, "saved" | "skipped" | "renamed") {
+            result
+        } else {
+            "failed"
+        };
     let mut hash = Sha256::new();
     hash.update(identity.0.as_bytes());
     hash.update([0]);
@@ -736,9 +729,15 @@ fn item_log(
     hash.update([0]);
     hash.update(identity.2.as_bytes());
     let digest = hash.finalize();
-    let id = format!("{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]);
+    let id = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
     let now = clock.now();
-    let elapsed = now.duration_since(started).unwrap_or_default().as_secs_f64();
+    let elapsed = now
+        .duration_since(started)
+        .unwrap_or_default()
+        .as_secs_f64();
     let bytes = bytes.map_or_else(|| "-".into(), |size| size.to_string());
     log.append(&format!(
         "{}\t{id}\t{result}\t{bytes}\t{elapsed:.3}\n",
@@ -793,13 +792,12 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
 }
 fn live_processes() -> Option<std::collections::HashSet<u32>> {
     #[cfg(windows)]
-    let output = browser::helper_output(std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"]))
-        .ok()?;
+    let output =
+        browser::helper_output(std::process::Command::new("tasklist").args(["/FO", "CSV", "/NH"]))
+            .ok()?;
     #[cfg(not(windows))]
-    let output = browser::helper_output(std::process::Command::new("ps")
-        .args(["-e", "-o", "pid="]))
-        .ok()?;
+    let output =
+        browser::helper_output(std::process::Command::new("ps").args(["-e", "-o", "pid="])).ok()?;
     if !output.status.success() {
         return None;
     }

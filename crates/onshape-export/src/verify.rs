@@ -23,7 +23,8 @@ impl VerifyReport {
     }
 }
 
-const UNREADABLE: &str = "Could not read the saved progress file. Pass --state FILE with the file the export used.";
+const UNREADABLE: &str =
+    "Could not read the saved progress file. Pass --state FILE with the file the export used.";
 
 fn has_extension(path: &Path, wanted: &str) -> bool {
     path.extension()
@@ -63,10 +64,7 @@ fn valid_directory(path: &Path) -> bool {
         return false;
     };
     let mut tail = [0; 22];
-    if len < 22
-        || file.seek(SeekFrom::End(-22)).is_err()
-        || file.read_exact(&mut tail).is_err()
-    {
+    if len < 22 || file.seek(SeekFrom::End(-22)).is_err() || file.read_exact(&mut tail).is_err() {
         return false;
     }
     let count = u16::from_le_bytes([tail[10], tail[11]]) as usize;
@@ -185,9 +183,18 @@ mod tests {
         std::fs::write(&bundle, &bytes).unwrap();
         let step = dir.join("a.step");
         std::fs::write(&step, STEP).unwrap();
-        let file = state(&dir, vec![row(&bundle, Some(&step), Some(bytes.len() as u64))]);
+        let file = state(
+            &dir,
+            vec![row(&bundle, Some(&step), Some(bytes.len() as u64))],
+        );
         let report = verify(&file).unwrap();
-        assert_eq!(report, VerifyReport { checked: 2, ..Default::default() });
+        assert_eq!(
+            report,
+            VerifyReport {
+                checked: 2,
+                ..Default::default()
+            }
+        );
         assert!(report.ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -229,7 +236,13 @@ mod tests {
         let report = verify(&file).unwrap();
         assert_eq!(
             report,
-            VerifyReport { checked: 7, missing: 2, changed: 1, bad_bundles: 2, bad_step: 2 }
+            VerifyReport {
+                checked: 7,
+                missing: 2,
+                changed: 1,
+                bad_bundles: 2,
+                bad_step: 2
+            }
         );
         assert!(!report.ok());
         std::fs::remove_dir_all(dir).unwrap();
