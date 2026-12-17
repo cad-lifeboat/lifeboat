@@ -53,7 +53,7 @@ pub fn parse_pasted_links(input: &str) -> Result<Vec<String>, String> {
     let mut documents = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut errors = Vec::new();
-    for (n, line) in input.lines().enumerate() {
+    for (n, line) in input.strip_prefix('\u{feff}').unwrap_or(input).lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
@@ -184,6 +184,20 @@ mod tests {
         assert_eq!(links.len(), 500);
         assert_eq!(links[0], input.lines().next().unwrap());
         assert_eq!(links[499], input.lines().nth(499).unwrap());
+    }
+
+    #[test]
+    fn unusual_pasted_text_and_large_batches() {
+        let base = format!("https://cad.onshape.com{IDS}");
+        let input = format!("\u{feff}{base}\r\n<{base}>\r\n\"{base}\"\r\n[text]({base})\r\n{base} # note\r\n{base} notes");
+        assert_eq!(parse_pasted_links(&input).unwrap(), vec![base]);
+        let input = (0..100_000)
+            .map(|n| format!("https://cad.onshape.com/documents/{:024x}/w/{:024x}\r\n", n % 499, 1))
+            .collect::<String>();
+        let links = parse_pasted_links(&input).unwrap();
+        assert_eq!(links.len(), 499);
+        assert_eq!(links[0], input.lines().next().unwrap());
+        assert_eq!(links[498], input.lines().nth(498).unwrap());
     }
 
     #[test]

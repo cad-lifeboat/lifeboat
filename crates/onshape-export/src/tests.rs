@@ -210,6 +210,94 @@ impl Transport for Fake {
     }
 }
 #[test]
+fn moved_document_is_already_on_disk_without_another_download() {
+    struct MovedDocument {
+        fake: Fake,
+        parent: &'static str,
+        listing_only: bool,
+        document_reads: usize,
+    }
+    impl Transport for MovedDocument {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            let document = path == format!("/documents/{ID}");
+            if self.listing_only {
+                assert_eq!(method, "GET");
+                assert!(!binary);
+                assert!(
+                    document
+                        || path.ends_with("sessioninfo")
+                        || path.ends_with("currentmicroversion")
+                        || path.ends_with("elements"),
+                    "unexpected export request after a folder move: {path}"
+                );
+            }
+            let mut response = self.fake.call(method, path, query, body, binary)?;
+            if document {
+                self.document_reads += 1;
+                response.text = json!({"name":"Document", "parentId":self.parent}).to_string();
+            }
+            Ok(response)
+        }
+    }
+
+    // Both sketch bundles and bundles with a companion STEP use a flat output layout.
+    for step in [false, true] {
+        let path = dir();
+        let mut opts = Options::new(path.join("profile"), path.clone());
+        opts.state_file = Some(path.join("state"));
+        opts.min_interval = Duration::ZERO;
+        opts.save_step = true;
+        let mut transport = MovedDocument {
+            fake: Fake {
+                limited: false,
+                missing_configuration: false,
+                step,
+                downloaded: false,
+            },
+            parent: "0123456789abcdef01234568",
+            listing_only: false,
+            document_reads: 0,
+        };
+        let run = |transport: &mut MovedDocument| {
+            export_with_transport(
+                &[link()],
+                &opts,
+                &|_| {},
+                Arc::new(AtomicBool::new(false)),
+                transport,
+                &FakeClock(RefCell::new(UNIX_EPOCH)),
+            )
+            .unwrap()
+        };
+        assert_eq!(run(&mut transport).saved, 1);
+        assert_eq!(transport.fake.downloaded, step);
+        let before = crash_fixture::snapshot(&path);
+        assert_eq!(before.len(), if step { 2 } else { 1 });
+        assert!(path.join("Document - Part Studio.onshape-bundle").is_file());
+        let log_path = path.join("lifeboat-onshape.log");
+        let log_before = std::fs::read_to_string(&log_path).unwrap();
+
+        transport.parent = "0123456789abcdef01234569";
+        transport.listing_only = true;
+        transport.fake.downloaded = false;
+        let result = run(&mut transport);
+        assert_eq!((result.saved, result.skipped, result.failed), (0, 1, 0));
+        assert_eq!(transport.document_reads, 2);
+        assert!(!transport.fake.downloaded);
+        assert_eq!(crash_fixture::snapshot(&path), before);
+        let log_after = std::fs::read_to_string(log_path).unwrap();
+        assert!(log_after[log_before.len()..].contains("saved"));
+    }
+}
+
+#[test]
 fn full_export_and_retry() {
     let p = dir();
     let mut opts = Options::new(p.join("profile"), p.clone());
@@ -2193,6 +2281,11 @@ fn allowance_stops_and_short_retry_holds() {
             30,
         ),
         (
+            vec![response(200, None, Some(0))],
+            "Try tomorrow",
+            0,
+        ),
+        (
             vec![
                 response(200, None, Some(500)),
                 response(200, None, None),
@@ -2205,15 +2298,20 @@ fn allowance_stops_and_short_retry_holds() {
         let clock = FakeClock(RefCell::new(UNIX_EPOCH));
         let mut transport = Replies(responses.into());
         let count = transport.0.len();
+        if expected == "Try tomorrow" || expected == "nearly used up" {
+            transport.0.push_back(response(200, None, Some(500)));
+        }
+        let observed = RefCell::new(Vec::new());
+        let events = |event| observed.borrow_mut().push(event);
         let mut f = Fetcher::new(
             &mut transport,
             &clock,
-            &|_| {},
+            &events,
             Arc::new(AtomicBool::new(false)),
             Duration::ZERO,
         );
         // The answer that reports a low allowance is still used; the next request is not sent.
-        let calls = if expected == "nearly used up" {
+        let calls = if expected == "nearly used up" || expected == "Try tomorrow" {
             count + 1
         } else {
             1
@@ -2232,6 +2330,20 @@ fn allowance_stops_and_short_retry_holds() {
             clock.now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
             elapsed
         );
+        if expected == "Try tomorrow" || expected == "nearly used up" {
+            clock.sleep(Duration::from_secs(86400));
+            f.text("GET", "/partstudios/d/one/w/two/e/three/features", "", None)
+                .unwrap();
+            assert!(observed.borrow().iter().any(|event| matches!(
+                event,
+                Event::Allowance { day, remaining: 500, .. } if day == "1970-01-02"
+            )));
+        } else {
+            assert!(!observed
+                .borrow()
+                .iter()
+                .any(|event| matches!(event, Event::Allowance { .. })));
+        }
     }
 }
 
@@ -2253,7 +2365,7 @@ fn translation_failures_preserve_reason_and_stop_on_limits() {
 fn log_keeps_item_names_status_and_one_line_per_item() {
     let out = dir();
     let path = out.join("lifeboat-onshape.log");
-    let mut log = std::fs::File::create(&path).unwrap();
+    let mut log = run_log::RunLog::open(&out, &|_| {});
     item_log(
         &mut log,
         &FakeClock(RefCell::new(UNIX_EPOCH)),
@@ -2264,8 +2376,8 @@ fn log_keeps_item_names_status_and_one_line_per_item() {
     .unwrap();
     let text = std::fs::read_to_string(path).unwrap();
     assert_eq!(text.lines().count(), 1);
-    assert!(text.contains("1970-01-01T00:00:00Z\tDocument / Tab\tfailed:"));
-    assert!(text.contains("Onshape answered 400"));
+    assert!(text.contains("1970-01-01T00:00:00Z\tDocument / Tab\tfailed"));
+    assert!(!text.contains("Onshape answered 400"));
     std::fs::remove_dir_all(out).unwrap();
 }
 
@@ -3558,12 +3670,21 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     // The same link twice exports once.
     assert_eq!((first.saved, first.failed), (1, 0));
     let before = resume::load(opts.state_file.as_deref()).unwrap();
-    let bundle_name = before[0].path.file_name().unwrap().to_owned();
-    let step_name = before[0].step_path.as_ref().unwrap().file_name().unwrap().to_owned();
     let bytes = std::fs::read(&before[0].path).unwrap();
     let renamed = run(&opts, &mut fake);
     assert_eq!((renamed.saved, renamed.failed), (0, 0));
-    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert_eq!(renamed.renamed, 1);
+    assert!(!before[0].path.exists());
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    let bundle_name = after[0].path.file_name().unwrap().to_owned();
+    let step_name = after[0]
+        .step_path
+        .as_ref()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_owned();
+    assert_eq!(std::fs::read(&after[0].path).unwrap(), bytes);
     std::fs::rename(&old, &moved).unwrap();
     opts.out_dir = moved.clone();
     // The stale state paths are recovered from manifests in the moved folder.
@@ -3591,4 +3712,302 @@ fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
     assert!(!fake.downloaded);
     drop(held);
     assert!(resume::lock(opts.state_file.as_deref()).is_ok());
+}
+
+#[test]
+fn run_log_is_bounded_across_resumes_and_keeps_newest_lines() {
+    let out = dir();
+    for run in 0..40 {
+        let mut log = run_log::RunLog::open(&out, &|_| {});
+        for _ in 0..40 {
+            log.append(&format!("{run}: {}\n", "x".repeat(1024)));
+        }
+        log.append(&format!("newest {run}\n"));
+        let bytes = std::fs::read(out.join("lifeboat-onshape.log")).unwrap();
+        assert!(bytes.len() <= run_log::LIMIT);
+        assert!(bytes.ends_with(format!("newest {run}\n").as_bytes()));
+        assert!(bytes.starts_with(b"0:") || bytes[0].is_ascii_digit());
+    }
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn competing_run_does_not_interleave_and_notices_once() {
+    let out = dir();
+    let mut first = run_log::RunLog::open(&out, &|_| {});
+    let notices = RefCell::new(Vec::new());
+    let emit = |event| notices.borrow_mut().push(event);
+    let mut second = run_log::RunLog::open(&out, &emit);
+    first.append("first start\n");
+    second.append("second\n");
+    second.append("second again\n");
+    first.append("first end\n");
+    assert_eq!(notices.borrow().len(), 1);
+    assert_eq!(std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap(), "first start\nfirst end\n");
+    drop(first);
+    drop(second);
+    let mut next = run_log::RunLog::open(&out, &emit);
+    next.append("next\n");
+    assert!(std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap().ends_with("next\n"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn log_does_not_persist_transport_credentials() {
+    let out = dir();
+    let mut log = run_log::RunLog::open(&out, &|_| {});
+    item_log(&mut log, &FakeClock(RefCell::new(UNIX_EPOCH)), "Document", "Tab",
+        "failed: Cookie: onshape-session=COOKIE_MARKER Authorization: Bearer TOKEN_MARKER").unwrap();
+    let text = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
+    assert!(!text.contains("COOKIE_MARKER"));
+    assert!(!text.contains("TOKEN_MARKER"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn unavailable_log_does_not_stop_export_and_notices_once() {
+    let out = dir();
+    // A directory fails to open for writing even when the test runs as root.
+    std::fs::create_dir(out.join("lifeboat-onshape.log")).unwrap();
+    let events = RefCell::new(Vec::new());
+    let result = export_with_transport(&[], &Options::new(out.join("profile"), out.clone()),
+        &|event| events.borrow_mut().push(event), Arc::new(AtomicBool::new(false)),
+        &mut Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+        &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap();
+    assert_eq!(result.failed, 0);
+    assert_eq!(events.borrow().iter().filter(|e| matches!(e, Event::Step { text } if text.contains("without logging"))).count(), 1);
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn readonly_log_notices_once_and_preserves_contents() {
+    let out = dir();
+    let path = out.join("lifeboat-onshape.log");
+    std::fs::write(&path, "old\n").unwrap();
+    let original = std::fs::metadata(&path).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly).unwrap();
+    let notices = RefCell::new(Vec::new());
+    let emit = |event| notices.borrow_mut().push(event);
+    let mut log = run_log::RunLog::open(&out, &emit);
+    log.append("new\n");
+    log.append("another\n");
+    assert_eq!(notices.borrow().len(), 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old\n");
+    std::fs::set_permissions(&path, original).unwrap();
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn cancel_at_every_request_download_and_progress_write() {
+    use crash_fixture::*;
+    let baseline = dir();
+    fault::COUNTER.with(|c| c.set(Some((0, usize::MAX))));
+    run(&baseline, &mut transport());
+    let points = fault::COUNTER.with(|c| c.replace(None).unwrap().0);
+    let expected = snapshot(&baseline);
+    for stop in 0..=points {
+        let path = dir();
+        let flag = Arc::new(AtomicBool::new(stop == 0));
+        let mut opts = Options::new(path.join("profile"), path.clone());
+        opts.state_file = Some(path.join("state"));
+        opts.min_interval = Duration::ZERO;
+        opts.save_step = true;
+        fault::CANCEL.with(|c| *c.borrow_mut() = Some((stop, flag.clone())));
+        let mut fake = transport();
+        let result = export_with_transport(
+            &[link()], &opts, &|_| {}, flag.clone(), &mut fake,
+            &FakeClock(RefCell::new(UNIX_EPOCH)),
+        ).unwrap();
+        fault::CANCEL.with(|c| *c.borrow_mut() = None);
+        if stop == 0 {
+            assert!(fake.requests.is_empty());
+        }
+        // A cancel after return cannot change the completed summary.
+        let stopped = flag.load(Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
+        // A cancel at the last write can land after the work is done: then it finished.
+        assert!(!result.stopped || stopped, "stopped without a cancel at {stop}");
+        if !result.stopped {
+            assert_eq!(snapshot(&path).len(), expected.len(), "unfinished without a stop at {stop}");
+        }
+        assert_eq!(result.failed, 0);
+        for (name, bytes) in snapshot(&path) {
+            assert_eq!(expected.get(&name), Some(&bytes), "partial final file at {stop}");
+        }
+        let state_path = path.join("state");
+        if state_path.exists() {
+            let _: Value = serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        }
+        let mut state = resume::load(Some(&state_path)).unwrap();
+        resume::recover(&path, &mut state);
+        let finished: Vec<_> = state.iter().map(|r| r.element.clone()).collect();
+        let mut fake = transport();
+        let result = run(&path, &mut fake);
+        assert_eq!(result.failed, 0);
+        assert_eq!(result.saved + result.skipped, 3);
+        for id in finished {
+            assert!(!fake.requests.iter().any(|p| p.contains(&format!("/e/{id}/"))));
+        }
+        assert_eq!(snapshot(&path), expected, "resume at {stop}");
+        assert_eq!(resume::load(Some(&state_path)).unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn cancel_while_waiting_for_translation_then_resume() {
+    struct CancelClock(Arc<AtomicBool>);
+    impl Clock for CancelClock {
+        fn now(&self) -> SystemTime { UNIX_EPOCH }
+        fn sleep(&self, _: Duration) {
+            self.0.store(true, Ordering::Relaxed);
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let path = dir();
+    let mut opts = Options::new(path.join("profile"), path.clone());
+    opts.state_file = Some(path.join("state"));
+    opts.min_interval = Duration::ZERO;
+    opts.save_step = true;
+    let fake = || AssemblyFake {
+        inner: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+        status: "DONE", requests: 0, translations: 0,
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    let result = export_with_transport(
+        &[link()], &opts, &|_| {}, flag.clone(), &mut fake(), &CancelClock(flag),
+    ).unwrap();
+    assert!(result.stopped);
+    assert_eq!((result.saved, result.failed), (0, 0));
+    assert!(crash_fixture::snapshot(&path).is_empty());
+    assert!(resume::load(opts.state_file.as_deref()).unwrap().is_empty());
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    for expected in [(2, 0), (0, 2)] {
+        let result = export_with_transport(
+            &[link()], &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut fake(), &clock,
+        ).unwrap();
+        assert_eq!((result.saved, result.skipped), expected);
+        assert_eq!(result.failed, 0);
+        assert_eq!(resume::load(opts.state_file.as_deref()).unwrap().len(), 2);
+    }
+}
+
+// Keep the transport fake responsible for payloads; only names and the version change.
+struct RenameFake {
+    fake: Fake,
+    renamed: bool,
+    edited: bool,
+}
+impl RenameFake {
+    fn new() -> Self {
+        Self {
+            fake: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+            renamed: false,
+            edited: false,
+        }
+    }
+}
+impl Transport for RenameFake {
+    fn call(&mut self, method: &str, path: &str, query: &str,
+        body: Option<Value>, binary: bool) -> Result<Response, String> {
+        let mut response = self.fake.call(method, path, query, body, binary)?;
+        if self.renamed && path.ends_with("elements") {
+            response.text = json!([{"id":ID,"name":"Private tab","elementType":"PARTSTUDIO"}]).to_string();
+        } else if self.renamed && path == format!("/documents/{ID}") {
+            response.text = json!({"name":"Private document"}).to_string();
+        } else if self.edited && path.ends_with("currentmicroversion") {
+            response.text = json!({"microversion":"edited"}).to_string();
+        }
+        Ok(response)
+    }
+}
+fn rename_options() -> Options {
+    let root = dir();
+    let mut opts = Options::new(root.join("profile"), root.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.save_step = true;
+    opts.state_file = Some(root.join("state"));
+    opts
+}
+fn rename_run(opts: &Options, fake: &mut RenameFake) -> Summary {
+    export_with_transport(&[link()], opts, &|_| {}, Arc::new(AtomicBool::new(false)),
+        fake, &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap()
+}
+
+#[test]
+fn rename_onto_a_taken_name_uses_a_numbered_name() {
+  // A taken bundle or STEP name: the pair moves to a numbered name; nothing is overwritten.
+  for extension in ["onshape-bundle", "step"] {
+    let opts = rename_options();
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    let clash = opts.out_dir.join(format!("Private document - Private tab.{extension}"));
+    std::fs::write(&clash, b"unrelated").unwrap();
+    fake.renamed = true;
+    fake.fake.downloaded = false;
+    let run = rename_run(&opts, &mut fake);
+    assert_eq!((run.failed, run.saved, run.renamed), (0, 0, 1));
+    assert!(!fake.fake.downloaded);
+    assert_eq!(std::fs::read(&clash).unwrap(), b"unrelated");
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    assert_ne!(after[0].path, clash);
+    assert_ne!(after[0].step_path.as_ref(), Some(&clash));
+    assert!(after[0].path.exists());
+  }
+}
+
+#[test]
+fn rename_with_new_version_downloads_and_keeps_previous_files() {
+    let opts = rename_options();
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    let before = resume::load(opts.state_file.as_deref()).unwrap();
+    let bytes = std::fs::read(&before[0].path).unwrap();
+    fake.renamed = true;
+    fake.edited = true;
+    fake.fake.downloaded = false;
+    let result = rename_run(&opts, &mut fake);
+    assert_eq!((result.saved, result.failed, result.renamed), (1, 0, 0));
+    assert!(fake.fake.downloaded);
+    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert_eq!(std::fs::read(before[0].step_path.as_ref().unwrap()).unwrap(), b"ISO-10303-21;");
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    let new = after.iter().find(|r| r.microversion == "edited").unwrap();
+    assert_eq!(new.path.file_stem().unwrap(), "Private document - Private tab");
+    assert!(new.step_path.as_ref().unwrap().is_file());
+}
+
+#[test]
+fn rename_without_progress_keeps_old_names_without_failure() {
+    let mut opts = rename_options();
+    opts.state_file = None;
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    let mut before = resume::State::default();
+    resume::recover(&opts.out_dir, &mut before);
+    let bytes = std::fs::read(&before[0].path).unwrap();
+    fake.renamed = true;
+    fake.fake.downloaded = false;
+    let result = rename_run(&opts, &mut fake);
+    assert_eq!((result.failed, result.saved, result.renamed, result.skipped), (0, 0, 0, 1));
+    assert!(!fake.fake.downloaded);
+    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert!(before[0].path.with_extension("step").is_file());
+    assert!(!opts.out_dir.join("Private document - Private tab.onshape-bundle").exists());
+}
+
+#[test]
+fn rename_log_omits_document_and_tab_names() {
+    let opts = rename_options();
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    fake.renamed = true;
+    assert_eq!(rename_run(&opts, &mut fake).renamed, 1);
+    let log = std::fs::read_to_string(opts.out_dir.join("lifeboat-onshape.log")).unwrap();
+    let lines: Vec<_> = log.lines().filter(|line| line.ends_with("renamed")).collect();
+    assert_eq!(lines.len(), 1);
+    for name in ["Private document", "Private tab", "Part Studio"] {
+        assert!(!lines[0].contains(name));
+    }
 }

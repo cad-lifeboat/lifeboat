@@ -439,6 +439,8 @@ const fusionCount = value => Number.isSafeInteger(value) && value >= 0 ? value :
 
 function renderFusionResult(result) {
   result = fusionRecord(result) && !(fusionAgent?.state === 'running' && fusionAgent.busy) ? result : null;
+  // Polling the same completed export must not repeatedly take keyboard focus.
+  const hadResult = !!fusionResult;
   fusionResult = result;
   renderFusionNext();
   $('f-open-report').hidden = !(result?.report_available === true);
@@ -471,7 +473,14 @@ function renderFusionResult(result) {
   $('f-result').textContent = lines.filter(Boolean).join('\n');
   $('f-result').style.whiteSpace = 'pre-line';
   $('f-result').hidden = !lines.some(Boolean);
+  $('f-result-title').hidden = $('f-result').hidden;
   fusionActions();
+  if (!$('fusion').hidden) {
+    if (!hadResult && !$('f-result-title').hidden) $('f-result-title').focus();
+    else if ($('f-result-title').hidden && document.activeElement === $('f-result-title')) {
+      $('fusion').querySelector('h1, h2').focus();
+    }
+  }
 }
 
 for (const [id, report] of [['f-open-report', true], ['f-open-folder', false]]) {
@@ -579,6 +588,7 @@ function beginRun(job) {
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
   $('o-run').hidden = false;
+  $('o-result-title').hidden = true;
   $('o-paused').hidden = true;
   $('o-saved').textContent = '';
   // A "Forget my sign-in" result belongs to the form, not to the run that replaces it.
@@ -599,7 +609,7 @@ function beginRun(job) {
 }
 
 function endRun(state, text) {
-  if (state === 'canceled') text = hasSavedFiles ? 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.' : 'Stopped. Choose Export more to start again.';
+  if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
     const { saved, failed, skipped } = onshapeSummary;
     const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved.';
@@ -612,7 +622,9 @@ function endRun(state, text) {
     text = counts + ' ' + guidance;
     message($('o-step-text'), '');
   }
-  const moveFocus = document.activeElement === $('o-stop') || document.activeElement === $('o-resume');
+  // Never pull focus out of a field the person may be typing in.
+  const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+  const moveFocus = !$('onshape').hidden && !typing;
   onshapeRunning = false;
   $('o-stop').hidden = true;
   $('o-paused').hidden = true;
@@ -631,10 +643,11 @@ function endRun(state, text) {
   $('o-job').hidden = true;
   if (state !== 'done') {
     bar.removeAttribute('aria-valuenow');
-    bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Stopped');
+    bar.setAttribute('aria-valuetext', state === 'failed' ? 'Failed' : 'Cancelled');
   }
   if (state === 'failed') message($('o-step-text'), text || 'The export failed. Check lifeboat-onshape.log in the output folder before trying again.', true);
-  if (moveFocus) $(lastRequest && state !== 'done' ? 'o-resume' : 'o-open').focus();
+  $('o-result-title').hidden = false;
+  if (moveFocus) $('o-result-title').focus();
 }
 
 // The row wraps to show its whole text; the tooltip adds the folder.
@@ -645,8 +658,34 @@ function resultRow(text, fullText = text) {
   return li;
 }
 
+let allowanceDay = '';
+let allowanceWarned = false;
+function clearOldAllowance(day = new Date().toISOString().slice(0, 10)) {
+  if (allowanceDay !== day) {
+    allowanceDay = day;
+    allowanceWarned = false;
+    $('o-allowance').hidden = true;
+    $('o-allowance').textContent = '';
+  }
+}
+setInterval(clearOldAllowance, 60000);
+
 function handleEvent(ev) {
   switch (ev.type) {
+    case 'allowance': {
+      clearOldAllowance();
+      if (ev.day !== allowanceDay) break;
+      const warning = $('o-allowance');
+      if (ev.remaining === 0) {
+        warning.textContent = "Onshape's daily allowance is used up. Try tomorrow.";
+        warning.hidden = false;
+      } else if ((ev.low || ev.dropping_fast) && !allowanceWarned) {
+        warning.textContent = (ev.low ? 'Onshape’s daily allowance is running low.' : 'Onshape’s daily allowance is dropping quickly.') + ' Choose pace Slower for the next run.';
+        warning.hidden = false;
+        allowanceWarned = true;
+      }
+      break;
+    }
     case 'request':
       // Request counts remain in the export log.
       break;
@@ -761,7 +800,8 @@ $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
   message($('o-step-text'), 'Stopping…');
   try {
-    if (!await invoke('onshape_stop')) endRun('canceled');
+    // The ordered ended event owns the outcome, including a run that just finished.
+    await invoke('onshape_stop');
   } catch (e) {
     $('o-stop').disabled = false;
     message($('o-step-text'), e.message || String(e), true);

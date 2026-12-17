@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+const { listenLocally } = require('./test-helpers.cjs');
 const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
 function app(invoke = async () => ({}), listen = async () => () => {}, history = { request: null, events: [] }, storage = new Map()) {
   let active;
@@ -87,7 +88,7 @@ test('retained events restore completion and ignore live duplicates', () => {
   a.run("receiveOrdered({sequence:1,output_dir:'/exports',event:{type:'step',text:'Saving'}})");
   a.run("receiveOrdered({sequence:2,event:{type:'ended',state:'canceled',message:'Stopped'}})");
   a.run("receiveOrdered({sequence:1,event:{type:'step',text:'Old'}})");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
+  assert.equal(a.el('o-step-text').textContent, 'Cancelled. Choose Resume to carry on.');
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-run').hidden, false);
 });
@@ -145,7 +146,7 @@ test('navigation and run transitions focus visible controls', () => {
   vm.runInContext("show('onshape'); beginRun(null)", h.context);
   assert.equal(h.active(), 'o-stop');
   vm.runInContext("endRun('done')", h.context);
-  assert.equal(h.active(), 'o-open');
+  assert.equal(h.active(), 'o-result-title');
 });
 test('errors say Error in words', () => {
   const h = app();
@@ -256,10 +257,10 @@ test('sign-in wait hides animated progress until export progress arrives', () =>
 });
 test('stopping mentions kept files only when a file was saved', () => {
   const a = app();
-  a.run("beginRun(null); endRun('canceled', 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.')");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
+  a.run("beginRun(null); endRun('canceled', 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.')");
+  assert.equal(a.el('o-step-text').textContent, 'Cancelled. Choose Resume to carry on.');
   a.run("beginRun(null); handleEvent({type:'saved',path:'/exports/part.step'}); endRun('canceled')");
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Your saved documents are still in the folder. Choose Export more to start again.');
+  assert.equal(a.el('o-step-text').textContent, 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.');
 });
 test('forget sign-in feedback has its own spaced line', () => {
   assert.match(css, /#o-forget-msg:not\(:empty\) \{[^}]*display: block;[^}]*margin-top: 8px/);
@@ -737,11 +738,15 @@ test('Start errors show as an error and a link edit clears them', async () => {
   assert.equal(a.el('o-message').textContent, '');
 });
 
-test('Stop shows Stopping, and ends the run itself when nothing was running', async () => {
-  const a = app(async cmd => cmd === 'onshape_stop' ? false : {});
+test('a late Stop reply preserves the completed outcome', async () => {
+  let reply;
+  const a = app(cmd => cmd === 'onshape_stop' ? new Promise(resolve => { reply = resolve; }) : {});
   a.run('beginRun(null)');
-  await a.el('o-stop').click();
-  assert.equal(a.el('o-step-text').textContent, 'Stopped. Choose Export more to start again.');
+  const stopping = a.el('o-stop').click();
+  a.run("endRun('done', 'Complete')");
+  reply(false);
+  await stopping;
+  assert.equal(a.el('o-step-text').textContent, 'Complete');
   assert.equal(a.run('onshapeRunning'), false);
 });
 
@@ -1178,7 +1183,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => {
       assert.ok(visible(a.active()), 'focused control must be visible');
-      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
+      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-result-title', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
       assert.equal(a.el(a.active()).disabled, false);
     };
     await a.run('eventsReady');
@@ -1291,14 +1296,14 @@ test('settled commands clear their guidance and timers without clearing other wa
 
 // Exercise the exact browser scripts against a server rather than a simulated reader.
 for (const binary of [true, false]) {
-  test('Onshape catches a stalled body (' + (binary ? 'binary' : 'text') + ')', async () => {
-    await downloadServerTest(binary, true);
+  test('Onshape catches a stalled body (' + (binary ? 'binary' : 'text') + ')', async t => {
+    await downloadServerTest(t, binary, true);
   });
-  test('Onshape keeps a slowly moving body (' + (binary ? 'binary' : 'text') + ')', async () => {
-    await downloadServerTest(binary, false);
+  test('Onshape keeps a slowly moving body (' + (binary ? 'binary' : 'text') + ')', async t => {
+    await downloadServerTest(t, binary, false);
   });
 }
-async function downloadServerTest(binary, stall) {
+async function downloadServerTest(t, binary, stall) {
   const http = require('node:http');
   const source = fs.readFileSync(__dirname + '/../crates/onshape-export/src/browser.rs', 'utf8');
   const script = name => source.match(new RegExp('const ' + name + ': &str = r#"([\\s\\S]*?)"#;'))[1];
@@ -1321,10 +1326,7 @@ async function downloadServerTest(binary, stall) {
       timers.add(timer);
     }
   });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  if (!await listenLocally(t, server)) return;
   const origin = 'http://127.0.0.1:' + server.address().port;
   const context = vm.createContext({
     location: { origin }, URL, fetch, AbortController, setTimeout, clearTimeout,
@@ -1445,7 +1447,7 @@ for (const state of ['done', 'failed', 'canceled']) {
     a.run(`endRun('${state}', 'Finished')`);
     assert.equal(a.el('o-stop').hidden, true);
     assert.equal(a.el(a.active()).hidden, false);
-    assert.equal(a.active(), state === 'done' ? 'o-open' : 'o-resume');
+    assert.equal(a.active(), 'o-result-title');
   });
 }
 
@@ -1474,7 +1476,7 @@ test('Onshape final summaries use exporter counts once and replace transient pro
     const text = a.el('o-step-text').textContent;
     assert.equal((text.match(/\d+ saved, \d+ failed, \d+ already saved\./g) || []).length, 1);
     assert.ok(text.includes(`${saved} saved, ${failed} failed, ${skipped} already saved.`));
-    assert.match(text, /Open the folder|Export more|Run it again|trying again/);
+    assert.match(text, /Open the folder|Export more|Run it again|trying again|Choose Resume/);
     assert.doesNotMatch(text, /Temporary error|Saving|Saved \d+ tabs/);
     assert.equal(a.el('o-paused').hidden, true);
     assert.equal(a.el('o-step-text').classList.contains('error'), state === 'failed');
@@ -1563,4 +1565,118 @@ test('relaunch keeps pace but requires reselecting the previous export folder an
   assert.equal(next.el('o-links').value, '');
   assert.equal(next.run('lastRequest'), null);
   assert.match(html, /id="o-step"[^>]*checked/);
+});
+
+test('result headings receive focus once and never on a hidden screen', () => {
+  const a = app();
+  a.run("show('fusion'); renderFusionResult({state:'done'})");
+  assert.equal(a.active(), 'f-result-title');
+  a.el('f-copy-diagnostics').focus();
+  a.run("renderFusionResult({state:'done'})");
+  assert.equal(a.active(), 'f-copy-diagnostics');
+  a.run("renderFusionResult(null)");
+  a.run("renderFusionResult({state:'done'}); renderFusionResult(null)");
+  assert.equal(a.active(), 'fusionh1, h2');
+  a.run("show('home'); renderFusionResult({state:'done'})");
+  assert.equal(a.active(), 'go-fusion');
+  a.run("show('onshape'); beginRun(null)");
+  a.el('o-forget').focus();
+  a.run("endRun('done')");
+  assert.equal(a.active(), 'o-result-title');
+  a.run("beginRun(null)");
+  assert.equal(a.el('o-result-title').hidden, true);
+  assert.equal(a.active(), 'o-stop');
+  for (const id of ['o-result-title', 'f-result-title']) {
+    assert.match(html, new RegExp('<h3 id="' + id + '" tabindex="-1" hidden>'));
+  }
+});
+
+for (const point of ['before request', 'translation', 'download', 'progress save', 'twice']) {
+  test(`Onshape cancellation at ${point} shows Cancelled and Resume`, () => {
+    const a = app();
+    a.run("lastRequest = {documents:['document'], outputDir:'/exports'}; beginRun(null)");
+    if (point === 'progress save') a.run("handleEvent({type:'saved',path:'/exports/part.step'})");
+    a.run("handleEvent({type:'ended',state:'canceled'})");
+    if (point === 'twice') a.run("handleEvent({type:'ended',state:'canceled'})");
+    assert.match(a.el('o-step-text').textContent, /^Cancelled\./);
+    assert.equal(a.el('o-resume').hidden, false);
+    assert.equal(a.el('o-stop').hidden, true);
+    assert.equal(a.run('onshapeRunning'), false);
+  });
+}
+
+function allowance(a, fields = {}) {
+  a.run('handleEvent(' + JSON.stringify({ type: 'allowance', day: new Date().toISOString().slice(0, 10), remaining: 20, low: true, dropping_fast: false, ...fields }) + ')');
+}
+
+test('daily allowance warns once and progress preserves the warning', () => {
+  const a = app();
+  allowance(a);
+  const warning = a.el('o-allowance');
+  assert.equal(warning.hidden, false);
+  assert.match(warning.textContent, /running low/);
+  warning.textContent = 'already announced';
+  allowance(a);
+  a.run("handleEvent({type:'step',text:'Exporting'})");
+  assert.equal(warning.textContent, 'already announced');
+});
+
+test('a fast allowance drop suggests Slower and zero says try tomorrow', () => {
+  const a = app();
+  allowance(a, { remaining: 800, low: false, dropping_fast: true });
+  assert.match(a.el('o-allowance').textContent, /pace Slower/);
+  allowance(a, { remaining: 0 });
+  assert.match(a.el('o-allowance').textContent, /Try tomorrow/);
+});
+
+test('allowance clears on a new day and stale history cannot restore it', () => {
+  const a = app();
+  allowance(a);
+  a.run("allowanceDay = '2000-01-01'; clearOldAllowance()");
+  assert.equal(a.el('o-allowance').hidden, true);
+  a.run("handleEvent({type:'allowance',day:'2000-01-01',remaining:0})");
+  assert.equal(a.el('o-allowance').hidden, true);
+  allowance(a);
+  assert.equal(a.el('o-allowance').hidden, false);
+});
+
+test('no allowance header leaves the allowance line empty', () => {
+  const a = app();
+  a.run("handleEvent({type:'request',count:1}); handleEvent({type:'step',text:'Exporting'})");
+  assert.equal(a.el('o-allowance').textContent, '');
+  assert.match(html, /id="o-allowance"[^>]*hidden/);
+});
+
+// Inject listen outcomes so permission handling is covered even on unrestricted hosts.
+for (const synchronous of [false, true]) {
+  for (const code of ['EPERM', 'EACCES', 'EADDRINUSE', 'EIO']) {
+    test(`local socket helper handles ${code} (${synchronous ? 'throw' : 'event'})`, async () => {
+      const { EventEmitter } = require('node:events');
+      const server = new EventEmitter();
+      const error = Object.assign(new Error('listen failed'), { code });
+      server.listen = (port, host) => {
+        assert.equal(port, 0);
+        assert.equal(host, '127.0.0.1');
+        if (synchronous) throw error;
+        queueMicrotask(() => server.emit('error', error));
+      };
+      const skips = [];
+      const result = listenLocally({ skip: reason => skips.push(reason) }, server);
+      if (code === 'EPERM' || code === 'EACCES') {
+        assert.equal(await result, false);
+        assert.deepEqual(skips, ['skipped: no local sockets']);
+      } else {
+        await assert.rejects(result, actual => actual === error);
+        assert.deepEqual(skips, []);
+      }
+      assert.equal(server.listenerCount('error'), 0);
+    });
+  }
+}
+test('local socket helper allows a successful listener', async () => {
+  const { EventEmitter } = require('node:events');
+  const server = new EventEmitter();
+  server.listen = (port, host, ready) => queueMicrotask(ready);
+  assert.equal(await listenLocally({ skip() { assert.fail('unexpected skip'); } }, server), true);
+  assert.equal(server.listenerCount('error'), 0);
 });

@@ -1,3 +1,15 @@
+# Change notes before release
+
+For each change, add a fragment, never a CHANGELOG.md: create
+`docs/release-notes/unreleased/<topic>.md` with one nonempty Markdown bullet
+on a single line starting with `- `. Choose a descriptive topic filename.
+Run `python3 scripts/release.py notes --tag vX.Y.Z [--fbe A.B.C]` to create
+`docs/release-notes/vX.Y.Z.md`; it gathers fragments in filename order under
+`## Changes` and deletes them after writing the notes. The existing
+`new-notes X.Y.Z` command does the same. Existing release notes are never
+overwritten. Review the collected changes and fill in the summary and Fusion
+placeholders before tagging; with no fragments, fill in the Changes placeholder too.
+
 # Release review in one command
 
 After tagging, run `python3 scripts/release.py review --tag vX.Y.Z` from the
@@ -85,7 +97,10 @@ From a checkout with the original `docs/release-notes/vX.Y.Z.md`, run:
 The dotted filename is also accepted. Set `GH_REPO=owner/repo` to override the
 default repository. This reads the published release by tag, checks all four
 existing installer downloads against SHA256SUMS and refuses any existing .dmg,
-unexpected asset, missing checksum, or checksum mismatch.
+unexpected asset, missing checksum, or checksum mismatch. The local filename
+must match the tag. The image must be between 1 MiB and 16 GiB with a UDIF
+`koly` signature at the start of its final 512-byte trailer. These checks work
+on Linux without mounting; they do not validate the contents or Finder layout.
 
 Review `target/add-mac-vX.Y.Z/SHA256SUMS` and `release-notes.md` there.
 The output contains all five checksums and restores the original Mac Download
@@ -94,8 +109,30 @@ new directory; existing directories are refused. The command uploads nothing.
 It prints shell-quoted `gh release upload` and `gh release edit` commands.
 After review, run those commands in order: upload the Mac installer and replace
 SHA256SUMS, then update the notes. The other four installers are untouched.
-Finally run `python3 scripts/release.py verify --tag vX.Y.Z --download`
-when this is the latest release.
+Wait a couple of minutes for GitHub’s download cache after uploading. Finally
+run `python3 scripts/release.py verify --tag vX.Y.Z --download` when this is
+the latest release.
+
+### Built on a Mac by hand
+
+Build from a clean checkout of the published tag (`git checkout vX.Y.Z`), using
+that tag's installer workflow dependencies and pinned Tauri CLI version. Install
+both Rust targets (`aarch64-apple-darwin` and `x86_64-apple-darwin`). From `app/`,
+build with `npx -y @tauri-apps/cli@2.12.5 build --target universal-apple-darwin --bundles app`
+and bundle with
+`python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle/dmg npx -y @tauri-apps/cli@2.12.5 bundle --target universal-apple-darwin --bundles dmg`.
+Use the CLI version in the tag's workflow if it differs.
+
+A plain `hdiutil` UDIF image containing the built app and an Applications link
+is also accepted when Finder window layout was skipped. Name it
+`CAD Lifeboat_X.Y.Z_universal.dmg`. On the Mac run `hdiutil verify` on the image. Follow the macOS smoke checks below to check the app itself. From the checkout
+root, run `python3 scripts/release.py check --tag vX.Y.Z` and the Python tests:
+`python3 -m unittest discover -s scripts -p "test_*.py"`.
+
+Run `add-mac` as above (on Mac or Linux). Review its generated checksums and
+notes. Run its printed upload and notes commands in order. Wait a couple
+of minutes for GitHub's download cache before running
+`python3 scripts/release.py verify --tag vX.Y.Z --download` for the latest release.
 
 ## Updating the built-in Fusion add-in
 
@@ -123,3 +160,5 @@ then reselect an existing Onshape output folder and verify resume skips valid
 unchanged files. Confirm that Fusion offers the new add-in without replacing
 it until Update is clicked. Check EXE and MSI separately, plus DEB, AppImage,
 and the Mac app replacement. Record the old and new versions and results.
+
+On headless Macs, an AppleScript layout failure falls back to an `hdiutil` DMG with the app and an Applications link, preserving the installer filename while skipping Finder window layout.

@@ -112,6 +112,7 @@ pub struct Fetcher<'a> {
     interval: Duration,
     last: Option<Duration>,
     pub(crate) requests: u32,
+    allowance_day: String,
     allowances: std::collections::HashMap<String, (u64, u64)>,
     holds: std::collections::HashMap<String, SystemTime>,
 }
@@ -134,6 +135,7 @@ impl<'a> Fetcher<'a> {
             interval,
             last: None,
             requests: 0,
+            allowance_day: String::new(),
             allowances: Default::default(),
             holds: Default::default(),
         }
@@ -154,6 +156,7 @@ impl<'a> Fetcher<'a> {
             .output_path(stem, extension))
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
+        self.check()?;
         self.host = links::valid_host(host).ok_or("The link does not name a supported Onshape website. Copy the document address from your Onshape browser window.")?;
         self.transport
             .navigate(&format!("https://{}/", self.host))
@@ -216,10 +219,18 @@ impl<'a> Fetcher<'a> {
             if let Some(until) = self.holds.get(&group) {
                 self.sleep(until.duration_since(self.clock.now()).unwrap_or_default())?;
             }
+            let day = time::iso(self.clock.now())[..10].to_owned();
+            if self.allowance_day != day {
+                self.allowances.clear();
+                self.allowance_day = day.clone();
+            }
             // Keep a reserve of the account's allowance for the person's own work in Onshape:
             // below min(100, a tenth of the highest seen) nothing more is asked of this endpoint.
             if let Some((remaining, highest)) = self.allowances.get(&group) {
-                if *remaining == 0 || *remaining < 100.min(highest / 10) {
+                if *remaining == 0 {
+                    return Err(format!("{LIMIT_REACHED}Onshape's request allowance is used up. Try tomorrow to carry on where it stopped."));
+                }
+                if *remaining < 100.min(highest / 10) {
                     return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape."));
                 }
             }
@@ -279,8 +290,16 @@ impl<'a> Fetcher<'a> {
                     .allowances
                     .entry(group.clone())
                     .or_insert((remaining, remaining));
+                let dropping_fast =
+                    allowance.0.saturating_sub(remaining) >= 100.min(allowance.1 / 10).max(1);
                 allowance.0 = remaining;
                 allowance.1 = allowance.1.max(remaining);
+                (self.events)(Event::Allowance {
+                    day,
+                    remaining,
+                    low: remaining <= 100,
+                    dropping_fast,
+                });
             }
             if r.status == 0 {
                 // The window is on another site (a company's single sign-on page) or between

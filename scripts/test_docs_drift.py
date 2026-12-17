@@ -234,6 +234,7 @@ class DocsDriftTests(unittest.TestCase):
                 self.assertIn(label, html + js)
         app = (ROOT / 'app/src/onshape.rs').read_text()
         library = (ROOT / 'crates/onshape-export/src/lib.rs').read_text()
+        library += (ROOT / 'crates/onshape-export/src/run_log.rs').read_text()
         for filename, source in (('.onshape-export-state.json', app),
                                  ('lifeboat-onshape.log', library)):
             self.assertIn('"' + filename + '"', source)

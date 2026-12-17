@@ -15,6 +15,7 @@ mod bundle;
 mod disk;
 mod fetch;
 mod links;
+mod run_log;
 mod name_key;
 mod text;
 pub use text::join_list;
@@ -40,6 +41,13 @@ pub enum Event {
     /// Transport attempts, including retries and sign-in probes; chunks are not new attempts.
     Request {
         count: u32,
+    },
+    /// Daily allowance reported by Onshape; absent headers produce no event.
+    Allowance {
+        day: String,
+        remaining: u64,
+        low: bool,
+        dropping_fast: bool,
     },
     SignInNeeded,
     Paused {
@@ -105,6 +113,7 @@ pub struct Summary {
     pub saved: usize,
     pub failed: usize,
     pub skipped: usize,
+    pub renamed: usize,
     pub stopped: bool,
 }
 /// The text with exactly one period at its end.
@@ -260,11 +269,7 @@ pub fn export_with_free_space(
         .map_err(|_| "Could not open the chosen output folder.")?;
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
-    let mut log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(opts.out_dir.join("lifeboat-onshape.log"))
-        .map_err(bundle::save_error)?;
+    let mut log = run_log::RunLog::open(&opts.out_dir, events);
     let mut summary = Summary::default();
     let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
@@ -409,6 +414,27 @@ pub fn export_with_free_space(
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let eid = tab["id"].as_str().unwrap_or("");
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                    let stem = bundle::safe_name(&format!(
+                        "{name} - {}",
+                        tab["name"].as_str().unwrap_or("Part Studio")
+                    ));
+                    let renamed = match resume::rename_saved(
+                        &mut state,
+                        opts.state_file.as_deref(),
+                        &link.host,
+                        &link.document_id,
+                        eid,
+                        &mid,
+                        &stem,
+                    ) {
+                        Ok(renamed) => renamed,
+                        Err(e) => {
+                            summary.failed += 1;
+                            item_log(&mut log, clock, "", "", "failed")?;
+                            events(Event::Error { plain: e });
+                            continue;
+                        }
+                    };
                     if opts.save_step {
                         let record = state
                             .saved_record_mut(&link.host, &link.document_id, eid, &mid)
@@ -423,11 +449,19 @@ pub fn export_with_free_space(
                     item_log(
                         &mut log,
                         clock,
-                        &name,
-                        tab["name"].as_str().unwrap_or("Part Studio"),
-                        "saved (already on disk)",
+                        "",
+                        "",
+                        if renamed {
+                            "renamed"
+                        } else {
+                            "saved (already on disk)"
+                        },
                     )?;
-                    summary.skipped += 1;
+                    if renamed {
+                        summary.renamed += 1;
+                    } else {
+                        summary.skipped += 1;
+                    }
                     refusal = None;
                 } else {
                     events(Event::Step {
@@ -582,10 +616,11 @@ pub fn export_with_free_space(
         "Export",
         "summary",
         &format!(
-            "saved {}; failed {}; skipped {}; {}",
+            "saved {}; failed {}; skipped {}; renamed {}; {}",
             summary.saved,
             summary.failed,
             summary.skipped,
+            summary.renamed,
             summary.halted.as_deref().unwrap_or(if summary.stopped {
                 "stopped"
             } else {
@@ -616,29 +651,36 @@ pub fn export_with_free_space(
     Ok(summary)
 }
 fn item_log(
-    log: &mut std::fs::File,
+    log: &mut run_log::RunLog<'_>,
     clock: &dyn Clock,
     document: &str,
     tab: &str,
     result: &str,
 ) -> Result<(), String> {
-    use std::io::Write;
     let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
-    #[cfg(test)]
-    fault::point();
-    let result = writeln!(
-        log,
-        "{}\t{} / {}\t{}",
+    // Error text can quote Onshape's reply, so the log keeps only the outcome;
+    // the window shows the full reason.
+    let status = if tab == "summary" {
+        clean(result) // counts only
+    } else if result == "renamed" {
+        "renamed".into()
+    } else if result.starts_with("saved") {
+        "saved".into()
+    } else if result.starts_with("skipped") {
+        "skipped".into()
+    } else {
+        "failed".into()
+    };
+    log.append(&format!(
+        "{}\t{} / {}\t{}\n",
         time::iso(clock.now()),
         clean(document),
         clean(tab),
-        clean(result)
-    )
-    .and_then(|_| log.flush())
-    .map_err(bundle::save_error);
+        status
+    ));
     #[cfg(test)]
     fault::point();
-    result
+    Ok(())
 }
 /// Lists selected Part Studios at an immutable document revision.
 pub fn list_part_studios(
@@ -848,11 +890,22 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
 // Thread-local so unrelated tests cannot consume an interruption point.
 #[cfg(test)]
 mod fault {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    type CancelPoint = (usize, std::sync::Arc<std::sync::atomic::AtomicBool>);
     thread_local! {
         pub static COUNTER: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
+        pub static CANCEL: RefCell<Option<CancelPoint>> = const { RefCell::new(None) };
     }
     pub fn point() {
+        CANCEL.with(|slot| {
+            if let Some((left, flag)) = slot.borrow_mut().as_mut() {
+                if *left == 0 {
+                    flag.store(true, super::Ordering::Relaxed);
+                } else {
+                    *left -= 1;
+                }
+            }
+        });
         COUNTER.with(|counter| {
             if let Some((seen, stop)) = counter.get() {
                 counter.set(Some((seen + 1, stop)));
@@ -935,9 +988,9 @@ mod listing_tests {
             &["https://cad.onshape.com/documents/0123456789abcdef01234567/m/0123456789abcdef01234568".into()],
             &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut Closed, &SystemClock,
         );
-        assert!(result
-            .unwrap_err()
-            .contains("The browser window was closed"));
+        let error = result.unwrap_err();
+        assert!(error.contains("The browser window was closed"));
+        assert!(error.contains("Resume"));
         let _ = std::fs::remove_dir_all(out);
     }
 
@@ -1034,6 +1087,19 @@ mod profile_probe_regressions {
     use super::*;
 
     #[test]
+    fn second_export_is_refused_without_opening_a_browser() {
+        let dir = test_support::tmp_dir("overlapping-export");
+        let canonical = std::fs::canonicalize(&dir).unwrap();
+        PROFILES.lock().unwrap().push(canonical.clone());
+        let options = Options::new(dir.clone(), dir.join("output"));
+        let result = export(&[], &options, &|_| {}, Arc::new(AtomicBool::new(false)));
+        PROFILES.lock().unwrap().retain(|p| p != &canonical);
+        let error = result.unwrap_err();
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.contains("Close the browser"));
+    }
+
+    #[test]
     fn only_an_open_port_counts_when_the_answer_is_unclear() {
         let dir =
             std::env::temp_dir().join(format!("lifeboat-profile-probe-{}", std::process::id()));
@@ -1046,6 +1112,11 @@ mod profile_probe_regressions {
         let port = listener.local_addr().unwrap().port();
         std::fs::write(&file, format!("{port}\n/devtools/browser/x\n")).unwrap();
         assert!(browser_running(&dir));
+        let options = Options::new(dir.clone(), dir.join("output"));
+        let error = export(&[], &options, &|_| {}, Arc::new(AtomicBool::new(false))).unwrap_err();
+        assert_eq!(error.lines().count(), 1);
+        assert!(error.contains("Close the browser"));
+        assert!(file.exists()); // Never remove a running browser's control file.
         drop(listener);
         assert!(!browser_running(&dir));
         std::fs::remove_dir_all(dir).unwrap();

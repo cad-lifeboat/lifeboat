@@ -36,9 +36,65 @@ class NewNotesTests(unittest.TestCase):
                          self.template[self.template.index('## Download'):].replace('0.1.7', '0.2.0'))
         self.assertEqual(list(findings(text)), [])
 
+    def test_collects_fragments_in_filename_order_and_removes_only_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        (pending / 'z-last.md').write_text('- Last change.\n')
+        (pending / 'a-first.md').write_text('- First change.\n')
+        (pending / '.gitkeep').touch()
+        original = (self.notes / 'v0.1.10.md').read_text()
+        text = new_notes(self.root, '0.2.0').read_text()
+        self.assertIn('## Changes\n\n- First change.\n- Last change.\n', text)
+        self.assertEqual([p.name for p in pending.iterdir()], ['.gitkeep'])
+        self.assertEqual((self.notes / 'v0.1.10.md').read_text(), original)
+
+    def test_invalid_fragments_leave_all_inputs_untouched(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        good = pending / 'a-good.md'
+        good.write_text('- Keep this change.\n')
+        bad = pending / 'z-bad.md'
+        for invalid in ('', 'Plain text', '- ', '- First\n- Second', '- First\ncontinued'):
+            with self.subTest(invalid=invalid):
+                bad.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    new_notes(self.root, '0.2.0')
+                self.assertFalse((self.notes / 'v0.2.0.md').exists())
+                self.assertEqual(good.read_text(), '- Keep this change.\n')
+                self.assertEqual(bad.read_text(), invalid)
+
+    def test_existing_notes_preserve_pending_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        fragment = pending / 'keep.md'
+        fragment.write_text('- Keep this change.\n')
+        with self.assertRaises(FileExistsError):
+            new_notes(self.root, '0.1.10')
+        self.assertTrue(fragment.exists())
+
+    def test_notes_cli_requires_stable_tag_and_collects_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        fragment = pending / 'change.md'
+        fragment.write_text('- A change.\n')
+        script = Path(__file__).with_name('release.py').resolve()
+        for args in ([], ['--tag', '../escape'], ['--tag', '1.2.3'],
+                     ['--tag', 'v1.2.3-rc.1']):
+            result = subprocess.run([sys.executable, str(script), 'notes', *args],
+                                    cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(fragment.exists())
+        result = subprocess.run([sys.executable, str(script), 'notes',
+                                 '--tag', 'v0.2.0', '--fbe', '0.7.0'],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('## Changes\n\n- A change.', (self.notes / 'v0.2.0.md').read_text())
+        self.assertFalse(fragment.exists())
+
     def test_optional_fbe_has_placeholder_without_stale_version(self):
         text = new_notes(self.root, '0.2.0').read_text()
         self.assertIn('## Fusion\n\nTODO:', text)
+        self.assertIn('## Changes\n\nTODO: Describe changes.', text)
         self.assertNotIn('0.6.1', text)
         self.assertEqual(list(findings(text)), [])
 
@@ -230,7 +286,8 @@ class VerifyTests(unittest.TestCase):
         table = {LATEST_URL: json.dumps(api).encode(),
                  # As on GitHub: a draft is only in the list; asking for it by tag is a 404 (KeyError here).
                  'https://api.github.com/repos/test/repo/releases?per_page=30':
-                     json.dumps([dict(api, tag_name='v1.2.2', draft=False), api]).encode()}
+                     json.dumps([dict(api, tag_name='v1.2.0', draft=False, assets=[{'name': 'older.dmg'}]), api]).encode()}
+        table['https://api.github.com/repos/cad-lifeboat/lifeboat/releases?per_page=30'] = table['https://api.github.com/repos/test/repo/releases?per_page=30']
         table.update({a['url']: files[a['name']] for a in assets})
         table.update({base + n: c for n, c in files.items()})
         return table.__getitem__
@@ -241,11 +298,11 @@ class VerifyTests(unittest.TestCase):
     def test_good_release(self):
         results = verify(self.root, 'v1.2.3', True, self.canned())
         self.assertTrue(all(ok for ok, _ in results), results)
-        self.assertEqual(len(results), 5 + 5)
+        self.assertEqual(len(results), 6 + 5)
 
     def test_explicit_missing_mac_verification(self):
         names = installer_names('1.2.3', allow_missing_mac=True)
-        get = self.canned(names=names, body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
+        get = self.canned(names=names, body="Release notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |")
         self.assertTrue(self.failed(get))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True)
         self.assertTrue(all(ok for ok, _ in results), results)
@@ -265,6 +322,21 @@ class VerifyTests(unittest.TestCase):
                              mac_fallback_tag=fallback)
             self.assertEqual(all(ok for ok, _ in results),
                              fallback in (None, 'v1.2.0'), results)
+
+    def test_mac_notes_match_assets(self):
+        for draft in (False, True):
+            for missing in (False, True):
+                for fallback in (None, 'v1.2.0', 'v1.2.1'):
+                    with self.subTest(draft=draft, missing=missing, fallback=fallback):
+                        body = release_notes('Release notes\n| Mac | installer.dmg |',
+                                             True, fallback, 'v1.2.3')
+                        get = self.canned(names=installer_names('1.2.3', missing),
+                                          body=body, draft=draft)
+                        results = verify(self.root, 'v1.2.3', get=get,
+                                         allow_missing_mac=True, draft=draft)
+                        failures = [m for ok, m in results if not ok]
+                        self.assertEqual(bool(failures), not (missing and fallback == 'v1.2.0'), results)
+                        self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
 
     def test_wrong_latest_tag(self):
         self.assertTrue(self.failed(self.canned(tag='v1.2.2')))
@@ -288,7 +360,7 @@ class VerifyTests(unittest.TestCase):
     @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
     def test_draft_missing_mac_requires_flag_and_disclosure(self):
         get = self.canned(draft=True, names=installer_names('1.2.3', True),
-                          body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
+                          body="Release notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |")
         results = verify(self.root, 'v1.2.3', True, get, draft=True)
         self.assertTrue(any(not ok for ok, _ in results))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True, draft=True)
@@ -413,6 +485,56 @@ class ReleaseCheckTests(unittest.TestCase):
         self.releases[-1]['tag_name'] = 'v1.2.1'
         self.assertTrue(any(not ok for ok, _ in self.check_listing(get)))
 
+    def test_review_rejects_stale_or_unnamed_mac_fallback(self):
+        for missing in (False, True):
+            body = release_notes(self.platform_body(), True)
+            get = self.listing(names=installer_names('1.2.3', missing), body=body)
+            self.releases.append({'tag_name': 'v1.2.0', 'draft': False, 'prerelease': False,
+                                  'assets': [dict(self.release['assets'][0], name='older.dmg')]})
+            failures = [m for ok, m in self.check_listing(get) if not ok]
+            self.assertEqual(len(failures), 1, failures)
+            self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
+
+    def test_odd_assets(self):
+        for damage in ('extra', 'renamed'):
+            with self.subTest(damage=damage):
+                names = installer_names('1.2.3')
+                if damage == 'extra':
+                    names.append('extra.zip')
+                else:
+                    names[0] = 'renamed.dmg'
+                get = self.listing(names=names, body=self.platform_body())
+                failures = [m for ok, m in self.check_listing(get) if not ok]
+                self.assertTrue(any('assets are' in m for m in failures), failures)
+                self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
+                self.assertTrue(VerifyTests.failed(self, get, download=False))
+
+    def test_checksum_crlf_and_two_space_separator(self):
+        for ending in ('\n', '\r\n'):
+            with self.subTest(ending=repr(ending)):
+                sums = ''.join(f'{hashlib.sha256(n.encode()).hexdigest()}  {n}{ending}'
+                               for n in installer_names('1.2.3'))
+                get = self.listing(body=self.platform_body(), sums=sums)
+                self.assertTrue(all(ok for ok, _ in self.check_listing(get)))
+                self.assertEqual(VerifyTests.failed(self, get), [])
+
+    def test_missing_mac_fallback(self):
+        get = self.listing(names=installer_names('1.2.3', True),
+                           body=release_notes(self.platform_body(), True))
+        self.assertIn((False, 'Mac fallback is the newest earlier published release with a dmg'),
+                      self.check_listing(get))
+
+    def test_truncated_download(self):
+        original = self.listing(body=self.platform_body())
+        asset = self.release['assets'][0]
+        def get(url):
+            data = original(url)
+            return data[:-1] if url == asset['browser_download_url'] else data
+        results = self.check_listing(get)
+        self.assertIn((False, f"sha256 of {asset['name']} matches SHA256SUMS"), results)
+        self.assertTrue(any(not ok and 'download size' in m for ok, m in results))
+        self.assertTrue(VerifyTests.failed(self, get))
+
     def test_check_cli_exit_and_read_only_requests(self):
         import contextlib
         import io
@@ -423,7 +545,13 @@ class ReleaseCheckTests(unittest.TestCase):
             output = io.StringIO()
             with patch.object(sys, 'argv', [str(script), 'review', '--tag', 'v1.2.3']), \
                     patch('pathlib.Path.cwd', return_value=self.root), \
-                    patch('subprocess.run') as run, contextlib.redirect_stdout(output):
+                    patch('subprocess.run') as run, \
+                    patch('urllib.request.OpenerDirector.open') as opened, \
+                    contextlib.redirect_stdout(output):
+                def response(request, **kwargs):
+                    stream = io.BytesIO(get(request.full_url))
+                    return stream
+                opened.side_effect = response
                 run.side_effect = lambda args, **kwargs: subprocess.CompletedProcess(
                     args, 0, stdout=get(args[2]))
                 with self.assertRaises(SystemExit) as exit_status:
@@ -441,7 +569,8 @@ class AddMacTests(unittest.TestCase):
     def fixture(self, **kwargs):
         mac = installer_names('1.2.3')[0]
         self.dmg = self.root / mac.replace('CAD.Lifeboat', 'CAD Lifeboat')
-        self.dmg.write_bytes(b'mac installer')
+        # Minimal synthetic UDIF with no Finder window layout metadata.
+        self.dmg.write_bytes(b'\0' * (1024 ** 2 - 512) + b'koly' + b'\0' * 508)
         self.output = self.root / 'late'
         normal = f'| Mac (Apple silicon or Intel) | `{mac}` |'
         (self.root / 'docs/release-notes/v1.2.3.md').write_text('Release notes\n' + normal + '\n')
@@ -461,7 +590,7 @@ class AddMacTests(unittest.TestCase):
         self.assertEqual(len(sums.splitlines()), 5)
         for name in installer_names('1.2.3', True):
             self.assertIn(f'{hashlib.sha256(name.encode()).hexdigest()}  {name}\n', sums)
-        self.assertIn(hashlib.sha256(b'mac installer').hexdigest(), sums)
+        self.assertIn(hashlib.sha256(self.dmg.read_bytes()).hexdigest(), sums)
         notes = (self.output / 'release-notes.md').read_text()
         self.assertTrue(notes.startswith('Edited public notes\n'))
         self.assertNotIn(MAC_UNAVAILABLE, notes)
@@ -469,6 +598,39 @@ class AddMacTests(unittest.TestCase):
         self.assertIn('gh release upload v1.2.3', commands[0])
         self.assertIn('--clobber --repo', commands[0])
         self.assertIn('gh release edit v1.2.3 --notes-file', commands[1])
+
+    def test_accepts_dotted_filename_without_window_layout(self):
+        get = self.fixture()
+        dotted = self.dmg.with_name(installer_names('1.2.3')[0])
+        self.dmg.rename(dotted)
+        add_mac(self.root, 'v1.2.3', dotted, self.output, get)
+        self.assertEqual((self.output / dotted.name).read_bytes(), dotted.read_bytes())
+
+    def test_refuses_invalid_image_before_fetch_or_output(self):
+        for kind in ('empty', 'small', 'oversized', 'no trailer', 'misplaced trailer',
+                     'wrong version', 'wrong name'):
+            with self.subTest(kind=kind):
+                self.fixture()
+                if kind == 'empty':
+                    self.dmg.write_bytes(b'')
+                elif kind == 'small':
+                    self.dmg.write_bytes(b'koly' + b'\0' * 508)
+                elif kind == 'oversized':
+                    with self.dmg.open('r+b') as image:
+                        image.truncate(16 * 1024 ** 3 + 1)
+                elif kind == 'no trailer':
+                    self.dmg.write_bytes(b'\0' * 1024 ** 2)
+                elif kind == 'misplaced trailer':
+                    with self.dmg.open('ab') as image:
+                        image.write(b'koly')
+                else:
+                    name = self.dmg.name.replace('1.2.3', '1.2.4') if kind == 'wrong version' else 'other.dmg'
+                    self.dmg = self.dmg.rename(self.dmg.with_name(name))
+                def unexpected_fetch(url):
+                    self.fail('Invalid local image must be rejected before fetching')
+                with self.assertRaises(ValueError):
+                    add_mac(self.root, 'v1.2.3', self.dmg, self.output, unexpected_fetch)
+                self.assertFalse(self.output.exists())
 
     def test_restores_named_fallback_row(self):
         body = "Edited public notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |\n"
