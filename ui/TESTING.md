@@ -1,4 +1,5 @@
-Run the UI tests with Node 22 or newer:
+Run the UI tests with Node 22.8 or newer (`--experimental-test-isolation`
+requires at least 22.8). CI uses Node 22:
 
 ```sh
 node --test --experimental-test-isolation=none --test-reporter=tap ui/app.test.cjs
