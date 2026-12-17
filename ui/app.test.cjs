@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+const { listenLocally } = require('./test-helpers.cjs');
 const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
 function app(invoke = async () => ({}), listen = async () => () => {}, history = { request: null, events: [] }, storage = new Map()) {
   let active;
@@ -1295,14 +1296,14 @@ test('settled commands clear their guidance and timers without clearing other wa
 
 // Exercise the exact browser scripts against a server rather than a simulated reader.
 for (const binary of [true, false]) {
-  test('Onshape catches a stalled body (' + (binary ? 'binary' : 'text') + ')', async () => {
-    await downloadServerTest(binary, true);
+  test('Onshape catches a stalled body (' + (binary ? 'binary' : 'text') + ')', async t => {
+    await downloadServerTest(t, binary, true);
   });
-  test('Onshape keeps a slowly moving body (' + (binary ? 'binary' : 'text') + ')', async () => {
-    await downloadServerTest(binary, false);
+  test('Onshape keeps a slowly moving body (' + (binary ? 'binary' : 'text') + ')', async t => {
+    await downloadServerTest(t, binary, false);
   });
 }
-async function downloadServerTest(binary, stall) {
+async function downloadServerTest(t, binary, stall) {
   const http = require('node:http');
   const source = fs.readFileSync(__dirname + '/../crates/onshape-export/src/browser.rs', 'utf8');
   const script = name => source.match(new RegExp('const ' + name + ': &str = r#"([\\s\\S]*?)"#;'))[1];
@@ -1325,10 +1326,7 @@ async function downloadServerTest(binary, stall) {
       timers.add(timer);
     }
   });
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
+  if (!await listenLocally(t, server)) return;
   const origin = 'http://127.0.0.1:' + server.address().port;
   const context = vm.createContext({
     location: { origin }, URL, fetch, AbortController, setTimeout, clearTimeout,
@@ -1647,4 +1645,38 @@ test('no allowance header leaves the allowance line empty', () => {
   a.run("handleEvent({type:'request',count:1}); handleEvent({type:'step',text:'Exporting'})");
   assert.equal(a.el('o-allowance').textContent, '');
   assert.match(html, /id="o-allowance"[^>]*hidden/);
+});
+
+// Inject listen outcomes so permission handling is covered even on unrestricted hosts.
+for (const synchronous of [false, true]) {
+  for (const code of ['EPERM', 'EACCES', 'EADDRINUSE', 'EIO']) {
+    test(`local socket helper handles ${code} (${synchronous ? 'throw' : 'event'})`, async () => {
+      const { EventEmitter } = require('node:events');
+      const server = new EventEmitter();
+      const error = Object.assign(new Error('listen failed'), { code });
+      server.listen = (port, host) => {
+        assert.equal(port, 0);
+        assert.equal(host, '127.0.0.1');
+        if (synchronous) throw error;
+        queueMicrotask(() => server.emit('error', error));
+      };
+      const skips = [];
+      const result = listenLocally({ skip: reason => skips.push(reason) }, server);
+      if (code === 'EPERM' || code === 'EACCES') {
+        assert.equal(await result, false);
+        assert.deepEqual(skips, ['skipped: no local sockets']);
+      } else {
+        await assert.rejects(result, actual => actual === error);
+        assert.deepEqual(skips, []);
+      }
+      assert.equal(server.listenerCount('error'), 0);
+    });
+  }
+}
+test('local socket helper allows a successful listener', async () => {
+  const { EventEmitter } = require('node:events');
+  const server = new EventEmitter();
+  server.listen = (port, host, ready) => queueMicrotask(ready);
+  assert.equal(await listenLocally({ skip() { assert.fail('unexpected skip'); } }, server), true);
+  assert.equal(server.listenerCount('error'), 0);
 });
