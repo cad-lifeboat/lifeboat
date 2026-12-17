@@ -3582,12 +3582,21 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     // The same link twice exports once.
     assert_eq!((first.saved, first.failed), (1, 0));
     let before = resume::load(opts.state_file.as_deref()).unwrap();
-    let bundle_name = before[0].path.file_name().unwrap().to_owned();
-    let step_name = before[0].step_path.as_ref().unwrap().file_name().unwrap().to_owned();
     let bytes = std::fs::read(&before[0].path).unwrap();
     let renamed = run(&opts, &mut fake);
     assert_eq!((renamed.saved, renamed.failed), (0, 0));
-    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert_eq!(renamed.renamed, 1);
+    assert!(!before[0].path.exists());
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    let bundle_name = after[0].path.file_name().unwrap().to_owned();
+    let step_name = after[0]
+        .step_path
+        .as_ref()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_owned();
+    assert_eq!(std::fs::read(&after[0].path).unwrap(), bytes);
     std::fs::rename(&old, &moved).unwrap();
     opts.out_dir = moved.clone();
     // The stale state paths are recovered from manifests in the moved folder.
@@ -3793,5 +3802,124 @@ fn cancel_while_waiting_for_translation_then_resume() {
         assert_eq!((result.saved, result.skipped), expected);
         assert_eq!(result.failed, 0);
         assert_eq!(resume::load(opts.state_file.as_deref()).unwrap().len(), 2);
+    }
+}
+
+// Keep the transport fake responsible for payloads; only names and the version change.
+struct RenameFake {
+    fake: Fake,
+    renamed: bool,
+    edited: bool,
+}
+impl RenameFake {
+    fn new() -> Self {
+        Self {
+            fake: Fake { limited: false, missing_configuration: false, step: true, downloaded: false },
+            renamed: false,
+            edited: false,
+        }
+    }
+}
+impl Transport for RenameFake {
+    fn call(&mut self, method: &str, path: &str, query: &str,
+        body: Option<Value>, binary: bool) -> Result<Response, String> {
+        let mut response = self.fake.call(method, path, query, body, binary)?;
+        if self.renamed && path.ends_with("elements") {
+            response.text = json!([{"id":ID,"name":"Private tab","elementType":"PARTSTUDIO"}]).to_string();
+        } else if self.renamed && path == format!("/documents/{ID}") {
+            response.text = json!({"name":"Private document"}).to_string();
+        } else if self.edited && path.ends_with("currentmicroversion") {
+            response.text = json!({"microversion":"edited"}).to_string();
+        }
+        Ok(response)
+    }
+}
+fn rename_options() -> Options {
+    let root = dir();
+    let mut opts = Options::new(root.join("profile"), root.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.save_step = true;
+    opts.state_file = Some(root.join("state"));
+    opts
+}
+fn rename_run(opts: &Options, fake: &mut RenameFake) -> Summary {
+    export_with_transport(&[link()], opts, &|_| {}, Arc::new(AtomicBool::new(false)),
+        fake, &FakeClock(RefCell::new(UNIX_EPOCH))).unwrap()
+}
+
+#[test]
+fn rename_onto_a_taken_name_uses_a_numbered_name() {
+  // A taken bundle or STEP name: the pair moves to a numbered name; nothing is overwritten.
+  for extension in ["onshape-bundle", "step"] {
+    let opts = rename_options();
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    let clash = opts.out_dir.join(format!("Private document - Private tab.{extension}"));
+    std::fs::write(&clash, b"unrelated").unwrap();
+    fake.renamed = true;
+    fake.fake.downloaded = false;
+    let run = rename_run(&opts, &mut fake);
+    assert_eq!((run.failed, run.saved, run.renamed), (0, 0, 1));
+    assert!(!fake.fake.downloaded);
+    assert_eq!(std::fs::read(&clash).unwrap(), b"unrelated");
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    assert_ne!(after[0].path, clash);
+    assert_ne!(after[0].step_path.as_ref(), Some(&clash));
+    assert!(after[0].path.exists());
+  }
+}
+
+#[test]
+fn rename_with_new_version_downloads_and_keeps_previous_files() {
+    let opts = rename_options();
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    let before = resume::load(opts.state_file.as_deref()).unwrap();
+    let bytes = std::fs::read(&before[0].path).unwrap();
+    fake.renamed = true;
+    fake.edited = true;
+    fake.fake.downloaded = false;
+    let result = rename_run(&opts, &mut fake);
+    assert_eq!((result.saved, result.failed, result.renamed), (1, 0, 0));
+    assert!(fake.fake.downloaded);
+    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert_eq!(std::fs::read(before[0].step_path.as_ref().unwrap()).unwrap(), b"ISO-10303-21;");
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    let new = after.iter().find(|r| r.microversion == "edited").unwrap();
+    assert_eq!(new.path.file_stem().unwrap(), "Private document - Private tab");
+    assert!(new.step_path.as_ref().unwrap().is_file());
+}
+
+#[test]
+fn rename_without_progress_keeps_old_names_without_failure() {
+    let mut opts = rename_options();
+    opts.state_file = None;
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    let mut before = resume::State::default();
+    resume::recover(&opts.out_dir, &mut before);
+    let bytes = std::fs::read(&before[0].path).unwrap();
+    fake.renamed = true;
+    fake.fake.downloaded = false;
+    let result = rename_run(&opts, &mut fake);
+    assert_eq!((result.failed, result.saved, result.renamed, result.skipped), (0, 0, 0, 1));
+    assert!(!fake.fake.downloaded);
+    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert!(before[0].path.with_extension("step").is_file());
+    assert!(!opts.out_dir.join("Private document - Private tab.onshape-bundle").exists());
+}
+
+#[test]
+fn rename_log_omits_document_and_tab_names() {
+    let opts = rename_options();
+    let mut fake = RenameFake::new();
+    assert_eq!(rename_run(&opts, &mut fake).saved, 1);
+    fake.renamed = true;
+    assert_eq!(rename_run(&opts, &mut fake).renamed, 1);
+    let log = std::fs::read_to_string(opts.out_dir.join("lifeboat-onshape.log")).unwrap();
+    let lines: Vec<_> = log.lines().filter(|line| line.ends_with("renamed")).collect();
+    assert_eq!(lines.len(), 1);
+    for name in ["Private document", "Private tab", "Part Studio"] {
+        assert!(!lines[0].contains(name));
     }
 }

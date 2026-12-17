@@ -113,6 +113,7 @@ pub struct Summary {
     pub saved: usize,
     pub failed: usize,
     pub skipped: usize,
+    pub renamed: usize,
     pub stopped: bool,
 }
 /// The text with exactly one period at its end.
@@ -413,6 +414,27 @@ pub fn export_with_free_space(
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let eid = tab["id"].as_str().unwrap_or("");
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                    let stem = bundle::safe_name(&format!(
+                        "{name} - {}",
+                        tab["name"].as_str().unwrap_or("Part Studio")
+                    ));
+                    let renamed = match resume::rename_saved(
+                        &mut state,
+                        opts.state_file.as_deref(),
+                        &link.host,
+                        &link.document_id,
+                        eid,
+                        &mid,
+                        &stem,
+                    ) {
+                        Ok(renamed) => renamed,
+                        Err(e) => {
+                            summary.failed += 1;
+                            item_log(&mut log, clock, "", "", "failed")?;
+                            events(Event::Error { plain: e });
+                            continue;
+                        }
+                    };
                     if opts.save_step {
                         let record = state
                             .saved_record_mut(&link.host, &link.document_id, eid, &mid)
@@ -427,11 +449,19 @@ pub fn export_with_free_space(
                     item_log(
                         &mut log,
                         clock,
-                        &name,
-                        tab["name"].as_str().unwrap_or("Part Studio"),
-                        "saved (already on disk)",
+                        "",
+                        "",
+                        if renamed {
+                            "renamed"
+                        } else {
+                            "saved (already on disk)"
+                        },
                     )?;
-                    summary.skipped += 1;
+                    if renamed {
+                        summary.renamed += 1;
+                    } else {
+                        summary.skipped += 1;
+                    }
                     refusal = None;
                 } else {
                     events(Event::Step {
@@ -586,10 +616,11 @@ pub fn export_with_free_space(
         "Export",
         "summary",
         &format!(
-            "saved {}; failed {}; skipped {}; {}",
+            "saved {}; failed {}; skipped {}; renamed {}; {}",
             summary.saved,
             summary.failed,
             summary.skipped,
+            summary.renamed,
             summary.halted.as_deref().unwrap_or(if summary.stopped {
                 "stopped"
             } else {
@@ -631,6 +662,8 @@ fn item_log(
     // the window shows the full reason.
     let status = if tab == "summary" {
         clean(result) // counts only
+    } else if result == "renamed" {
+        "renamed".into()
     } else if result.starts_with("saved") {
         "saved".into()
     } else if result.starts_with("skipped") {
