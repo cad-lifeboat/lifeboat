@@ -3582,12 +3582,21 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     // The same link twice exports once.
     assert_eq!((first.saved, first.failed), (1, 0));
     let before = resume::load(opts.state_file.as_deref()).unwrap();
-    let bundle_name = before[0].path.file_name().unwrap().to_owned();
-    let step_name = before[0].step_path.as_ref().unwrap().file_name().unwrap().to_owned();
     let bytes = std::fs::read(&before[0].path).unwrap();
     let renamed = run(&opts, &mut fake);
     assert_eq!((renamed.saved, renamed.failed), (0, 0));
-    assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
+    assert_eq!(renamed.renamed, 1);
+    assert!(!before[0].path.exists());
+    let after = resume::load(opts.state_file.as_deref()).unwrap();
+    let bundle_name = after[0].path.file_name().unwrap().to_owned();
+    let step_name = after[0]
+        .step_path
+        .as_ref()
+        .unwrap()
+        .file_name()
+        .unwrap()
+        .to_owned();
+    assert_eq!(std::fs::read(&after[0].path).unwrap(), bytes);
     std::fs::rename(&old, &moved).unwrap();
     opts.out_dir = moved.clone();
     // The stale state paths are recovered from manifests in the moved folder.

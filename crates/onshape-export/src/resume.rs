@@ -145,7 +145,125 @@ pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String>
     }
     Ok(Some(file))
 }
+#[derive(Serialize, Deserialize)]
+struct Rename {
+    moves: Vec<(PathBuf, PathBuf)>,
+    state: Value,
+}
+const RENAME_ERROR: &str = "Could not rename saved files. Close files using them and try again.";
+fn journal(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(".rename");
+    PathBuf::from(name)
+}
+fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
+    for (old, new) in &plan.moves {
+        if old.exists() {
+            if new.exists() {
+                // Only recovery can reach this case: the no-clobber link was made before
+                // interruption. Never replace either file if its contents have changed.
+                if std::fs::read(old).map_err(|_| RENAME_ERROR)?
+                    != std::fs::read(new).map_err(|_| RENAME_ERROR)?
+                {
+                    return Err(RENAME_ERROR.into());
+                }
+            } else {
+                match std::fs::hard_link(old, new) {
+                    Ok(()) => std::fs::remove_file(old).map_err(|_| RENAME_ERROR)?,
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(RENAME_ERROR.into())
+                    }
+                    // No hard links on this drive (FAT, exFAT, some network shares).
+                    Err(_) => std::fs::rename(old, new).map_err(|_| RENAME_ERROR)?,
+                }
+                continue;
+            }
+            std::fs::remove_file(old).map_err(|_| RENAME_ERROR)?;
+        } else if !new.is_file() {
+            return Err(RENAME_ERROR.into());
+        }
+    }
+    store(Some(path), &plan.state)?;
+    std::fs::remove_file(journal(path)).map_err(|_| RENAME_ERROR)?;
+    Ok(())
+}
+
+/// Move a saved pair without downloading or rewriting its payload. Persist the complete
+/// destination state first so a stopped run can finish either half of the pair.
+pub(crate) fn rename_saved(
+    state: &mut State,
+    progress: Option<&Path>,
+    host: &str,
+    document: &str,
+    element: &str,
+    mid: &str,
+    stem: &str,
+) -> Result<bool, String> {
+    let Some(record) = state.saved_record_mut(host, document, element, mid) else {
+        return Ok(false);
+    };
+    let old_stem = record
+        .path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    // Keep collision suffixes stable across runs.
+    if old_stem == stem
+        || old_stem.strip_prefix(stem).is_some_and(|s| {
+            s.strip_prefix(" (")
+                .and_then(|s| s.strip_suffix(')'))
+                .is_some_and(|s| s.parse::<usize>().is_ok())
+        })
+    {
+        return Ok(false);
+    }
+    // Without a progress file there is no journal to make the move safe; keep the old name.
+    let Some(progress) = progress else {
+        return Ok(false);
+    };
+    let dir = record.path.parent().ok_or(RENAME_ERROR)?;
+    let extension = record
+        .path
+        .extension()
+        .and_then(|s| s.to_str())
+        .ok_or(RENAME_ERROR)?;
+    let destination = bundle::OutputNames::new(dir)?.output_path(stem, extension);
+    let mut moves = vec![(record.path.clone(), destination.clone())];
+    if let Some(step) = &record.step_path {
+        if step.exists() {
+            moves.push((step.clone(), destination.with_extension("step")));
+        }
+    }
+    let mut next = serde_json::to_value(&*state).map_err(bundle::save_error)?;
+    for row in next.as_array_mut().unwrap() {
+        if row["host"].as_str().unwrap_or("cad.onshape.com") == host
+            && row["document"] == document
+            && row["element"] == element
+            && row["microversion"] == mid
+        {
+            row["path"] = json!(destination);
+            if moves.len() > 1 {
+                row["step_path"] = json!(destination.with_extension("step"));
+            }
+        }
+    }
+    let plan = Rename { moves, state: next };
+    store(Some(&journal(progress)), &plan)?;
+    finish_rename(progress, &plan)?;
+    *state = load(Some(progress))?;
+    Ok(true)
+}
 pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
+    if let Some(path) = p {
+        match std::fs::read(journal(path)) {
+            Ok(bytes) => {
+                let plan: Rename = serde_json::from_slice(&bytes).map_err(|_| RENAME_ERROR)?;
+                finish_rename(path, &plan)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(RENAME_ERROR.into()),
+        }
+    }
     match p {
         None => Ok(State::default()),
         Some(p) => match std::fs::read(p) {
@@ -731,5 +849,94 @@ mod unit_tests {
         recover(&dir, &mut state);
         assert_eq!(state.len(), 1);
         assert_eq!(state[0].host, "cad.onshape.com");
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use super::*;
+
+    #[test]
+    fn rename_pair_clash_and_interrupted_move() {
+        let dir = crate::test_support::tmp_dir("rename-pair");
+        let progress = dir.join("state");
+        let old = dir.join("old.step");
+        std::fs::write(&old, b"STEP payload").unwrap();
+        let mut state = State::default();
+        state.push(HostedRecord {
+            host: "cad.onshape.com".into(),
+            record: Record {
+                document: "d".into(),
+                element: "e".into(),
+                microversion: "m".into(),
+                path: old.clone(),
+                step_path: None,
+            },
+        });
+        store(Some(&progress), &state).unwrap();
+        // Existing names reserve both extensions with the usual portable rules.
+        std::fs::write(dir.join("new.onshape-bundle"), b"keep").unwrap();
+        assert!(rename_saved(
+            &mut state,
+            Some(&progress),
+            "cad.onshape.com",
+            "d",
+            "e",
+            "m",
+            "new"
+        )
+        .unwrap());
+        assert_eq!(state[0].path, dir.join("new (2).step"));
+        assert_eq!(
+            std::fs::read(dir.join("new.onshape-bundle")).unwrap(),
+            b"keep"
+        );
+        assert!(!old.exists());
+        assert!(!rename_saved(
+            &mut state,
+            Some(&progress),
+            "cad.onshape.com",
+            "d",
+            "e",
+            "m",
+            "new"
+        )
+        .unwrap());
+        // A new revision must go through the normal export branch.
+        assert!(!saved_host(&state, "cad.onshape.com", "d", "e", "next"));
+        let old = state[0].path.clone();
+        let new = dir.join("final.step");
+        let mut next = serde_json::to_value(&state).unwrap();
+        next[0]["path"] = json!(new);
+        let plan = Rename {
+            moves: vec![(old.clone(), new.clone())],
+            state: next,
+        };
+        store(Some(&journal(&progress)), &plan).unwrap();
+        std::fs::hard_link(&old, &new).unwrap();
+        // Resume after the destination was created but before the source was removed.
+        let recovered = load(Some(&progress)).unwrap();
+        assert_eq!(recovered[0].path, new);
+        assert!(!old.exists());
+        assert_eq!(std::fs::read(&recovered[0].path).unwrap(), b"STEP payload");
+    }
+
+    #[test]
+    fn interrupted_rename_clash_keeps_both_files_for_retry() {
+        let dir = crate::test_support::tmp_dir("rename-clash");
+        let progress = dir.join("state");
+        let old = dir.join("old.step");
+        let new = dir.join("new.step");
+        std::fs::write(&old, b"saved").unwrap();
+        std::fs::write(&new, b"other").unwrap();
+        let plan = Rename {
+            moves: vec![(old.clone(), new.clone())],
+            state: json!([]),
+        };
+        store(Some(&journal(&progress)), &plan).unwrap();
+        assert!(load(Some(&progress)).is_err());
+        assert_eq!(std::fs::read(old).unwrap(), b"saved");
+        assert_eq!(std::fs::read(new).unwrap(), b"other");
+        assert!(journal(&progress).exists());
     }
 }
