@@ -240,16 +240,39 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
             except Exception as error:
                 record(False, f'sha256 of {name}: {error}')
 
-    if allow_missing_mac and missing_mac:
-        rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', release.get('body') or '')
+    body = release.get('body') or ''
+    rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', body)
+    if not missing_mac:
+        stale = any('use ' in row and '.dmg' in row for row in rows)
+        record(not stale, 'release notes do not direct Mac users to an older release when a dmg is present')
+    else:
         valid = len(rows) == 1 and unavailable_mac_row(rows[0], tag)
-        if mac_fallback_tag is not None:
-            try:
-                disclosure = mac_disclosure(mac_fallback_tag, tag)
-                valid = valid and disclosure in rows[0]
-            except ValueError:
-                valid = False
-        record(valid, 'release notes disclose missing Mac installer')
+        named = re.search(r"v[0-9]+\.[0-9]+\.[0-9]+", rows[0]) if valid else None
+        try:
+            releases = []
+            page = 1
+            listing = f'https://api.github.com/repos/{repo}/releases?per_page=30'
+            while True:
+                batch = json.loads(get(listing if page == 1 else f'{listing}&page={page}'))
+                releases.extend(batch)
+                if len(batch) < 30:
+                    break
+                page += 1
+            def version_key(value):
+                return tuple(map(int, value[1:].split('.')))
+            candidates = [item['tag_name'] for item in releases
+                          if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', item.get('tag_name', ''))
+                          and version_key(item['tag_name']) < version_key(tag)
+                          and not item.get('draft') and not item.get('prerelease')
+                          and any(a.get('name', '').endswith('.dmg') for a in item.get('assets', []))]
+            fallback = max(candidates, key=version_key, default=None)
+            valid = valid and named is not None and named[0] == fallback
+            if mac_fallback_tag is not None:
+                valid = (valid and mac_fallback_tag == fallback
+                         and mac_disclosure(mac_fallback_tag, tag) in rows[0])
+        except Exception:
+            valid = False
+        record(valid, 'Mac fallback is the newest earlier published release with a dmg')
 
     notes = root / 'docs/release-notes' / f'{tag}.md'
     try:
@@ -299,7 +322,7 @@ def release_check(root, tag, get=None):
     # Reuse the existing verifier without asking for latest: older tags are valid too.
     def selected(url):
         if url == listing_url:
-            return json.dumps([release]).encode()
+            return json.dumps(releases).encode()
         if url == LATEST_URL:
             return json.dumps(release).encode()
         return cached(url)
@@ -334,7 +357,8 @@ def release_check(root, tag, get=None):
             valid = len(rows) == 1 and filename in rows[0]
             if platform == 'Mac' and filename not in names:
                 valid = len(rows) == 1 and unavailable_mac_row(rows[0], tag)
-            results.append((valid, f'notes have one {platform} download row for this release or a Mac fallback'))
+            if platform != 'Mac' or not any('use ' in row and '.dmg' in row for row in rows):
+                results.append((valid, f'notes have one {platform} download row for this release or a Mac fallback'))
         if installer_names(tag[1:])[0] not in names:
             def version(value):
                 return tuple(map(int, value[1:].split('.')))
@@ -344,12 +368,6 @@ def release_check(root, tag, get=None):
                           and not item.get('draft') and not item.get('prerelease')
                           and any(a.get('name', '').endswith('.dmg') for a in item.get('assets', []))]
             fallback = max(candidates, key=lambda item: version(item['tag_name']), default=None)
-            rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', body)
-            valid = fallback is not None and len(rows) == 1 and unavailable_mac_row(rows[0], tag)
-            if valid:
-                named = re.search(r"use (v[0-9]+\.[0-9]+\.[0-9]+)'s", rows[0])
-                valid = named is None or named[1] == fallback['tag_name']
-            results.append((valid, 'Mac fallback is the newest earlier published release with a dmg'))
             if fallback:
                 dmg = next(a for a in fallback['assets'] if a.get('name', '').endswith('.dmg'))
                 data = cached(dmg['browser_download_url'])

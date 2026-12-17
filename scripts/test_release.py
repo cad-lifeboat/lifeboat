@@ -286,7 +286,8 @@ class VerifyTests(unittest.TestCase):
         table = {LATEST_URL: json.dumps(api).encode(),
                  # As on GitHub: a draft is only in the list; asking for it by tag is a 404 (KeyError here).
                  'https://api.github.com/repos/test/repo/releases?per_page=30':
-                     json.dumps([dict(api, tag_name='v1.2.2', draft=False), api]).encode()}
+                     json.dumps([dict(api, tag_name='v1.2.0', draft=False, assets=[{'name': 'older.dmg'}]), api]).encode()}
+        table['https://api.github.com/repos/cad-lifeboat/lifeboat/releases?per_page=30'] = table['https://api.github.com/repos/test/repo/releases?per_page=30']
         table.update({a['url']: files[a['name']] for a in assets})
         table.update({base + n: c for n, c in files.items()})
         return table.__getitem__
@@ -297,11 +298,11 @@ class VerifyTests(unittest.TestCase):
     def test_good_release(self):
         results = verify(self.root, 'v1.2.3', True, self.canned())
         self.assertTrue(all(ok for ok, _ in results), results)
-        self.assertEqual(len(results), 5 + 5)
+        self.assertEqual(len(results), 6 + 5)
 
     def test_explicit_missing_mac_verification(self):
         names = installer_names('1.2.3', allow_missing_mac=True)
-        get = self.canned(names=names, body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
+        get = self.canned(names=names, body="Release notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |")
         self.assertTrue(self.failed(get))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True)
         self.assertTrue(all(ok for ok, _ in results), results)
@@ -321,6 +322,21 @@ class VerifyTests(unittest.TestCase):
                              mac_fallback_tag=fallback)
             self.assertEqual(all(ok for ok, _ in results),
                              fallback in (None, 'v1.2.0'), results)
+
+    def test_mac_notes_match_assets(self):
+        for draft in (False, True):
+            for missing in (False, True):
+                for fallback in (None, 'v1.2.0', 'v1.2.1'):
+                    with self.subTest(draft=draft, missing=missing, fallback=fallback):
+                        body = release_notes('Release notes\n| Mac | installer.dmg |',
+                                             True, fallback, 'v1.2.3')
+                        get = self.canned(names=installer_names('1.2.3', missing),
+                                          body=body, draft=draft)
+                        results = verify(self.root, 'v1.2.3', get=get,
+                                         allow_missing_mac=True, draft=draft)
+                        failures = [m for ok, m in results if not ok]
+                        self.assertEqual(bool(failures), not (missing and fallback == 'v1.2.0'), results)
+                        self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
 
     def test_wrong_latest_tag(self):
         self.assertTrue(self.failed(self.canned(tag='v1.2.2')))
@@ -344,7 +360,7 @@ class VerifyTests(unittest.TestCase):
     @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
     def test_draft_missing_mac_requires_flag_and_disclosure(self):
         get = self.canned(draft=True, names=installer_names('1.2.3', True),
-                          body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
+                          body="Release notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |")
         results = verify(self.root, 'v1.2.3', True, get, draft=True)
         self.assertTrue(any(not ok for ok, _ in results))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True, draft=True)
@@ -468,6 +484,16 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(all(ok for ok, _ in results), results)
         self.releases[-1]['tag_name'] = 'v1.2.1'
         self.assertTrue(any(not ok for ok, _ in self.check_listing(get)))
+
+    def test_review_rejects_stale_or_unnamed_mac_fallback(self):
+        for missing in (False, True):
+            body = release_notes(self.platform_body(), True)
+            get = self.listing(names=installer_names('1.2.3', missing), body=body)
+            self.releases.append({'tag_name': 'v1.2.0', 'draft': False, 'prerelease': False,
+                                  'assets': [dict(self.release['assets'][0], name='older.dmg')]})
+            failures = [m for ok, m in self.check_listing(get) if not ok]
+            self.assertEqual(len(failures), 1, failures)
+            self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
 
     def test_odd_assets(self):
         for damage in ('extra', 'renamed'):
