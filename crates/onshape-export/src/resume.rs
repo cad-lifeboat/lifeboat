@@ -905,8 +905,8 @@ mod rename_tests {
     fn rename_pair_clash_and_interrupted_move() {
         let dir = crate::test_support::tmp_dir("rename-pair");
         let progress = dir.join("state");
-        let old = dir.join("old.step");
-        std::fs::write(&old, b"STEP payload").unwrap();
+        let old = dir.join("old.onshape-bundle");
+        std::fs::write(&old, b"bundle payload").unwrap();
         let mut state = State::default();
         state.push(HostedRecord {
             host: "cad.onshape.com".into(),
@@ -920,7 +920,7 @@ mod rename_tests {
         });
         store(Some(&progress), &state).unwrap();
         // Existing names reserve both extensions with the usual portable rules.
-        std::fs::write(dir.join("new.onshape-bundle"), b"keep").unwrap();
+        std::fs::write(dir.join("new.step"), b"keep").unwrap();
         assert!(rename_saved(
             &mut state,
             Some(&progress),
@@ -931,9 +931,9 @@ mod rename_tests {
             "new"
         )
         .unwrap());
-        assert_eq!(state[0].path, dir.join("new (2).step"));
+        assert_eq!(state[0].path, dir.join("new (2).onshape-bundle"));
         assert_eq!(
-            std::fs::read(dir.join("new.onshape-bundle")).unwrap(),
+            std::fs::read(dir.join("new.step")).unwrap(),
             b"keep"
         );
         assert!(!old.exists());
@@ -950,7 +950,7 @@ mod rename_tests {
         // A new revision must go through the normal export branch.
         assert!(!saved_host(&state, "cad.onshape.com", "d", "e", "next"));
         let old = state[0].path.clone();
-        let new = dir.join("final.step");
+        let new = dir.join("final.onshape-bundle");
         let mut next = serde_json::to_value(&state).unwrap();
         next[0]["path"] = json!(new);
         let plan = Rename {
