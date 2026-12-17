@@ -487,7 +487,8 @@ class AddMacTests(unittest.TestCase):
     def fixture(self, **kwargs):
         mac = installer_names('1.2.3')[0]
         self.dmg = self.root / mac.replace('CAD.Lifeboat', 'CAD Lifeboat')
-        self.dmg.write_bytes(b'mac installer')
+        # Minimal synthetic UDIF with no Finder window layout metadata.
+        self.dmg.write_bytes(b'\0' * (1024 ** 2 - 512) + b'koly' + b'\0' * 508)
         self.output = self.root / 'late'
         normal = f'| Mac (Apple silicon or Intel) | `{mac}` |'
         (self.root / 'docs/release-notes/v1.2.3.md').write_text('Release notes\n' + normal + '\n')
@@ -507,7 +508,7 @@ class AddMacTests(unittest.TestCase):
         self.assertEqual(len(sums.splitlines()), 5)
         for name in installer_names('1.2.3', True):
             self.assertIn(f'{hashlib.sha256(name.encode()).hexdigest()}  {name}\n', sums)
-        self.assertIn(hashlib.sha256(b'mac installer').hexdigest(), sums)
+        self.assertIn(hashlib.sha256(self.dmg.read_bytes()).hexdigest(), sums)
         notes = (self.output / 'release-notes.md').read_text()
         self.assertTrue(notes.startswith('Edited public notes\n'))
         self.assertNotIn(MAC_UNAVAILABLE, notes)
@@ -515,6 +516,39 @@ class AddMacTests(unittest.TestCase):
         self.assertIn('gh release upload v1.2.3', commands[0])
         self.assertIn('--clobber --repo', commands[0])
         self.assertIn('gh release edit v1.2.3 --notes-file', commands[1])
+
+    def test_accepts_dotted_filename_without_window_layout(self):
+        get = self.fixture()
+        dotted = self.dmg.with_name(installer_names('1.2.3')[0])
+        self.dmg.rename(dotted)
+        add_mac(self.root, 'v1.2.3', dotted, self.output, get)
+        self.assertEqual((self.output / dotted.name).read_bytes(), dotted.read_bytes())
+
+    def test_refuses_invalid_image_before_fetch_or_output(self):
+        for kind in ('empty', 'small', 'oversized', 'no trailer', 'misplaced trailer',
+                     'wrong version', 'wrong name'):
+            with self.subTest(kind=kind):
+                self.fixture()
+                if kind == 'empty':
+                    self.dmg.write_bytes(b'')
+                elif kind == 'small':
+                    self.dmg.write_bytes(b'koly' + b'\0' * 508)
+                elif kind == 'oversized':
+                    with self.dmg.open('r+b') as image:
+                        image.truncate(16 * 1024 ** 3 + 1)
+                elif kind == 'no trailer':
+                    self.dmg.write_bytes(b'\0' * 1024 ** 2)
+                elif kind == 'misplaced trailer':
+                    with self.dmg.open('ab') as image:
+                        image.write(b'koly')
+                else:
+                    name = self.dmg.name.replace('1.2.3', '1.2.4') if kind == 'wrong version' else 'other.dmg'
+                    self.dmg = self.dmg.rename(self.dmg.with_name(name))
+                def unexpected_fetch(url):
+                    self.fail('Invalid local image must be rejected before fetching')
+                with self.assertRaises(ValueError):
+                    add_mac(self.root, 'v1.2.3', self.dmg, self.output, unexpected_fetch)
+                self.assertFalse(self.output.exists())
 
     def test_restores_named_fallback_row(self):
         body = "Edited public notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |\n"

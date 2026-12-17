@@ -357,6 +357,15 @@ def add_mac(root, tag, dmg, output=None, get=None):
     mac, *existing = installer_names(version)
     if dmg.name.replace(' ', '.') != mac or not dmg.is_file():
         raise ValueError(f'Expected the Mac installer {mac}')
+    # Finder window layout is optional: hdiutil images need no mounting here.
+    # These broad bounds reject empty/truncated files and implausibly large installers.
+    size = dmg.stat().st_size
+    if not 1024 ** 2 <= size <= 16 * 1024 ** 3:
+        raise ValueError('Mac installer size must be between 1 MiB and 16 GiB')
+    with dmg.open('rb') as installer:
+        installer.seek(-512, os.SEEK_END)
+        if installer.read(4) != b'koly':
+            raise ValueError('Mac installer must have a UDIF koly trailer in its final 512 bytes')
     repo = os.environ.get('GH_REPO') or os.environ.get('GITHUB_REPOSITORY') or 'cad-lifeboat/lifeboat'
     get = get or fetch
     release = json.loads(get(f'https://api.github.com/repos/{repo}/releases/tags/{tag}'))
