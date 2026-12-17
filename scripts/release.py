@@ -17,7 +17,7 @@ LATEST_URL = 'https://api.github.com/repos/cad-lifeboat/lifeboat/releases/latest
 
 
 def new_notes(root, version, fbe=None):
-    """Scaffold notes using the newest release's installation instructions."""
+    """Scaffold notes from pending fragments and the newest installation instructions."""
     for value in (version, fbe):
         if value is not None and not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
             raise ValueError('Expected a stable x.y.z version')
@@ -46,9 +46,19 @@ def new_notes(root, version, fbe=None):
         fusion = (f'**Fusion Bulk Export {fbe}** is the built-in add-in '
                   '(CAD Lifeboat still installs a newer release when one is out). '
                   f'See its [release notes](https://github.com/cad-lifeboat/fusion-bulk-export/releases/tag/v{fbe}).')
-    content = f'TODO: Summarize this release.\n\n## Fusion\n\n{fusion}\n\n{instructions}\n'
+    fragments = sorted((directory / 'unreleased').glob('*.md'))
+    bullets = []
+    for fragment in fragments:
+        bullet = fragment.read_text(encoding='utf-8').strip()
+        if fragment.is_symlink() or not re.fullmatch(r'- [^\s].*', bullet):
+            raise ValueError(f'Expected one nonempty "- " bullet in {fragment}')
+        bullets.append(bullet)
+    changes = '## Changes\n\n' + ('\n'.join(bullets) if bullets else 'TODO: Describe changes.')
+    content = f'TODO: Summarize this release.\n\n## Fusion\n\n{fusion}\n\n{changes}\n\n{instructions}\n'
     with destination.open('x', encoding='utf-8') as output:
         output.write(content)
+    for fragment in fragments:
+        fragment.unlink()
     return destination
 
 
@@ -230,16 +240,39 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
             except Exception as error:
                 record(False, f'sha256 of {name}: {error}')
 
-    if allow_missing_mac and missing_mac:
-        rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', release.get('body') or '')
+    body = release.get('body') or ''
+    rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', body)
+    if not missing_mac:
+        stale = any('use ' in row and '.dmg' in row for row in rows)
+        record(not stale, 'release notes do not direct Mac users to an older release when a dmg is present')
+    else:
         valid = len(rows) == 1 and unavailable_mac_row(rows[0], tag)
-        if mac_fallback_tag is not None:
-            try:
-                disclosure = mac_disclosure(mac_fallback_tag, tag)
-                valid = valid and disclosure in rows[0]
-            except ValueError:
-                valid = False
-        record(valid, 'release notes disclose missing Mac installer')
+        named = re.search(r"v[0-9]+\.[0-9]+\.[0-9]+", rows[0]) if valid else None
+        try:
+            releases = []
+            page = 1
+            listing = f'https://api.github.com/repos/{repo}/releases?per_page=30'
+            while True:
+                batch = json.loads(get(listing if page == 1 else f'{listing}&page={page}'))
+                releases.extend(batch)
+                if len(batch) < 30:
+                    break
+                page += 1
+            def version_key(value):
+                return tuple(map(int, value[1:].split('.')))
+            candidates = [item['tag_name'] for item in releases
+                          if re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', item.get('tag_name', ''))
+                          and version_key(item['tag_name']) < version_key(tag)
+                          and not item.get('draft') and not item.get('prerelease')
+                          and any(a.get('name', '').endswith('.dmg') for a in item.get('assets', []))]
+            fallback = max(candidates, key=version_key, default=None)
+            valid = valid and named is not None and named[0] == fallback
+            if mac_fallback_tag is not None:
+                valid = (valid and mac_fallback_tag == fallback
+                         and mac_disclosure(mac_fallback_tag, tag) in rows[0])
+        except Exception:
+            valid = False
+        record(valid, 'Mac fallback is the newest earlier published release with a dmg')
 
     notes = root / 'docs/release-notes' / f'{tag}.md'
     try:
@@ -289,7 +322,7 @@ def release_check(root, tag, get=None):
     # Reuse the existing verifier without asking for latest: older tags are valid too.
     def selected(url):
         if url == listing_url:
-            return json.dumps([release]).encode()
+            return json.dumps(releases).encode()
         if url == LATEST_URL:
             return json.dumps(release).encode()
         return cached(url)
@@ -324,7 +357,8 @@ def release_check(root, tag, get=None):
             valid = len(rows) == 1 and filename in rows[0]
             if platform == 'Mac' and filename not in names:
                 valid = len(rows) == 1 and unavailable_mac_row(rows[0], tag)
-            results.append((valid, f'notes have one {platform} download row for this release or a Mac fallback'))
+            if platform != 'Mac' or not any('use ' in row and '.dmg' in row for row in rows):
+                results.append((valid, f'notes have one {platform} download row for this release or a Mac fallback'))
         if installer_names(tag[1:])[0] not in names:
             def version(value):
                 return tuple(map(int, value[1:].split('.')))
@@ -334,12 +368,6 @@ def release_check(root, tag, get=None):
                           and not item.get('draft') and not item.get('prerelease')
                           and any(a.get('name', '').endswith('.dmg') for a in item.get('assets', []))]
             fallback = max(candidates, key=lambda item: version(item['tag_name']), default=None)
-            rows = re.findall(r'(?m)^\| Mac[^|]*\|[^\n]*$', body)
-            valid = fallback is not None and len(rows) == 1 and unavailable_mac_row(rows[0], tag)
-            if valid:
-                named = re.search(r"use (v[0-9]+\.[0-9]+\.[0-9]+)'s", rows[0])
-                valid = named is None or named[1] == fallback['tag_name']
-            results.append((valid, 'Mac fallback is the newest earlier published release with a dmg'))
             if fallback:
                 dmg = next(a for a in fallback['assets'] if a.get('name', '').endswith('.dmg'))
                 data = cached(dmg['browser_download_url'])
@@ -417,7 +445,7 @@ def add_mac(root, tag, dmg, output=None, get=None):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'add-mac'])
+    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'notes', 'add-mac'])
     parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
     parser.add_argument('--fbe', help='Built-in Fusion Bulk Export version (x.y.z)')
     parser.add_argument('--tag')
@@ -438,7 +466,11 @@ def build_parser():
 if __name__ == '__main__':
     parser = build_parser()
     args = parser.parse_args()
-    if args.command == 'new-notes':
+    if args.command in ('new-notes', 'notes'):
+        if args.command == 'notes':
+            if args.version or not args.tag or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', args.tag):
+                parser.error('notes requires --tag vX.Y.Z and no positional version')
+            args.version = args.tag[1:]
         if not args.version:
             parser.error('new-notes requires a version')
         try:

@@ -44,6 +44,7 @@ fn install() {
 }
 #[cfg(not(any(unix, windows)))]
 fn install() {}
+const STATE_FILE: &str = ".onshape-export-state.json";
 fn profile() -> Result<PathBuf, String> {
     let home = || {
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -66,6 +67,9 @@ fn profile() -> Result<PathBuf, String> {
 }
 
 const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
+       onshape-export --verify DIR [--state FILE] [--json]
+--verify checks the saved files in DIR against the state file (default: the app's
+state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
 FILE contains one Onshape document link per line; blank lines are ignored.
 Missing output folders are created. -- ends options before links.
 --help (-h) and --version (-V) exit successfully anywhere before --.
@@ -79,6 +83,11 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 enum Command {
     Help,
     Version,
+    Verify {
+        out: PathBuf,
+        state: Option<PathBuf>,
+        json: bool,
+    },
     Export {
         out: PathBuf,
         profile: Option<PathBuf>,
@@ -118,6 +127,7 @@ fn links_file_text(bytes: &[u8]) -> Result<&str, String> {
 }
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
+    let mut verify = None;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
@@ -134,7 +144,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" => {
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify" => {
                 let value = args
                     .next()
                     .filter(|v| !v.starts_with('-'))
@@ -143,6 +153,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--out" => &mut out,
                     "--profile" => &mut profile,
                     "--state" => &mut state,
+                    "--verify" => &mut verify,
                     _ => &mut file,
                 };
                 if slot.replace(PathBuf::from(value)).is_some() {
@@ -156,6 +167,16 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             _ if a.starts_with('-') => return Err(format!("Unknown option: {a:?}. Use --help.")),
             _ => links.push(a),
         }
+    }
+    if let Some(dir) = verify {
+        if out.is_some() || profile.is_some() || file.is_some() || !links.is_empty() || !save_step {
+            return Err("Use --verify DIR only with --state FILE and --json.".into());
+        }
+        return Ok(Command::Verify {
+            out: dir,
+            state,
+            json,
+        });
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
     if let Some(file) = file {
@@ -248,6 +269,12 @@ fn json_event(event: &Event) -> String {
     }
 }
 
+fn finished_line(event: &Event, code: i32) -> String {
+    let mut value = serde_json::json!(event);
+    value["exit_code"] = code.into();
+    value.to_string()
+}
+
 struct CliError {
     reason: &'static str,
     message: String,
@@ -258,7 +285,7 @@ impl CliError {
     }
 }
 
-fn run() -> Result<i32, CliError> {
+fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| {
@@ -272,6 +299,10 @@ fn run() -> Result<i32, CliError> {
         .collect::<Result<Vec<_>, _>>()?;
     let command =
         parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
+    let command = match command {
+        Command::Verify { out, state, json } => return verify_folder(&out, state, json),
+        other => other,
+    };
     let Command::Export {
         out,
         profile: prof,
@@ -324,13 +355,22 @@ fn run() -> Result<i32, CliError> {
                 Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),
                 _ => {}
             }
+            if matches!(&e, Event::Finished { .. }) {
+                *terminal.borrow_mut() = Some(e);
+                return;
+            }
             if output_error.get().is_none() {
                 let line = if json {
                     json_event(&e)
                 } else {
                     plain_event(&e)
                 };
-                if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+                let written = if json {
+                    write_line(&mut io::stdout().lock(), &line)
+                } else {
+                    write_line(&mut io::stderr().lock(), &line)
+                };
+                if let Err(error) = written {
                     output_error.set(Some(error.kind()));
                     output_cancel.store(true, Ordering::Relaxed);
                 }
@@ -369,6 +409,48 @@ fn run() -> Result<i32, CliError> {
         result.is_err(),
     ))
 }
+/// Set once `--verify` has printed its own summary, so `main` adds no second one.
+static VERIFIED: AtomicBool = AtomicBool::new(false);
+
+fn verify_folder(
+    out: &std::path::Path,
+    state: Option<PathBuf>,
+    json: bool,
+) -> Result<i32, CliError> {
+    let state = state.unwrap_or_else(|| out.join(STATE_FILE));
+    let report =
+        onshape_export::verify(&state).map_err(|e| CliError::new("state_unreadable", e))?;
+    let code = i32::from(!report.ok());
+    let line = if json {
+        serde_json::json!({
+            "type": "finished", "checked": report.checked, "missing": report.missing,
+            "changed": report.changed, "bad_bundles": report.bad_bundles,
+            "bad_step": report.bad_step, "exit_code": code,
+        })
+        .to_string()
+    } else {
+        format!(
+            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP",
+            report.checked, report.missing, report.changed, report.bad_bundles, report.bad_step
+        )
+    };
+    VERIFIED.store(true, Ordering::Relaxed);
+    if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+        let (reason, message) = output_failure(error.kind());
+        let line = if json {
+            error_line(reason, message)
+        } else {
+            message.into()
+        };
+        let _ = write_line(&mut io::stderr().lock(), &line);
+        return Ok(if error.kind() == io::ErrorKind::BrokenPipe {
+            130
+        } else {
+            5
+        });
+    }
+    Ok(code)
+}
 fn output_failure(kind: io::ErrorKind) -> (&'static str, &'static str) {
     if kind == io::ErrorKind::BrokenPipe {
         (
@@ -397,13 +479,15 @@ fn main() {
             );
         }));
     }
-    let code = match run() {
+    let terminal = std::cell::RefCell::new(None);
+    let code = match run(&terminal) {
         Ok(code) => code,
         Err(error) => {
             let line = if json {
                 let action = match error.reason {
                     "invalid_arguments" => "Check the options and links with --help.",
                     "output_unwritable" => "Choose a writable output folder with --out DIR.",
+                    "state_unreadable" => "Check the saved progress file with --state FILE.",
                     _ => "Choose a writable browser profile folder with --profile DIR.",
                 };
                 error_line(error.reason, &format!("{action} {}", error.message))
@@ -414,6 +498,39 @@ fn main() {
             2
         }
     };
+    // Help and version return success without an export summary.
+    if VERIFIED.load(Ordering::Relaxed) {
+        std::process::exit(code);
+    }
+    if (json && code != 0) || terminal.borrow().is_some() {
+        let event = terminal.into_inner().unwrap_or(Event::Finished {
+            saved: 0,
+            failed: 0,
+            skipped: 0,
+            renamed: 0,
+            stopped: false,
+            halted: None,
+        });
+        let line = if json {
+            finished_line(&event, code)
+        } else {
+            plain_event(&event)
+        };
+        if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+            let (reason, message) = output_failure(error.kind());
+            let line = if json {
+                error_line(reason, message)
+            } else {
+                message.into()
+            };
+            let _ = write_line(&mut io::stderr().lock(), &line);
+            std::process::exit(if error.kind() == io::ErrorKind::BrokenPipe {
+                130
+            } else {
+                5
+            });
+        }
+    }
     std::process::exit(code);
 }
 #[cfg(test)]
@@ -424,6 +541,86 @@ mod tests {
     }
     const LINK: &str =
         "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn finished_line_carries_a_failing_exit_code() {
+        // Release builds abort on panic, so no exit code is caught; any failing code is carried.
+        let code = 101;
+        let event = Event::Finished {
+            saved: 0,
+            failed: 0,
+            skipped: 0,
+            renamed: 0,
+            stopped: false,
+            halted: None,
+        };
+        let mut stdout = Vec::new();
+        write_line(&mut stdout, &finished_line(&event, code)).unwrap();
+        let text = String::from_utf8(stdout).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(value["type"], "finished");
+        assert_eq!(value["exit_code"], 101);
+    }
+    #[test]
+    fn event_schema_matches_documentation_and_preserves_unicode() {
+        let name = "部品 café 🛟\n\"quoted\"";
+        let events = [
+            Event::Step { text: name.into() },
+            Event::Progress { n: 1, total: 2 },
+            Event::Request { count: 3 },
+            Event::SignInNeeded,
+            Event::Paused {
+                until: "2026-12-16T12:00:00Z".into(),
+            },
+            Event::Saved {
+                path: PathBuf::from(name),
+            },
+            Event::NoStep {
+                part_studio: name.into(),
+            },
+            Event::Error { plain: name.into() },
+            Event::Finished {
+                saved: 1,
+                failed: 2,
+                skipped: 3,
+                renamed: 0,
+                stopped: true,
+                halted: Some("limit"),
+            },
+        ];
+        let doc = include_str!("../../../../docs/cli.md");
+        for event in events {
+            let line = if matches!(&event, Event::Finished { .. }) {
+                finished_line(&event, 130)
+            } else {
+                json_event(&event)
+            };
+            assert_eq!(line.lines().count(), 1);
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let kind = value["type"].as_str().unwrap();
+            let row = doc
+                .lines()
+                .find(|row| row.starts_with(&format!("| `{kind}` |")))
+                .unwrap();
+            for key in value
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|key| *key != "type")
+            {
+                assert!(row.contains(&format!("`{key}`")), "{kind}: {key}");
+            }
+            for key in ["text", "path", "part_studio", "plain", "message"] {
+                if let Some(text) = value.get(key) {
+                    assert_eq!(text, name);
+                }
+            }
+            if kind == "finished" {
+                assert_eq!(value["exit_code"], 130);
+                assert_eq!(value["halted"], "limit");
+            }
+        }
+    }
     #[test]
     fn error_events_keep_plain_and_add_reason() {
         let event = Event::Error {
@@ -456,6 +653,35 @@ mod tests {
             output_failure(io::ErrorKind::PermissionDenied).0,
             "output_error"
         );
+    }
+    #[test]
+    fn verify_takes_a_folder_and_only_state_and_json() {
+        assert!(matches!(
+            args(&["--verify", "out", "--state", "s", "--json"]).unwrap(),
+            Command::Verify {
+                json: true,
+                state: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            args(&["--verify", "out"]).unwrap(),
+            Command::Verify {
+                json: false,
+                state: None,
+                ..
+            }
+        ));
+        for bad in [
+            vec!["--verify"],
+            vec!["--verify", "a", "--verify", "b"],
+            vec!["--verify", "a", "--out", "b"],
+            vec!["--verify", "a", "--no-step"],
+            vec!["--verify", "a", "--profile", "p"],
+            vec!["--verify", "a", LINK],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
     }
     #[test]
     fn help_and_version_without_export_arguments() {
@@ -611,10 +837,12 @@ mod tests {
                 plain: "Could not save".into(),
             },
             Event::Finished {
+                renamed: 2,
                 skipped: 0,
                 saved: 1,
                 failed: 0,
                 stopped: false,
+                halted: None,
             },
         ];
         let types = [
@@ -637,6 +865,9 @@ mod tests {
             let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
             assert!(value.is_object());
             assert_eq!(value["type"], kind);
+            if kind == "finished" {
+                assert_eq!(value["renamed"], 2);
+            }
         }
         assert!(plain_event(&Event::Request { count: 3 }).contains('3'));
         assert!(plain_event(&Event::Paused {

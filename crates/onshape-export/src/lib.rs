@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -23,10 +24,12 @@ mod resume;
 #[cfg(test)]
 mod test_support;
 mod time;
+mod verify;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 use time::utc_now;
+pub use verify::{verify, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -63,10 +66,14 @@ pub enum Event {
         plain: String,
     },
     Finished {
+        renamed: usize,
         skipped: usize,
         saved: usize,
         failed: usize,
         stopped: bool,
+        /// Why the run halted: a fixed code, never the message. Absent otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        halted: Option<&'static str>,
     },
 }
 /// Prepare a selected output folder for filesystem operations.
@@ -113,8 +120,56 @@ pub struct Summary {
     pub saved: usize,
     pub failed: usize,
     pub skipped: usize,
+    pub renamed: usize,
     pub stopped: bool,
 }
+// Classify at the halt site, before adding any user-facing context.
+#[derive(Clone, Copy)]
+enum HaltCode {
+    Limit,
+    DiskFull,
+    SignedOut,
+    Network,
+    Other,
+}
+impl HaltCode {
+    fn refusal(error: &str) -> Self {
+        if error.starts_with("Onshape refused access to this document.") {
+            Self::SignedOut
+        } else if error.starts_with("Could not reach Onshape")
+            || error.starts_with("Onshape is unavailable")
+        {
+            Self::Network
+        } else {
+            Self::Other
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Limit => "limit",
+            Self::DiskFull => "disk_full",
+            Self::SignedOut => "signed_out",
+            Self::Network => "network",
+            Self::Other => "other",
+        }
+    }
+}
+
+fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
+    let state = if summary.stopped {
+        "stopped".to_owned()
+    } else if summary.halted.is_some() {
+        format!("halted={}", halt_code.as_str())
+    } else {
+        "finished".to_owned()
+    };
+    format!(
+        "summary saved={};failed={};skipped={};renamed={};{state}",
+        summary.saved, summary.failed, summary.skipped, summary.renamed,
+    )
+}
+
 /// The text with exactly one period at its end.
 fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
@@ -220,10 +275,12 @@ pub fn export(
     if let Err(e) = &result {
         events(Event::Error { plain: e.clone() });
         events(Event::Finished {
+            renamed: 0,
             skipped: 0,
             saved: 0,
             failed: 1,
             stopped: false,
+            halted: None,
         });
     }
     result
@@ -275,7 +332,9 @@ pub fn export_with_free_space(
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
     let mut log = run_log::RunLog::open(&opts.out_dir, events);
+    let run_started = clock.now();
     let mut summary = Summary::default();
+    let mut halt_code = HaltCode::Other;
     let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
     let run = (|| -> Result<(), String> {
@@ -321,6 +380,7 @@ pub fn export_with_free_space(
             f.wait_for_sign_in(false)?;
             let mut work = Vec::new();
             for link in group {
+                let started = clock.now();
                 let found = (|| -> Result<_, String> {
                     let mid = if link.kind == "m" {
                         link.workspace_or_version_id.clone()
@@ -384,12 +444,14 @@ pub fn export_with_free_space(
                         item_log(
                             &mut log,
                             clock,
-                            &link.document_id,
-                            "document listing",
-                            &format!(
-                                "failed: {}",
-                                e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)
+                            (
+                                &link.host,
+                                &link.document_id,
+                                link.element_id.as_deref().unwrap_or(""),
                             ),
+                            "failed",
+                            None,
+                            started,
                         )?;
                         summary.failed += 1;
                         summary.record_failure(&e);
@@ -402,6 +464,7 @@ pub fn export_with_free_space(
                         }
                         if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
                             let plain = format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
+                            halt_code = HaltCode::refusal(&e);
                             summary.halted = Some(plain.clone());
                             events(Event::Error { plain });
                             return Ok(());
@@ -417,8 +480,31 @@ pub fn export_with_free_space(
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
+                let started = clock.now();
                 let eid = tab["id"].as_str().unwrap_or("");
+                let identity = (link.host.as_str(), link.document_id.as_str(), eid);
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                    let stem = bundle::safe_name(&format!(
+                        "{name} - {}",
+                        tab["name"].as_str().unwrap_or("Part Studio")
+                    ));
+                    let renamed = match resume::rename_saved(
+                        &mut state,
+                        opts.state_file.as_deref(),
+                        &link.host,
+                        &link.document_id,
+                        eid,
+                        &mid,
+                        &stem,
+                    ) {
+                        Ok(renamed) => renamed,
+                        Err(e) => {
+                            summary.failed += 1;
+                            item_log(&mut log, clock, identity, "failed", None, started)?;
+                            events(Event::Error { plain: e });
+                            continue;
+                        }
+                    };
                     if opts.save_step {
                         let record = state
                             .saved_record_mut(&link.host, &link.document_id, eid, &mid)
@@ -433,11 +519,16 @@ pub fn export_with_free_space(
                     item_log(
                         &mut log,
                         clock,
-                        &name,
-                        tab["name"].as_str().unwrap_or("Part Studio"),
-                        "saved (already on disk)",
+                        identity,
+                        if renamed { "renamed" } else { "skipped" },
+                        None,
+                        started,
                     )?;
-                    summary.skipped += 1;
+                    if renamed {
+                        summary.renamed += 1;
+                    } else {
+                        summary.skipped += 1;
+                    }
                     refusal = None;
                 } else {
                     events(Event::Step {
@@ -473,13 +564,7 @@ pub fn export_with_free_space(
                             );
                             summary.saved += 1;
                             resume::store(opts.state_file.as_deref(), &state)?;
-                            item_log(
-                                &mut log,
-                                clock,
-                                &name,
-                                tab["name"].as_str().unwrap_or("Part Studio"),
-                                "saved",
-                            )?;
+                            item_log(&mut log, clock, identity, "saved", Some(file_size), started)?;
                             refusal = None;
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
@@ -504,16 +589,7 @@ pub fn export_with_free_space(
                             if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
                                 return Err(e);
                             }
-                            item_log(
-                                &mut log,
-                                clock,
-                                &name,
-                                tab["name"].as_str().unwrap_or("Part Studio"),
-                                &format!(
-                                    "failed: {}",
-                                    e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)
-                                ),
-                            )?;
+                            item_log(&mut log, clock, identity, "failed", None, started)?;
                             if e.starts_with(fetch::LIMIT_REACHED) {
                                 return Err(e);
                             }
@@ -535,6 +611,7 @@ pub fn export_with_free_space(
                             }
                             if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
                                 let plain = format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
+                                halt_code = HaltCode::refusal(&e);
                                 summary.halted = Some(plain.clone());
                                 events(Event::Error { plain });
                                 return Ok(());
@@ -559,6 +636,11 @@ pub fn export_with_free_space(
             if let Some(reason) = disk::halt_reason(&e).or(gone) {
                 summary.failed += 1;
                 summary.record_failure(reason);
+                halt_code = if reason == disk::FULL {
+                    HaltCode::DiskFull
+                } else {
+                    HaltCode::Other
+                };
                 summary.halted = Some(reason.into());
                 events(Event::Error {
                     plain: reason.into(),
@@ -577,6 +659,7 @@ pub fn export_with_free_space(
                     format!("{} Part Studios", summary.saved)
                 };
                 let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
+                halt_code = HaltCode::Limit;
                 summary.halted = Some(message.clone());
                 events(Event::Error { plain: message });
             } else {
@@ -589,19 +672,10 @@ pub fn export_with_free_space(
     let log_result = item_log(
         &mut log,
         clock,
-        "Export",
-        "summary",
-        &format!(
-            "saved {}; failed {}; skipped {}; {}",
-            summary.saved,
-            summary.failed,
-            summary.skipped,
-            summary.halted.as_deref().unwrap_or(if summary.stopped {
-                "stopped"
-            } else {
-                "finished"
-            })
-        ),
+        ("", "", ""),
+        &summary_outcome(&summary, halt_code),
+        None,
+        run_started,
     );
     if let Err(e) = log_result {
         if let Some(reason) = disk::halt_reason(&e) {
@@ -609,6 +683,11 @@ pub fn export_with_free_space(
                 summary.failed += 1;
                 summary.record_failure(reason);
                 summary.halted = Some(reason.into());
+                halt_code = if reason == disk::FULL {
+                    HaltCode::DiskFull
+                } else {
+                    HaltCode::Other
+                };
                 events(Event::Error {
                     plain: reason.into(),
                 });
@@ -618,38 +697,51 @@ pub fn export_with_free_space(
         }
     }
     events(Event::Finished {
+        renamed: summary.renamed,
         skipped: summary.skipped,
         saved: summary.saved,
         failed: summary.failed,
         stopped: summary.stopped,
+        halted: (summary.halted.is_some() && !summary.stopped).then(|| halt_code.as_str()),
     });
     Ok(summary)
 }
 fn item_log(
     log: &mut run_log::RunLog<'_>,
     clock: &dyn Clock,
-    document: &str,
-    tab: &str,
+    identity: (&str, &str, &str),
     result: &str,
+    bytes: Option<u64>,
+    started: SystemTime,
 ) -> Result<(), String> {
-    let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
-    // Error text can quote Onshape's reply, so the log keeps only the outcome;
-    // the window shows the full reason.
-    let status = if tab == "summary" {
-        clean(result) // counts only
-    } else if result.starts_with("saved") {
-        "saved".into()
-    } else if result.starts_with("skipped") {
-        "skipped".into()
-    } else {
-        "failed".into()
-    };
+    // Error text can quote Onshape's reply, so callers pass fixed outcomes only;
+    // the window shows the full reason. Summary text contains counts and fixed states.
+    let result =
+        if result.starts_with("summary ") || matches!(result, "saved" | "skipped" | "renamed") {
+            result
+        } else {
+            "failed"
+        };
+    let mut hash = Sha256::new();
+    hash.update(identity.0.as_bytes());
+    hash.update([0]);
+    hash.update(identity.1.as_bytes());
+    hash.update([0]);
+    hash.update(identity.2.as_bytes());
+    let digest = hash.finalize();
+    let id = format!(
+        "{:02x}{:02x}{:02x}{:02x}",
+        digest[0], digest[1], digest[2], digest[3]
+    );
+    let now = clock.now();
+    let elapsed = now
+        .duration_since(started)
+        .unwrap_or_default()
+        .as_secs_f64();
+    let bytes = bytes.map_or_else(|| "-".into(), |size| size.to_string());
     log.append(&format!(
-        "{}\t{} / {}\t{}\n",
-        time::iso(clock.now()),
-        clean(document),
-        clean(tab),
-        status
+        "{}\t{id}\t{result}\t{bytes}\t{elapsed:.3}\n",
+        time::iso(now),
     ));
     #[cfg(test)]
     fault::point();

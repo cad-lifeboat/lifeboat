@@ -36,9 +36,65 @@ class NewNotesTests(unittest.TestCase):
                          self.template[self.template.index('## Download'):].replace('0.1.7', '0.2.0'))
         self.assertEqual(list(findings(text)), [])
 
+    def test_collects_fragments_in_filename_order_and_removes_only_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        (pending / 'z-last.md').write_text('- Last change.\n')
+        (pending / 'a-first.md').write_text('- First change.\n')
+        (pending / '.gitkeep').touch()
+        original = (self.notes / 'v0.1.10.md').read_text()
+        text = new_notes(self.root, '0.2.0').read_text()
+        self.assertIn('## Changes\n\n- First change.\n- Last change.\n', text)
+        self.assertEqual([p.name for p in pending.iterdir()], ['.gitkeep'])
+        self.assertEqual((self.notes / 'v0.1.10.md').read_text(), original)
+
+    def test_invalid_fragments_leave_all_inputs_untouched(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        good = pending / 'a-good.md'
+        good.write_text('- Keep this change.\n')
+        bad = pending / 'z-bad.md'
+        for invalid in ('', 'Plain text', '- ', '- First\n- Second', '- First\ncontinued'):
+            with self.subTest(invalid=invalid):
+                bad.write_text(invalid)
+                with self.assertRaises(ValueError):
+                    new_notes(self.root, '0.2.0')
+                self.assertFalse((self.notes / 'v0.2.0.md').exists())
+                self.assertEqual(good.read_text(), '- Keep this change.\n')
+                self.assertEqual(bad.read_text(), invalid)
+
+    def test_existing_notes_preserve_pending_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        fragment = pending / 'keep.md'
+        fragment.write_text('- Keep this change.\n')
+        with self.assertRaises(FileExistsError):
+            new_notes(self.root, '0.1.10')
+        self.assertTrue(fragment.exists())
+
+    def test_notes_cli_requires_stable_tag_and_collects_fragments(self):
+        pending = self.notes / 'unreleased'
+        pending.mkdir()
+        fragment = pending / 'change.md'
+        fragment.write_text('- A change.\n')
+        script = Path(__file__).with_name('release.py').resolve()
+        for args in ([], ['--tag', '../escape'], ['--tag', '1.2.3'],
+                     ['--tag', 'v1.2.3-rc.1']):
+            result = subprocess.run([sys.executable, str(script), 'notes', *args],
+                                    cwd=self.root, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue(fragment.exists())
+        result = subprocess.run([sys.executable, str(script), 'notes',
+                                 '--tag', 'v0.2.0', '--fbe', '0.7.0'],
+                                cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('## Changes\n\n- A change.', (self.notes / 'v0.2.0.md').read_text())
+        self.assertFalse(fragment.exists())
+
     def test_optional_fbe_has_placeholder_without_stale_version(self):
         text = new_notes(self.root, '0.2.0').read_text()
         self.assertIn('## Fusion\n\nTODO:', text)
+        self.assertIn('## Changes\n\nTODO: Describe changes.', text)
         self.assertNotIn('0.6.1', text)
         self.assertEqual(list(findings(text)), [])
 
@@ -230,7 +286,8 @@ class VerifyTests(unittest.TestCase):
         table = {LATEST_URL: json.dumps(api).encode(),
                  # As on GitHub: a draft is only in the list; asking for it by tag is a 404 (KeyError here).
                  'https://api.github.com/repos/test/repo/releases?per_page=30':
-                     json.dumps([dict(api, tag_name='v1.2.2', draft=False), api]).encode()}
+                     json.dumps([dict(api, tag_name='v1.2.0', draft=False, assets=[{'name': 'older.dmg'}]), api]).encode()}
+        table['https://api.github.com/repos/cad-lifeboat/lifeboat/releases?per_page=30'] = table['https://api.github.com/repos/test/repo/releases?per_page=30']
         table.update({a['url']: files[a['name']] for a in assets})
         table.update({base + n: c for n, c in files.items()})
         return table.__getitem__
@@ -241,11 +298,11 @@ class VerifyTests(unittest.TestCase):
     def test_good_release(self):
         results = verify(self.root, 'v1.2.3', True, self.canned())
         self.assertTrue(all(ok for ok, _ in results), results)
-        self.assertEqual(len(results), 5 + 5)
+        self.assertEqual(len(results), 6 + 5)
 
     def test_explicit_missing_mac_verification(self):
         names = installer_names('1.2.3', allow_missing_mac=True)
-        get = self.canned(names=names, body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
+        get = self.canned(names=names, body="Release notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |")
         self.assertTrue(self.failed(get))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True)
         self.assertTrue(all(ok for ok, _ in results), results)
@@ -265,6 +322,21 @@ class VerifyTests(unittest.TestCase):
                              mac_fallback_tag=fallback)
             self.assertEqual(all(ok for ok, _ in results),
                              fallback in (None, 'v1.2.0'), results)
+
+    def test_mac_notes_match_assets(self):
+        for draft in (False, True):
+            for missing in (False, True):
+                for fallback in (None, 'v1.2.0', 'v1.2.1'):
+                    with self.subTest(draft=draft, missing=missing, fallback=fallback):
+                        body = release_notes('Release notes\n| Mac | installer.dmg |',
+                                             True, fallback, 'v1.2.3')
+                        get = self.canned(names=installer_names('1.2.3', missing),
+                                          body=body, draft=draft)
+                        results = verify(self.root, 'v1.2.3', get=get,
+                                         allow_missing_mac=True, draft=draft)
+                        failures = [m for ok, m in results if not ok]
+                        self.assertEqual(bool(failures), not (missing and fallback == 'v1.2.0'), results)
+                        self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
 
     def test_wrong_latest_tag(self):
         self.assertTrue(self.failed(self.canned(tag='v1.2.2')))
@@ -288,7 +360,7 @@ class VerifyTests(unittest.TestCase):
     @patch.dict('os.environ', {'GH_REPO': 'test/repo'})
     def test_draft_missing_mac_requires_flag_and_disclosure(self):
         get = self.canned(draft=True, names=installer_names('1.2.3', True),
-                          body='Release notes\n| Mac | ' + MAC_UNAVAILABLE + ' |')
+                          body="Release notes\n| Mac | Not in this release yet; use v1.2.0's .dmg |")
         results = verify(self.root, 'v1.2.3', True, get, draft=True)
         self.assertTrue(any(not ok for ok, _ in results))
         results = verify(self.root, 'v1.2.3', True, get, allow_missing_mac=True, draft=True)
@@ -412,6 +484,16 @@ class ReleaseCheckTests(unittest.TestCase):
         self.assertTrue(all(ok for ok, _ in results), results)
         self.releases[-1]['tag_name'] = 'v1.2.1'
         self.assertTrue(any(not ok for ok, _ in self.check_listing(get)))
+
+    def test_review_rejects_stale_or_unnamed_mac_fallback(self):
+        for missing in (False, True):
+            body = release_notes(self.platform_body(), True)
+            get = self.listing(names=installer_names('1.2.3', missing), body=body)
+            self.releases.append({'tag_name': 'v1.2.0', 'draft': False, 'prerelease': False,
+                                  'assets': [dict(self.release['assets'][0], name='older.dmg')]})
+            failures = [m for ok, m in self.check_listing(get) if not ok]
+            self.assertEqual(len(failures), 1, failures)
+            self.assertTrue(all(len(m.splitlines()) == 1 for m in failures))
 
     def test_odd_assets(self):
         for damage in ('extra', 'renamed'):

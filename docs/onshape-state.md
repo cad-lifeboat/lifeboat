@@ -1,0 +1,120 @@
+# The Onshape exporter's state file
+
+For support, and for anyone moving an output folder. The exporter's state (progress) file is how a later run knows what is already saved. The format is internal and may change between versions (see [the CLI reference](cli.md)); this page describes what the code does today.
+
+Placeholders in angle brackets stand for real values. No real names appear here.
+
+## Where it lives
+
+<!-- Code: `Options::state_file` (lib.rs); `output_folder` (lib.rs); `STATE_FILE` in app/src/onshape.rs; `--state` handling in bin/onshape-export.rs; `lock`, `journal` (resume.rs) -->
+
+| Caller | State file |
+| --- | --- |
+| Lifeboat app | `<output folder>/.onshape-export-state.json` |
+| `onshape-export` command | None unless you pass `--state FILE`. The command has no default path. |
+
+Beside the state file, at the same path plus a suffix:
+
+| File | Purpose |
+| --- | --- |
+| `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The file stays after the run and is reused. |
+| `<state>.rename` | The rename journal. It exists only while a rename is in progress or was interrupted. See below. |
+| `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
+
+Without a state file the exporter stores nothing and renames nothing. It still finds bundles already in the output folder (see "What is safe to delete").
+
+## What each record holds
+
+<!-- Code: `Record`, `HostedRecord`, `State::serialize` (resume.rs); `store` (resume.rs); the save path in `export_with_free_space` (lib.rs) -->
+
+The file is a JSON array, pretty printed, with one object per saved Part Studio or assembly:
+
+```json
+[
+  {
+    "host": "<company>.onshape.com",
+    "document": "<document id>",
+    "element": "<tab id>",
+    "microversion": "<version id>",
+    "path": "<output folder>/<name>.onshape-bundle",
+    "step_path": "<output folder>/<name>.step",
+    "file_size": 12345
+  }
+]
+```
+
+- `document`, `element`, and `microversion` identify the tab at the version that was saved. A tab saved again after it changes gets a new record.
+- `host` names the Onshape address. It is left out for `cad.onshape.com`, and a record without it is read as `cad.onshape.com`.
+- `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file.
+- `file_size` is the size in bytes when the file was saved. It may be missing.
+- Paths are stored as the run was given them. A relative `--out` gives relative paths, which then depend on the folder you run from.
+
+Reading it back:
+
+- A record is kept only if its file exists, is not empty, and matches `file_size`. A bundle must also have a complete end-of-archive tail. A missing file prints one notice ("A saved file is missing; it will be exported again."). A size mismatch or empty file drops the record without a notice.
+- An empty, cut-off, or damaged file keeps every complete record before the damage and prints one notice. Saved files are kept; some may be saved again under a new name.
+- A file that cannot be read at all (not "missing") stops the run and is left untouched.
+- Unknown fields are ignored.
+
+The file is rewritten whole by writing a temporary file and renaming it over the old one, so a crash leaves either the old or the new file.
+
+## Rename and move journals
+
+<!-- Code: `rename_saved`, `finish_rename`, `Rename`, `journal`, `load` (resume.rs); the call in `export_with_free_space` (lib.rs) -->
+
+When a tab is already saved but its document or tab was renamed in Onshape, the next run renames the saved files instead of downloading again. That run reports the item as renamed. Only a saved bundle is renamed, with its STEP file beside it. A name that differs only by a collision suffix such as ` (2)` is left alone. A clash with an existing file is an error for that item and is retried next run.
+
+The steps:
+
+1. Pick the new name without clobbering anything, and check that no destination exists.
+2. Write `<state>.rename`. It holds the list of old and new paths and the complete state file as it will look afterwards.
+3. Move each file. The exporter links the file to its new name and then removes the old name. On drives without hard links (FAT, exFAT, some network shares) it renames instead.
+4. Write the new state file, then delete the journal.
+
+After a crash, the next run reads the journal before the state file (`load`) and finishes the job:
+
+- Old file present, new one absent: it moves it.
+- Both present with identical bytes: it removes the old one.
+- Both present with different bytes: it stops with "Could not rename saved files." and changes neither.
+- Old file gone, new file present: counted as done.
+- Neither present, or the journal cannot be parsed: the same error.
+
+Then it writes the saved state and removes the journal. A pair is therefore finished either way, not left split. Every run, including a plain resume, does this first. If it fails, the run stops with an error instead of exporting.
+
+## What is safe to delete
+
+<!-- Code: `load`, `recover`, `valid_file`, `restore_step` (resume.rs); `cleanup_temps`, `PendingFile`, `atomic_write` (lib.rs) -->
+
+Only while no export is running.
+
+| Item | Safe? | What happens |
+| --- | --- | --- |
+| `<state>.lock` | Yes | It is created again. |
+| `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
+| The state file | Yes, but costly | Bundles in the output folder are found again from the manifest inside each (`recover`), so they are skipped. Assemblies have no such manifest and are exported again. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
+| `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
+| `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
+| `.onshape-bundle` and `.step` files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
+| The output folder itself | No | See below. |
+
+Do not edit the state file by hand. A changed `path` or `file_size` makes the record fail the checks above and be dropped.
+
+## Moving an output folder, and `--out` on another disk
+
+<!-- Code: `load`, `recover`, `lock`, `finish_rename` (resume.rs); `export_with_free_space`, `PendingFile::publish`, `cleanup_temps` (lib.rs); `prepare_output` (bin/onshape-export.rs); disk check in disk.rs -->
+
+To move a folder with its history:
+
+1. Stop any running export.
+2. Move the whole output folder, including the state file if it sits inside it.
+3. Next run, give the new location to `--out` (and `--state`).
+
+Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files are not recovered and are exported again. Moving back to the old location before the next run keeps every record.
+
+When `--out` is on another disk than the state file:
+
+- It works. Records hold full paths, and the lock, journal, and temporary state file live next to the state file. Each file is written as a temporary file beside its final name and renamed there, so no write crosses a disk.
+- A rename moves files within the output folder only, so it never copies across disks.
+- The disk check (low-space warning, and a stop when no space is left) looks at the output folder's disk, not the state file's.
+- If the output disk is not mounted, the run creates the empty folder at that path and finds no saved files. The old records are dropped when the state file is read, and the next write of the state file leaves them out. Mount the disk first. The app refuses a missing folder for this reason.
+- Keep the state file with the folder it describes. A state file for one folder used with another `--out` drops its records the same way.

@@ -1,0 +1,1 @@
+- `onshape-export --verify DIR` re-checks a finished export: missing or changed files, bundles that do not open, and STEP files with a bad header or ending. It prints counts only.

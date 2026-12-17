@@ -23,6 +23,8 @@ jobs:
           python-version: "3.12"
       - name: Serial comma check
         run: python scripts/check_serial_commas.py
+      - name: Release note fragments
+        run: python scripts/check_release_notes.py
       - run: python scripts/release.py check
       - name: All script tests
         run: python -m unittest discover -s scripts -p "test_*.py"
@@ -52,8 +54,11 @@ jobs:
           python-version: "3.12"
       - name: Reference requester protocol tests
         run: python -m unittest discover -s scripts -p "test_job_requester.py"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - name: UI tests
-        run: node --test ui/app.test.cjs
+        run: node --test --experimental-test-isolation=none --test-reporter=tap ui/app.test.cjs
       - name: Real browser tests (Chrome on all platforms)
         shell: bash
         timeout-minutes: 5

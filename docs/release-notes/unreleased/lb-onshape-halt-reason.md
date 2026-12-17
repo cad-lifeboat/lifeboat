@@ -1,0 +1,1 @@
+- The Onshape log names why a run halted with a short fixed code (limit, disk_full, signed_out, network, or other), never the message text.
