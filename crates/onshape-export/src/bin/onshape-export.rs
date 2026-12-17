@@ -44,6 +44,7 @@ fn install() {
 }
 #[cfg(not(any(unix, windows)))]
 fn install() {}
+const STATE_FILE: &str = ".onshape-export-state.json";
 fn profile() -> Result<PathBuf, String> {
     let home = || {
         std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
@@ -66,6 +67,9 @@ fn profile() -> Result<PathBuf, String> {
 }
 
 const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
+       onshape-export --verify DIR [--state FILE] [--json]
+--verify checks the saved files in DIR against the state file (default: the app's
+state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
 FILE contains one Onshape document link per line; blank lines are ignored.
 Missing output folders are created. -- ends options before links.
 --help (-h) and --version (-V) exit successfully anywhere before --.
@@ -79,6 +83,11 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 enum Command {
     Help,
     Version,
+    Verify {
+        out: PathBuf,
+        state: Option<PathBuf>,
+        json: bool,
+    },
     Export {
         out: PathBuf,
         profile: Option<PathBuf>,
@@ -117,6 +126,7 @@ fn links_file_text(bytes: &[u8]) -> Result<&str, String> {
 }
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
+    let mut verify = None;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
@@ -133,7 +143,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" => {
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify" => {
                 let value = args
                     .next()
                     .filter(|v| !v.starts_with('-'))
@@ -142,6 +152,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--out" => &mut out,
                     "--profile" => &mut profile,
                     "--state" => &mut state,
+                    "--verify" => &mut verify,
                     _ => &mut file,
                 };
                 if slot.replace(PathBuf::from(value)).is_some() {
@@ -155,6 +166,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             _ if a.starts_with('-') => return Err(format!("Unknown option: {a:?}. Use --help.")),
             _ => links.push(a),
         }
+    }
+    if let Some(dir) = verify {
+        if out.is_some() || profile.is_some() || file.is_some() || !links.is_empty() || !save_step
+        {
+            return Err("Use --verify DIR only with --state FILE and --json.".into());
+        }
+        return Ok(Command::Verify { out: dir, state, json });
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
     if let Some(file) = file {
@@ -275,6 +293,10 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         .collect::<Result<Vec<_>, _>>()?;
     let command =
         parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
+    let command = match command {
+        Command::Verify { out, state, json } => return verify_folder(&out, state, json),
+        other => other,
+    };
     let Command::Export {
         out,
         profile: prof,
@@ -378,6 +400,36 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         result.is_err(),
     ))
 }
+/// Set once `--verify` has printed its own summary, so `main` adds no second one.
+static VERIFIED: AtomicBool = AtomicBool::new(false);
+
+fn verify_folder(out: &std::path::Path, state: Option<PathBuf>, json: bool) -> Result<i32, CliError> {
+    let state = state.unwrap_or_else(|| out.join(STATE_FILE));
+    let report = onshape_export::verify(&state)
+        .map_err(|e| CliError::new("state_unreadable", e))?;
+    let code = i32::from(!report.ok());
+    let line = if json {
+        serde_json::json!({
+            "type": "finished", "checked": report.checked, "missing": report.missing,
+            "changed": report.changed, "bad_bundles": report.bad_bundles,
+            "bad_step": report.bad_step, "exit_code": code,
+        })
+        .to_string()
+    } else {
+        format!(
+            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP",
+            report.checked, report.missing, report.changed, report.bad_bundles, report.bad_step
+        )
+    };
+    VERIFIED.store(true, Ordering::Relaxed);
+    if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+        let (reason, message) = output_failure(error.kind());
+        let line = if json { error_line(reason, message) } else { message.into() };
+        let _ = write_line(&mut io::stderr().lock(), &line);
+        return Ok(if error.kind() == io::ErrorKind::BrokenPipe { 130 } else { 5 });
+    }
+    Ok(code)
+}
 fn output_failure(kind: io::ErrorKind) -> (&'static str, &'static str) {
     if kind == io::ErrorKind::BrokenPipe {
         (
@@ -410,6 +462,7 @@ fn main() {
                 let action = match error.reason {
                     "invalid_arguments" => "Check the options and links with --help.",
                     "output_unwritable" => "Choose a writable output folder with --out DIR.",
+                    "state_unreadable" => "Check the saved progress file with --state FILE.",
                     _ => "Choose a writable browser profile folder with --profile DIR.",
                 };
                 error_line(error.reason, &format!("{action} {}", error.message))
@@ -421,6 +474,9 @@ fn main() {
         }
     };
     // Help and version return success without an export summary.
+    if VERIFIED.load(Ordering::Relaxed) {
+        std::process::exit(code);
+    }
     if (json && code != 0) || terminal.borrow().is_some() {
         let event = terminal.into_inner().unwrap_or(Event::Finished {
             saved: 0,
@@ -568,6 +624,27 @@ mod tests {
             output_failure(io::ErrorKind::PermissionDenied).0,
             "output_error"
         );
+    }
+    #[test]
+    fn verify_takes_a_folder_and_only_state_and_json() {
+        assert!(matches!(
+            args(&["--verify", "out", "--state", "s", "--json"]).unwrap(),
+            Command::Verify { json: true, state: Some(_), .. }
+        ));
+        assert!(matches!(
+            args(&["--verify", "out"]).unwrap(),
+            Command::Verify { json: false, state: None, .. }
+        ));
+        for bad in [
+            vec!["--verify"],
+            vec!["--verify", "a", "--verify", "b"],
+            vec!["--verify", "a", "--out", "b"],
+            vec!["--verify", "a", "--no-step"],
+            vec!["--verify", "a", "--profile", "p"],
+            vec!["--verify", "a", LINK],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
     }
     #[test]
     fn help_and_version_without_export_arguments() {
