@@ -115,6 +115,8 @@ pub struct Fetcher<'a> {
     allowance_day: String,
     allowances: std::collections::HashMap<String, (u64, u64)>,
     holds: std::collections::HashMap<String, SystemTime>,
+    /// " (Name)" of the signed-in account, from the sign-in check, or empty when unknown.
+    account: String,
 }
 impl<'a> Fetcher<'a> {
     pub fn new(
@@ -138,6 +140,7 @@ impl<'a> Fetcher<'a> {
             allowance_day: String::new(),
             allowances: Default::default(),
             holds: Default::default(),
+            account: String::new(),
         }
     }
     pub(crate) fn output_path(
@@ -320,7 +323,7 @@ impl<'a> Fetcher<'a> {
                     return Ok(Some(String::new()));
                 }
                 if signed_in_again {
-                    return Err("Onshape refused access to this document. Check that this account can open it.".into());
+                    return Err(refused_message(&self.account));
                 }
                 signed_in_again = true;
                 self.announce_sign_in();
@@ -369,6 +372,11 @@ impl<'a> Fetcher<'a> {
                     r.status
                 ));
             }
+            if r.status == 404 {
+                // Onshape answers 404 for a wrong link, a deleted document, and one not shared
+                // with this account alike, so the message cannot claim one cause.
+                return Err(not_found_message(path, &self.account));
+            }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide the requested document or tab; try again later. (Onshape answered {})", r.status));
             }
@@ -379,6 +387,7 @@ impl<'a> Fetcher<'a> {
         loop {
             let body = self.text("GET", "/users/sessioninfo", "", None)?;
             if !body.trim().is_empty() {
+                self.account = account_label(&body);
                 return Ok(());
             }
             if !announced {
@@ -396,6 +405,40 @@ impl<'a> Fetcher<'a> {
             .map_err(|_| "Onshape sent an answer that could not be read. Try again later.".into())
     }
 }
+/// Start of the message for a 404; also how [`Summary`] recognizes it.
+pub(crate) const NOT_FOUND: &str = "Onshape couldn't find this document";
+
+/// " (Name)" from a sessioninfo answer, or empty when it has no usable name.
+fn account_label(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["name"].as_str().map(|name| name.trim().to_owned()))
+        .filter(|name| {
+            !name.is_empty() && name.chars().count() <= 100 && !name.chars().any(char::is_control)
+        })
+        .map(|name| format!(" ({name})"))
+        .unwrap_or_default()
+}
+
+pub(crate) fn not_found_message(path: &str, account: &str) -> String {
+    let (what, deleted) = if path.starts_with("/documents/") {
+        ("", "the document may have been deleted")
+    } else {
+        (" or tab", "the document or tab may have been deleted")
+    };
+    format!(
+        "{NOT_FOUND}{what}. The link may be wrong, {deleted}, or it isn't shared with the Onshape \
+         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered 404)"
+    )
+}
+
+pub(crate) fn refused_message(account: &str) -> String {
+    format!(
+        "Onshape refused access to this document: the Onshape account you're signed in as{account} \
+         has no access to it. Ask the owner to share it with that account, or sign in with one that has access."
+    )
+}
+
 pub fn retry_after(value: Option<&str>, consecutive: u32, now: SystemTime) -> Duration {
     if let Some(s) = value {
         if let Ok(n) = s.trim().parse::<u64>() {

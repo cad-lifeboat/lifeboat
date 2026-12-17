@@ -1,0 +1,1 @@
+- When Onshape can't find a document, the message no longer claims a cause: the link may be wrong, the document may have been deleted, or it isn't shared with the account you're signed in as, which it names. When Onshape refuses access, it says the signed-in account has no access.

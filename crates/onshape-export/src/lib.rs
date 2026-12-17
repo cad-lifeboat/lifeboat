@@ -134,7 +134,7 @@ enum HaltCode {
 }
 impl HaltCode {
     fn refusal(error: &str) -> Self {
-        if error.starts_with("Onshape refused access to this document.") {
+        if error.starts_with("Onshape refused access to this document") {
             Self::SignedOut
         } else if error.starts_with("Could not reach Onshape")
             || error.starts_with("Onshape is unavailable")
@@ -180,8 +180,10 @@ impl Summary {
             "the output disk is full. Free some space or choose another folder."
         } else if error == disk::UNAVAILABLE {
             "the output folder was no longer available. Reconnect the disk or network folder."
+        } else if error.starts_with(fetch::NOT_FOUND) {
+            "Onshape couldn't find the document. The link may be wrong, the document may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check."
         } else if error.contains("refused access") {
-            "Onshape refused access. Check that the signed-in account can open the document."
+            "Onshape refused access: the Onshape account you're signed in as has no access to the document."
         } else if error.contains("Could not reach Onshape") {
             "Onshape could not be reached. Check your connection."
         } else if error.contains("Onshape is unavailable") {
@@ -1120,7 +1122,7 @@ mod failure_summary_tests {
     #[test]
     fn mixed_failure_counts_are_bounded_and_names_stay_in_log() {
         let errors = [
-            "Onshape refused access to this document. Check that this account can open it.",
+            "Onshape refused access to this document: the Onshape account you're signed in as (Test Person) has no access to it.",
             "Could not reach Onshape after three retries.",
             "Onshape is unavailable after two retries.",
             "An unexpected response for private-tab-name",
