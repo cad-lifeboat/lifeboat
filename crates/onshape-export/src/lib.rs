@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -272,6 +273,7 @@ pub fn export_with_free_space(
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
     let mut log = run_log::RunLog::open(&opts.out_dir, events);
+    let run_started = clock.now();
     let mut summary = Summary::default();
     let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
@@ -318,6 +320,7 @@ pub fn export_with_free_space(
             f.wait_for_sign_in(false)?;
             let mut work = Vec::new();
             for link in group {
+                let started = clock.now();
                 let found = (|| -> Result<_, String> {
                     let mid = if link.kind == "m" {
                         link.workspace_or_version_id.clone()
@@ -381,12 +384,10 @@ pub fn export_with_free_space(
                         item_log(
                             &mut log,
                             clock,
-                            &link.document_id,
-                            "document listing",
-                            &format!(
-                                "failed: {}",
-                                e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)
-                            ),
+                            (&link.host, &link.document_id, link.element_id.as_deref().unwrap_or("")),
+                            "failed",
+                            None,
+                            started,
                         )?;
                         summary.failed += 1;
                         summary.record_failure(&e);
@@ -414,7 +415,9 @@ pub fn export_with_free_space(
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
+                let started = clock.now();
                 let eid = tab["id"].as_str().unwrap_or("");
+                let identity = (link.host.as_str(), link.document_id.as_str(), eid);
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
                     let stem = bundle::safe_name(&format!(
                         "{name} - {}",
@@ -432,7 +435,7 @@ pub fn export_with_free_space(
                         Ok(renamed) => renamed,
                         Err(e) => {
                             summary.failed += 1;
-                            item_log(&mut log, clock, "", "", "failed")?;
+                            item_log(&mut log, clock, identity, "failed", None, started)?;
                             events(Event::Error { plain: e });
                             continue;
                         }
@@ -451,13 +454,14 @@ pub fn export_with_free_space(
                     item_log(
                         &mut log,
                         clock,
-                        "",
-                        "",
+                        identity,
                         if renamed {
                             "renamed"
                         } else {
-                            "saved (already on disk)"
+                            "skipped"
                         },
+                        None,
+                        started,
                     )?;
                     if renamed {
                         summary.renamed += 1;
@@ -502,9 +506,10 @@ pub fn export_with_free_space(
                             item_log(
                                 &mut log,
                                 clock,
-                                &name,
-                                tab["name"].as_str().unwrap_or("Part Studio"),
+                                identity,
                                 "saved",
+                                Some(file_size),
+                                started,
                             )?;
                             refusal = None;
                             events(Event::Saved {
@@ -533,12 +538,10 @@ pub fn export_with_free_space(
                             item_log(
                                 &mut log,
                                 clock,
-                                &name,
-                                tab["name"].as_str().unwrap_or("Part Studio"),
-                                &format!(
-                                    "failed: {}",
-                                    e.strip_prefix(fetch::LIMIT_REACHED).unwrap_or(&e)
-                                ),
+                                identity,
+                                "failed",
+                                None,
+                                started,
                             )?;
                             if e.starts_with(fetch::LIMIT_REACHED) {
                                 return Err(e);
@@ -615,20 +618,17 @@ pub fn export_with_free_space(
     let log_result = item_log(
         &mut log,
         clock,
-        "Export",
-        "summary",
+        ("", "", ""),
         &format!(
-            "saved {}; failed {}; skipped {}; renamed {}; {}",
+            "summary saved={};failed={};skipped={};renamed={};{}",
             summary.saved,
             summary.failed,
             summary.skipped,
             summary.renamed,
-            summary.halted.as_deref().unwrap_or(if summary.stopped {
-                "stopped"
-            } else {
-                "finished"
-            })
+            if summary.stopped { "stopped" } else if summary.halted.is_some() { "halted" } else { "finished" }
         ),
+        None,
+        run_started,
     );
     if let Err(e) = log_result {
         if let Some(reason) = disk::halt_reason(&e) {
@@ -656,30 +656,32 @@ pub fn export_with_free_space(
 fn item_log(
     log: &mut run_log::RunLog<'_>,
     clock: &dyn Clock,
-    document: &str,
-    tab: &str,
+    identity: (&str, &str, &str),
     result: &str,
+    bytes: Option<u64>,
+    started: SystemTime,
 ) -> Result<(), String> {
-    let clean = |s: &str| s.replace(['\r', '\n', '\t'], " ");
-    // Error text can quote Onshape's reply, so the log keeps only the outcome;
-    // the window shows the full reason.
-    let status = if tab == "summary" {
-        clean(result) // counts only
-    } else if result == "renamed" {
-        "renamed".into()
-    } else if result.starts_with("saved") {
-        "saved".into()
-    } else if result.starts_with("skipped") {
-        "skipped".into()
+    // Error text can quote Onshape's reply, so callers pass fixed outcomes only;
+    // the window shows the full reason. Summary text contains counts and fixed states.
+    let result = if result.starts_with("summary ") || matches!(result, "saved" | "skipped" | "renamed") {
+        result
     } else {
-        "failed".into()
+        "failed"
     };
+    let mut hash = Sha256::new();
+    hash.update(identity.0.as_bytes());
+    hash.update([0]);
+    hash.update(identity.1.as_bytes());
+    hash.update([0]);
+    hash.update(identity.2.as_bytes());
+    let digest = hash.finalize();
+    let id = format!("{:02x}{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2], digest[3]);
+    let now = clock.now();
+    let elapsed = now.duration_since(started).unwrap_or_default().as_secs_f64();
+    let bytes = bytes.map_or_else(|| "-".into(), |size| size.to_string());
     log.append(&format!(
-        "{}\t{} / {}\t{}\n",
-        time::iso(clock.now()),
-        clean(document),
-        clean(tab),
-        status
+        "{}\t{id}\t{result}\t{bytes}\t{elapsed:.3}\n",
+        time::iso(now),
     ));
     #[cfg(test)]
     fault::point();
