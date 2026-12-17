@@ -53,15 +53,25 @@ pub fn parse_pasted_links(input: &str) -> Result<Vec<String>, String> {
     let mut documents = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut errors = Vec::new();
-    for (n, line) in input.strip_prefix('\u{feff}').unwrap_or(input).lines().enumerate() {
+    for (n, line) in input
+        .strip_prefix('\u{feff}')
+        .unwrap_or(input)
+        .lines()
+        .enumerate()
+    {
         if line.trim().is_empty() {
             continue;
         }
         let candidates: Vec<_> = if line.matches("://").count() == 1 && parse_link(line).is_some() {
             vec![line]
         } else {
-            line
-            .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`' | ',' | ';'))
+            line.split(|c: char| {
+                c.is_whitespace()
+                    || matches!(
+                        c,
+                        '<' | '>' | '(' | ')' | '[' | ']' | '"' | '\'' | '`' | ',' | ';'
+                    )
+            })
             .filter(|word| word.contains("://"))
             .map(|word| word.trim_end_matches(['.', '!', '?', ':']))
             .collect()
@@ -109,7 +119,10 @@ fn bad_lines(lines: &[usize]) -> String {
             format!("Lines {first} and {second} are not Onshape document links.")
         }
         (_, [start @ .., last]) if lines.len() <= 5 => {
-            format!("Lines {}, and {last} are not Onshape document links.", start.join(", "))
+            format!(
+                "Lines {}, and {last} are not Onshape document links.",
+                start.join(", ")
+            )
         }
         _ => format!(
             "Lines {}, and {} more are not Onshape document links.",
@@ -150,7 +163,10 @@ mod tests {
             "Read {base}, {version}; then {microversion}.\n[design]({company}) and <{base}>!\n{base}?view=1#tab\n{}",
             base.to_uppercase().replace("HTTPS://", "https://").replace("/DOCUMENTS/", "/documents/").replace("/W/", "/w/")
         );
-        assert_eq!(parse_pasted_links(&input).unwrap(), vec![base, version, microversion, company]);
+        assert_eq!(
+            parse_pasted_links(&input).unwrap(),
+            vec![base, version, microversion, company]
+        );
     }
 
     #[test]
@@ -171,13 +187,21 @@ mod tests {
         }
         assert!(!error.contains("private text"));
         assert!(!error.contains("example.com"));
-        assert!(parse_pasted_links(" \n\n").unwrap_err().starts_with("Paste at least one"));
+        assert!(parse_pasted_links(" \n\n")
+            .unwrap_err()
+            .starts_with("Paste at least one"));
     }
 
     #[test]
     fn thousand_pasted_lines_keep_order_and_deduplicate() {
         let input = (0..1000)
-            .map(|n| format!("https://company.onshape.com/documents/{:024x}/m/{:024x}", n % 500, 1))
+            .map(|n| {
+                format!(
+                    "https://company.onshape.com/documents/{:024x}/m/{:024x}",
+                    n % 500,
+                    1
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let links = parse_pasted_links(&input).unwrap();
@@ -192,7 +216,13 @@ mod tests {
         let input = format!("\u{feff}{base}\r\n<{base}>\r\n\"{base}\"\r\n[text]({base})\r\n{base} # note\r\n{base} notes");
         assert_eq!(parse_pasted_links(&input).unwrap(), vec![base]);
         let input = (0..100_000)
-            .map(|n| format!("https://cad.onshape.com/documents/{:024x}/w/{:024x}\r\n", n % 499, 1))
+            .map(|n| {
+                format!(
+                    "https://cad.onshape.com/documents/{:024x}/w/{:024x}\r\n",
+                    n % 499,
+                    1
+                )
+            })
             .collect::<String>();
         let links = parse_pasted_links(&input).unwrap();
         assert_eq!(links.len(), 499);
@@ -203,7 +233,10 @@ mod tests {
     #[test]
     fn pasted_view_variants_are_accepted_once() {
         let base = format!("https://company.onshape.com{IDS}/e/abcdef0123456789abcdef01");
-        let input = format!(" \n  {base}?mode=1#tab  \n\n{base}/\n{}\n{base}#view", base.replace("https://", "http://"));
+        let input = format!(
+            " \n  {base}?mode=1#tab  \n\n{base}/\n{}\n{base}#view",
+            base.replace("https://", "http://")
+        );
         assert_eq!(parse_pasted_links(&input).unwrap(), vec![base]);
     }
 
@@ -212,7 +245,10 @@ mod tests {
         let workspace = format!("https://cad.onshape.com{IDS}");
         let version = workspace.replace("/w/", "/v/");
         let input = format!("{workspace}\n{version}\n{workspace}\n{version}");
-        assert_eq!(parse_pasted_links(&input).unwrap(), vec![workspace, version]);
+        assert_eq!(
+            parse_pasted_links(&input).unwrap(),
+            vec![workspace, version]
+        );
     }
 
     #[test]

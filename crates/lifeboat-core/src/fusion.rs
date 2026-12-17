@@ -55,9 +55,16 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
             Some(status) => status,
             None => continue,
         };
-        if matches!(status["state"].as_str(), Some("done" | "failed" | "canceled" | "cancelled")) {
+        if matches!(
+            status["state"].as_str(),
+            Some("done" | "failed" | "canceled" | "cancelled")
+        ) {
             let result = status["result"].as_str().unwrap_or_default();
-            finished.push((status["finished"].as_str().unwrap_or_default().to_owned(), result.to_owned(), status.clone()));
+            finished.push((
+                status["finished"].as_str().unwrap_or_default().to_owned(),
+                result.to_owned(),
+                status.clone(),
+            ));
         }
     }
     finished.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -66,7 +73,9 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         let mut value = if path.is_empty() {
             serde_json::json!({})
         } else {
-            crate::jobs::read_job(Path::new(&path)).ok().filter(|v| v.is_object())?
+            crate::jobs::read_job(Path::new(&path))
+                .ok()
+                .filter(|v| v.is_object())?
         };
         value["state"] = status["state"].clone();
         value["reason"] = status["reason"].clone();
@@ -83,17 +92,27 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
 pub fn finished_output_path(result: &JobResult, report: bool) -> Result<PathBuf, String> {
     let resolve = || -> Option<PathBuf> {
         let result_path = result.result_path.as_ref()?;
-        if !result_path.is_absolute() { return None; }
+        if !result_path.is_absolute() {
+            return None;
+        }
         let given = result_path.parent()?;
         let folder = given.canonicalize().ok()?;
-        if !folder.is_dir() { return None; }
+        if !folder.is_dir() {
+            return None;
+        }
         // Checked by its real path, but opened as written: on Windows the real path starts with
         // \\?\ and browsers may not open that.
-        if !report { return Some(given.to_path_buf()); }
+        if !report {
+            return Some(given.to_path_buf());
+        }
         let index = given.join("index.html");
         // Do not let a report link redirect the safe opener outside this export.
-        if !fs::symlink_metadata(&index).ok()?.file_type().is_file() { return None; }
-        if index.canonicalize().ok()?.parent()? != folder { return None; }
+        if !fs::symlink_metadata(&index).ok()?.file_type().is_file() {
+            return None;
+        }
+        if index.canonicalize().ok()?.parent()? != folder {
+            return None;
+        }
         Some(index)
     };
     resolve().ok_or_else(|| "The export folder or report is no longer available. Check whether it was moved or deleted, or run the export again.".into())
@@ -126,11 +145,24 @@ pub fn read_job_step(output: &Path) -> Option<JobStep> {
         minutes_left: value["minutes_left"].as_u64(),
     };
     progress.minutes_left = progress.minutes_left.filter(|m| (1..1_000_000).contains(m));
-    if !matches!(progress.step.as_str(), "references" | "link_tree" | "open" | "inspect"
-        | "f3d" | "step" | "formats" | "close" | "thumbnail") {
+    if !matches!(
+        progress.step.as_str(),
+        "references"
+            | "link_tree"
+            | "open"
+            | "inspect"
+            | "f3d"
+            | "step"
+            | "formats"
+            | "close"
+            | "thumbnail"
+    ) {
         return None;
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
     if !progress.started.is_finite() || progress.started < now - 86400.0 || progress.started > now {
         return None;
     }
@@ -153,22 +185,32 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
         if status["state"] != "running" {
             continue;
         }
-        let updated = status["updated"].as_str().filter(|s| parse_utc(s).is_some());
-        running.push((updated.and_then(parse_utc), path, JobProgress {
-            done: status["progress"]["done"].as_u64(),
-            total: status["progress"]["total"].as_u64(),
-            failed: status["counts"]["failed"].as_u64(),
-            updated: updated.map(str::to_owned),
-            step: None,
-        }));
+        let updated = status["updated"]
+            .as_str()
+            .filter(|s| parse_utc(s).is_some());
+        running.push((
+            updated.and_then(parse_utc),
+            path,
+            JobProgress {
+                done: status["progress"]["done"].as_u64(),
+                total: status["progress"]["total"].as_u64(),
+                failed: status["counts"]["failed"].as_u64(),
+                updated: updated.map(str::to_owned),
+                step: None,
+            },
+        ));
     }
     running.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
     running.pop().map(|(_, path, mut progress)| {
         // Read only the selected job's output; progress is best effort during writes.
-        if let Some(id) = path.file_name().and_then(|n| n.to_str())
-            .and_then(|n| n.strip_suffix(".status.json")) {
+        if let Some(id) = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.strip_suffix(".status.json"))
+        {
             progress.step = crate::jobs::read_job(&path.with_file_name(format!("{id}.json")))
-                .ok().and_then(|job| job["output_dir"].as_str().map(PathBuf::from))
+                .ok()
+                .and_then(|job| job["output_dir"].as_str().map(PathBuf::from))
                 .and_then(|output| read_job_step(&output));
         }
         progress
@@ -180,9 +222,11 @@ pub const REPO: &str = "cad-lifeboat/fusion-bulk-export";
 pub const RELEASE_INFO_NAME: &str = "FusionBulkExport-release.json";
 pub const LATEST_RELEASE_INFO_URL: &str =
     "https://github.com/cad-lifeboat/fusion-bulk-export/releases/latest/download/FusionBulkExport-release.json";
-pub const RELEASES_API_URL: &str = "https://api.github.com/repos/cad-lifeboat/fusion-bulk-export/releases?per_page=30";
+pub const RELEASES_API_URL: &str =
+    "https://api.github.com/repos/cad-lifeboat/fusion-bulk-export/releases?per_page=30";
 /// Zips are downloaded only from this project's own releases.
-pub const DOWNLOAD_PREFIX: &str = "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/";
+pub const DOWNLOAD_PREFIX: &str =
+    "https://github.com/cad-lifeboat/fusion-bulk-export/releases/download/";
 /// Job protocols Lifeboat knows the add-in by. A release with another number is skipped.
 pub const SUPPORTED_PROTOCOLS: &[u32] = &[1];
 
@@ -208,7 +252,9 @@ const KEEP_PREVIOUS: usize = 3;
 
 /// Fusion's per-user AddIns folder, or None on a system Fusion does not run on (Linux).
 pub fn addins_dir() -> Option<PathBuf> {
-    addins_dir_for(std::env::consts::OS, &|name| std::env::var_os(name).map(PathBuf::from))
+    addins_dir_for(std::env::consts::OS, &|name| {
+        std::env::var_os(name).map(PathBuf::from)
+    })
 }
 
 pub fn addins_dir_for(os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
@@ -221,13 +267,20 @@ pub fn addins_dir_for(os: &str, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option
             .join("Application Support"),
         _ => return None,
     };
-    Some(base.join("Autodesk").join("Autodesk Fusion 360").join("API").join("AddIns"))
+    Some(
+        base.join("Autodesk")
+            .join("Autodesk Fusion 360")
+            .join("API")
+            .join("AddIns"),
+    )
 }
 
 /// The person's home folder.
 pub fn home_dir() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    std::env::var_os(name).map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -247,12 +300,17 @@ pub fn installed(addins: &Path) -> Option<Installed> {
     let meta = fs::symlink_metadata(&path).ok()?;
     let is_link = meta.file_type().is_symlink();
     let version = read_version(&path.join(STAMP)).or_else(|| read_version(&path.join(MANIFEST)));
-    Some(Installed { path, version, is_link })
+    Some(Installed {
+        path,
+        version,
+        is_link,
+    })
 }
 
 fn read_version(file: &Path) -> Option<String> {
     let text = fs::read_to_string(file).ok()?;
-    let value: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+    let value: serde_json::Value =
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
     value.get("version")?.as_str().map(str::to_owned)
 }
 
@@ -292,13 +350,19 @@ pub fn agent(home: &Path) -> Agent {
 
 pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Agent {
     let file = home.join(".cad-export").join("agents").join(AGENT_FILE);
-    let Ok(bytes) = crate::jobs::read_regular(&file) else { return Agent::NotRunning };
+    let Ok(bytes) = crate::jobs::read_regular(&file) else {
+        return Agent::NotRunning;
+    };
     if bytes.len() > crate::jobs::MAX_JOB_BYTES {
         return Agent::NotRunning;
     }
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         // Being rewritten right now: it exists, so the add-in is there.
-        return Agent::Running { version: None, busy: None, fusion_call: None };
+        return Agent::Running {
+            version: None,
+            busy: None,
+            fusion_call: None,
+        };
     };
     let fresh = value
         .get("updated")
@@ -308,18 +372,33 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
         .map(|age| age < Duration::from_secs(60))
         .unwrap_or(false);
     if !fresh {
-        let pid = value.get("pid").and_then(|v| v.as_u64()).and_then(|p| u32::try_from(p).ok());
+        let pid = value
+            .get("pid")
+            .and_then(|v| v.as_u64())
+            .and_then(|p| u32::try_from(p).ok());
         if !pid.map(alive).unwrap_or(false) {
             return Agent::NotRunning; // Fusion crashed and left the file behind.
         }
     }
     Agent::Running {
-        version: value.get("version").and_then(|v| v.as_str()).map(str::to_owned),
-        busy: value.get("busy").and_then(|v| v.as_str()).map(str::to_owned),
-        fusion_call: value.get("fusion_call")
+        version: value
+            .get("version")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        busy: value
+            .get("busy")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned),
+        fusion_call: value
+            .get("fusion_call")
             .and_then(|v| serde_json::from_value::<FusionCall>(v.clone()).ok())
-            .filter(|call| matches!(call.kind.as_str(), "open" | "export" | "close" | "listing" | "references")
-                && call.seconds.is_finite() && call.seconds >= 0.0),
+            .filter(|call| {
+                matches!(
+                    call.kind.as_str(),
+                    "open" | "export" | "close" | "listing" | "references"
+                ) && call.seconds.is_finite()
+                    && call.seconds >= 0.0
+            }),
     }
 }
 
@@ -398,7 +477,9 @@ fn process_query_unclear(error: u32) -> bool {
 pub fn process_alive(pid: u32) -> bool {
     use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, STILL_ACTIVE};
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
     if pid == 0 {
         return false;
     }
@@ -436,10 +517,16 @@ impl ReleaseInfo {
     /// Why Lifeboat would not use this release, or None when it can.
     pub fn problem(&self) -> Option<String> {
         if !version::is_plain(&self.version) {
-            return Some(format!("its version {:?} is not a release version", self.version));
+            return Some(format!(
+                "its version {:?} is not a release version",
+                self.version
+            ));
         }
         if !SUPPORTED_PROTOCOLS.contains(&self.protocol) {
-            return Some(format!("it speaks protocol {}, which this version of CAD Lifeboat does not know", self.protocol));
+            return Some(format!(
+                "it speaks protocol {}, which this version of CAD Lifeboat does not know",
+                self.protocol
+            ));
         }
         if !is_sha256(&self.sha256) {
             return Some("its checksum is malformed".into());
@@ -509,7 +596,12 @@ impl Offer {
 
 /// Fetches a URL. `progress(done, total)` is called while it downloads.
 pub trait Http {
-    fn get(&self, url: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String>;
+    fn get(
+        &self,
+        url: &str,
+        limit: usize,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<Vec<u8>, String>;
 }
 
 fn get_json<T: for<'de> Deserialize<'de>>(http: &dyn Http, url: &str) -> Result<T, String> {
@@ -555,7 +647,8 @@ pub fn choose_offer(http: &dyn Http) -> Offer {
         ))),
     };
     // A release older than the built-in copy is never better than it.
-    if offer.source != Source::BuiltIn && version::compare(&offer.version, BUILTIN_VERSION).is_lt() {
+    if offer.source != Source::BuiltIn && version::compare(&offer.version, BUILTIN_VERSION).is_lt()
+    {
         offer = Offer::built_in(Some(format!(
             "The published release ({}) is older than the built-in copy ({BUILTIN_VERSION}). Using the built-in copy.",
             offer.version
@@ -582,12 +675,15 @@ fn older_offer(http: &dyn Http, latest: &ReleaseInfo, problem: &str) -> Offer {
     };
     let mut candidates: Vec<ReleaseInfo> = Vec::new();
     for release in releases.iter().filter(|r| !r.draft && !r.prerelease) {
-        let Some(asset) = release.assets.iter().find(|a| a.name == RELEASE_INFO_NAME) else { continue };
+        let Some(asset) = release.assets.iter().find(|a| a.name == RELEASE_INFO_NAME) else {
+            continue;
+        };
         if !asset.browser_download_url.starts_with(DOWNLOAD_PREFIX) {
             continue;
         }
         if let Ok(info) = get_json::<ReleaseInfo>(http, &asset.browser_download_url) {
-            if info.problem().is_none() && version::compare(&info.version, &latest.version).is_lt() {
+            if info.problem().is_none() && version::compare(&info.version, &latest.version).is_lt()
+            {
                 candidates.push(info);
             }
         }
@@ -609,24 +705,34 @@ fn older_offer(http: &dyn Http, latest: &ReleaseInfo, problem: &str) -> Offer {
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Plan {
     Install,
-    Update { from: Option<String> },
+    Update {
+        from: Option<String>,
+    },
     UpToDate,
     /// The installed add-in is newer than the offer: never downgraded.
-    InstalledIsNewer { installed: String },
+    InstalledIsNewer {
+        installed: String,
+    },
     /// A developer's link to a checkout: left alone.
     DeveloperLink,
 }
 
 pub fn plan(installed: Option<&Installed>, offer_version: &str) -> Plan {
-    let Some(installed) = installed else { return Plan::Install };
+    let Some(installed) = installed else {
+        return Plan::Install;
+    };
     if installed.is_link {
         return Plan::DeveloperLink;
     }
     match &installed.version {
         Some(current) => match version::compare(current, offer_version) {
-            std::cmp::Ordering::Less => Plan::Update { from: Some(current.clone()) },
+            std::cmp::Ordering::Less => Plan::Update {
+                from: Some(current.clone()),
+            },
             std::cmp::Ordering::Equal => Plan::UpToDate,
-            std::cmp::Ordering::Greater => Plan::InstalledIsNewer { installed: current.clone() },
+            std::cmp::Ordering::Greater => Plan::InstalledIsNewer {
+                installed: current.clone(),
+            },
         },
         None => Plan::Update { from: None },
     }
@@ -684,7 +790,9 @@ pub fn install_offer(
     if !url.starts_with(DOWNLOAD_PREFIX) {
         return Err(InstallError::Refused("That download is not on the project's release page. Check for the add-in again in CAD Lifeboat.".into()));
     }
-    let download = http.get(url, MAX_ZIP_BYTES, &mut |done, total| progress("download", done, total));
+    let download = http.get(url, MAX_ZIP_BYTES, &mut |done, total| {
+        progress("download", done, total)
+    });
     let checked = match download {
         Ok(bytes) => {
             progress("check", 0, None);
@@ -709,8 +817,17 @@ pub fn install_offer(
             if current.is_some_and(|v| !version::compare(&v, BUILTIN_VERSION).is_lt()) {
                 return Err(error);
             }
-            let done = install_zip(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION, target, progress)?;
-            Ok(Done { built_in_instead: true, ..done })
+            let done = install_zip(
+                BUILTIN_ZIP,
+                BUILTIN_SHA256,
+                BUILTIN_VERSION,
+                target,
+                progress,
+            )?;
+            Ok(Done {
+                built_in_instead: true,
+                ..done
+            })
         }
     }
 }
@@ -718,7 +835,8 @@ pub fn install_offer(
 fn preflight(target: &Target, version: &str) -> Result<(), InstallError> {
     if agent(target.home).is_busy() {
         return Err(InstallError::Refused(
-            "Fusion is exporting right now. Wait until the export has finished, then try again.".into(),
+            "Fusion is exporting right now. Wait until the export has finished, then try again."
+                .into(),
         ));
     }
     recover(target).map_err(|e| failed("repair an unfinished install", &e))?;
@@ -767,7 +885,14 @@ fn install_zip_with_rename(
     preflight(target, expected_version)?;
     let files = checked_files(bytes, expected_sha256, expected_version)?;
 
-    install_files(files, expected_version, target, progress, rename, &|path, data| fs::write(path, data))
+    install_files(
+        files,
+        expected_version,
+        target,
+        progress,
+        rename,
+        &|path, data| fs::write(path, data),
+    )
 }
 
 fn install_files(
@@ -805,7 +930,8 @@ fn install_files(
     if agent(target.home).is_busy() {
         let _ = remove_staging(&staging);
         return Err(InstallError::Refused(
-            "Fusion is exporting right now. Wait until the export has finished, then try again.".into(),
+            "Fusion is exporting right now. Wait until the export has finished, then try again."
+                .into(),
         ));
     }
     if let Err(error) = check_plan(target, expected_version) {
@@ -844,7 +970,13 @@ fn install_files(
         None
     };
     prune_previous(target.previous_dir);
-    Ok(Done { installed: installed_path, version: expected_version.to_owned(), previous, restart_fusion: running, built_in_instead: false })
+    Ok(Done {
+        installed: installed_path,
+        version: expected_version.to_owned(),
+        previous,
+        restart_fusion: running,
+        built_in_instead: false,
+    })
 }
 
 fn checked_files(
@@ -907,12 +1039,17 @@ fn failed(what: &str, error: &std::io::Error) -> InstallError {
 
 /// The files of `<top>/FusionBulkExport/` in the zip, as (path relative to that folder, bytes).
 fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
-    let bad = |why: &str| InstallError::Refused(format!("The add-in download is damaged, so it was not installed. Check for the add-in and try again. ({why})"));
-    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad("not a zip"))?;
+    let bad = |why: &str| {
+        InstallError::Refused(format!("The add-in download is damaged, so it was not installed. Check for the add-in and try again. ({why})"))
+    };
+    let mut archive =
+        zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| bad("not a zip"))?;
     let mut files = Vec::new();
     let mut unpacked: u64 = 0;
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|_| bad("unreadable entry"))?;
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|_| bad("unreadable entry"))?;
         if entry.is_dir() {
             continue;
         }
@@ -922,7 +1059,9 @@ fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
         if name.split(['/', '\\']).any(|part| part == "..") {
             return Err(bad("a path outside its folder"));
         }
-        let Some(path) = entry.enclosed_name() else { return Err(bad("a path outside its folder")) };
+        let Some(path) = entry.enclosed_name() else {
+            return Err(bad("a path outside its folder"));
+        };
         let parts: Vec<Component> = path.components().collect();
         // <top>/FusionBulkExport/<rest...>
         if parts.len() < 3 || parts[1].as_os_str() != ADDIN_NAME {
@@ -937,7 +1076,9 @@ fn read_addin(bytes: &[u8]) -> Result<Vec<(PathBuf, Vec<u8>)>, InstallError> {
             return Err(bad("too large"));
         }
         let mut data = Vec::with_capacity(entry.size() as usize);
-        entry.read_to_end(&mut data).map_err(|_| bad("unreadable entry"))?;
+        entry
+            .read_to_end(&mut data)
+            .map_err(|_| bad("unreadable entry"))?;
         files.push((relative, data));
     }
     if !files.iter().any(|(path, _)| path == Path::new(MANIFEST)) {
@@ -1005,8 +1146,20 @@ fn remove(path: &Path) -> std::io::Result<()> {
 /// Move the installed folder into `previous_dir/FusionBulkExport-<version>-<unix time>`.
 fn move_aside(installed: &Path, previous_dir: &Path, version: &str) -> std::io::Result<PathBuf> {
     fs::create_dir_all(previous_dir)?;
-    let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let safe: String = version.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' { c } else { '_' }).collect();
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let safe: String = version
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
     let mut destination = previous_dir.join(format!("{ADDIN_NAME}-{safe}-{stamp}"));
     let mut n = 1;
     while destination.exists() {
@@ -1049,10 +1202,16 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Keep the newest KEEP_PREVIOUS old copies.
 fn prune_previous(previous_dir: &Path) {
-    let Ok(entries) = fs::read_dir(previous_dir) else { return };
+    let Ok(entries) = fs::read_dir(previous_dir) else {
+        return;
+    };
     let mut old: Vec<(SystemTime, PathBuf)> = entries
         .flatten()
-        .filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{ADDIN_NAME}-")))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{ADDIN_NAME}-"))
+        })
         .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
         .collect();
     old.sort_by_key(|entry| std::cmp::Reverse(entry.0));
@@ -1336,9 +1495,15 @@ mod regression_tests {
     fn download_body_preserves_bytes_and_progress() {
         let response = local_response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
         let mut progress = Vec::new();
-        assert_eq!(read_download(response, 5, &mut |n, total| progress.push((n, total))).unwrap(), b"hello");
+        assert_eq!(
+            read_download(response, 5, &mut |n, total| progress.push((n, total))).unwrap(),
+            b"hello"
+        );
         assert_eq!(progress.last(), Some(&(5, Some(5))));
-        assert_eq!(connection_error(ureq::Error::HostNotFound), "no connection (Dns Failed)");
+        assert_eq!(
+            connection_error(ureq::Error::HostNotFound),
+            "no connection (Dns Failed)"
+        );
     }
 
     #[cfg(feature = "net")]
@@ -1393,7 +1558,12 @@ mod regression_tests {
 
     #[cfg(feature = "net")]
     impl Http for LocalHttp {
-        fn get(&self, _: &str, limit: usize, progress: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+        fn get(
+            &self,
+            _: &str,
+            limit: usize,
+            progress: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<Vec<u8>, String> {
             let response = local_response(&self.wire);
             if !response.status().is_success() {
                 return Err(status_error(response.status().as_u16(), &response));
@@ -1436,13 +1606,28 @@ mod regression_tests {
                 "version": version, "protocol": protocol,
                 "sha256": BUILTIN_SHA256,
                 "zip_url": format!("{DOWNLOAD_PREFIX}v{version}/FusionBulkExport-{version}.zip")
-            }).to_string();
-            let http = LocalHttp { wire: format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()) };
+            })
+            .to_string();
+            let http = LocalHttp {
+                wire: format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            };
             let offer = choose_offer(&http);
             assert_eq!(offer.source, Source::BuiltIn);
             let dir = tempfile::tempdir().unwrap();
-            let target = Target { addins: &dir.path().join("AddIns"), home: dir.path(), previous_dir: &dir.path().join("previous") };
-            assert_eq!(install_offer(&http, &offer, &target, &mut |_, _, _| {}).unwrap().version, BUILTIN_VERSION);
+            let target = Target {
+                addins: &dir.path().join("AddIns"),
+                home: dir.path(),
+                previous_dir: &dir.path().join("previous"),
+            };
+            assert_eq!(
+                install_offer(&http, &offer, &target, &mut |_, _, _| {})
+                    .unwrap()
+                    .version,
+                BUILTIN_VERSION
+            );
         }
     }
 
@@ -1482,13 +1667,24 @@ mod regression_tests {
             let old = addins.join(ADDIN_NAME);
             fs::create_dir_all(&old).unwrap();
             fs::write(old.join(MANIFEST), format!(r#"{{"version":"{version}"}}"#)).unwrap();
-            let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+            let target = Target {
+                addins: &addins,
+                home: dir.path(),
+                previous_dir: &dir.path().join("previous"),
+            };
             let mut offer = Offer::built_in(None);
             offer.version = "99.0.0".into();
             offer.zip_url = Some(format!("{DOWNLOAD_PREFIX}asset.zip"));
-            let error = install_offer(&LocalOffline, &offer, &target, &mut |_, _, _| {}).unwrap_err();
-            assert!(error.to_string().contains("The download did not finish"), "{error}");
-            assert_eq!(installed(&addins).unwrap().version.as_deref(), Some(version));
+            let error =
+                install_offer(&LocalOffline, &offer, &target, &mut |_, _, _| {}).unwrap_err();
+            assert!(
+                error.to_string().contains("The download did not finish"),
+                "{error}"
+            );
+            assert_eq!(
+                installed(&addins).unwrap().version.as_deref(),
+                Some(version)
+            );
         }
     }
 
@@ -1500,17 +1696,33 @@ mod regression_tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
         fs::write(old.join("FusionBulkExport.py"), b"working entry").unwrap();
-        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
         let files = checked_files(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION).unwrap();
         // Inject permission denial so this also exercises the failure when run as root.
-        let error = install_files(files, BUILTIN_VERSION, &target, &mut |_, _, _| {},
-            &|from, to| fs::rename(from, to), &|_, _| {
-                Err(std::io::ErrorKind::PermissionDenied.into())
-            }).unwrap_err().to_string();
+        let error = install_files(
+            files,
+            BUILTIN_VERSION,
+            &target,
+            &mut |_, _, _| {},
+            &|from, to| fs::rename(from, to),
+            &|_, _| Err(std::io::ErrorKind::PermissionDenied.into()),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("writable"), "{error}");
         assert_eq!(error.lines().count(), 1);
-        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
-        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("0.0.1"));
+        assert_eq!(
+            fs::read(old.join("FusionBulkExport.py")).unwrap(),
+            b"working entry"
+        );
+        assert_eq!(
+            installed(&addins).unwrap().version.as_deref(),
+            Some("0.0.1")
+        );
         assert!(!addins.join(STAGING).exists());
         assert!(!target.previous_dir.exists());
     }
@@ -1519,17 +1731,34 @@ mod regression_tests {
     fn full_disk_cleans_partial_files_and_builtin_can_be_retried() {
         let dir = tempfile::tempdir().unwrap();
         let addins = dir.path().join("AddIns");
-        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
         let files = checked_files(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION).unwrap();
-        let error = install_files(files, BUILTIN_VERSION, &target, &mut |_, _, _| {},
-            &|from, to| fs::rename(from, to), &|path, _| {
+        let error = install_files(
+            files,
+            BUILTIN_VERSION,
+            &target,
+            &mut |_, _, _| {},
+            &|from, to| fs::rename(from, to),
+            &|path, _| {
                 fs::write(path, b"partial")?;
                 Err(std::io::Error::other("disk full"))
-            }).unwrap_err();
+            },
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("free disk space"));
         assert!(!addins.join(STAGING).exists());
         assert!(!addins.join(ADDIN_NAME).exists());
-        install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap();
+        install_offer(
+            &LocalOffline,
+            &Offer::built_in(None),
+            &target,
+            &mut |_, _, _| {},
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1541,10 +1770,26 @@ mod regression_tests {
                 fs::create_dir_all(addins.join(STAGING)).unwrap();
                 fs::write(addins.join(STAGING).join("partial"), b"unfinished").unwrap();
             }
-            let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
-            install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap();
-            assert_eq!(installed(&addins).unwrap().version.as_deref(), Some(BUILTIN_VERSION));
-            assert!(addins.join(ADDIN_NAME).join("FusionBulkExport.py").is_file());
+            let target = Target {
+                addins: &addins,
+                home: dir.path(),
+                previous_dir: &dir.path().join("previous"),
+            };
+            install_offer(
+                &LocalOffline,
+                &Offer::built_in(None),
+                &target,
+                &mut |_, _, _| {},
+            )
+            .unwrap();
+            assert_eq!(
+                installed(&addins).unwrap().version.as_deref(),
+                Some(BUILTIN_VERSION)
+            );
+            assert!(addins
+                .join(ADDIN_NAME)
+                .join("FusionBulkExport.py")
+                .is_file());
             assert!(!addins.join(STAGING).exists());
         }
     }
@@ -1553,13 +1798,22 @@ mod regression_tests {
     fn checksum_failure_falls_back_without_network_features() {
         struct CorruptDownload;
         impl Http for CorruptDownload {
-            fn get(&self, _: &str, _: usize, _: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+            fn get(
+                &self,
+                _: &str,
+                _: usize,
+                _: &mut dyn FnMut(u64, Option<u64>),
+            ) -> Result<Vec<u8>, String> {
                 Ok(b"corrupt archive".to_vec())
             }
         }
         let dir = tempfile::tempdir().unwrap();
         let addins = dir.path().join("AddIns");
-        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
         let mut offer = Offer::built_in(None);
         offer.zip_url = Some(format!("{DOWNLOAD_PREFIX}asset.zip"));
         let done = install_offer(&CorruptDownload, &offer, &target, &mut |_, _, _| {}).unwrap();
@@ -1576,17 +1830,31 @@ mod regression_tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
         fs::write(old.join("FusionBulkExport.py"), b"working entry").unwrap();
-        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
-        let error = install_zip_with_rename(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION, &target,
-            &mut |_, _, _| {}, &|from, to| {
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
+        let error = install_zip_with_rename(
+            BUILTIN_ZIP,
+            BUILTIN_SHA256,
+            BUILTIN_VERSION,
+            &target,
+            &mut |_, _, _| {},
+            &|from, to| {
                 if from == addins.join(STAGING) {
                     Err(std::io::ErrorKind::PermissionDenied.into())
                 } else {
                     fs::rename(from, to)
                 }
-            }).unwrap_err();
+            },
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("Close Fusion"));
-        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
+        assert_eq!(
+            fs::read(old.join("FusionBulkExport.py")).unwrap(),
+            b"working entry"
+        );
         assert!(!addins.join(BACKUP).exists());
         assert!(!addins.join(STAGING).exists());
     }
@@ -1603,14 +1871,31 @@ mod regression_tests {
                 fs::write(checkout.join("FusionBulkExport.py"), b"developer entry").unwrap();
             }
             fs::create_dir_all(addins.join(BACKUP)).unwrap();
-            fs::write(addins.join(BACKUP).join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
+            fs::write(
+                addins.join(BACKUP).join(MANIFEST),
+                br#"{"version":"0.0.1"}"#,
+            )
+            .unwrap();
             std::os::unix::fs::symlink(&checkout, addins.join(ADDIN_NAME)).unwrap();
-            let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
-            let error = install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap_err();
+            let target = Target {
+                addins: &addins,
+                home: dir.path(),
+                previous_dir: &dir.path().join("previous"),
+            };
+            let error = install_offer(
+                &LocalOffline,
+                &Offer::built_in(None),
+                &target,
+                &mut |_, _, _| {},
+            )
+            .unwrap_err();
             assert!(error.to_string().contains("developer"), "{error}");
             assert_eq!(fs::read_link(addins.join(ADDIN_NAME)).unwrap(), checkout);
             if !dangling {
-                assert_eq!(fs::read(checkout.join("FusionBulkExport.py")).unwrap(), b"developer entry");
+                assert_eq!(
+                    fs::read(checkout.join("FusionBulkExport.py")).unwrap(),
+                    b"developer entry"
+                );
             }
         }
     }
@@ -1623,25 +1908,56 @@ mod regression_tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join(MANIFEST), br#"{"version":"0.0.1"}"#).unwrap();
         fs::write(old.join("FusionBulkExport.py"), b"working entry").unwrap();
-        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
         let files = checked_files(BUILTIN_ZIP, BUILTIN_SHA256, BUILTIN_VERSION).unwrap();
-        assert!(install_files(files, BUILTIN_VERSION, &target, &mut |_, _, _| {},
-            &|from, to| fs::rename(from, to), &|path, _| {
+        assert!(install_files(
+            files,
+            BUILTIN_VERSION,
+            &target,
+            &mut |_, _, _| {},
+            &|from, to| fs::rename(from, to),
+            &|path, _| {
                 fs::write(path, b"partial")?;
                 Err(std::io::Error::other("disk full"))
-            }).is_err());
-        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
+            }
+        )
+        .is_err());
+        assert_eq!(
+            fs::read(old.join("FusionBulkExport.py")).unwrap(),
+            b"working entry"
+        );
         assert!(!addins.join(STAGING).exists());
         fs::write(old.join(MANIFEST), br#"{"version":"999.0.0"}"#).unwrap();
-        let error = install_offer(&LocalOffline, &Offer::built_in(None), &target, &mut |_, _, _| {}).unwrap_err();
+        let error = install_offer(
+            &LocalOffline,
+            &Offer::built_in(None),
+            &target,
+            &mut |_, _, _| {},
+        )
+        .unwrap_err();
         assert!(error.to_string().contains("newer version"));
-        assert_eq!(fs::read(old.join("FusionBulkExport.py")).unwrap(), b"working entry");
-        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("999.0.0"));
+        assert_eq!(
+            fs::read(old.join("FusionBulkExport.py")).unwrap(),
+            b"working entry"
+        );
+        assert_eq!(
+            installed(&addins).unwrap().version.as_deref(),
+            Some("999.0.0")
+        );
     }
 
     struct LocalOffline;
     impl Http for LocalOffline {
-        fn get(&self, _: &str, _: usize, _: &mut dyn FnMut(u64, Option<u64>)) -> Result<Vec<u8>, String> {
+        fn get(
+            &self,
+            _: &str,
+            _: usize,
+            _: &mut dyn FnMut(u64, Option<u64>),
+        ) -> Result<Vec<u8>, String> {
             Err("no connection".into())
         }
     }
@@ -1689,8 +2005,15 @@ mod regression_tests {
         let dir = tempfile::tempdir().unwrap();
         let agents = dir.path().join(".cad-export/agents");
         fs::create_dir_all(&agents).unwrap();
-        fs::write(agents.join(AGENT_FILE), r#"{"updated":"2099-01-01T00:00:00Z","pid":1,"busy":"job"}"#).unwrap();
-        assert_eq!(agent_at(dir.path(), SystemTime::now(), &|_| false), Agent::NotRunning);
+        fs::write(
+            agents.join(AGENT_FILE),
+            r#"{"updated":"2099-01-01T00:00:00Z","pid":1,"busy":"job"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            agent_at(dir.path(), SystemTime::now(), &|_| false),
+            Agent::NotRunning
+        );
     }
 
     #[test]
@@ -1707,9 +2030,16 @@ mod regression_tests {
         let backup = addins.join(".FusionBulkExport-previous");
         fs::create_dir_all(&backup).unwrap();
         fs::write(backup.join(MANIFEST), r#"{"version":"9.0.0"}"#).unwrap();
-        let target = Target { addins: &addins, home: dir.path(), previous_dir: &dir.path().join("previous") };
+        let target = Target {
+            addins: &addins,
+            home: dir.path(),
+            previous_dir: &dir.path().join("previous"),
+        };
         assert!(preflight(&target, "1.0.0").is_err());
-        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("9.0.0"));
+        assert_eq!(
+            installed(&addins).unwrap().version.as_deref(),
+            Some("9.0.0")
+        );
         assert!(!backup.exists());
         // Staging alone must not replace an installed newer version.
         fs::create_dir_all(addins.join(STAGING)).unwrap();
@@ -1722,7 +2052,10 @@ mod regression_tests {
         fs::write(backup.join(MANIFEST), r#"{"version":"8.0.0"}"#).unwrap();
         assert!(preflight(&target, "1.0.0").is_err());
         assert!(!backup.exists());
-        assert_eq!(installed(&addins).unwrap().version.as_deref(), Some("9.0.0"));
+        assert_eq!(
+            installed(&addins).unwrap().version.as_deref(),
+            Some("9.0.0")
+        );
         assert_eq!(fs::read_dir(target.previous_dir).unwrap().count(), 1);
     }
 }
@@ -1779,15 +2112,32 @@ mod malformed_job_files {
         let jobs = temp.path().join(".cad-export/jobs");
         fs::create_dir_all(&jobs).unwrap();
         let result = temp.path().join("good-result.json");
-        fs::write(&result, "\u{feff}{\"counts\":{\"saved\":3},\"future\":true}").unwrap();
-        let status = json!({"state":"done", "finished":"2026-12-01", "result":result, "future": []});
+        fs::write(
+            &result,
+            "\u{feff}{\"counts\":{\"saved\":3},\"future\":true}",
+        )
+        .unwrap();
+        let status =
+            json!({"state":"done", "finished":"2026-12-01", "result":result, "future": []});
         fs::write(jobs.join("good.status.json"), format!("\u{feff}{status}")).unwrap();
         let bad_result = temp.path().join("bad-result.json");
         let newest = json!({"state":"done", "finished":"2026-12-02", "result":bad_result});
         fs::write(jobs.join("newest.status.json"), newest.to_string()).unwrap();
-        for bad in ["", "{", "[]", r#"{"state":42,"result":false}"#, r#"{"counts":{"saved":1e9999}}"#, r#"{"counts":{"saved":-1}}"#, r#"{"counts":[]}"#] {
+        for bad in [
+            "",
+            "{",
+            "[]",
+            r#"{"state":42,"result":false}"#,
+            r#"{"counts":{"saved":1e9999}}"#,
+            r#"{"counts":{"saved":-1}}"#,
+            r#"{"counts":[]}"#,
+        ] {
             fs::write(jobs.join("bad.status.json"), bad).unwrap();
-            let result_bytes = if bad.contains("state") { r#"{"counts":false}"# } else { bad };
+            let result_bytes = if bad.contains("state") {
+                r#"{"counts":false}"#
+            } else {
+                bad
+            };
             fs::write(&bad_result, result_bytes).unwrap();
             let found = latest_job_result(temp.path()).unwrap();
             assert_eq!(found.counts.get("saved"), Some(&3), "{bad}");
@@ -1795,7 +2145,10 @@ mod malformed_job_files {
         // A result disappearing after its status was written is skipped too.
         let missing = json!({"state":"done", "finished":"2026-12-03", "result":temp.path().join("missing.json")});
         fs::write(jobs.join("missing.status.json"), missing.to_string()).unwrap();
-        assert_eq!(latest_job_result(temp.path()).unwrap().counts.get("saved"), Some(&3));
+        assert_eq!(
+            latest_job_result(temp.path()).unwrap().counts.get("saved"),
+            Some(&3)
+        );
     }
 }
 

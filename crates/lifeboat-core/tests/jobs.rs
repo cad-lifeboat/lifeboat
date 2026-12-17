@@ -19,13 +19,27 @@ struct Fake {
 
 impl Fake {
     fn ok(events: Vec<Value>) -> Fake {
-        Fake { events, result: Ok(()), seen: Mutex::new(Vec::new()), step: Mutex::new(None), slow: Mutex::new(None) }
+        Fake {
+            events,
+            result: Ok(()),
+            seen: Mutex::new(Vec::new()),
+            step: Mutex::new(None),
+            slow: Mutex::new(None),
+        }
     }
 }
 
 impl Exporter for Fake {
-    fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String> {
-        self.seen.lock().unwrap().extend(request.documents.iter().cloned());
+    fn export(
+        &self,
+        request: &Request,
+        events: &dyn Fn(Value),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .extend(request.documents.iter().cloned());
         *self.step.lock().unwrap() = Some(request.step);
         *self.slow.lock().unwrap() = Some(request.slow);
         for event in self.events.iter() {
@@ -44,7 +58,11 @@ fn job(home: &Path, id: &str, requested: &str, extra: Value) -> std::path::PathB
     let mut value = json!({"protocol": 1, "id": id, "requested": requested, "requester": "Example importer 1.0",
         "action": "export", "output_dir": home.join("out").display().to_string(), "documents": [DOC]});
     for (k, v) in extra.as_object().unwrap() {
-        if v.is_null() { value.as_object_mut().unwrap().remove(k); } else { value[k] = v.clone(); }
+        if v.is_null() {
+            value.as_object_mut().unwrap().remove(k);
+        } else {
+            value[k] = v.clone();
+        }
     }
     let path = dir.join(format!("{id}.json"));
     fs::write(&path, value.to_string()).unwrap();
@@ -52,7 +70,10 @@ fn job(home: &Path, id: &str, requested: &str, extra: Value) -> std::path::PathB
 }
 
 fn status(home: &Path, id: &str) -> Value {
-    serde_json::from_str(&fs::read_to_string(jobs_dir(home).join(format!("{id}.status.json"))).unwrap()).unwrap()
+    serde_json::from_str(
+        &fs::read_to_string(jobs_dir(home).join(format!("{id}.status.json"))).unwrap(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -71,23 +92,40 @@ fn a_job_runs_and_reports_progress_pause_and_saved_files() {
         json!({"type": "no_step", "part_studio": "Sketches"}),
     ]);
     let seen_states = Mutex::new(Vec::new());
-    let result = run_next(home, &agent, &fake, &|_, s| seen_states.lock().unwrap().push(s["state"].as_str().unwrap().to_owned())).unwrap();
+    let result = run_next(home, &agent, &fake, &|_, s| {
+        seen_states
+            .lock()
+            .unwrap()
+            .push(s["state"].as_str().unwrap().to_owned())
+    })
+    .unwrap();
     assert_eq!(result["state"], "done");
     let s = status(home, "a1");
     assert_eq!(s["state"], "done");
     assert_eq!(s["agent"], AGENT_ID);
     assert_eq!(s["progress"], json!({"done": 2, "total": 2}));
-    assert_eq!(s["saved"], json!(["/out/Bracket.onshape-bundle", "/out/Bracket.step"]));
+    assert_eq!(
+        s["saved"],
+        json!(["/out/Bracket.onshape-bundle", "/out/Bracket.step"])
+    );
     assert_eq!(s["paused_until"], Value::Null);
     assert_eq!(s["message"], "Saved 1 Part Studio.");
     assert!(seen_states.lock().unwrap().contains(&"paused".to_owned()));
     assert_eq!(fake.seen.lock().unwrap().as_slice(), &[DOC.to_owned()]);
     // The job file is never changed; the agent file says it is idle again.
-    let agent_value: Value = serde_json::from_str(&fs::read_to_string(agent_file(home)).unwrap()).unwrap();
+    let agent_value: Value =
+        serde_json::from_str(&fs::read_to_string(agent_file(home)).unwrap()).unwrap();
     assert_eq!(agent_value["busy"], Value::Null);
     assert_eq!(agent_value["agent"], AGENT_ID);
-    assert_eq!(*fake.step.lock().unwrap(), Some(true), "STEP files are on by default");
-    assert!(run_next(home, &agent, &fake, &|_, _| {}).is_none(), "nothing left to do");
+    assert_eq!(
+        *fake.step.lock().unwrap(),
+        Some(true),
+        "STEP files are on by default"
+    );
+    assert!(
+        run_next(home, &agent, &fake, &|_, _| {}).is_none(),
+        "nothing left to do"
+    );
 }
 
 #[test]
@@ -103,7 +141,10 @@ fn jobs_run_oldest_first() {
 #[test]
 fn invalid_jobs_fail_at_once_with_a_reason() {
     let cases = [
-        (json!({"documents": ["https://example.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"]}), "invalid_job"),
+        (
+            json!({"documents": ["https://example.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"]}),
+            "invalid_job",
+        ),
         (json!({"documents": []}), "invalid_job"),
         (json!({"output_dir": "relative/path"}), "invalid_job"),
         (json!({"colour": "red"}), "invalid_job"),
@@ -127,7 +168,12 @@ fn invalid_jobs_fail_at_once_with_a_reason() {
 fn x_fields_are_allowed_and_ignored_and_step_can_be_off() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
-    job(home, "x", "2026-11-29T10:00:00+00:00", json!({"x-mine": {"a": 1}, "step": false}));
+    job(
+        home,
+        "x",
+        "2026-11-29T10:00:00+00:00",
+        json!({"x-mine": {"a": 1}, "step": false}),
+    );
     let fake = Fake::ok(vec![]);
     let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
     assert_eq!(result["state"], "done");
@@ -136,9 +182,16 @@ fn x_fields_are_allowed_and_ignored_and_step_can_be_off() {
 
 struct CancelAfterFirst;
 impl Exporter for CancelAfterFirst {
-    fn export(&self, request: &Request, events: &dyn Fn(Value), cancel: &Arc<AtomicBool>) -> Result<(), String> {
+    fn export(
+        &self,
+        request: &Request,
+        events: &dyn Fn(Value),
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
         let output_dir = request.output_dir.as_path();
-        events(json!({"type": "saved", "path": output_dir.join("One.onshape-bundle").display().to_string()}));
+        events(
+            json!({"type": "saved", "path": output_dir.join("One.onshape-bundle").display().to_string()}),
+        );
         // The requester asks to cancel while the exporter is quiet.
         let home = output_dir.parent().unwrap();
         fs::write(jobs_dir(home).join("c.cancel"), "").unwrap();
@@ -159,7 +212,13 @@ fn a_cancel_file_stops_the_job_and_keeps_what_was_saved() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     job(home, "c", "2026-11-29T10:00:00+00:00", json!({}));
-    let result = run_next(home, &Agent::new(home, "0.1.0"), &CancelAfterFirst, &|_, _| {}).unwrap();
+    let result = run_next(
+        home,
+        &Agent::new(home, "0.1.0"),
+        &CancelAfterFirst,
+        &|_, _| {},
+    )
+    .unwrap();
     assert_eq!(result["state"], "canceled");
     assert_eq!(result["reason"], "canceled");
     assert_eq!(result["saved"].as_array().unwrap().len(), 1);
@@ -174,7 +233,10 @@ fn an_exporter_error_fails_the_job_in_plain_words() {
     fake.result = Err("Sign in to Onshape in the browser window Lifeboat opened.".into());
     let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
     assert_eq!(result["state"], "failed");
-    assert_eq!(result["message"], "Sign in to Onshape in the browser window Lifeboat opened.");
+    assert_eq!(
+        result["message"],
+        "Sign in to Onshape in the browser window Lifeboat opened."
+    );
 }
 
 #[test]
@@ -183,13 +245,21 @@ fn a_claimed_job_is_never_run_twice() {
     let home = temp.path();
     job(home, "once", "2026-11-29T10:00:00+00:00", json!({}));
     fs::write(jobs_dir(home).join("once.status.json"), "{}").unwrap();
-    assert!(run_next(home, &Agent::new(home, "0.1.0"), &Fake::ok(vec![]), &|_, _| {}).is_none());
+    assert!(run_next(
+        home,
+        &Agent::new(home, "0.1.0"),
+        &Fake::ok(vec![]),
+        &|_, _| {}
+    )
+    .is_none());
 }
 
 #[test]
 fn document_links() {
     assert!(valid_document_link(DOC));
-    assert!(valid_document_link("https://cad.onshape.com/documents/0123456789abcdef01234567/v/89abcdef0123456789abcdef"));
+    assert!(valid_document_link(
+        "https://cad.onshape.com/documents/0123456789abcdef01234567/v/89abcdef0123456789abcdef"
+    ));
     assert!(valid_document_link(&format!("{DOC}?renderMode=0#x")));
     assert!(!valid_document_link(
         "https://cad.onshape.com/documents/0123456789abcdef01234567"
@@ -201,7 +271,9 @@ fn document_links() {
         "http://cad.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"
     ));
     assert!(!valid_document_link("https://cad.onshape.com.evil.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"));
-    assert!(!valid_document_link("https://cad.onshape.com/documents/xyz/w/89abcdef0123456789abcdef"));
+    assert!(!valid_document_link(
+        "https://cad.onshape.com/documents/xyz/w/89abcdef0123456789abcdef"
+    ));
     assert!(valid_id("6f1c2a9e-3b4d"));
     assert!(!valid_id(".hidden"));
     assert!(!valid_id("a.status"));
@@ -239,7 +311,12 @@ fn abandoned_claim_is_interrupted_without_exporting() {
     )
     .unwrap();
     let fake = Fake::ok(vec![]);
-    run_next(temp.path(), &Agent::new(temp.path(), "1"), &fake, &|_, _| {});
+    run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &fake,
+        &|_, _| {},
+    );
     let s = status(temp.path(), "lost");
     assert_eq!(s["state"], "failed");
     assert_eq!(s["reason"], "interrupted");
@@ -253,14 +330,25 @@ fn cancel_before_claim_never_calls_exporter() {
     job(temp.path(), "stop", "2026-11-29T10:00:00+00:00", json!({}));
     fs::write(jobs_dir(temp.path()).join("stop.cancel"), "").unwrap();
     let fake = Fake::ok(vec![]);
-    let s = run_next(temp.path(), &Agent::new(temp.path(), "1"), &fake, &|_, _| {}).unwrap();
+    let s = run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &fake,
+        &|_, _| {},
+    )
+    .unwrap();
     assert_eq!(s["state"], "canceled");
     assert!(fake.seen.lock().unwrap().is_empty());
 }
 
 struct Quiet(AtomicBool);
 impl Exporter for Quiet {
-    fn export(&self, request: &Request, _: &dyn Fn(Value), _: &Arc<AtomicBool>) -> Result<(), String> {
+    fn export(
+        &self,
+        request: &Request,
+        _: &dyn Fn(Value),
+        _: &Arc<AtomicBool>,
+    ) -> Result<(), String> {
         let home = request.output_dir.parent().unwrap();
         let before = status(home, "quiet")["updated"].clone();
         let announcement =
@@ -291,7 +379,12 @@ fn quiet_export_refreshes_status() {
     let temp = tempfile::tempdir().unwrap();
     job(temp.path(), "quiet", "2026-11-29T10:00:00+00:00", json!({}));
     let quiet = Quiet(AtomicBool::new(false));
-    run_next(temp.path(), &Agent::new(temp.path(), "1"), &quiet, &|_, _| {});
+    run_next(
+        temp.path(),
+        &Agent::new(temp.path(), "1"),
+        &quiet,
+        &|_, _| {},
+    );
     assert!(quiet.0.load(Ordering::SeqCst));
 }
 
@@ -332,7 +425,9 @@ fn late_and_unrelated_cancel_leave_jobs_alone() {
 
 #[test]
 fn crashed_owner_child() {
-    let Some(home) = std::env::var_os("JOB_TEST_HOME") else { return };
+    let Some(home) = std::env::var_os("JOB_TEST_HOME") else {
+        return;
+    };
     let agent = Agent::new(Path::new(&home), "1");
     agent.write().unwrap();
     std::process::exit(0); // Leave the announcement, as an abrupt process exit does.
@@ -897,10 +992,19 @@ fn missing_and_wrong_typed_fields_fail_without_creating_output() {
 
 #[test]
 fn pace_is_normal_by_default_and_slow_on_request() {
-    for (pace, slow) in [(json!(null), false), (json!("normal"), false), (json!("slow"), true)] {
+    for (pace, slow) in [
+        (json!(null), false),
+        (json!("normal"), false),
+        (json!("slow"), true),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
-        job(home, "p", "2026-11-29T10:00:00+00:00", json!({"pace": pace}));
+        job(
+            home,
+            "p",
+            "2026-11-29T10:00:00+00:00",
+            json!({"pace": pace}),
+        );
         let fake = Fake::ok(vec![]);
         let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
         assert_eq!(result["state"], "done", "{pace}");
@@ -910,7 +1014,13 @@ fn pace_is_normal_by_default_and_slow_on_request() {
 
 #[test]
 fn a_bad_pace_is_refused_with_a_clear_message() {
-    for pace in [json!("fast"), json!("Slow"), json!(true), json!(6), json!(null_value())] {
+    for pace in [
+        json!("fast"),
+        json!("Slow"),
+        json!(true),
+        json!(6),
+        json!(null_value()),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let home = temp.path();
         job(home, "p", "2026-11-29T10:00:00+00:00", json!({}));
@@ -922,7 +1032,10 @@ fn a_bad_pace_is_refused_with_a_clear_message() {
         let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
         assert_eq!(result["state"], "failed", "{pace}");
         assert_eq!(result["reason"], "invalid_job", "{pace}");
-        assert_eq!(result["message"], "\"pace\" must be \"normal\" or \"slow\".", "{pace}");
+        assert_eq!(
+            result["message"], "\"pace\" must be \"normal\" or \"slow\".",
+            "{pace}"
+        );
         assert!(fake.seen.lock().unwrap().is_empty());
     }
 }
@@ -936,7 +1049,10 @@ fn an_allowance_halt_is_reason_limit_with_the_time_and_saved_items() {
     let temp = tempfile::tempdir().unwrap();
     let home = temp.path();
     job(home, "l", "2026-11-29T10:00:00+00:00", json!({}));
-    let mut fake = Fake::ok(vec![json!({"type": "saved", "path": "/o/A.onshape-bundle"}), json!({"type": "saved", "path": "/o/A.step"})]);
+    let mut fake = Fake::ok(vec![
+        json!({"type": "saved", "path": "/o/A.onshape-bundle"}),
+        json!({"type": "saved", "path": "/o/A.step"}),
+    ]);
     let plain = "Onshape's request allowance for this account is used up until 2026-11-30T08:15:00Z. (Onshape answered 429) Saved 1 Part Studio; run it again after that and it carries on where it stopped.";
     fake.result = Err(format!("{}{plain}", onshape_export::LIMIT_REACHED));
     let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
@@ -958,7 +1074,10 @@ fn an_allowance_halt_without_a_time_has_a_null_resume_at() {
     let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
     assert_eq!(result["reason"], "limit");
     assert!(result["resume_at"].is_null());
-    assert!(!result["message"].as_str().unwrap().starts_with("LIMIT_REACHED"));
+    assert!(!result["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("LIMIT_REACHED"));
 }
 
 #[test]
@@ -983,7 +1102,8 @@ fn cancel_during_start_notification_never_calls_exporter() {
         if value["state"] == "running" {
             fs::write(jobs_dir(home).join("start.cancel"), "").unwrap();
         }
-    }).unwrap();
+    })
+    .unwrap();
     assert_eq!(result["state"], "canceled");
     assert!(result["finished"].is_string());
     assert!(fake.seen.lock().unwrap().is_empty());
@@ -1005,7 +1125,8 @@ fn changed_or_deleted_running_request_keeps_original_export_and_final_claim() {
                     write_atomic(&path, &json!({"documents": []})).unwrap();
                 }
             }
-        }).unwrap();
+        })
+        .unwrap();
         assert_eq!(result["state"], "done");
         assert_eq!(status(home, "mutable")["state"], "done");
         // Reusing the name after deletion or replacement must not export again.
@@ -1065,7 +1186,14 @@ fn two_windows_drain_500_jobs_despite_backward_request_times() {
     assert!(pending(home).is_empty());
     for n in 0..500 {
         let value = status(home, &format!("queue-{n:03}"));
-        assert_eq!(value["state"], if n == 0 || n == 499 { "done" } else { "canceled" });
+        assert_eq!(
+            value["state"],
+            if n == 0 || n == 499 {
+                "done"
+            } else {
+                "canceled"
+            }
+        );
         assert!(value["finished"].is_string());
     }
     assert_eq!(fake.seen.lock().unwrap().len(), 2);
@@ -1079,13 +1207,17 @@ fn backward_wall_clock_does_not_steal_live_owner_or_replay_final_jobs() {
     let second = Agent::new(home, "second");
     first.write().unwrap();
     // A backward jump makes timestamps already on disk appear to be in the future.
-    let mut announcement: Value = serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap();
+    let mut announcement: Value =
+        serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap();
     announcement["updated"] = json!("2099-01-01T00:00:00Z");
     write_atomic(&agent_file(home), &announcement).unwrap();
     job(home, "future", "2099-01-01T00:00:00Z", json!({}));
     let fake = Fake::ok(vec![]);
     assert!(run_next(home, &second, &fake, &|_, _| {}).is_none());
-    assert_eq!(run_next(home, &first, &fake, &|_, _| {}).unwrap()["state"], "done");
+    assert_eq!(
+        run_next(home, &first, &fake, &|_, _| {}).unwrap()["state"],
+        "done"
+    );
     let path = jobs_dir(home).join("future.status.json");
     let mut final_status = status(home, "future");
     final_status["updated"] = json!("2099-01-01T00:00:00Z");
@@ -1124,8 +1256,7 @@ fn documented_json_examples_match_the_wire_protocol() {
     let result = run_next(home, &agent, &fake, &|_, _| {}).unwrap();
     assert_eq!(result["state"], "done");
     assert_eq!(fake.seen.lock().unwrap().as_slice(), &[DOC.to_owned()]);
-    let announcement: Value =
-        serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap();
+    let announcement: Value = serde_json::from_slice(&fs::read(agent_file(home)).unwrap()).unwrap();
     for key in examples[0].as_object().unwrap().keys() {
         assert!(announcement.get(key).is_some(), "{key}");
     }
@@ -1139,23 +1270,37 @@ fn documented_json_examples_match_the_wire_protocol() {
 #[test]
 fn host_absolute_paths_and_windows_path_rules() {
     let paths: &[&str] = if cfg!(windows) {
-        &[r"C:\Users\Example User\exports", r"\\server\shared folder\exports"]
+        &[
+            r"C:\Users\Example User\exports",
+            r"\\server\shared folder\exports",
+        ]
     } else {
-        &["/home/Example User/exports", "//server/shared folder/exports"]
+        &[
+            "/home/Example User/exports",
+            "//server/shared folder/exports",
+        ]
     };
     for path in paths {
         let value = json!({"id":"paths", "requested":"", "output_dir":path, "documents":[DOC]});
         assert!(parse_job("paths", &value).is_ok(), "{path}");
     }
     let bad: &[&str] = if cfg!(windows) {
-        &[r"C:relative", r"\root-relative", r"C:\out\..\escape", "C:\\out\0bad", r"C:\"]
+        &[
+            r"C:relative",
+            r"\root-relative",
+            r"C:\out\..\escape",
+            "C:\\out\0bad",
+            r"C:\",
+        ]
     } else {
         &["relative", "/out/../escape", "/out\0bad", "/"]
     };
     for path in bad {
         let value = json!({"id":"paths", "requested":"", "output_dir":path, "documents":[DOC]});
-        assert_eq!(parse_job("paths", &value).err().unwrap(),
-            "\"output_dir\" must be an absolute folder path without \"..\" steps.");
+        assert_eq!(
+            parse_job("paths", &value).err().unwrap(),
+            "\"output_dir\" must be an absolute folder path without \"..\" steps."
+        );
     }
 }
 
@@ -1163,17 +1308,63 @@ fn host_absolute_paths_and_windows_path_rules() {
 fn documented_job_rejections_have_the_documented_reason() {
     let text = protocol_doc();
     let example: Value = serde_json::from_str(
-        text.split("```json\n").nth(2).unwrap().split("```").next().unwrap(),
-    ).unwrap();
+        text.split("```json\n")
+            .nth(2)
+            .unwrap()
+            .split("```")
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
     let cases = [
-        ("protocol", json!(2), "unsupported_protocol", "This version of CAD Lifeboat speaks job protocol 1."),
-        ("protocol", json!("1"), "invalid_job", "\"protocol\" must be an integer."),
-        ("id", json!("different"), "invalid_job", "\"id\" must equal the file name without .json."),
-        ("pace", json!("fast"), "invalid_job", "\"pace\" must be \"normal\" or \"slow\"."),
-        ("step", json!(1), "invalid_job", "\"step\" must be true or false."),
-        ("action", json!("other"), "invalid_job", "\"action\" must be \"export\"."),
-        ("extra", json!(true), "invalid_job", "Unknown field \"extra\"."),
-        ("documents", json!(["https://example.org"]), "invalid_job", "Document 1 is not an Onshape document link."),
+        (
+            "protocol",
+            json!(2),
+            "unsupported_protocol",
+            "This version of CAD Lifeboat speaks job protocol 1.",
+        ),
+        (
+            "protocol",
+            json!("1"),
+            "invalid_job",
+            "\"protocol\" must be an integer.",
+        ),
+        (
+            "id",
+            json!("different"),
+            "invalid_job",
+            "\"id\" must equal the file name without .json.",
+        ),
+        (
+            "pace",
+            json!("fast"),
+            "invalid_job",
+            "\"pace\" must be \"normal\" or \"slow\".",
+        ),
+        (
+            "step",
+            json!(1),
+            "invalid_job",
+            "\"step\" must be true or false.",
+        ),
+        (
+            "action",
+            json!("other"),
+            "invalid_job",
+            "\"action\" must be \"export\".",
+        ),
+        (
+            "extra",
+            json!(true),
+            "invalid_job",
+            "Unknown field \"extra\".",
+        ),
+        (
+            "documents",
+            json!(["https://example.org"]),
+            "invalid_job",
+            "Document 1 is not an Onshape document link.",
+        ),
     ];
     for (field, value, reason, message) in cases {
         let temp = tempfile::tempdir().unwrap();
@@ -1184,7 +1375,13 @@ fn documented_job_rejections_have_the_documented_reason() {
         fs::create_dir_all(jobs_dir(temp.path())).unwrap();
         write_atomic(&jobs_dir(temp.path()).join(format!("{id}.json")), &request).unwrap();
         let fake = Fake::ok(vec![]);
-        let result = run_next(temp.path(), &Agent::new(temp.path(), "1"), &fake, &|_, _| {}).unwrap();
+        let result = run_next(
+            temp.path(),
+            &Agent::new(temp.path(), "1"),
+            &fake,
+            &|_, _| {},
+        )
+        .unwrap();
         assert_eq!(result["state"], "failed", "{field}");
         assert_eq!(result["reason"], reason, "{field}");
         assert_eq!(result["message"], message, "{field}");

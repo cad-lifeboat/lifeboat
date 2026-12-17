@@ -219,7 +219,9 @@ pub(crate) fn save(
     let list = serde_json::from_str::<Value>(&features_text)
         .ok()
         .and_then(|v| v["features"].as_array().cloned())
-        .ok_or("Onshape sent a feature list this app cannot read. Update CAD Lifeboat and try again.")?;
+        .ok_or(
+            "Onshape sent a feature list this app cannot read. Update CAD Lifeboat and try again.",
+        )?;
     files.push((
         format!("{prefix}/features.json"),
         features_text.into_bytes(),

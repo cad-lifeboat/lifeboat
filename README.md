@@ -116,6 +116,7 @@ or `--links-file FILE` (one link per line). `onshape-export --help` lists its op
 - Rust (stable) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
   build step).
 - Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, and `patchelf`.
+- CI checks Rust formatting with rustfmt.
 - `cargo test -p lifeboat-core -p onshape-export` runs the tests.
 - `cd app && npx @tauri-apps/cli@2.12.5 build` builds the installers into `target/release/bundle/`.
 

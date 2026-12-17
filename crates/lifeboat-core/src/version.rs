@@ -8,7 +8,12 @@ pub fn numbers(version: &str) -> Option<Vec<u64>> {
     let mut current: Option<u64> = None;
     for ch in version.chars() {
         if let Some(digit) = ch.to_digit(10) {
-            current = Some(current.unwrap_or(0).saturating_mul(10).saturating_add(digit as u64));
+            current = Some(
+                current
+                    .unwrap_or(0)
+                    .saturating_mul(10)
+                    .saturating_add(digit as u64),
+            );
         } else if let Some(value) = current.take() {
             result.push(value);
         }
@@ -26,13 +31,24 @@ pub fn numbers(version: &str) -> Option<Vec<u64>> {
 /// Compare two versions by their numbers; missing parts count as 0 ("1.2" == "1.2.0").
 pub fn compare(a: &str, b: &str) -> Ordering {
     let split = |v: &str| {
-        let v = v.strip_prefix('v').unwrap_or(v).split('+').next().unwrap_or(v);
-        let (core, pre) = v.split_once('-').map_or((v, None), |(c, p)| (c, Some(p.to_owned())));
+        let v = v
+            .strip_prefix('v')
+            .unwrap_or(v)
+            .split('+')
+            .next()
+            .unwrap_or(v);
+        let (core, pre) = v
+            .split_once('-')
+            .map_or((v, None), |(c, p)| (c, Some(p.to_owned())));
         (numbers(core).unwrap_or_default(), pre)
     };
     let ((a, ap), (b, bp)) = (split(a), split(b));
     for i in 0..a.len().max(b.len()) {
-        let ordering = a.get(i).copied().unwrap_or(0).cmp(&b.get(i).copied().unwrap_or(0));
+        let ordering = a
+            .get(i)
+            .copied()
+            .unwrap_or(0)
+            .cmp(&b.get(i).copied().unwrap_or(0));
         if ordering != Ordering::Equal {
             return ordering;
         }
@@ -73,7 +89,10 @@ pub fn compare(a: &str, b: &str) -> Ordering {
 /// True for a plain release version: three dot-separated numbers ("0.4.3").
 pub fn is_plain(version: &str) -> bool {
     let parts: Vec<&str> = version.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.len() <= 6 && part.bytes().all(|b| b.is_ascii_digit()))
+    parts.len() == 3
+        && parts.iter().all(|part| {
+            !part.is_empty() && part.len() <= 6 && part.bytes().all(|b| b.is_ascii_digit())
+        })
 }
 
 #[cfg(test)]

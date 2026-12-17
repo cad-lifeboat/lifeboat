@@ -183,7 +183,9 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                     };
                     let Ok(meta) = std::fs::metadata(&record.path) else {
                         // A damaged list says more; keep that notice.
-                        state.notice.get_or_insert("A saved file is missing; it will be exported again.");
+                        state
+                            .notice
+                            .get_or_insert("A saved file is missing; it will be exported again.");
                         continue;
                     };
                     let size = row

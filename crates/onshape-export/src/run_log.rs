@@ -1,5 +1,9 @@
 use crate::Event;
-use std::{fs::{File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::Path};
+use std::{
+    fs::{File, OpenOptions},
+    io::{Read, Seek, SeekFrom, Write},
+    path::Path,
+};
 
 pub(crate) const LIMIT: usize = 1024 * 1024;
 const NOTICE: &str = "Could not write the export log. Export will continue without logging.";
@@ -16,10 +20,17 @@ impl<'a> RunLog<'a> {
     pub(crate) fn open(folder: &Path, events: &'a dyn Fn(Event)) -> Self {
         let opened = (|| -> std::io::Result<(File, File, usize)> {
             // A competing run on this folder logs nothing.
-            let lock = OpenOptions::new().create(true).truncate(false).write(true)
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
                 .open(folder.join("lifeboat-onshape.log.lock"))?;
             lock.try_lock().map_err(std::io::Error::other)?;
-            let mut file = OpenOptions::new().create(true).truncate(false).read(true).write(true)
+            let mut file = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .read(true)
+                .write(true)
                 .open(folder.join("lifeboat-onshape.log"))?;
             let metadata = file.metadata()?;
             if metadata.permissions().readonly() {
@@ -42,8 +53,15 @@ impl<'a> RunLog<'a> {
                 events,
             },
             Err(_) => {
-                events(Event::Step { text: NOTICE.into() });
-                Self { file: None, lock: None, size: 0, events }
+                events(Event::Step {
+                    text: NOTICE.into(),
+                });
+                Self {
+                    file: None,
+                    lock: None,
+                    size: 0,
+                    events,
+                }
             }
         }
     }
@@ -52,7 +70,10 @@ impl<'a> RunLog<'a> {
         file.seek(SeekFrom::End(-(keep as i64)))?;
         let mut tail = Vec::with_capacity(keep);
         file.read_to_end(&mut tail)?;
-        let start = tail.iter().position(|&b| b == b'\n').map_or(tail.len(), |n| n + 1);
+        let start = tail
+            .iter()
+            .position(|&b| b == b'\n')
+            .map_or(tail.len(), |n| n + 1);
         let tail = &tail[start..];
         file.seek(SeekFrom::Start(0))?;
         file.write_all(tail)?;
@@ -61,11 +82,15 @@ impl<'a> RunLog<'a> {
     }
 
     pub(crate) fn append(&mut self, line: &str) {
-        let Some(file) = self.file.as_mut() else { return };
+        let Some(file) = self.file.as_mut() else {
+            return;
+        };
         let result = (|| -> std::io::Result<()> {
             // Bound even a single unusually long name; preserve UTF-8 and the final newline.
             let mut end = line.len().min(LIMIT / 2 - 1);
-            while !line.is_char_boundary(end) { end -= 1; }
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
             let line = &line[..end];
             if self.size + line.len() + 1 > LIMIT {
                 self.size = Self::trim(file, LIMIT / 2)?;
@@ -78,7 +103,9 @@ impl<'a> RunLog<'a> {
         })();
         if result.is_err() {
             self.file = None;
-            (self.events)(Event::Step { text: NOTICE.into() });
+            (self.events)(Event::Step {
+                text: NOTICE.into(),
+            });
         }
     }
 }

@@ -111,7 +111,8 @@ fn links_file_text(bytes: &[u8]) -> Result<&str, String> {
         let line = bytes[..error.valid_up_to()]
             .iter()
             .filter(|&&byte| byte == b'\n')
-            .count() + 1;
+            .count()
+            + 1;
         format!("Invalid text encoding on line {line}. Save the links file as UTF-8.")
     })
 }
@@ -161,8 +162,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         if !links.is_empty() {
             return Err("Use either --links-file or command-line links.".into());
         }
-        let input = std::fs::read(file)
-            .map_err(|_| "Use --links-file with a readable text file.")?;
+        let input =
+            std::fs::read(file).map_err(|_| "Use --links-file with a readable text file.")?;
         validate_lines(links_file_text(&input)?, &mut links)?;
     } else {
         let mut validated = Vec::new();
@@ -190,7 +191,9 @@ fn plain_event(e: &Event) -> String {
         Event::Step { text } => text.clone(),
         Event::Progress { n, total } => format!("{n}/{total} Part Studios done"),
         Event::Request { count } => format!("Request {count}"),
-        Event::Allowance { remaining, .. } => format!("Onshape daily allowance remaining: {remaining}"),
+        Event::Allowance { remaining, .. } => {
+            format!("Onshape daily allowance remaining: {remaining}")
+        }
         Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
         Event::Paused { until } => format!("Paused until {until}"),
         Event::Saved { path } => format!("Saved {}", path.display()),
@@ -288,7 +291,8 @@ fn run() -> Result<i32, CliError> {
     };
     prepare_output(&out).map_err(|e| CliError::new("output_unwritable", e))?;
     let mut opts = Options::new(
-        prof.map(Ok).unwrap_or_else(profile)
+        prof.map(Ok)
+            .unwrap_or_else(profile)
             .map_err(|e| CliError::new("profile_unavailable", e))?,
         out,
     );
@@ -354,7 +358,9 @@ fn run() -> Result<i32, CliError> {
         e == "Install Google Chrome, or use Microsoft Edge, then open this app again."
     });
     // A halt (daily allowance, refusals, disk) leaves items unexported: not a success.
-    let failed = result.as_ref().is_ok_and(|s| s.failed > 0 || s.halted.is_some());
+    let failed = result
+        .as_ref()
+        .is_ok_and(|s| s.failed > 0 || s.halted.is_some());
     Ok(exit_code(
         failed,
         stopped,
@@ -382,9 +388,13 @@ fn main() {
     let json = std::env::args_os().skip(1).any(|arg| arg == "--json");
     if json {
         std::panic::set_hook(Box::new(|_| {
-            let _ = write_line(&mut io::stderr().lock(), &error_line(
-                "internal_error", "Run the command again. If it fails again, report the problem.",
-            ));
+            let _ = write_line(
+                &mut io::stderr().lock(),
+                &error_line(
+                    "internal_error",
+                    "Run the command again. If it fails again, report the problem.",
+                ),
+            );
         }));
     }
     let code = match run() {
@@ -485,7 +495,11 @@ mod tests {
                 assert_eq!(error.lines().count(), 1);
             }
         }
-        for wrapped in [format!("<{LINK}>"), format!("\"{LINK}\""), format!("[text]({LINK})")] {
+        for wrapped in [
+            format!("<{LINK}>"),
+            format!("\"{LINK}\""),
+            format!("[text]({LINK})"),
+        ] {
             if let Err(error) = validate_lines(&wrapped, &mut Vec::new()) {
                 assert!(error.contains("line 1"));
                 assert_eq!(error.lines().count(), 1);
@@ -507,12 +521,21 @@ mod tests {
     #[test]
     fn large_links_file_accepts_499_unique_links() {
         let input = (0..100_000)
-            .map(|n| format!("https://cad.onshape.com/documents/{:024x}/w/{:024x}\r\n", n % 499, 1))
+            .map(|n| {
+                format!(
+                    "https://cad.onshape.com/documents/{:024x}/w/{:024x}\r\n",
+                    n % 499,
+                    1
+                )
+            })
             .collect::<String>();
         let mut links = Vec::new();
         validate_lines(links_file_text(input.as_bytes()).unwrap(), &mut links).unwrap();
         assert_eq!(links.len(), 100_000);
-        assert_eq!(links.iter().collect::<std::collections::HashSet<_>>().len(), 499);
+        assert_eq!(
+            links.iter().collect::<std::collections::HashSet<_>>().len(),
+            499
+        );
     }
 
     #[test]

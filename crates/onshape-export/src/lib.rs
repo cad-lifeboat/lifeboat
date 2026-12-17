@@ -15,8 +15,8 @@ mod bundle;
 mod disk;
 mod fetch;
 mod links;
-mod run_log;
 mod name_key;
+mod run_log;
 mod text;
 pub use text::join_list;
 mod resume;
@@ -172,7 +172,13 @@ fn browser_running(p: &Path) -> bool {
     std::fs::read_to_string(p.join("DevToolsActivePort"))
         .ok()
         .and_then(|s| s.lines().next()?.parse::<u16>().ok())
-        .is_some_and(|port| std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(250)).is_ok())
+        .is_some_and(|port| {
+            std::net::TcpStream::connect_timeout(
+                &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+                Duration::from_millis(250),
+            )
+            .is_ok()
+        })
 }
 pub fn export(
     links: &[String],
@@ -694,13 +700,12 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
 }
 fn live_processes() -> Option<std::collections::HashSet<u32>> {
     #[cfg(windows)]
-    let output = browser::helper_output(std::process::Command::new("tasklist")
-        .args(["/FO", "CSV", "/NH"]))
-        .ok()?;
+    let output =
+        browser::helper_output(std::process::Command::new("tasklist").args(["/FO", "CSV", "/NH"]))
+            .ok()?;
     #[cfg(not(windows))]
-    let output = browser::helper_output(std::process::Command::new("ps")
-        .args(["-e", "-o", "pid="]))
-        .ok()?;
+    let output =
+        browser::helper_output(std::process::Command::new("ps").args(["-e", "-o", "pid="])).ok()?;
     if !output.status.success() {
         return None;
     }

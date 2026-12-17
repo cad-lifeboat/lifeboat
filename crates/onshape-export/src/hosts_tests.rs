@@ -1713,10 +1713,7 @@ fn browser_immediate_exit_and_control_port_deadline() {
     )
     .err()
     .expect("browser should exit");
-    assert!(
-        error.contains("closed before it was ready"),
-        "{error}"
-    );
+    assert!(error.contains("closed before it was ready"), "{error}");
     use std::os::unix::fs::PermissionsExt;
     let script = profile.join("browser");
     std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").unwrap();
