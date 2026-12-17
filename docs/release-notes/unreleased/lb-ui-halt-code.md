@@ -1,0 +1,1 @@
+- When an Onshape export halts, the app says why in one sentence (allowance used up, disk full, signed out, network, or other) and what to do.

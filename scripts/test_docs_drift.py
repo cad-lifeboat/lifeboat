@@ -181,7 +181,7 @@ class DocsDriftTests(unittest.TestCase):
             name = re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
             expected.add(name)
             self.assertIn(name, rows)
-            fields = set(re.findall(r'(\w+):', body))
+            fields = set(re.findall(r'(\w+):(?!:)', body))
             if name == 'error':
                 # The CLI adapts library errors without changing the app's Event schema.
                 error_line = cli.split('fn json_event', 1)[1].split('struct CliError', 1)[0]
