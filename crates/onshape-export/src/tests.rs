@@ -210,6 +210,94 @@ impl Transport for Fake {
     }
 }
 #[test]
+fn moved_document_is_already_on_disk_without_another_download() {
+    struct MovedDocument {
+        fake: Fake,
+        parent: &'static str,
+        listing_only: bool,
+        document_reads: usize,
+    }
+    impl Transport for MovedDocument {
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            let document = path == format!("/documents/{ID}");
+            if self.listing_only {
+                assert_eq!(method, "GET");
+                assert!(!binary);
+                assert!(
+                    document
+                        || path.ends_with("sessioninfo")
+                        || path.ends_with("currentmicroversion")
+                        || path.ends_with("elements"),
+                    "unexpected export request after a folder move: {path}"
+                );
+            }
+            let mut response = self.fake.call(method, path, query, body, binary)?;
+            if document {
+                self.document_reads += 1;
+                response.text = json!({"name":"Document", "parentId":self.parent}).to_string();
+            }
+            Ok(response)
+        }
+    }
+
+    // Both sketch bundles and bundles with a companion STEP use a flat output layout.
+    for step in [false, true] {
+        let path = dir();
+        let mut opts = Options::new(path.join("profile"), path.clone());
+        opts.state_file = Some(path.join("state"));
+        opts.min_interval = Duration::ZERO;
+        opts.save_step = true;
+        let mut transport = MovedDocument {
+            fake: Fake {
+                limited: false,
+                missing_configuration: false,
+                step,
+                downloaded: false,
+            },
+            parent: "0123456789abcdef01234568",
+            listing_only: false,
+            document_reads: 0,
+        };
+        let run = |transport: &mut MovedDocument| {
+            export_with_transport(
+                &[link()],
+                &opts,
+                &|_| {},
+                Arc::new(AtomicBool::new(false)),
+                transport,
+                &FakeClock(RefCell::new(UNIX_EPOCH)),
+            )
+            .unwrap()
+        };
+        assert_eq!(run(&mut transport).saved, 1);
+        assert_eq!(transport.fake.downloaded, step);
+        let before = crash_fixture::snapshot(&path);
+        assert_eq!(before.len(), if step { 2 } else { 1 });
+        assert!(path.join("Document - Part Studio.onshape-bundle").is_file());
+        let log_path = path.join("lifeboat-onshape.log");
+        let log_before = std::fs::read_to_string(&log_path).unwrap();
+
+        transport.parent = "0123456789abcdef01234569";
+        transport.listing_only = true;
+        transport.fake.downloaded = false;
+        let result = run(&mut transport);
+        assert_eq!((result.saved, result.skipped, result.failed), (0, 1, 0));
+        assert_eq!(transport.document_reads, 2);
+        assert!(!transport.fake.downloaded);
+        assert_eq!(crash_fixture::snapshot(&path), before);
+        let log_after = std::fs::read_to_string(log_path).unwrap();
+        assert!(log_after[log_before.len()..].contains("saved"));
+    }
+}
+
+#[test]
 fn full_export_and_retry() {
     let p = dir();
     let mut opts = Options::new(p.join("profile"), p.clone());
