@@ -42,3 +42,5 @@ allowance or long rate-limit hold), `disk_full` (no space), `signed_out`
 server unavailability), and `other` (missing output folder or any other repeated
 refusal). Only fixed codes are logged, never the halt message.
 Existing lines from older versions are retained until normal log rotation.
+
+The state (progress) file guide covers the file, its rename journal, safe deletions, and moving a folder: [docs/onshape-state.md](../../docs/onshape-state.md).

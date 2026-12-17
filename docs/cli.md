@@ -21,7 +21,7 @@ succeed anywhere before `--`, even when other options are invalid. If both are
 present, the first one wins. Links files must be readable text files containing
 at least one link. `--out` must name a folder, not a file.
 
-The state file is for `onshape-export` itself; its contents may change between versions.
+The state file is for `onshape-export` itself; its contents may change between versions. See [the state file guide](onshape-state.md) for where it lives, what is safe to delete, and moving an output folder.
 
 ## JSON output
 
