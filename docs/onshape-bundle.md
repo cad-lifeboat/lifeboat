@@ -41,7 +41,8 @@ are committed separately: an error saving the sidecar can leave a valid bundle.
 
 The output folder can also contain `lifeboat-onshape.log` and
 `.onshape-export-state.json`. These are local export bookkeeping, not ZIP
-members.
+members. See the [support log format](../crates/onshape-export/README.md#support-log-format)
+for hashed item ids, outcomes, byte sizes, and elapsed seconds.
 
 ## Manifest fields
 
