@@ -245,6 +245,12 @@ fn json_event(event: &Event) -> String {
     }
 }
 
+fn finished_line(event: &Event, code: i32) -> String {
+    let mut value = serde_json::json!(event);
+    value["exit_code"] = code.into();
+    value.to_string()
+}
+
 struct CliError {
     reason: &'static str,
     message: String,
@@ -255,7 +261,7 @@ impl CliError {
     }
 }
 
-fn run() -> Result<i32, CliError> {
+fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| {
@@ -320,13 +326,22 @@ fn run() -> Result<i32, CliError> {
                 Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),
                 _ => {}
             }
+            if matches!(&e, Event::Finished { .. }) {
+                *terminal.borrow_mut() = Some(e);
+                return;
+            }
             if output_error.get().is_none() {
                 let line = if json {
                     json_event(&e)
                 } else {
                     plain_event(&e)
                 };
-                if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+                let written = if json {
+                    write_line(&mut io::stdout().lock(), &line)
+                } else {
+                    write_line(&mut io::stderr().lock(), &line)
+                };
+                if let Err(error) = written {
                     output_error.set(Some(error.kind()));
                     output_cancel.store(true, Ordering::Relaxed);
                 }
@@ -387,7 +402,8 @@ fn main() {
             ));
         }));
     }
-    let code = match run() {
+    let terminal = std::cell::RefCell::new(None);
+    let code = match run(&terminal) {
         Ok(code) => code,
         Err(error) => {
             let line = if json {
@@ -404,6 +420,35 @@ fn main() {
             2
         }
     };
+    // Help and version return success without an export summary.
+    if (json && code != 0) || terminal.borrow().is_some() {
+        let event = terminal.into_inner().unwrap_or(Event::Finished {
+            saved: 0,
+            failed: 0,
+            skipped: 0,
+            renamed: 0,
+            stopped: false,
+        });
+        let line = if json {
+            finished_line(&event, code)
+        } else {
+            plain_event(&event)
+        };
+        if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
+            let (reason, message) = output_failure(error.kind());
+            let line = if json {
+                error_line(reason, message)
+            } else {
+                message.into()
+            };
+            let _ = write_line(&mut io::stderr().lock(), &line);
+            std::process::exit(if error.kind() == io::ErrorKind::BrokenPipe {
+                130
+            } else {
+                5
+            });
+        }
+    }
     std::process::exit(code);
 }
 #[cfg(test)]
@@ -414,6 +459,83 @@ mod tests {
     }
     const LINK: &str =
         "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn finished_line_carries_a_failing_exit_code() {
+        // Release builds abort on panic, so no exit code is caught; any failing code is carried.
+        let code = 101;
+        let event = Event::Finished {
+            saved: 0,
+            failed: 0,
+            skipped: 0,
+            renamed: 0,
+            stopped: false,
+        };
+        let mut stdout = Vec::new();
+        write_line(&mut stdout, &finished_line(&event, code)).unwrap();
+        let text = String::from_utf8(stdout).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        assert_eq!(value["type"], "finished");
+        assert_eq!(value["exit_code"], 101);
+    }
+    #[test]
+    fn event_schema_matches_documentation_and_preserves_unicode() {
+        let name = "部品 café 🛟\n\"quoted\"";
+        let events = [
+            Event::Step { text: name.into() },
+            Event::Progress { n: 1, total: 2 },
+            Event::Request { count: 3 },
+            Event::SignInNeeded,
+            Event::Paused {
+                until: "2026-12-16T12:00:00Z".into(),
+            },
+            Event::Saved {
+                path: PathBuf::from(name),
+            },
+            Event::NoStep {
+                part_studio: name.into(),
+            },
+            Event::Error { plain: name.into() },
+            Event::Finished {
+                saved: 1,
+                failed: 2,
+                skipped: 3,
+                renamed: 0,
+                stopped: true,
+            },
+        ];
+        let doc = include_str!("../../../../docs/cli.md");
+        for event in events {
+            let line = if matches!(&event, Event::Finished { .. }) {
+                finished_line(&event, 130)
+            } else {
+                json_event(&event)
+            };
+            assert_eq!(line.lines().count(), 1);
+            let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+            let kind = value["type"].as_str().unwrap();
+            let row = doc
+                .lines()
+                .find(|row| row.starts_with(&format!("| `{kind}` |")))
+                .unwrap();
+            for key in value
+                .as_object()
+                .unwrap()
+                .keys()
+                .filter(|key| *key != "type")
+            {
+                assert!(row.contains(&format!("`{key}`")), "{kind}: {key}");
+            }
+            for key in ["text", "path", "part_studio", "plain", "message"] {
+                if let Some(text) = value.get(key) {
+                    assert_eq!(text, name);
+                }
+            }
+            if kind == "finished" {
+                assert_eq!(value["exit_code"], 130);
+            }
+        }
+    }
     #[test]
     fn error_events_keep_plain_and_add_reason() {
         let event = Event::Error {

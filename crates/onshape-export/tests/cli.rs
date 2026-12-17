@@ -32,7 +32,15 @@ impl Drop for Temp {
 }
 fn invalid(out: Output) {
     assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    if stdout.starts_with('{') {
+        let event: serde_json::Value = serde_json::from_str(stdout.trim_end()).unwrap();
+        assert_eq!(event["type"], "finished");
+        assert_eq!(event["exit_code"], 2);
+    } else {
+        // Without --json an argument error prints its one line on stderr and nothing on stdout.
+        assert!(stdout.is_empty(), "{stdout}");
+    }
     let text = String::from_utf8(out.stderr).unwrap();
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(!text.trim().is_empty());
@@ -124,6 +132,8 @@ fn json_startup_failure_and_unicode_paths() {
     assert_eq!(events[0]["plain"], events[0]["message"]);
     assert_eq!(events[1]["type"], "finished");
     assert_eq!(events[1]["renamed"], 0);
+
+    assert_eq!(events[1]["exit_code"], out.status.code().unwrap());
 }
 
 #[test]
@@ -168,7 +178,9 @@ fn json_preflight_errors_have_stable_reasons() {
     ] {
         let out = temp.run(&args);
         assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty());
+        let final_event: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(final_event["type"], "finished");
+        assert_eq!(final_event["exit_code"], out.status.code().unwrap());
         let text = String::from_utf8(out.stderr).unwrap();
         assert_eq!(text.lines().count(), 1);
         let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
@@ -240,4 +252,16 @@ fn option_edge_cases() {
     for flag in ["--help", "-h", "--version", "-V"] {
         invalid(temp.run(&["--out", "out", "--", flag]));
     }
+}
+
+#[test]
+fn plain_export_stdout_contains_only_summary() {
+    let temp = Temp::new();
+    std::fs::write(temp.0.join("profile"), b"keep").unwrap();
+    let out = temp.run(&["--out", "out", "--profile", "profile", LINK]);
+    assert_eq!(out.status.code(), Some(5));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1);
+    assert!(stdout.starts_with("Finished:"));
+    assert!(!out.stderr.is_empty());
 }
