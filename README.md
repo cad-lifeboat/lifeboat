@@ -139,6 +139,8 @@ files. See [Updating the built-in Fusion add-in](docs/releases.md#updating-the-b
 
 `python3 scripts/release.py new-notes <x.y.z> [--fbe <a.b.c>]` creates release notes
 with summary and Fusion placeholders plus the latest download and first-run instructions.
+It collects [pending change fragments](docs/releases.md#change-notes-before-release)
+under Changes and deletes the collected files.
 Use `--fbe` to name the built-in Fusion Bulk Export version and link its release.
 Existing notes are never overwritten. Fill in the placeholders before tagging.
 

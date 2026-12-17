@@ -17,7 +17,7 @@ LATEST_URL = 'https://api.github.com/repos/cad-lifeboat/lifeboat/releases/latest
 
 
 def new_notes(root, version, fbe=None):
-    """Scaffold notes using the newest release's installation instructions."""
+    """Scaffold notes from pending fragments and the newest installation instructions."""
     for value in (version, fbe):
         if value is not None and not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
             raise ValueError('Expected a stable x.y.z version')
@@ -46,9 +46,19 @@ def new_notes(root, version, fbe=None):
         fusion = (f'**Fusion Bulk Export {fbe}** is the built-in add-in '
                   '(CAD Lifeboat still installs a newer release when one is out). '
                   f'See its [release notes](https://github.com/cad-lifeboat/fusion-bulk-export/releases/tag/v{fbe}).')
-    content = f'TODO: Summarize this release.\n\n## Fusion\n\n{fusion}\n\n{instructions}\n'
+    fragments = sorted((directory / 'unreleased').glob('*.md'))
+    bullets = []
+    for fragment in fragments:
+        bullet = fragment.read_text(encoding='utf-8').strip()
+        if fragment.is_symlink() or not re.fullmatch(r'- [^\s].*', bullet):
+            raise ValueError(f'Expected one nonempty "- " bullet in {fragment}')
+        bullets.append(bullet)
+    changes = '## Changes\n\n' + ('\n'.join(bullets) if bullets else 'TODO: Describe changes.')
+    content = f'TODO: Summarize this release.\n\n## Fusion\n\n{fusion}\n\n{changes}\n\n{instructions}\n'
     with destination.open('x', encoding='utf-8') as output:
         output.write(content)
+    for fragment in fragments:
+        fragment.unlink()
     return destination
 
 
@@ -417,7 +427,7 @@ def add_mac(root, tag, dmg, output=None, get=None):
 
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'add-mac'])
+    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'notes', 'add-mac'])
     parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
     parser.add_argument('--fbe', help='Built-in Fusion Bulk Export version (x.y.z)')
     parser.add_argument('--tag')
@@ -438,7 +448,11 @@ def build_parser():
 if __name__ == '__main__':
     parser = build_parser()
     args = parser.parse_args()
-    if args.command == 'new-notes':
+    if args.command in ('new-notes', 'notes'):
+        if args.command == 'notes':
+            if args.version or not args.tag or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', args.tag):
+                parser.error('notes requires --tag vX.Y.Z and no positional version')
+            args.version = args.tag[1:]
         if not args.version:
             parser.error('new-notes requires a version')
         try:

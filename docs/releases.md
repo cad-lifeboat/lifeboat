@@ -1,3 +1,15 @@
+## Change notes before release
+
+For each change, add a fragment, never a CHANGELOG.md: create
+`docs/release-notes/unreleased/<topic>.md` with one nonempty Markdown bullet
+on a single line starting with `- `. Choose a descriptive topic filename.
+Run `python3 scripts/release.py notes --tag vX.Y.Z [--fbe A.B.C]` to create
+`docs/release-notes/vX.Y.Z.md`; it gathers fragments in filename order under
+`## Changes` and deletes them after writing the notes. The existing
+`new-notes X.Y.Z` command does the same. Existing release notes are never
+overwritten. Review the collected changes and fill in the summary and Fusion
+placeholders before tagging; with no fragments, fill in the Changes placeholder too.
+
 # Release review in one command
 
 After tagging, run `python3 scripts/release.py review --tag vX.Y.Z` from the
