@@ -4048,3 +4048,59 @@ fn item_log_format_has_stable_private_id_bytes_and_seconds() {
         assert!(!text.contains(secret));
     }
 }
+
+#[test]
+fn summary_halt_codes_never_include_messages() {
+    let cases = [
+        (HaltCode::Limit, "limit"),
+        (HaltCode::DiskFull, "disk_full"),
+        (HaltCode::SignedOut, "signed_out"),
+        (HaltCode::Network, "network"),
+        (HaltCode::Other, "other"),
+    ];
+    for (code, expected) in cases {
+        let summary = Summary {
+            halted: Some("PRIVATE reply\twith a path /private/output\nand a document name".into()),
+            ..Summary::default()
+        };
+        let outcome = summary_outcome(&summary, code);
+        assert_eq!(
+            outcome,
+            format!("summary saved=0;failed=0;skipped=0;renamed=0;halted={expected}")
+        );
+        assert!(!outcome.contains("PRIVATE"));
+        assert!(!outcome.contains("/private/output"));
+        assert!(!outcome.contains('\t'));
+        assert!(!outcome.contains('\n'));
+    }
+}
+
+#[test]
+fn repeated_refusal_codes_are_fixed() {
+    for (error, expected) in [
+        (
+            "Onshape refused access to this document. private reply",
+            "signed_out",
+        ),
+        (
+            "Could not reach Onshape after three retries. private reply",
+            "network",
+        ),
+        (
+            "Onshape is unavailable after two retries. private reply",
+            "network",
+        ),
+        ("Unexpected private reply", "other"),
+    ] {
+        assert_eq!(HaltCode::refusal(error).as_str(), expected);
+    }
+}
+
+#[test]
+fn summary_finished_and_stopped_keep_their_states() {
+    let mut summary = Summary::default();
+    assert!(summary_outcome(&summary, HaltCode::Other).ends_with(";finished"));
+    summary.stopped = true;
+    summary.halted = Some("private reply".into());
+    assert!(summary_outcome(&summary, HaltCode::Limit).ends_with(";stopped"));
+}

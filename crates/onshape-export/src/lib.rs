@@ -118,6 +118,53 @@ pub struct Summary {
     pub renamed: usize,
     pub stopped: bool,
 }
+// Classify at the halt site, before adding any user-facing context.
+#[derive(Clone, Copy)]
+enum HaltCode {
+    Limit,
+    DiskFull,
+    SignedOut,
+    Network,
+    Other,
+}
+impl HaltCode {
+    fn refusal(error: &str) -> Self {
+        if error.starts_with("Onshape refused access to this document.") {
+            Self::SignedOut
+        } else if error.starts_with("Could not reach Onshape")
+            || error.starts_with("Onshape is unavailable")
+        {
+            Self::Network
+        } else {
+            Self::Other
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Limit => "limit",
+            Self::DiskFull => "disk_full",
+            Self::SignedOut => "signed_out",
+            Self::Network => "network",
+            Self::Other => "other",
+        }
+    }
+}
+
+fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
+    let state = if summary.stopped {
+        "stopped".to_owned()
+    } else if summary.halted.is_some() {
+        format!("halted={}", halt_code.as_str())
+    } else {
+        "finished".to_owned()
+    };
+    format!(
+        "summary saved={};failed={};skipped={};renamed={};{state}",
+        summary.saved, summary.failed, summary.skipped, summary.renamed,
+    )
+}
+
 /// The text with exactly one period at its end.
 fn sentence(text: &str) -> String {
     format!("{}.", text.trim_end_matches('.'))
@@ -275,6 +322,7 @@ pub fn export_with_free_space(
     let mut log = run_log::RunLog::open(&opts.out_dir, events);
     let run_started = clock.now();
     let mut summary = Summary::default();
+    let mut halt_code = HaltCode::Other;
     let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
     let run = (|| -> Result<(), String> {
@@ -400,6 +448,7 @@ pub fn export_with_free_space(
                         }
                         if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
                             let plain = format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
+                            halt_code = HaltCode::refusal(&e);
                             summary.halted = Some(plain.clone());
                             events(Event::Error { plain });
                             return Ok(());
@@ -564,6 +613,7 @@ pub fn export_with_free_space(
                             }
                             if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
                                 let plain = format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
+                                halt_code = HaltCode::refusal(&e);
                                 summary.halted = Some(plain.clone());
                                 events(Event::Error { plain });
                                 return Ok(());
@@ -588,6 +638,11 @@ pub fn export_with_free_space(
             if let Some(reason) = disk::halt_reason(&e).or(gone) {
                 summary.failed += 1;
                 summary.record_failure(reason);
+                halt_code = if reason == disk::FULL {
+                    HaltCode::DiskFull
+                } else {
+                    HaltCode::Other
+                };
                 summary.halted = Some(reason.into());
                 events(Event::Error {
                     plain: reason.into(),
@@ -606,6 +661,7 @@ pub fn export_with_free_space(
                     format!("{} Part Studios", summary.saved)
                 };
                 let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
+                halt_code = HaltCode::Limit;
                 summary.halted = Some(message.clone());
                 events(Event::Error { plain: message });
             } else {
@@ -619,14 +675,7 @@ pub fn export_with_free_space(
         &mut log,
         clock,
         ("", "", ""),
-        &format!(
-            "summary saved={};failed={};skipped={};renamed={};{}",
-            summary.saved,
-            summary.failed,
-            summary.skipped,
-            summary.renamed,
-            if summary.stopped { "stopped" } else if summary.halted.is_some() { "halted" } else { "finished" }
-        ),
+        &summary_outcome(&summary, halt_code),
         None,
         run_started,
     );
