@@ -426,6 +426,7 @@ fn main() {
             saved: 0,
             failed: 0,
             skipped: 0,
+            renamed: 0,
             stopped: false,
         });
         let line = if json {
@@ -466,6 +467,7 @@ mod tests {
             saved: 0,
             failed: 0,
             skipped: 0,
+            renamed: 0,
             stopped: false,
         };
         let mut stdout = Vec::new();
@@ -498,6 +500,7 @@ mod tests {
                 saved: 1,
                 failed: 2,
                 skipped: 3,
+                renamed: 0,
                 stopped: true,
             },
         ];
