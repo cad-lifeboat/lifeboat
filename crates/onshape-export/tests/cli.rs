@@ -131,6 +131,8 @@ fn json_startup_failure_and_unicode_paths() {
     assert!(!events[0]["message"].as_str().unwrap().is_empty());
     assert_eq!(events[0]["plain"], events[0]["message"]);
     assert_eq!(events[1]["type"], "finished");
+    assert_eq!(events[1]["renamed"], 0);
+
     assert_eq!(events[1]["exit_code"], out.status.code().unwrap());
 }
 

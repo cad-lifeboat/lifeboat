@@ -611,8 +611,8 @@ function beginRun(job) {
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved.';
+    const { saved, failed, skipped, renamed } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.';
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
@@ -727,7 +727,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0 };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0 };
       break;
     case 'ended':
       endRun(ev.state, ev.message);
