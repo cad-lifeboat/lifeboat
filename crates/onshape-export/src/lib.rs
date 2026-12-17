@@ -24,6 +24,8 @@ mod resume;
 #[cfg(test)]
 mod test_support;
 mod time;
+mod verify;
+pub use verify::{verify, VerifyReport};
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};

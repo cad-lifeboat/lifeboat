@@ -265,3 +265,43 @@ fn plain_export_stdout_contains_only_summary() {
     assert!(stdout.starts_with("Finished:"));
     assert!(!out.stderr.is_empty());
 }
+
+#[test]
+fn verify_reports_counts_and_exit_codes() {
+    let temp = Temp::new();
+    let out = temp.0.join("out");
+    std::fs::create_dir(&out).unwrap();
+    let step = out.join("a.step");
+    std::fs::write(&step, b"ISO-10303-21;\nEND-ISO-10303-21;\n").unwrap();
+    let bad = out.join("b.step");
+    std::fs::write(&bad, b"nothing").unwrap();
+    let state = out.join(".onshape-export-state.json");
+    let row = |path: &std::path::Path| {
+        serde_json::json!({"document": "d", "element": "e", "microversion": "m", "path": path})
+    };
+    std::fs::write(&state, serde_json::json!([row(&step)]).to_string()).unwrap();
+    let ok = temp.run(&["--verify", "out"]);
+    assert_eq!(ok.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(ok.stdout).unwrap(),
+        "Verified: 1 checked, 0 missing, 0 changed, 0 bad bundles, 0 bad STEP\n"
+    );
+    std::fs::write(&state, serde_json::json!([row(&step), row(&bad)]).to_string()).unwrap();
+    let out = temp.run(&["--verify", "out", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
+    let event: serde_json::Value = serde_json::from_str(stdout.trim_end()).unwrap();
+    assert_eq!(event["type"], "finished");
+    assert_eq!(event["checked"], 2);
+    assert_eq!(event["bad_step"], 1);
+    assert_eq!(event["missing"], 0);
+    assert_eq!(event["exit_code"], 1);
+    // No state file: an error, still one finished object in JSON.
+    std::fs::remove_file(&state).unwrap();
+    let out = temp.run(&["--verify", "out", "--json"]);
+    assert_eq!(out.status.code(), Some(2));
+    let event: serde_json::Value =
+        serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim_end()).unwrap();
+    assert_eq!(event["exit_code"], 2);
+}
