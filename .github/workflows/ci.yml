@@ -23,6 +23,8 @@ jobs:
           python-version: "3.12"
       - name: Serial comma check
         run: python scripts/check_serial_commas.py
+      - name: Release note fragments
+        run: python scripts/check_release_notes.py
       - run: python scripts/release.py check
       - name: All script tests
         run: python -m unittest discover -s scripts -p "test_*.py"
