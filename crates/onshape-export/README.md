@@ -36,5 +36,9 @@ places and measures the item attempt including retries; document listing
 failures measure discovery and use the selected element id or an empty element.
 The final line uses the hash of three empty strings, `-` bytes, total run seconds,
 and a `summary saved=N;failed=N;skipped=N;renamed=N;STATE` outcome, where STATE
-is `finished`, `halted`, or `stopped`. It never includes the halt reason.
+is `finished`, `halted=<code>`, or `stopped`. Codes are `limit` (request
+allowance or long rate-limit hold), `disk_full` (no space), `signed_out`
+(repeated access refusal after sign-in), `network` (repeated connection or
+server unavailability), and `other` (missing output folder or any other repeated
+refusal). Only fixed codes are logged, never the halt message.
 Existing lines from older versions are retained until normal log rotation.
