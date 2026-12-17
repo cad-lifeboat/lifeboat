@@ -1486,6 +1486,26 @@ test('Onshape final summaries use exporter counts once and replace transient pro
   });
 });
 
+test('a halt code in the finished event gives one plain sentence', async t => {
+  const cases = {
+    limit: /0 saved, 0 failed, 0 already saved\. Onshape's request allowance is used up; continue later\.$/,
+    disk_full: /disk is full/,
+    signed_out: /Sign in to Onshape again/,
+    network: /could not be reached/,
+    other: /stopped early/,
+    unknown_code: /stopped early/,
+  };
+  for (const [halted, expected] of Object.entries(cases)) await t.test(halted, () => {
+    const a = app();
+    a.run('beginRun(null)');
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 0, failed: 0, skipped: 0, halted }) + ')');
+    a.run('handleEvent(' + JSON.stringify({ type: 'ended', state: 'failed', message: 'Saved 0 Part Studios. PRIVATE detail.' }) + ')');
+    const text = a.el('o-step-text').textContent;
+    assert.match(text, expected);
+    assert.doesNotMatch(text, /PRIVATE/);
+  });
+});
+
  test('damaged and future pace settings reset visibly without rewriting storage', () => {
   for (const value of ['', '{', 'future', 'null']) {
     const storage = new Map([['onshape-pace', value]]);
