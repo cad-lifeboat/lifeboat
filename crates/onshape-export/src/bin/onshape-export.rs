@@ -588,6 +588,7 @@ mod tests {
                 plain: "Could not save".into(),
             },
             Event::Finished {
+                renamed: 2,
                 skipped: 0,
                 saved: 1,
                 failed: 0,
@@ -614,6 +615,9 @@ mod tests {
             let value: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
             assert!(value.is_object());
             assert_eq!(value["type"], kind);
+            if kind == "finished" {
+                assert_eq!(value["renamed"], 2);
+            }
         }
         assert!(plain_event(&Event::Request { count: 3 }).contains('3'));
         assert!(plain_event(&Event::Paused {

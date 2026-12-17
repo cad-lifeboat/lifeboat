@@ -63,6 +63,7 @@ pub enum Event {
         plain: String,
     },
     Finished {
+        renamed: usize,
         skipped: usize,
         saved: usize,
         failed: usize,
@@ -215,6 +216,7 @@ pub fn export(
     if let Err(e) = &result {
         events(Event::Error { plain: e.clone() });
         events(Event::Finished {
+            renamed: 0,
             skipped: 0,
             saved: 0,
             failed: 1,
@@ -643,6 +645,7 @@ pub fn export_with_free_space(
         }
     }
     events(Event::Finished {
+        renamed: summary.renamed,
         skipped: summary.skipped,
         saved: summary.saved,
         failed: summary.failed,
