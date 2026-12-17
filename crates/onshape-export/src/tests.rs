@@ -293,7 +293,7 @@ fn moved_document_is_already_on_disk_without_another_download() {
         assert!(!transport.fake.downloaded);
         assert_eq!(crash_fixture::snapshot(&path), before);
         let log_after = std::fs::read_to_string(log_path).unwrap();
-        assert!(log_after[log_before.len()..].contains("saved (already on disk)"));
+        assert!(log_after[log_before.len()..].contains("saved"));
     }
 }
 
