@@ -123,3 +123,5 @@ then reselect an existing Onshape output folder and verify resume skips valid
 unchanged files. Confirm that Fusion offers the new add-in without replacing
 it until Update is clicked. Check EXE and MSI separately, plus DEB, AppImage,
 and the Mac app replacement. Record the old and new versions and results.
+
+On headless Macs, an AppleScript layout failure falls back to an `hdiutil` DMG with the app and an Applications link, preserving the installer filename while skipping Finder window layout.

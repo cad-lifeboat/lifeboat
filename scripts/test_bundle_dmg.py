@@ -4,6 +4,7 @@ import pathlib
 import plistlib
 import subprocess
 import unittest
+import tempfile
 from unittest.mock import patch
 
 from bundle_dmg import bundle, detach_leftovers
@@ -12,6 +13,54 @@ from bundle_dmg import bundle, detach_leftovers
 class DmgRetryTests(unittest.TestCase):
     def result(self, code, output=b""):
         return subprocess.CompletedProcess([], code, output)
+
+    @patch("bundle_dmg.subprocess.run")
+    def test_layout_failure_builds_headless_image(self, run):
+        for failure in (b"AppleScript error -10810", b"Failed running AppleScript"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temporary:
+                root = pathlib.Path(temporary)
+                dmg = root / "universal-apple-darwin/release/bundle/dmg"
+                dmg.mkdir(parents=True)
+                app = dmg.parent / "macos/CAD Lifeboat.app"
+                (app / "Contents").mkdir(parents=True)
+                (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                    "CFBundleShortVersionString": "1.2.3",
+                }))
+                leftover = dmg / "rw.CAD Lifeboat.dmg"
+                leftover.touch()
+                images = {"images": [{
+                    "image-path": str(leftover),
+                    "system-entities": [{"mount-point": "/Volumes/leftover"}],
+                }]}
+
+                def fake_run(command, **kwargs):
+                    if command == ["bundle"]:
+                        return self.result(1, failure)
+                    if command == ["hdiutil", "info", "-plist"]:
+                        return self.result(0, plistlib.dumps(images))
+                    if command == ["hdiutil", "detach", "-force", "/Volumes/leftover"]:
+                        self.assertTrue(leftover.exists())
+                        return self.result(0)
+                    self.assertEqual(command[:4], ["hdiutil", "create", "-volname", "CAD Lifeboat"])
+                    stage = pathlib.Path(command[5])
+                    self.assertTrue((stage / "CAD Lifeboat.app/Contents/Info.plist").is_file())
+                    self.assertEqual((stage / "Applications").readlink(), pathlib.Path("/Applications"))
+                    self.assertFalse(leftover.exists())
+                    self.assertEqual(command[6:], ["-fs", "HFS+", "-format", "UDZO", "-ov",
+                        str(dmg / "CAD Lifeboat_1.2.3_universal.dmg")])
+                    return self.result(0)
+
+                run.reset_mock()
+                run.side_effect = fake_run
+                self.assertEqual(bundle(["bundle"], dmg), 0)
+                self.assertEqual(run.call_count, 4)
+
+    @patch("bundle_dmg.headless_dmg", return_value=6)
+    @patch("bundle_dmg.subprocess.run")
+    def test_fallback_failure_is_returned(self, run, fallback):
+        run.return_value = self.result(1, b"Failed running AppleScript")
+        self.assertEqual(bundle(["bundle"], pathlib.Path("bundle/dmg")), 6)
+        fallback.assert_called_once()
 
     @patch("bundle_dmg.detach_leftovers")
     @patch("bundle_dmg.subprocess.run")
