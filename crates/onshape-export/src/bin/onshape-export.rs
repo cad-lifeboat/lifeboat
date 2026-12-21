@@ -412,6 +412,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
 /// Set once `--verify` has printed its own summary, so `main` adds no second one.
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 
+const RENAME_PENDING: &str = "A rename was interrupted. Run the export again to finish it.";
 fn verify_folder(
     out: &std::path::Path,
     state: Option<PathBuf>,
@@ -425,7 +426,8 @@ fn verify_folder(
         serde_json::json!({
             "type": "finished", "checked": report.checked, "missing": report.missing,
             "changed": report.changed, "bad_bundles": report.bad_bundles,
-            "bad_step": report.bad_step, "exit_code": code,
+            "bad_step": report.bad_step, "rename_pending": report.rename_pending,
+            "exit_code": code,
         })
         .to_string()
     } else {
@@ -435,6 +437,9 @@ fn verify_folder(
         )
     };
     VERIFIED.store(true, Ordering::Relaxed);
+    if report.rename_pending && !json {
+        let _ = write_line(&mut io::stderr().lock(), RENAME_PENDING);
+    }
     if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
         let (reason, message) = output_failure(error.kind());
         let line = if json {

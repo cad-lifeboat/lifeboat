@@ -15,6 +15,9 @@ pub struct VerifyReport {
     pub bad_bundles: usize,
     /// STEP files without a valid ISO-10303-21 header and ending.
     pub bad_step: usize,
+    /// An interrupted rename left a valid plan beside the state file. Running the export again
+    /// finishes it. Files it moves are looked up at their old or new path.
+    pub rename_pending: bool,
 }
 impl VerifyReport {
     /// True when no recorded file has a problem.
@@ -105,6 +108,33 @@ fn valid_directory(path: &Path) -> bool {
     seen == count
 }
 
+/// Read the rename plan beside the state file without changing it. A missing or damaged plan
+/// gives `None`.
+fn pending_rename(state_file: &Path) -> Option<resume::Rename> {
+    let bytes = std::fs::read(resume::journal(state_file)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Where a recorded file is now: its recorded path, or the other end of a pending move.
+fn locate(path: PathBuf, plan: Option<&resume::Rename>) -> PathBuf {
+    if std::fs::metadata(&path).is_ok() {
+        return path;
+    }
+    plan.and_then(|plan| {
+        plan.moves.iter().find_map(|(old, new)| {
+            let other = if *old == path {
+                new
+            } else if *new == path {
+                old
+            } else {
+                return None;
+            };
+            std::fs::metadata(other).is_ok().then(|| other.clone())
+        })
+    })
+    .unwrap_or(path)
+}
+
 /// Check every file recorded in `state_file`. Reads only; counts files, never names.
 pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
     // Windows long paths need a full path, so a relative folder is resolved first.
@@ -112,7 +142,11 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
     let state_file = output_folder(&state_file)?;
     let bytes = std::fs::read(&state_file).map_err(|_| UNREADABLE.to_owned())?;
     let rows: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE.to_owned())?;
-    let mut report = VerifyReport::default();
+    let plan = pending_rename(&state_file);
+    let mut report = VerifyReport {
+        rename_pending: plan.is_some(),
+        ..Default::default()
+    };
     let mut seen = std::collections::HashSet::new();
     for row in &rows {
         let path = row
@@ -129,6 +163,7 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
                 continue;
             }
             report.checked += 1;
+            let path = locate(path, plan.as_ref());
             let Ok(meta) = std::fs::metadata(&path) else {
                 report.missing += 1;
                 continue;
@@ -272,6 +307,142 @@ mod tests {
         assert!(!valid_step(&step));
         std::fs::write(&step, b"ISO-10303-21;\nEND-ISO-10303-21; junk").unwrap();
         assert!(!valid_step(&step));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every file in the folder with its bytes, to prove verify changed nothing.
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut all: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    }
+    /// A saved pair named `old`, a state file recording it, and a plan moving it to `new`.
+    /// `moved` says how many of the two moves already happened.
+    fn pending(name: &str, moved: usize, plan: Option<&[u8]>) -> (PathBuf, PathBuf) {
+        let dir = tmp_dir(name);
+        let bytes = bundle_bytes();
+        let pair = |stem: &str| {
+            (
+                dir.join(format!("{stem}.onshape-bundle")),
+                dir.join(format!("{stem}.step")),
+            )
+        };
+        let (old, old_step) = pair("old");
+        let (new, new_step) = pair("new");
+        std::fs::write(&old, &bytes).unwrap();
+        std::fs::write(&old_step, STEP).unwrap();
+        let file = state(
+            &dir,
+            vec![row(&old, Some(&old_step), Some(bytes.len() as u64))],
+        );
+        let moves = [(&old, &new), (&old_step, &new_step)];
+        for (from, to) in moves.iter().take(moved) {
+            std::fs::rename(from, to).unwrap();
+        }
+        let plan = match plan {
+            Some(raw) => raw.to_vec(),
+            None => json!({"moves": moves, "state": []})
+                .to_string()
+                .into_bytes(),
+        };
+        std::fs::write(resume::journal(&file), plan).unwrap();
+        (dir, file)
+    }
+
+    #[test]
+    fn pending_rename_before_the_first_move() {
+        let (dir, file) = pending("verify-rename-0", 0, None);
+        let before = snapshot(&dir);
+        let report = verify(&file).unwrap();
+        assert_eq!(
+            report,
+            VerifyReport {
+                checked: 2,
+                rename_pending: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(snapshot(&dir), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_rename_between_the_two_moves() {
+        let (dir, file) = pending("verify-rename-1", 1, None);
+        let before = snapshot(&dir);
+        let report = verify(&file).unwrap();
+        assert_eq!(
+            report,
+            VerifyReport {
+                checked: 2,
+                rename_pending: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(snapshot(&dir), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pending_rename_after_both_moves() {
+        let (dir, file) = pending("verify-rename-2", 2, None);
+        let before = snapshot(&dir);
+        let report = verify(&file).unwrap();
+        assert_eq!(
+            report,
+            VerifyReport {
+                checked: 2,
+                rename_pending: true,
+                ..Default::default()
+            }
+        );
+        assert!(report.ok());
+        assert_eq!(snapshot(&dir), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_rename_plan_is_ignored() {
+        let (dir, file) = pending("verify-rename-bad", 2, Some(b"{\"moves\": [[\"a\""));
+        let before = snapshot(&dir);
+        let report = verify(&file).unwrap();
+        assert_eq!(
+            report,
+            VerifyReport {
+                checked: 2,
+                missing: 2,
+                ..Default::default()
+            }
+        );
+        assert_eq!(snapshot(&dir), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn no_rename_plan_leaves_moved_files_missing() {
+        let (dir, file) = pending("verify-rename-none", 2, None);
+        std::fs::remove_file(resume::journal(&file)).unwrap();
+        let before = snapshot(&dir);
+        let report = verify(&file).unwrap();
+        assert_eq!(
+            report,
+            VerifyReport {
+                checked: 2,
+                missing: 2,
+                ..Default::default()
+            }
+        );
+        assert!(!report.rename_pending);
+        assert_eq!(snapshot(&dir), before);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

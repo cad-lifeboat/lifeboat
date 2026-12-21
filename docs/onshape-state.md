@@ -79,6 +79,8 @@ After a crash, the next run reads the journal before the state file (`load`) and
 - Old file gone, new file present: counted as done.
 - Neither present, or the journal cannot be parsed: the same error.
 
+`onshape-export --verify` reads the journal but never changes it. While a valid one exists it looks for each affected file at its old or new path before counting it missing, and reports `rename_pending` (plain mode: one sentence on stderr) so a half-done rename does not look like data loss. Run the export again to finish the rename. A journal it cannot parse is ignored.
+
 Then it writes the saved state and removes the journal. A pair is therefore finished either way, not left split. Every run, including a plain resume, does this first. If it fails, the run stops with an error instead of exporting.
 
 ## What is safe to delete
