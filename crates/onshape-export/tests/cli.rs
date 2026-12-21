@@ -137,6 +137,24 @@ fn json_startup_failure_and_unicode_paths() {
 }
 
 #[test]
+fn relative_out_folder_is_accepted_on_every_system() {
+    let temp = Temp::new();
+    // A file in place of the profile guarantees an offline startup failure after --out is used.
+    std::fs::write(temp.0.join("profile"), b"keep").unwrap();
+    let out = temp.run(&[
+        "--json",
+        "--out",
+        "relative/out",
+        "--profile",
+        "profile",
+        LINK,
+    ]);
+    assert_eq!(out.status.code(), Some(5), "{:?}", out.stdout);
+    assert!(temp.0.join("relative").join("out").is_dir());
+    invalid(temp.run(&["--json", "--out", "", LINK]));
+}
+
+#[test]
 fn help_documents_exit_codes() {
     let temp = Temp::new();
     let out = temp.run(&["--help"]);
