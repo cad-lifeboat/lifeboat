@@ -47,6 +47,9 @@ its `exit_code` matches the process status. A closed or failing
 stdout cannot receive this final event. Help and version are plain output exceptions.
 Unicode text and names are preserved; embedded newlines are JSON escapes.
 
+A JSON Schema for these events is in [cli-events.schema.json](cli-events.schema.json). It does not cover
+the `finished` object of `--verify`, described above.
+
 Plain progress and errors go to stderr. Without `--json`, stdout contains only the
 finished summary (or the requested help or version).
 

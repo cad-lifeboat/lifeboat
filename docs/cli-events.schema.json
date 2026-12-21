@@ -1,0 +1,211 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cad-lifeboat/lifeboat/docs/cli-events.schema.json",
+  "title": "onshape-export --json event",
+  "description": "One stdout line in --json mode. Unknown types and fields must be ignored, so additional properties are allowed. Keep in step with the table in cli.md. The single finished object of --verify --json has other fields and is not covered here.",
+  "type": "object",
+  "oneOf": [
+    {
+      "title": "step",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "step"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "text"
+      ]
+    },
+    {
+      "title": "progress",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "progress"
+        },
+        "n": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "n",
+        "total"
+      ]
+    },
+    {
+      "title": "allowance",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "allowance"
+        },
+        "day": {
+          "type": "string"
+        },
+        "remaining": {
+          "type": "integer"
+        },
+        "low": {
+          "type": "boolean"
+        },
+        "dropping_fast": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "day",
+        "remaining",
+        "low",
+        "dropping_fast"
+      ]
+    },
+    {
+      "title": "request",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "request"
+        },
+        "count": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "count"
+      ]
+    },
+    {
+      "title": "sign_in_needed",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "sign_in_needed"
+        }
+      },
+      "required": [
+        "type"
+      ]
+    },
+    {
+      "title": "paused",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "paused"
+        },
+        "until": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "until"
+      ]
+    },
+    {
+      "title": "saved",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "saved"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "path"
+      ]
+    },
+    {
+      "title": "no_step",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "no_step"
+        },
+        "part_studio": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "part_studio"
+      ]
+    },
+    {
+      "title": "error",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "error"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "plain": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason",
+        "message"
+      ]
+    },
+    {
+      "title": "finished",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "finished"
+        },
+        "saved": {
+          "type": "integer"
+        },
+        "failed": {
+          "type": "integer"
+        },
+        "skipped": {
+          "type": "integer"
+        },
+        "renamed": {
+          "type": "integer"
+        },
+        "stopped": {
+          "type": "boolean"
+        },
+        "exit_code": {
+          "type": "integer"
+        },
+        "halted": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "saved",
+        "failed",
+        "skipped",
+        "renamed",
+        "stopped",
+        "exit_code"
+      ]
+    }
+  ]
+}
