@@ -9,6 +9,15 @@
 <body>
   <main>
     <p id="command-waits" role="status" aria-live="polite" aria-atomic="true" style="white-space: pre-line" hidden></p>
+    <!-- An Onshape export that did not finish; above every screen, so it is seen when the app opens. -->
+    <div id="unfinished" class="panel info" role="region" aria-label="Unfinished Onshape export" hidden>
+      <p id="unfinished-text" role="status" aria-live="polite" aria-atomic="true"></p>
+      <div class="actions">
+        <button id="unfinished-resume" type="button" aria-describedby="unfinished-text">Resume</button>
+        <button id="unfinished-dismiss" type="button" aria-describedby="unfinished-text">Dismiss</button>
+        <span id="unfinished-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+      </div>
+    </div>
     <!-- Home -->
     <section id="home" class="screen">
       <header class="brand">
@@ -26,7 +35,7 @@
         </button>
         <button class="card" id="go-onshape" type="button">
           <span class="card-title">Onshape</span>
-          <span class="card-text">Save your Onshape Part Studios through your browser. Sign in to Onshape to get started.</span>
+          <span class="card-text">Save your Onshape Part Studios, assemblies, drawings, and uploaded files through your browser. Sign in to Onshape to get started.</span>
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
@@ -89,10 +98,16 @@
           </span>
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
-        <label class="field">
+        <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
+        <p id="o-all-hint" class="hint" hidden>Exports every document your account owns on cad.onshape.com; no links needed. A large account can take several days, because Onshape limits how much it gives out each day. You see the number of documents before the export starts. The workspace Onshape opens by default is saved of each document; its other workspaces (branches) are saved only when you check the box below. Tabs of other types are not saved. Documents a company owns are left out: paste their links instead.</p>
+        <div id="o-workspaces-field" hidden>
+          <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
+          <p id="o-workspaces-hint" class="hint">Takes longer and counts against Onshape’s limits: once for each document, again for each other workspace (branch), and for every tab of a workspace with changes of its own. They come after the default workspace of every document, and their names are in the file names. A workspace at a version that is already saved is not downloaded again.</p>
+        </div>
+        <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
+          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, and uploaded file in it.</span>
         </label>
         <label>Export speed
           <select id="o-pace">
@@ -101,8 +116,9 @@
           </select>
         </label>
         <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
-        <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. Closing the app is safe. Start again with the same links and folder to carry on.</p>
+        <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. Closing the app is safe. An export that was running goes on when you open it again.</p>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+        <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
@@ -118,6 +134,7 @@
           </div>
           <p id="r-next" class="r-next" hidden></p>
           <div class="r-controls">
+            <div><button id="r-confirm" class="big calm" type="button" hidden>Export these documents</button></div>
             <div><button id="r-browser" class="big calm" type="button" hidden>Show the browser window</button><span id="r-browser-hint" class="hint" role="status" hidden></span></div>
             <div><button id="r-pause" class="big calm" type="button">Pause</button><span id="r-pause-hint" class="hint"></span></div>
             <div><button id="r-stop" type="button">Stop and keep what’s saved</button><span id="r-stop-hint" class="hint">Ends this export. You can start it again later.</span></div>
@@ -179,7 +196,12 @@
           <p class="hint">Going back doesn’t stop the export. It carries on as long as CAD Lifeboat is open.</p>
         </div>
         <ul id="o-saved" class="saved"></ul>
+        <div id="o-failed" hidden>
+          <p class="hint">These could not be saved. The same list is in <b>lifeboat-onshape-failed.txt</b> in the folder.</p>
+          <ul id="o-failed-list" class="saved failed"></ul>
+        </div>
         <div class="actions">
+          <button id="o-confirm" class="primary" type="button" hidden>Export these documents</button>
           <button id="o-stop" type="button">Stop</button>
           <button id="o-resume" class="primary" type="button" hidden>Resume</button>
           <button id="o-open" type="button" hidden>Open the folder</button>

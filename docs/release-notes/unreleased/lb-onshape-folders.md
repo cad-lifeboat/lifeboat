@@ -1,0 +1,1 @@
+- **All documents I own** also reads your Onshape folders, including folders inside folders, and exports each document once. If Onshape does not let CAD Lifeboat open a folder, it says how many folders are affected, because documents in them may be missing.

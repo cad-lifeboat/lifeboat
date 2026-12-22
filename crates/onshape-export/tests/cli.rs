@@ -162,7 +162,7 @@ fn help_documents_exit_codes() {
     let help = String::from_utf8(out.stdout).unwrap();
     for code in [
         "0 done",
-        "1 some",
+        "1 not everything",
         "2 invalid",
         "3 sign",
         "4 browser",
@@ -233,7 +233,7 @@ fn option_edge_cases() {
         invalid(temp.run(&[option, "--no-step"]));
         invalid(temp.run(&[option, "x", option, "y", LINK]));
     }
-    for option in ["--json", "--no-step"] {
+    for option in ["--json", "--no-step", "--no-drawings"] {
         invalid(temp.run(&["--out", "out", option, option, LINK]));
     }
     invalid(temp.run(&["--unknown\noption"]));
@@ -300,7 +300,7 @@ fn verify_reports_counts_and_exit_codes() {
     assert_eq!(ok.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(ok.stdout).unwrap(),
-        "Verified: 1 checked, 0 missing, 0 changed, 0 bad bundles, 0 bad STEP\n"
+        "Verified: 1 checked, 0 missing, 0 changed, 0 bad bundles, 0 bad STEP, 0 bad PDF\n"
     );
     std::fs::write(
         &state,
@@ -315,6 +315,7 @@ fn verify_reports_counts_and_exit_codes() {
     assert_eq!(event["type"], "finished");
     assert_eq!(event["checked"], 2);
     assert_eq!(event["bad_step"], 1);
+    assert_eq!(event["bad_pdf"], 0);
     assert_eq!(event["missing"], 0);
     assert_eq!(event["exit_code"], 1);
     // No state file: an error, still one finished object in JSON.

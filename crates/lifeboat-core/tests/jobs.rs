@@ -14,6 +14,7 @@ struct Fake {
     result: Result<(), String>,
     seen: Mutex<Vec<String>>,
     step: Mutex<Option<bool>>,
+    drawings: Mutex<Option<bool>>,
     slow: Mutex<Option<bool>>,
 }
 
@@ -24,6 +25,7 @@ impl Fake {
             result: Ok(()),
             seen: Mutex::new(Vec::new()),
             step: Mutex::new(None),
+            drawings: Mutex::new(None),
             slow: Mutex::new(None),
         }
     }
@@ -41,6 +43,7 @@ impl Exporter for Fake {
             .unwrap()
             .extend(request.documents.iter().cloned());
         *self.step.lock().unwrap() = Some(request.step);
+        *self.drawings.lock().unwrap() = Some(request.drawings);
         *self.slow.lock().unwrap() = Some(request.slow);
         for event in self.events.iter() {
             if cancel.load(Ordering::SeqCst) {
@@ -576,7 +579,8 @@ fn agent_schema_features_busy_and_permissions() {
                 "paused_until",
                 "saved",
                 "pace",
-                "limit"
+                "limit",
+                "drawings"
             ])
         );
         for key in ["started", "updated"] {
@@ -1013,6 +1017,23 @@ fn pace_is_normal_by_default_and_slow_on_request() {
 }
 
 #[test]
+fn drawings_are_saved_only_when_a_job_asks() {
+    for (extra, wanted) in [
+        (json!({}), false),
+        (json!({"drawings": false}), false),
+        (json!({"drawings": true}), true),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        job(home, "d", "2026-11-29T10:00:00+00:00", extra);
+        let fake = Fake::ok(vec![]);
+        let result = run_next(home, &Agent::new(home, "0.1.0"), &fake, &|_, _| {}).unwrap();
+        assert_eq!(result["state"], "done");
+        assert_eq!(*fake.drawings.lock().unwrap(), Some(wanted));
+    }
+}
+
+#[test]
 fn a_bad_pace_is_refused_with_a_clear_message() {
     for pace in [
         json!("fast"),
@@ -1348,6 +1369,12 @@ fn documented_job_rejections_have_the_documented_reason() {
             "\"step\" must be true or false.",
         ),
         (
+            "drawings",
+            json!(1),
+            "invalid_job",
+            "\"drawings\" must be true or false.",
+        ),
+        (
             "action",
             json!("other"),
             "invalid_job",
@@ -1358,6 +1385,13 @@ fn documented_job_rejections_have_the_documented_reason() {
             json!(true),
             "invalid_job",
             "Unknown field \"extra\".",
+        ),
+        // A job names its documents, and each link names its workspace.
+        (
+            "all_workspaces",
+            json!(true),
+            "invalid_job",
+            "Unknown field \"all_workspaces\".",
         ),
         (
             "documents",

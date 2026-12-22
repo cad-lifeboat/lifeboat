@@ -8,64 +8,41 @@ fn translate(
     eid: &str,
     file: &mut std::fs::File,
 ) -> Result<(), String> {
-    let job = f.json(
-        "POST",
+    translation::run(
+        f,
+        &link.document_id,
         &format!(
             "/assemblies/d/{}/{}/{}/e/{eid}/translations",
             link.document_id, link.kind, link.workspace_or_version_id
         ),
-        "",
-        Some(json!({
+        json!({
             "formatName": "STEP", "storeInDocument": false, "notifyUser": false,
             "triggerAutoDownload": false, "includeExportIds": false,
             "stepVersionString": "AP242", "stepUnit": "METER"
-        })),
-    )?;
-    let job = f.translated(job)?;
-    let ids = job["resultExternalDataIds"].as_array();
-    if job["requestState"] != "DONE" {
-        return Err(fetch::translation_failure(&job));
-    }
-    if ids.is_none_or(|ids| ids.len() != 1) {
-        return Err(" Onshape did not provide one STEP result.".into());
-    }
-    let id = ids.unwrap()[0]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .ok_or(" Onshape did not provide one STEP result.")?;
-    f.download(
-        &format!("/documents/d/{}/externaldata/{}", link.document_id, id),
+        }),
+        "STEP",
         file,
     )
-    .map_err(bundle::save_error)?;
-    if file
-        .metadata()
-        .map_err(|_| " Could not check the STEP file.")?
-        .len()
-        == 0
-    {
-        return Err(" Onshape returned an empty STEP file.".into());
-    }
-    Ok(())
 }
 
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
+    mid: &str,
     name: &str,
+    workspace: Option<&str>,
     tab: &Value,
     opts: &Options,
 ) -> Result<PathBuf, String> {
     let tab_name = tab["name"].as_str().unwrap_or("Assembly");
-    let stem = bundle::safe_name(&format!("{name} - {tab_name}"));
+    let stem = bundle::tab_file_stem(name, workspace, tab_name);
     let path = f.output_path(&opts.out_dir, &stem, "step")?;
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the STEP file: {e}"))?;
     translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file())
         .map_err(|e| if fetch::ends_run(&e) { e } else { format!("Onshape could not export the assembly {tab_name} to STEP. Check that the assembly has no errors and that you can open all referenced documents, then try again. {}", e.trim()) })?;
 
-    // A workspace edited during the export is not a failure: the record keeps the revision the export
-    // started from, so the next run sees the newer one and exports again.
+    bundle::still_at(f, link, mid)?;
     f.check()?;
     pending.commit_new(&path).map_err(bundle::save_error)?;
     Ok(path)

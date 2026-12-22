@@ -23,6 +23,8 @@ pub struct OnshapeState {
     history: Mutex<History>,
     quitting: AtomicBool,
     browser: Arc<onshape_export::BrowserCleanup>,
+    /// The person agreed to export the number of documents shown for the running export.
+    confirmed: AtomicBool,
 }
 
 struct Running {
@@ -117,6 +119,8 @@ impl Exporter for Library {
         options.pause = Some(self.pause.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.save_drawings = request.drawings;
+        options.all_workspaces = request.all_workspaces;
         options.wait_for_allowance = request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
         options.live_interval = self.pace.clone();
@@ -137,8 +141,24 @@ impl Exporter for Library {
                 events(value);
             }
         };
-        let summary =
-            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
+        let summary = if request.all_documents {
+            let state = self.app.state::<OnshapeState>();
+            onshape_export::export_all(&options, &forward, cancel.clone(), &|documents| {
+                // Reading a large list takes a while, and the person may have walked away.
+                if !state.confirmed.load(Ordering::SeqCst)
+                    && started.elapsed() > Duration::from_secs(60)
+                {
+                    notify(
+                        &self.app,
+                        "Your documents are counted",
+                        "Open CAD Lifeboat and choose Export to start saving them.",
+                    );
+                }
+                wait_for_confirm(&state.confirmed, cancel, documents, events)
+            })?
+        } else {
+            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?
+        };
         if !summary.stopped && started.elapsed() > Duration::from_secs(600) {
             notify(
                 &self.app,
@@ -154,6 +174,28 @@ impl Exporter for Library {
     }
 }
 
+/// Shows the number of documents and waits until the person agrees or stops the export. A run they
+/// already agreed to (Resume) goes on at once.
+fn wait_for_confirm(
+    confirmed: &AtomicBool,
+    cancel: &AtomicBool,
+    documents: usize,
+    events: &dyn Fn(Value),
+) -> bool {
+    if confirmed.load(Ordering::SeqCst) {
+        return true;
+    }
+    events(json!({"type": "confirm_needed", "documents": documents}));
+    while !confirmed.load(Ordering::SeqCst) {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    events(json!({"type": "confirmed"}));
+    true
+}
+
 /// Use the same counted guidance for direct exports and queued jobs.
 fn summary_outcome(summary: &onshape_export::Summary) -> Result<(), String> {
     export_outcome(
@@ -161,6 +203,7 @@ fn summary_outcome(summary: &onshape_export::Summary) -> Result<(), String> {
         summary.failed,
         summary.stopped,
         summary.halted.as_deref(),
+        summary.folders_not_opened,
     )
     .map_err(|message| {
         let guidance = summary.failure_guidance();
@@ -188,6 +231,7 @@ fn export_outcome(
     failed: usize,
     stopped: bool,
     halted: Option<&str>,
+    folders_not_opened: usize,
 ) -> Result<(), String> {
     if let Some(reason) = halted {
         if reason.starts_with("Onshape's request allowance") {
@@ -198,19 +242,37 @@ fn export_outcome(
             plural(saved, "tab")
         ));
     }
-    if failed > 0 && !stopped {
-        return Err(format!(
-            "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
-            plural(saved, "tab"),
-            failed
-        ));
+    if stopped || (failed == 0 && folders_not_opened == 0) {
+        return Ok(());
     }
-    Ok(())
+    let saved = plural(saved, "tab");
+    let mut message = if failed > 0 {
+        format!(
+            "Saved {saved}; {failed} could not be saved. Run it again to retry them. {} in the output folder has the reason for each.",
+            onshape_export::FAILED_LIST
+        )
+    } else {
+        format!("Saved {saved}.")
+    };
+    // Documents may be missing, so the request stays unfinished, and Resume tries the folders again.
+    if folders_not_opened > 0 {
+        message = format!(
+            "{message} {} Run it again to retry.",
+            onshape_export::not_opened_text(folders_not_opened)
+        );
+    }
+    Err(message)
 }
 
 /// Extracts pasted addresses and reports errors using the original line numbers.
 fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
     onshape_export::parse_pasted_links(&links.join("\n"))
+}
+
+/// The first event of a window export. It carries the checked links, which the window keeps to
+/// resume the export after a restart.
+fn started_event(request: &Request) -> Value {
+    json!({"type": "started", "documents": request.documents})
 }
 
 /// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
@@ -250,7 +312,7 @@ pub struct WindowEvent {
 }
 
 // Keep the request once, recent diagnostics, and the state needed to rebuild
-// the current screen. Saved paths must survive eviction of recent events.
+// the current screen. Saved paths and failed items must survive eviction of recent events.
 #[derive(Default)]
 struct History {
     sequence: usize,
@@ -278,7 +340,7 @@ impl History {
         self.sequence += 1;
         event.sequence = self.sequence;
         let kind = event.event["type"].as_str().unwrap_or("").to_owned();
-        if matches!(kind.as_str(), "saved" | "no_step") {
+        if matches!(kind.as_str(), "saved" | "no_step" | "failed_item") {
             self.saved.push(event.clone());
         } else {
             self.latest.insert(kind.clone(), event.clone());
@@ -333,22 +395,42 @@ pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Opt
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
+/// all_documents exports everything the account owns instead of the links; confirmed skips the
+/// question after the count, for a run the person already agreed to. all_workspaces counts only
+/// with all_documents.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
     app: AppHandle,
     state: State<'_, OnshapeState>,
     links: Vec<String>,
     output_dir: String,
     step: bool,
+    drawings: Option<bool>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
+    all_documents: Option<bool>,
+    all_workspaces: Option<bool>,
+    confirmed: Option<bool>,
 ) -> Result<(), String> {
-    let documents = clean_links(&links)?;
+    let all_documents = all_documents.unwrap_or(false);
+    let documents = if all_documents {
+        Vec::new()
+    } else {
+        clean_links(&links)?
+    };
     let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
     lifeboat_core::require_output_folder(&output_dir)?;
+    // Another app window or the command can be exporting into this folder.
+    if onshape_export::progress_in_use(&output_dir.join(STATE_FILE)) {
+        return Err(
+            "An export is already running for this folder. Wait for it to finish, or stop it."
+                .into(),
+        );
+    }
     let pace = Arc::new(AtomicU64::new(pace_millis(slow.unwrap_or(false))));
     let pause = Arc::new(AtomicBool::new(false));
     let exporter = exporter(&app, Some(pace.clone()), pause.clone())?;
@@ -363,18 +445,24 @@ pub fn onshape_start(
             pace: Some(pace),
             pause,
         });
+        state
+            .confirmed
+            .store(confirmed.unwrap_or(false), Ordering::SeqCst);
     }
     let request = Request {
         documents,
         output_dir,
         step,
+        drawings: drawings.unwrap_or(true),
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
+        all_documents,
+        all_workspaces: all_documents && all_workspaces.unwrap_or(false),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     let unfinished = app.path().app_data_dir().ok();
     if let Some(dir) = &unfinished {
-        unattended::remember(dir, &request);
+        unattended::remember(dir, &request, state.confirmed.load(Ordering::SeqCst));
     }
     std::thread::spawn(move || {
         let emit = |event: Value| {
@@ -389,7 +477,7 @@ pub fn onshape_start(
                 },
             );
         };
-        emit(json!({"type": "started"}));
+        emit(started_event(&request));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
@@ -463,6 +551,27 @@ pub async fn onshape_show_browser(app: AppHandle) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || onshape_export::show_browser(&profile))
         .await
         .map_err(|e| e.to_string())
+}
+
+/// The person agreed to export the documents counted by the running export.
+#[tauri::command]
+pub fn onshape_confirm(app: AppHandle, state: State<'_, OnshapeState>) -> bool {
+    let running = state.running.lock().unwrap();
+    if running.is_some() {
+        state.confirmed.store(true, Ordering::SeqCst);
+        // After a restart the export then goes on without asking again.
+        let all = state
+            .history
+            .lock()
+            .unwrap()
+            .request
+            .as_ref()
+            .is_some_and(|request| request.all_documents);
+        if let Some(dir) = app.path().app_data_dir().ok().filter(|_| all) {
+            unattended::change(&dir, "confirmed", true);
+        }
+    }
+    running.is_some()
 }
 
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
@@ -698,6 +807,27 @@ mod tests {
     }
 
     #[test]
+    fn failed_items_survive_a_long_run() {
+        let mut history = History::default();
+        for _ in 0..3 {
+            history.push(event("failed_item"));
+        }
+        for _ in 0..20_000 {
+            history.push(event("request"));
+        }
+        for _ in 0..800 {
+            history.push(event("failed_item"));
+        }
+        let failed = history
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.event["type"] == "failed_item")
+            .count();
+        assert_eq!(failed, 803);
+    }
+
+    #[test]
     fn new_run_clears_history_without_reusing_sequences() {
         let mut history = History::default();
         let previous = history.push(event("saved")).sequence;
@@ -736,8 +866,11 @@ mod tests {
             documents: vec!["document".into(); 500],
             output_dir: PathBuf::from("exports"),
             step: true,
+            drawings: true,
             slow: false,
             wait_for_allowance: true,
+            all_documents: false,
+            all_workspaces: false,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -749,6 +882,30 @@ mod tests {
         }
         history.start(None);
         assert!(history.snapshot().request.is_none());
+    }
+
+    #[test]
+    fn confirm_waits_for_the_person_or_a_stop() {
+        let seen = Mutex::new(Vec::new());
+        let events = |event: Value| seen.lock().unwrap().push(event);
+        let (yes, no) = (AtomicBool::new(true), AtomicBool::new(false));
+        // Already agreed: no question.
+        assert!(wait_for_confirm(&yes, &no, 3, &events));
+        assert!(seen.lock().unwrap().is_empty());
+        // Stopped while the question is open.
+        assert!(!wait_for_confirm(&no, &yes, 3, &events));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [json!({"type": "confirm_needed", "documents": 3})]
+        );
+        // Agreed while the question is open.
+        let confirmed = AtomicBool::new(false);
+        let agree = |event: Value| {
+            if event["type"] == "confirm_needed" {
+                confirmed.store(true, Ordering::SeqCst);
+            }
+        };
+        assert!(wait_for_confirm(&confirmed, &no, 3, &agree));
     }
 
     #[test]
@@ -776,8 +933,9 @@ mod tests {
 
     #[test]
     fn outcome_clean_run_and_stop_are_ok() {
-        assert!(export_outcome(3, 0, false, None).is_ok());
-        assert!(export_outcome(3, 2, true, None).is_ok());
+        assert!(export_outcome(3, 0, false, None, 0).is_ok());
+        assert!(export_outcome(3, 2, true, None, 0).is_ok());
+        assert!(export_outcome(3, 0, true, None, 1).is_ok());
     }
 
     #[test]
@@ -794,7 +952,7 @@ mod tests {
             let result = summary_outcome(&summary);
             let message = result.as_ref().unwrap_err();
             assert!(message.contains(&format!("\n{total} failed: Onshape refused access.")));
-            assert!(message.contains("lifeboat-onshape.log"));
+            assert!(message.contains("lifeboat-onshape-failed.txt"));
             assert_eq!(
                 ended_event(result.clone(), false)["message"],
                 message.as_str()
@@ -804,24 +962,41 @@ mod tests {
     }
 
     #[test]
+    fn folders_not_opened_leave_the_export_unfinished() {
+        let missing = "2 folders could not be opened, so documents in them may be missing. Export those documents with their links. Run it again to retry.";
+        let mut summary = onshape_export::Summary {
+            saved: 3,
+            folders_not_opened: 2,
+            ..Default::default()
+        };
+        let ended = ended_event(summary_outcome(&summary), false);
+        assert_eq!(ended["state"], "failed");
+        assert_eq!(ended["message"], format!("Saved 3 tabs. {missing}"));
+        summary.failed = 1;
+        let message = summary_outcome(&summary).unwrap_err();
+        assert!(message.starts_with("Saved 3 tabs; 1 could not be saved."));
+        assert!(message.ends_with(missing));
+    }
+
+    #[test]
     fn outcome_failures_ask_for_a_rerun() {
-        let e = export_outcome(1, 2, false, None).unwrap_err();
+        let e = export_outcome(1, 2, false, None, 0).unwrap_err();
         assert!(e.starts_with("Saved 1 tab; 2 could not be saved."));
-        assert!(e.contains("lifeboat-onshape.log"));
+        assert!(e.contains("lifeboat-onshape-failed.txt"));
     }
 
     #[test]
     fn outcome_allowance_halt_is_tagged_for_the_job_queue() {
         let reason = "Onshape's request allowance is used up.";
         assert_eq!(
-            export_outcome(5, 0, false, Some(reason)),
+            export_outcome(5, 0, false, Some(reason), 0),
             Err(format!("{}{reason}", onshape_export::LIMIT_REACHED))
         );
     }
 
     #[test]
     fn outcome_other_halt_preserves_guidance() {
-        let e = export_outcome(2, 0, true, Some("refused")).unwrap_err();
+        let e = export_outcome(2, 0, true, Some("refused"), 0).unwrap_err();
         assert!(e.starts_with("Saved 2 tabs. refused"));
         assert!(!e.contains("refused;"));
         assert!(!e.starts_with(onshape_export::LIMIT_REACHED));
@@ -861,6 +1036,26 @@ mod tests {
         );
         let e = clean_links(&["not a link".into()]).unwrap_err();
         assert!(e.starts_with("Line 1 is not an Onshape document link."));
+    }
+
+    #[test]
+    fn started_event_has_the_checked_links_only() {
+        let link =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        let request = Request {
+            documents: clean_links(&[format!("my note {link}?token=private")]).unwrap(),
+            output_dir: PathBuf::from("exports"),
+            step: true,
+            drawings: true,
+            slow: false,
+            wait_for_allowance: true,
+            all_documents: false,
+            all_workspaces: false,
+        };
+        assert_eq!(
+            started_event(&request),
+            json!({"type": "started", "documents": [link]})
+        );
     }
 
     #[test]

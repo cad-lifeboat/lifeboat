@@ -2,7 +2,7 @@
 //! and what it is waiting for. Built from the run itself, sent as one snapshot.
 use crate::Event;
 use serde::Serialize;
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 /// Documents to finish before the time left is worked out.
 const ENOUGH: usize = 25;
@@ -21,7 +21,7 @@ pub struct Wait {
     /// When it is tried again. Absent for a new try every minute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
-    /// How many Part Studios and assemblies Onshape allowed before the first long break.
+    /// How many tabs Onshape allowed before the first long break.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per_round: Option<usize>,
 }
@@ -70,8 +70,9 @@ pub struct Overview {
 
 pub(crate) struct Report {
     view: Overview,
-    /// Per document: its items, and how many of them are done, saved now, and failed.
-    items: Vec<(usize, usize, usize, usize)>,
+    items: Vec<Tally>,
+    /// Where each document is in the list, by its id.
+    places: HashMap<String, usize>,
     current: usize,
     started: Option<Duration>,
     waiting_since: Option<Duration>,
@@ -80,6 +81,20 @@ pub(crate) struct Report {
     per_round: Option<usize>,
     sent: Option<Duration>,
 }
+
+/// A document's tabs: how many are known, done, saved now, and failed.
+#[derive(Clone, Copy, Default)]
+struct Tally {
+    total: usize,
+    done: usize,
+    saved: usize,
+    failed: usize,
+    /// Its tabs were listed, so the total is known.
+    looked: bool,
+}
+
+/// The name of a document from a link, until Onshape has told it.
+const UNNAMED: &str = "A document that is not opened yet";
 
 impl Default for Report {
     fn default() -> Self {
@@ -100,6 +115,7 @@ impl Default for Report {
                 documents: Vec::new(),
             },
             items: Vec::new(),
+            places: HashMap::new(),
             current: 0,
             started: None,
             waiting_since: None,
@@ -116,39 +132,58 @@ impl Report {
         self.view.step = "count";
     }
 
-    /// A document that could not be read at all.
-    pub fn unreadable(&mut self, reason: &str) {
+    /// The place of a document in the list, adding it when it is new. Its tabs are found later.
+    pub fn document(&mut self, id: &str, name: Option<&str>) -> usize {
+        if let Some(&place) = self.places.get(id) {
+            if let Some(name) = name {
+                name.clone_into(&mut self.view.documents[place].name);
+            }
+            return place;
+        }
+        let place = self.items.len();
+        self.places.insert(id.to_owned(), place);
         self.view.documents.push(Document {
-            name: "A document that could not be opened".into(),
-            state: "failed",
-            reason: Some(reason.to_owned()),
+            name: name.unwrap_or(UNNAMED).to_owned(),
+            state: "later",
+            reason: None,
         });
-        self.items.push((0, 0, 0, 1));
-        self.count();
+        self.items.push(Tally::default());
+        self.view.document.get_or_insert_with(Place::default).total = self.items.len();
+        place
     }
 
-    /// The documents to save, in order, each with its number of tabs.
-    pub fn found(&mut self, documents: impl IntoIterator<Item = (String, usize)>) -> usize {
-        let first = self.items.len();
-        for (name, total) in documents {
-            self.view.documents.push(Document {
-                name,
-                // Nothing in it to save.
-                state: if total == 0 { "saved" } else { "later" },
-                reason: None,
-            });
-            self.items.push((total, 0, 0, 0));
-        }
-        self.view.step = "save";
-        self.count();
-        first
+    /// One more tab of this document is to be saved.
+    pub fn tab_found(&mut self, document: usize) {
+        self.items[document].total += 1;
+        self.settle(document);
+    }
+
+    /// The tabs of this document were listed.
+    pub fn looked(&mut self, document: usize) {
+        self.items[document].looked = true;
+        self.settle(document);
+    }
+
+    /// The document, or a part of it, could not be listed.
+    pub fn document_failed(&mut self, document: usize, reason: &str) {
+        self.items[document].failed += 1;
+        self.items[document].looked = true;
+        self.view.documents[document]
+            .reason
+            .get_or_insert_with(|| reason.to_owned());
+        self.settle(document);
     }
 
     pub fn item(&mut self, document: usize, name: &str, now: Duration) {
         self.started.get_or_insert(now);
-        self.current = document;
-        let (total, done, ..) = self.items[document];
-        self.view.documents[document].state = "now";
+        self.view.step = "save";
+        // Drawings are saved last, so a document can be left before it is done.
+        let before = std::mem::replace(&mut self.current, document);
+        if before != document {
+            self.settle(before);
+        }
+        let Tally { total, done, .. } = self.items[document];
+        self.set(document, "now");
         self.view.document = Some(Place {
             n: document + 1,
             total: self.items.len(),
@@ -163,12 +198,12 @@ impl Report {
 
     /// The current item is done: `saved`, `skipped`, or failed with its reason.
     pub fn item_done(&mut self, result: Result<bool, &str>, now: Duration) {
-        let (total, done, saved, failed) = &mut self.items[self.current];
-        *done += 1;
+        let tally = &mut self.items[self.current];
+        tally.done += 1;
         match result {
-            Ok(new) => *saved += usize::from(new),
+            Ok(new) => tally.saved += usize::from(new),
             Err(reason) => {
-                *failed += 1;
+                tally.failed += 1;
                 self.view.documents[self.current]
                     .reason
                     .get_or_insert_with(|| reason.to_owned());
@@ -177,46 +212,82 @@ impl Report {
         if result != Ok(false) {
             self.worked_items += 1;
         }
-        if *done >= *total {
-            self.view.documents[self.current].state = if *failed > 0 {
-                "failed"
-            } else if *saved > 0 {
-                "saved"
-            } else {
-                "skipped"
-            };
-            self.count();
-        }
+        self.settle(self.current);
         self.time_left(now);
     }
 
-    fn count(&mut self) {
-        let of = |state| {
-            self.view
-                .documents
-                .iter()
-                .filter(|d| d.state == state)
-                .count()
+    /// The state of a document from its tabs.
+    fn settle(&mut self, document: usize) {
+        let Some(&tally) = self.items.get(document) else {
+            return;
         };
-        (self.view.saved, self.view.skipped, self.view.failed) =
-            (of("saved"), of("skipped"), of("failed"));
-        let total = self.items.len();
-        self.view.document.get_or_insert_with(Place::default).total = total;
+        let state = if tally.looked && tally.done >= tally.total {
+            if tally.failed > 0 {
+                "failed"
+            } else if tally.saved > 0 || tally.total == 0 {
+                "saved"
+            } else {
+                "skipped"
+            }
+        } else if document == self.current && self.view.documents[document].state == "now" {
+            "now"
+        } else {
+            "later"
+        };
+        self.set(document, state);
+    }
+
+    /// Changes a document's state and the counts with it.
+    fn set(&mut self, document: usize, state: &'static str) {
+        let before = std::mem::replace(&mut self.view.documents[document].state, state);
+        if before == state {
+            return;
+        }
+        if let Some(count) = self.count_of(before) {
+            *count = count.saturating_sub(1);
+        }
+        if let Some(count) = self.count_of(state) {
+            *count += 1;
+        }
+    }
+
+    fn count_of(&mut self, state: &str) -> Option<&mut usize> {
+        match state {
+            "saved" => Some(&mut self.view.saved),
+            "skipped" => Some(&mut self.view.skipped),
+            "failed" => Some(&mut self.view.failed),
+            _ => None,
+        }
     }
 
     /// From this run's own speed, breaks included. Tabs saved by an earlier run take no time, so
-    /// they do not count as speed; whether the ones ahead are saved already is not known.
+    /// they do not count as speed; whether the ones ahead are saved already is not known. A
+    /// document that was not looked at yet counts as many tabs as the others have on average.
     fn time_left(&mut self, now: Duration) {
-        let finished = self.view.saved + self.view.failed;
-        let left: usize = self
+        let begun = self
             .items
             .iter()
-            .map(|(t, d, ..)| t.saturating_sub(*d))
+            .filter(|t| t.done > 0 || t.failed > 0)
+            .count();
+        let looked = self.items.iter().filter(|t| t.looked).count();
+        let known: usize = self
+            .items
+            .iter()
+            .filter(|t| t.looked)
+            .map(|t| t.total)
             .sum();
+        let unlooked = self.items.len() - looked;
+        let ahead = (known * unlooked).checked_div(looked).unwrap_or_default();
+        let left = ahead
+            + self
+                .items
+                .iter()
+                .map(|t| t.total.saturating_sub(t.done))
+                .sum::<usize>();
         let elapsed = now.saturating_sub(self.started.unwrap_or(now));
         self.view.eta = None;
         self.view.eta_after_break = false;
-        if finished < ENOUGH || self.worked_items == 0 || left == 0 {
+        if begun < ENOUGH || self.worked_items == 0 || left == 0 {
             return;
         }
         // Without a break so far, its length would be missing from the answer. A run that is
@@ -295,7 +366,12 @@ mod tests {
     fn report(documents: usize) -> Report {
         let mut report = Report::default();
         report.counting();
-        report.found((0..documents).map(|n| (format!("Document {n}"), 2)));
+        for n in 0..documents {
+            let place = report.document(&n.to_string(), Some(&format!("Document {n}")));
+            report.tab_found(place);
+            report.tab_found(place);
+            report.looked(place);
+        }
         report
     }
 
@@ -329,6 +405,36 @@ mod tests {
         assert_eq!(r.view.documents[1].reason.as_deref(), Some("broken"));
         assert_eq!((r.view.saved, r.view.skipped, r.view.failed), (1, 1, 1));
         assert_eq!(r.view.document.as_ref().unwrap().total, 4);
+    }
+
+    #[test]
+    fn documents_are_counted_before_their_tabs_are_known() {
+        let mut r = Report::default();
+        let first = r.document("a", None);
+        let second = r.document("b", Some("B"));
+        let third = r.document("c", Some("C"));
+        assert_eq!(r.document("a", Some("A")), first);
+        assert_eq!(r.view.document.as_ref().unwrap().total, 3);
+        assert_eq!(r.view.documents[0].name, "A");
+        // A drawing is saved last: until then its document is not done.
+        r.tab_found(first);
+        r.tab_found(first);
+        r.looked(first);
+        r.item(first, "Part", HOUR);
+        r.item_done(Ok(true), HOUR);
+        r.tab_found(second);
+        r.looked(second);
+        r.item(second, "File", HOUR);
+        r.item_done(Ok(true), HOUR);
+        assert_eq!((r.view.saved, r.view.documents[0].state), (1, "later"));
+        r.item(first, "Drawing", HOUR);
+        r.item_done(Ok(false), HOUR);
+        assert_eq!((r.view.saved, r.view.documents[0].state), (2, "saved"));
+        r.document_failed(third, "Onshape refused it.");
+        assert_eq!((r.view.saved, r.view.failed), (2, 1));
+        // A tab found later, as in another workspace, takes the document back.
+        r.tab_found(second);
+        assert_eq!((r.view.saved, r.view.documents[1].state), (1, "later"));
     }
 
     #[test]

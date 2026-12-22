@@ -34,20 +34,25 @@ function waitUntil(iso) {
 // The headline with what is happening and the reason.
 function runWords(view) {
   const total = view.document ? view.document.total : 0;
+  // Folders that did not open, and tabs that are not saved, are said with the end.
+  const leftOut = notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '');
   switch (view.state) {
+    case 'confirm':
+      return [plural(view.confirm, 'document') + ' found', (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. Choose Export to start; after that, nobody needs to be there.'];
     case 'sign_in':
       return ['Please sign in to Onshape', 'Onshape has ended your sign-in. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
     case 'paused':
       return ['Paused', 'Nothing is being saved now. Choose Resume when you want to go on. Your sign-in stays, and so does everything saved so far.'];
     case 'waiting':
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'There is no connection to Onshape right now. CAD Lifeboat tries again every minute and goes on by itself.'];
-      return ['Waiting for Onshape', (view.wait.per_round ? 'Onshape allows about ' + view.wait.per_round + ' Part Studios at a time, then it needs a break.' : 'Onshape needs a break before it gives out more.') + ' The export goes on by itself; you can leave.'];
+      return ['Waiting for Onshape', (view.wait.per_round ? 'Onshape allows about ' + view.wait.per_round + ' tabs at a time, then it needs a break.' : 'Onshape needs a break before it gives out more.') + ' The export goes on by itself; you can leave.'];
     case 'stopped':
       return ['Stopped: ' + (view.saved + view.skipped) + ' of ' + plural(total, 'document') + ' saved', (view.message || 'Everything saved so far is in the folder.') + ' Choose Resume to go on where it stopped.'];
     case 'finished':
-      return view.failed
-        ? [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are below; “Try again” tries only those.']
-        : ['All ' + plural(total, 'document') + ' saved', 'You can open the folder now.'];
+      if (view.failed) return [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are below; “Try again” tries only those.' + leftOut];
+      if (view.message) return ['Not everything was saved', view.message];
+      if (!total) return ['Nothing to save', onshapeListed ? listedText(onshapeListed) : 'No documents were found.'];
+      return ['All ' + plural(total, 'document') + ' saved', 'You can open the folder now.' + leftOut];
     default:
       if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
@@ -80,12 +85,18 @@ function renderRun(view) {
   const finished = view.state === 'finished';
   const ended = finished || view.state === 'stopped';
   const box = $('r-now');
-  box.className = 'r-now is-' + view.state + (finished && view.failed ? ' some-failed' : '');
+  box.className = 'r-now is-' + view.state + (finished && (view.failed || view.message) ? ' some-failed' : '');
   $('r-headline').textContent = headline;
   $('r-why').textContent = why;
 
   const pause = $('r-pause');
-  pause.hidden = finished || view.state === 'sign_in';
+  pause.hidden = finished || view.state === 'sign_in' || view.state === 'confirm';
+  $('r-confirm').hidden = view.state !== 'confirm';
+  $('r-confirm').parentNode.hidden = $('r-confirm').hidden;
+  if (view.state === 'confirm') {
+    $('r-confirm').textContent = 'Export ' + plural(view.confirm, 'document');
+    $('r-confirm').disabled = $('o-confirm').disabled;
+  }
   pause.parentNode.hidden = pause.hidden;
   pause.textContent = view.state === 'paused' || view.state === 'stopped' ? 'Resume' : 'Pause';
   $('r-pause-hint').hidden = pause.hidden;
@@ -105,8 +116,9 @@ function renderRun(view) {
   $('r-where').hidden = !at || !at.total;
   if (at && at.total) {
     const done = view.saved + view.skipped + view.failed;
-    $('r-document').textContent = finished ? plural(at.total, 'document') : 'Document ' + at.n + ' of ' + at.total + (at.name ? ': ' + at.name : '');
-    $('r-part').textContent = !finished && view.part ? 'Part Studio ' + view.part.n + ' of ' + view.part.total + ': ' + view.part.name : '';
+    // Before the first tab is saved there is no current document.
+    $('r-document').textContent = finished || !at.n ? plural(at.total, 'document') : 'Document ' + at.n + ' of ' + at.total + (at.name ? ': ' + at.name : '');
+    $('r-part').textContent = !finished && view.part ? 'Tab ' + view.part.n + ' of ' + view.part.total + ': ' + view.part.name : '';
     $('r-part').hidden = finished || !view.part;
     setProgress($('r-where'), done, at.total, Math.floor(100 * done / at.total) + '%');
     for (const [id, value] of [['r-saved', view.saved], ['r-left', at.total - done], ['r-skipped', view.skipped], ['r-failed', view.failed]]) $(id).textContent = String(value);
@@ -120,6 +132,7 @@ function renderRun(view) {
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
+    if (view.state === 'confirm' && place === now) state = 'begun';
     if (id === 'wait') state = view.state === 'waiting' ? 'now' : now > 2 ? 'done' : 'later';
     // Interrupted by a wait or a new sign-in: begun, but not what happens now.
     if (view.state === 'waiting' && place === now) state = 'begun';
@@ -160,6 +173,7 @@ let runPaused = false;
 function showRun() {
   if (!runView) return;
   const shown = { ...runView, folder: runFolder };
+  if (onshapeConfirm !== null && shown.state === 'running') Object.assign(shown, { state: 'confirm', confirm: onshapeConfirm });
   // A pause wins over a wait: that is what the person chose last.
   if (runPaused && (shown.state === 'running' || shown.state === 'waiting')) shown.state = 'paused';
   if ($('o-view').hidden) {
@@ -179,6 +193,7 @@ function endOfRun(state, message) {
   runPaused = false;
   // Failed documents are part of a finished export; anything else that ended early can go on.
   if (runView.state !== 'finished') runView = { ...runView, state: 'stopped', wait: null, message: state === 'canceled' ? '' : message };
+  else if (state === 'failed') runView = { ...runView, message };
   showRun();
   if (!$('onshape').hidden) $('r-headline').focus();
 }
@@ -198,6 +213,7 @@ $('r-pause').addEventListener('click', async () => {
     $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
   }
 });
+$('r-confirm').addEventListener('click', confirmExport);
 $('r-stop').addEventListener('click', async () => {
   $('r-stop').disabled = true;
   try { await invoke('onshape_stop'); } catch (e) {
@@ -216,10 +232,7 @@ $('r-browser').addEventListener('click', async () => {
 $('r-again').addEventListener('click', () => { if (lastRequest) startOnshape(lastRequest); });
 $('r-more').addEventListener('click', () => {
   $('o-view').hidden = true;
-  $('o-form').hidden = false;
-  $('o-links').value = '';
-  $('o-links').focus();
-  onshapeOpen();
+  $('o-again').click();
 });
 
 // An export that was running when the app or the computer went down goes on by itself.
@@ -228,6 +241,9 @@ eventsReady.then(async () => {
   const { paused, ...request } = await invoke('onshape_unfinished') || {};
   if (!Array.isArray(request.links) || onshapeRunning) return;
   $('o-links').value = request.links.join('\n');
+  $('o-all').checked = !!request.allDocuments;
+  $('o-workspaces').checked = !!request.allWorkspaces;
+  updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');
   await startOnshape(request);

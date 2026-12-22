@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,7 +15,10 @@ mod assembly;
 mod browser;
 mod bundle;
 mod disk;
+mod documents;
+mod drawing;
 mod fetch;
+mod files;
 mod links;
 mod name_key;
 pub mod overview;
@@ -25,10 +29,15 @@ mod resume;
 #[cfg(test)]
 mod test_support;
 mod time;
+mod translation;
 mod verify;
 pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
+pub use documents::not_opened_text;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
+pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
+pub use resume::in_use as progress_in_use;
+pub use run_log::FAILED_LIST;
 use time::utc_now;
 pub use verify::{verify, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
@@ -38,6 +47,7 @@ pub enum Event {
     Step {
         text: String,
     },
+    /// `total` is 0 until every document was looked at, because the number of items is unknown.
     Progress {
         n: usize,
         total: usize,
@@ -66,6 +76,19 @@ pub enum Event {
     LongBreak,
     /// Where the export is, for a window: see [`overview::Overview`]. The command line leaves it out.
     Overview(Box<overview::Overview>),
+    /// The account's document list was read to its end: counts only, before anything is exported.
+    Listed {
+        /// Documents to export.
+        documents: usize,
+        /// Left out because another account owns them.
+        not_owned: usize,
+        /// Left out because they are in the trash.
+        trashed: usize,
+        /// Folders found; what is in them is counted above.
+        folders: usize,
+        /// Folders that could not be opened, so documents in them may be missing.
+        folders_not_opened: usize,
+    },
     Paused {
         until: String,
     },
@@ -78,6 +101,15 @@ pub enum Event {
     Error {
         plain: String,
     },
+    /// One document or tab that was not saved. An `Error` with the same reason, or one that ends
+    /// the run, follows it.
+    FailedItem {
+        document: String,
+        /// Empty when the whole document failed.
+        tab: String,
+        reason: String,
+        link: String,
+    },
     Finished {
         renamed: usize,
         skipped: usize,
@@ -87,6 +119,11 @@ pub enum Event {
         /// Why the run halted: a fixed code, never the message. Absent otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         halted: Option<&'static str>,
+        /// Folders that could not be opened, so documents in them may be missing.
+        folders_not_opened: usize,
+        /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off. Absent when none.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        not_saved: BTreeMap<String, usize>,
     },
 }
 /// Prepare a selected output folder for filesystem operations.
@@ -121,6 +158,12 @@ pub struct Options {
     pub pause: Option<Arc<AtomicBool>>,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
+    /// Save drawing tabs as PDF. Each drawing costs several requests.
+    pub save_drawings: bool,
+    /// Also save the workspaces of each document beside its default one. Only for [`export_all`]:
+    /// a link names its workspace. Costs one more request for each document, and two more for each
+    /// workspace found, beside what its tabs need.
+    pub all_workspaces: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -137,6 +180,8 @@ impl Options {
             pause: None,
             window_geometry: None,
             save_step: true,
+            save_drawings: true,
+            all_workspaces: false,
             browser_cleanup: None,
         }
     }
@@ -150,6 +195,10 @@ pub struct Summary {
     pub skipped: usize,
     pub renamed: usize,
     pub stopped: bool,
+    /// Folders Onshape would not list, so documents in them may be missing.
+    pub folders_not_opened: usize,
+    /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off.
+    pub not_saved: BTreeMap<String, usize>,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -158,6 +207,7 @@ enum HaltCode {
     DiskFull,
     BrowserClosed,
     Network,
+    ListIncomplete,
     Other,
 }
 impl HaltCode {
@@ -177,6 +227,7 @@ impl HaltCode {
             Self::DiskFull => "disk_full",
             Self::BrowserClosed => "browser_closed",
             Self::Network => "network",
+            Self::ListIncomplete => "list_incomplete",
             Self::Other => "other",
         }
     }
@@ -190,8 +241,18 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
     } else {
         "finished".to_owned()
     };
+    let not_saved = if summary.not_saved.is_empty() {
+        String::new()
+    } else {
+        let counts: Vec<_> = summary
+            .not_saved
+            .iter()
+            .map(|(kind, count)| format!("{kind}:{count}"))
+            .collect();
+        format!("not_saved={};", counts.join(","))
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -206,6 +267,10 @@ impl Summary {
             "the output disk is full. Free some space or choose another folder."
         } else if error == disk::UNAVAILABLE {
             "the output folder was no longer available. Reconnect the disk or network folder."
+        } else if error.starts_with(documents::NO_WORKSPACE) {
+            "Onshape's list gave no workspace for the document. Open it in Onshape and export it with its link."
+        } else if error.starts_with(documents::NOT_LISTED) {
+            "the other workspaces of the document could not be listed, so they are missing. Run the export again to retry."
         } else if error.starts_with(fetch::NOT_FOUND) {
             "Onshape couldn't find the document. The link may be wrong, the document may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check."
         } else if error.contains("refused access") {
@@ -217,7 +282,7 @@ impl Summary {
         } else if error.contains("document link") {
             "the link is not an Onshape document link. Copy it from the address bar."
         } else {
-            "another error. lifeboat-onshape.log has the details."
+            "another error. lifeboat-onshape-failed.txt in the output folder has the reason for each."
         };
         *self.failure_reasons.entry(reason).or_default() += 1;
     }
@@ -263,8 +328,35 @@ fn browser_running(p: &Path) -> bool {
             .is_ok()
         })
 }
+/// What to export.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Links(&'a [String]),
+    /// Every document the signed-in account owns. Called with their number before the export
+    /// starts; false ends the run without exporting.
+    Owned(&'a dyn Fn(usize) -> bool),
+}
 pub fn export(
     links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+) -> Result<Summary, String> {
+    export_in_browser(Source::Links(links), opts, events, cancel)
+}
+/// Export every document the signed-in account owns. `confirm` gets the number of documents once
+/// the whole list is read; nothing is exported when it returns false. It may block, and should
+/// then return when `cancel` is set. It is not called for an empty list.
+pub fn export_all(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    confirm: &dyn Fn(usize) -> bool,
+) -> Result<Summary, String> {
+    export_in_browser(Source::Owned(confirm), opts, events, cancel)
+}
+fn export_in_browser(
+    source: Source<'_>,
     opts: &Options,
     events: &dyn Fn(Event),
     cancel: Arc<AtomicBool>,
@@ -292,7 +384,15 @@ pub fn export(
             text: "Opening Onshape in the browser…".into(),
         });
         let mut session = browser::Session::open(opts)?;
-        export_with_transport(links, opts, events, cancel, &mut session, &SystemClock)
+        export_source(
+            source,
+            opts,
+            events,
+            cancel,
+            &mut session,
+            &SystemClock,
+            &disk::available,
+        )
     })();
     if let Err(e) = &result {
         events(Event::Error { plain: e.clone() });
@@ -303,6 +403,8 @@ pub fn export(
             failed: 1,
             stopped: false,
             halted: None,
+            folders_not_opened: 0,
+            not_saved: BTreeMap::new(),
         });
     }
     result
@@ -327,10 +429,50 @@ pub fn export_with_transport(
     )
 }
 
+/// [`export_all`] with an injectable browser request and time interface.
+pub fn export_all_with_transport(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    confirm: &dyn Fn(usize) -> bool,
+) -> Result<Summary, String> {
+    export_source(
+        Source::Owned(confirm),
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        &disk::available,
+    )
+}
+
 /// Export with an injectable free-space probe, in bytes available to this user.
 #[allow(clippy::too_many_arguments)]
 pub fn export_with_free_space(
     links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    free_space: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<Summary, String> {
+    export_source(
+        Source::Links(links),
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        free_space,
+    )
+}
+
+fn export_source(
+    source: Source<'_>,
     opts: &Options,
     events: &dyn Fn(Event),
     cancel: Arc<AtomicBool>,
@@ -350,6 +492,8 @@ pub fn export_with_free_space(
         pause: opts.pause.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
+        save_drawings: opts.save_drawings,
+        all_workspaces: opts.all_workspaces,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -391,7 +535,6 @@ pub fn export_with_free_space(
     let run_started = clock.now();
     let mut summary = Summary::default();
     let mut halt_code = HaltCode::Other;
-    let mut refusal: Option<(String, usize)> = None;
     let mut f = Fetcher::new(
         transport,
         clock,
@@ -402,6 +545,8 @@ pub fn export_with_free_space(
     f.wait_for_allowance = opts.wait_for_allowance;
     f.live_interval = opts.live_interval.clone();
     f.pause_request = opts.pause.clone();
+    f.own_list = matches!(source, Source::Owned(_));
+    f.listing = f.own_list;
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -414,162 +559,445 @@ pub fn export_with_free_space(
             events(Event::Step { text: text.into() });
         }
         resume::recover(&opts.out_dir, &mut state);
-        let mut groups: Vec<(String, Vec<Link>)> = Vec::new();
+        let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
+        let links = match source {
+            Source::Links(links) => {
+                log.borrow().forget_failed_items();
+                links
+            }
+            Source::Owned(confirm) => {
+                f.use_host(documents::LIST_HOST)?;
+                f.wait_for_sign_in(false)?;
+                report.borrow_mut().counting();
+                show(false);
+                events(Event::Step {
+                    text: "Reading the list of your documents…".into(),
+                });
+                let list = match documents::list_owned(&mut f, events) {
+                    Ok(list) => list,
+                    Err(e) if e.starts_with(documents::LIST_CUT_OFF) => {
+                        halt_code = HaltCode::ListIncomplete;
+                        summary.halted = Some(e.clone());
+                        events(Event::Error { plain: e });
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                };
+                events(Event::Listed {
+                    documents: list.documents.len(),
+                    not_owned: list.not_owned,
+                    trashed: list.trashed,
+                    folders: list.folder_count(),
+                    folders_not_opened: list.folders_not_opened,
+                });
+                f.listing = false;
+                summary.folders_not_opened = list.folders_not_opened;
+                if list.documents.is_empty() || !confirm(list.documents.len()) {
+                    return Ok(());
+                }
+                f.check()?;
+                log.borrow().forget_failed_items();
+                for document in &list.documents {
+                    report
+                        .borrow_mut()
+                        .document(&document.id, Some(&document.name));
+                }
+                show(false);
+                let mut group = VecDeque::new();
+                // After the default workspace of every document.
+                let mut others = Vec::new();
+                for document in list.documents {
+                    if opts.all_workspaces {
+                        others.push(Look::ForWorkspaces {
+                            document: document.id.clone(),
+                            name: document.name.clone(),
+                            default: document
+                                .link
+                                .as_ref()
+                                .map(|link| link.workspace_or_version_id.clone()),
+                        });
+                    }
+                    if let Some(link) = document.link {
+                        group.push_back(Look::AtDocument(link, Some(document.name)));
+                        continue;
+                    }
+                    let e = format!(
+                        "{} {}. Open it in Onshape and export it with its link.",
+                        documents::NO_WORKSPACE,
+                        document.name
+                    );
+                    item_log(
+                        &mut log.borrow_mut(),
+                        clock,
+                        (documents::LIST_HOST, &document.id, ""),
+                        "failed",
+                        None,
+                        clock.now(),
+                    )?;
+                    summary.failed += 1;
+                    summary.record_failure(&e);
+                    document_failed(&report, &document.id, &e);
+                    let address =
+                        format!("https://{}/documents/{}", documents::LIST_HOST, document.id);
+                    let names = [document.name.as_str(), "", &address];
+                    name_failure(&mut log.borrow_mut(), events, names, &e);
+                    events(Event::Error { plain: e });
+                }
+                group.extend(others);
+                groups.push((documents::LIST_HOST.into(), group));
+                &[]
+            }
+        };
         for raw in links {
             let Some(link) = parse_link(raw) else {
                 summary.failed += 1;
                 summary.record_failure("Invalid document link");
-                events(Event::Error {
-                    plain: format!(
-                        "Use an Onshape document link: {}",
-                        join_list(
-                            &[
-                                "https://cad.onshape.com/documents/…",
-                                "your company's https://<company>.onshape.com/documents/…"
-                            ],
-                            "or"
-                        )
-                    ),
-                });
+                let plain = format!(
+                    "Use an Onshape document link: {}",
+                    join_list(
+                        &[
+                            "https://cad.onshape.com/documents/…",
+                            "your company's https://<company>.onshape.com/documents/…"
+                        ],
+                        "or"
+                    )
+                );
+                name_failure(&mut log.borrow_mut(), events, [raw, "", ""], &plain);
+                events(Event::Error { plain });
                 continue;
             };
+            report.borrow_mut().document(&link.document_id, None);
             if let Some((_, group)) = groups.iter_mut().find(|(host, _)| host == &link.host) {
-                group.push(link);
+                group.push_back(Look::AtDocument(link, None));
             } else {
-                groups.push((link.host.clone(), vec![link]));
+                let host = link.host.clone();
+                groups.push((host, VecDeque::from([Look::AtDocument(link, None)])));
             }
         }
-        let mut skipped_assemblies = false;
-        for (host, group) in groups {
+        let mut found = Found::default();
+        // Counts of the whole run: they are compared with all saved and skipped items.
+        let mut done = 0;
+        let mut told_total = false;
+        let hosts = groups.len();
+        for (n, (host, mut to_look)) in groups.into_iter().enumerate() {
+            let last_host = n + 1 == hosts;
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
             report.borrow_mut().counting();
             show(false);
-            let mut work = Vec::new();
-            // The documents in order, each with its number of tabs to save.
-            let mut listed: Vec<(String, String, usize)> = Vec::new();
+            f.total_items = None;
             // The revision each document is exported at, and `f.waits` when it was read.
-            let mut revisions = std::collections::HashMap::new();
-            for link in group {
-                let started = clock.now();
-                let waits = f.waits;
-                let found = (|| -> Result<_, String> {
-                    let mid = current_revision(&mut f, &link)?;
-                    let name =
-                        f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
-                            ["name"]
-                            .as_str()
-                            .unwrap_or("onshape")
-                            .to_owned();
-                    let tabs = list_elements(&mut f, &link, &mid)?;
-                    Ok((mid, name, tabs))
-                })();
-                match found {
-                    Ok((mid, name, tabs)) => {
-                        refusal = None;
-                        revisions.insert(document_key(&link), (mid.clone(), waits));
-                        if !listed.iter().any(|(id, ..)| *id == link.document_id) {
-                            listed.push((link.document_id.clone(), name.clone(), 0));
+            let mut revisions = HashMap::new();
+            let count = |wanted: fn(&Look) -> bool| to_look.iter().filter(|l| wanted(l)).count();
+            let documents = count(|look| matches!(look, Look::AtDocument(..)));
+            let searches = count(|look| matches!(look, Look::ForWorkspaces { .. }));
+            let (mut looked, mut searched) = (0, 0);
+            // Counted apart: documents that can be listed say nothing about their tabs.
+            let mut refused_documents = InARow::default();
+            let mut refused_items = InARow::default();
+            let mut refused_workspaces = InARow::default();
+            // Items in a row that failed with a limit although Onshape answered other requests.
+            let mut own_limits = 0;
+            // Why no more workspaces beside the default ones are looked at.
+            let mut skip_workspaces: Option<String> = None;
+            let mut edited: Option<Document> = None;
+            // Documents whose revision was read again before their first drawing.
+            let mut drawings_begun = HashSet::new();
+            loop {
+                // An edit may have added tabs to a document whose tabs are already known.
+                if let Some(document) = edited.take() {
+                    match list_elements(&mut f, &document.link, &document.mid) {
+                        Ok(tabs) => {
+                            found.add(&document, tabs, opts, events, &mut summary.not_saved)
                         }
-                        for tab in tabs {
-                            if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
-                                if !skipped_assemblies {
-                                    events(Event::Step {
-                                        text: "Skipping assemblies: STEP files are turned off."
-                                            .into(),
-                                    });
-                                    skipped_assemblies = true;
-                                }
-                                continue;
+                        Err(e) => {
+                            f.check()?;
+                            if fetch::ends_run(&e) {
+                                return Err(e);
                             }
-                            if !work
-                                .iter()
-                                .any(|(l, m, _, t): &(Link, String, String, Value)| {
-                                    l.document_id == link.document_id
-                                        && m == &mid
-                                        && t["id"] == tab["id"]
-                                })
-                            {
-                                work.push((link.clone(), mid.clone(), name.clone(), tab));
-                                if let Some(document) =
-                                    listed.iter_mut().find(|(id, ..)| *id == link.document_id)
-                                {
-                                    document.2 += 1;
-                                }
-                            }
+                            let link = &document.link;
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                (&link.host, &link.document_id, ""),
+                                "failed",
+                                None,
+                                clock.now(),
+                            )?;
+                            summary.failed += 1;
+                            summary.record_failure(&e);
+                            document_failed(&report, &link.document_id, &e);
+                            let address = address(link, "");
+                            let shown =
+                                shown_document(&document.name, document.workspace.as_deref());
+                            let names = [shown.as_str(), "", &address];
+                            name_failure(&mut log.borrow_mut(), events, names, &e);
+                            events(Event::Error { plain: e });
                         }
-                    }
-                    Err(e) => {
-                        f.check()?;
-                        if fetch::ends_run(&e) {
-                            return Err(e);
-                        }
-                        item_log(
-                            &mut log.borrow_mut(),
-                            clock,
-                            (
-                                &link.host,
-                                &link.document_id,
-                                link.element_id.as_deref().unwrap_or(""),
-                            ),
-                            "failed",
-                            None,
-                            started,
-                        )?;
-                        summary.failed += 1;
-                        summary.record_failure(&e);
-                        if fetch::only_this_item(&e) {
-                            refusal = None;
-                        } else if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
-                            refusal.as_mut().unwrap().1 += 1;
-                        } else {
-                            refusal = Some((e.clone(), 1));
-                        }
-                        if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
-                            let plain = format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
-                            halt_code = HaltCode::refusal(&e);
-                            summary.halted = Some(plain.clone());
-                            events(Event::Error { plain });
-                            return Ok(());
-                        }
-                        report.borrow_mut().unreadable(&e);
-                        events(Event::Error { plain: e });
                     }
                 }
-            }
-            let total = work.len();
-            let first_document = report
-                .borrow_mut()
-                .found(listed.iter().map(|(_, name, tabs)| (name.clone(), *tabs)));
-            show(false);
-            f.total_items = Some(total);
-            if total > 200 {
-                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; {}", if opts.wait_for_allowance { "a run this size may wait for the next day and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
-            }
-            for (n, (link, mut mid, name, tab)) in work.into_iter().enumerate() {
-                f.total_items = Some(total.saturating_sub(summary.skipped));
+                for id in found.new.drain(..) {
+                    let mut report = report.borrow_mut();
+                    let place = report.document(&id, None);
+                    report.tab_found(place);
+                }
+                // Each document's models and files are saved before the next document is looked
+                // at, so a run that ends early keeps its progress. Drawings come last: if the
+                // allowance runs out, it was not spent on them.
+                let item = if let Some(item) = found.models.pop_front() {
+                    item
+                } else if let Some(look) = to_look.pop_front() {
+                    let started = clock.now();
+                    let waits = f.waits;
+                    let (link, known_name, workspace) = match look {
+                        Look::AtDocument(link, name) => {
+                            looked += 1;
+                            if matches!(source, Source::Owned(_)) {
+                                events(Event::Step {
+                                    text: format!("Looking at document {looked} of {documents}…"),
+                                });
+                            }
+                            (link, name, None)
+                        }
+                        Look::ForWorkspaces {
+                            document,
+                            name,
+                            default,
+                        } => {
+                            searched += 1;
+                            events(Event::Step {
+                                text: format!(
+                                    "Looking for other workspaces of document {searched} of {searches}…"
+                                ),
+                            });
+                            let answer = match &skip_workspaces {
+                                Some(reason) => Err(reason.clone()),
+                                None => documents::other_workspaces(
+                                    &mut f,
+                                    &document,
+                                    default.as_deref(),
+                                ),
+                            };
+                            let e = match answer {
+                                Ok(others) => {
+                                    refused_workspaces.clear();
+                                    for (link, workspace) in others.into_iter().rev() {
+                                        to_look.push_front(Look::AtWorkspace {
+                                            link,
+                                            name: name.clone(),
+                                            workspace,
+                                        });
+                                    }
+                                    continue;
+                                }
+                                Err(e) => e,
+                            };
+                            f.check()?;
+                            if fetch::ends_run(&e) {
+                                return Err(e);
+                            }
+                            let address = match &default {
+                                Some(id) => format!("https://{host}/documents/{document}/w/{id}"),
+                                None => format!("https://{host}/documents/{document}"),
+                            };
+                            let shown = format!("{name} (other workspaces)");
+                            let plain = format!("{}. {e}", documents::NOT_LISTED);
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                (&host, &document, "workspaces"),
+                                "failed",
+                                None,
+                                started,
+                            )?;
+                            summary.failed += 1;
+                            summary.record_failure(&plain);
+                            document_failed(&report, &document, &plain);
+                            let names = [shown.as_str(), "", address.as_str()];
+                            name_failure(&mut log.borrow_mut(), events, names, &plain);
+                            events(Event::Error { plain });
+                            if skip_workspaces.is_some() {
+                                continue;
+                            }
+                            if refused_workspaces.stops_run(&mut f, &e, &e)? {
+                                // Without an answer from Onshape, nothing else can be saved either.
+                                if fetch::server_fault(&e) {
+                                    let plain = refused_text(&e);
+                                    halt_code = HaltCode::refusal(&e);
+                                    summary.halted = Some(plain.clone());
+                                    events(Event::Error { plain });
+                                    return Ok(());
+                                }
+                                skip_workspaces = Some(skipped_text(&e));
+                            }
+                            continue;
+                        }
+                        Look::AtWorkspace {
+                            link,
+                            name,
+                            workspace,
+                        } => (link, Some(name), Some(workspace)),
+                    };
+                    let shown_name = known_name
+                        .as_deref()
+                        .map(|name| shown_document(name, workspace.as_deref()));
+                    let listed = (|| -> Result<_, String> {
+                        if let Some(reason) =
+                            skip_workspaces.as_ref().filter(|_| workspace.is_some())
+                        {
+                            return Err(reason.clone());
+                        }
+                        let mid = current_revision(&mut f, &link)?;
+                        let name = match known_name {
+                            Some(name) => name,
+                            None => f.json(
+                                "GET",
+                                &format!("/documents/{}", link.document_id),
+                                "",
+                                None,
+                            )?["name"]
+                                .as_str()
+                                .unwrap_or("onshape")
+                                .to_owned(),
+                        };
+                        let tabs = list_elements(&mut f, &link, &mid)?;
+                        if !opts.save_drawings
+                            && link.element_id.is_some()
+                            && tabs.0.iter().any(drawing::is_drawing)
+                        {
+                            return Err("The selected tab is a drawing, and saving drawings is turned off. Turn it on, or copy a link to a Part Studio, assembly, or uploaded file tab.".into());
+                        }
+                        Ok((mid, name, tabs))
+                    })();
+                    match listed {
+                        Ok((mid, name, tabs)) => {
+                            if workspace.is_some() {
+                                refused_workspaces.clear();
+                            } else {
+                                refused_documents.clear();
+                            }
+                            revisions.insert(document_key(&link), (mid.clone(), waits));
+                            let document = Document {
+                                link,
+                                mid,
+                                name,
+                                workspace,
+                            };
+                            found.add(&document, tabs, opts, events, &mut summary.not_saved);
+                            let mut report = report.borrow_mut();
+                            let place =
+                                report.document(&document.link.document_id, Some(&document.name));
+                            report.looked(place);
+                        }
+                        Err(e) => {
+                            f.check()?;
+                            if fetch::ends_run(&e) {
+                                return Err(e);
+                            }
+                            let eid = link.element_id.as_deref().unwrap_or("");
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                (&link.host, &link.document_id, eid),
+                                "failed",
+                                None,
+                                started,
+                            )?;
+                            summary.failed += 1;
+                            summary.record_failure(&e);
+                            document_failed(&report, &link.document_id, &e);
+                            let address = address(&link, eid);
+                            let names = [shown_name.as_deref().unwrap_or(&address), "", &address];
+                            name_failure(&mut log.borrow_mut(), events, names, &e);
+                            let refused = if workspace.is_none() {
+                                refused_documents.stops_run(&mut f, &e, &e)?
+                            } else {
+                                skip_workspaces.is_none()
+                                    && refused_workspaces.stops_run(&mut f, &e, &e)?
+                            };
+                            // Trouble with these must not cost the drawings of the default ones.
+                            if refused && workspace.is_some() && !fetch::server_fault(&e) {
+                                skip_workspaces = Some(skipped_text(&e));
+                            } else if refused {
+                                let plain = refused_text(&e);
+                                halt_code = HaltCode::refusal(&e);
+                                summary.halted = Some(plain.clone());
+                                events(Event::Error { plain });
+                                return Ok(());
+                            }
+                            events(Event::Error { plain: e });
+                        }
+                    }
+                    continue;
+                } else if let Some(item) = found.drawings.pop_front() {
+                    item
+                } else if let Some(item) = found.workspace_drawings.pop_front() {
+                    item
+                } else {
+                    // The last workspace often holds nothing new, so no item tells the total.
+                    if searches > 0 {
+                        events(Event::Progress {
+                            n: done,
+                            total: found.count,
+                        });
+                    }
+                    break;
+                };
+                let total = (last_host && to_look.is_empty()).then_some(found.count);
+                if !told_total && total.is_some_and(|total| total - done > 200) {
+                    told_total = true;
+                    events(Event::Step { text: format!("Found {} Part Studios, assemblies, drawings, and uploaded files. Onshape limits how many requests an account can make per day; {}", found.count, if opts.wait_for_allowance { "a run this size may wait for Onshape and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
+                }
+                done += 1;
+                let Item {
+                    document:
+                        Document {
+                            link,
+                            mut mid,
+                            name,
+                            workspace,
+                        },
+                    tab,
+                } = item;
+                let workspace = workspace.as_deref();
+                let shown_name = shown_document(&name, workspace);
+                let listed_mid = mid.clone();
+                f.total_items =
+                    total.map(|total| total.saturating_sub(summary.skipped + summary.renamed));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let started = clock.now();
+                let uploaded = tab["elementType"] == "BLOB";
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
-                let place = listed
-                    .iter()
-                    .position(|(id, ..)| *id == link.document_id)
-                    .unwrap_or_default();
+                let address = address(&link, eid);
+                let names = [
+                    shown_name.as_str(),
+                    tab["name"].as_str().unwrap_or(""),
+                    &address,
+                ];
+                let place = report.borrow_mut().document(&link.document_id, None);
                 report.borrow_mut().item(
-                    first_document + place,
+                    place,
                     tab["name"].as_str().unwrap_or("Part Studio"),
                     clock.monotonic(),
                 );
                 show(true);
                 // Another item, or a wait, may have shown that the document changed since it was
-                // listed. A version or a microversion never changes.
+                // listed. Drawings are saved long after that, so the first one of a document always
+                // looks. A version or a microversion never changes.
+                let first_drawing =
+                    drawing::is_drawing(&tab) && drawings_begun.insert(document_key(&link));
                 if let Some((current, waits)) = revisions.get_mut(&document_key(&link)) {
-                    if *waits != f.waits && link.kind == "w" {
+                    if (*waits != f.waits || first_drawing) && link.kind == "w" {
                         let now = f.waits;
                         match current_revision(&mut f, &link) {
-                            Ok(revision) => (*current, *waits) = (revision, now),
+                            Ok(revision) => {
+                                if *current != revision {
+                                    edited = look_again(&link, &name, workspace, &revision);
+                                }
+                                (*current, *waits) = (revision, now);
+                            }
                             Err(e) if fetch::ends_run(&e) => return Err(e),
                             // The item itself gives the reason.
                             Err(_) => f.check()?,
@@ -578,19 +1006,34 @@ pub fn export_with_free_space(
                     mid.clone_from(current);
                 }
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
-                    let stem = bundle::safe_name(&format!(
-                        "{name} - {}",
-                        tab["name"].as_str().unwrap_or("Part Studio")
-                    ));
-                    let renamed = match resume::rename_saved(
-                        &mut state,
-                        opts.state_file.as_deref(),
-                        &link.host,
-                        &link.document_id,
-                        eid,
-                        &mid,
-                        &stem,
-                    ) {
+                    found.settle(&link, eid, &listed_mid, Some(&mid));
+                    let stem = bundle::tab_file_stem(
+                        &name,
+                        workspace,
+                        tab["name"].as_str().unwrap_or("Part Studio"),
+                    );
+                    // A file named after another workspace at this revision keeps its name.
+                    let own_name = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .is_some_and(|record| {
+                            let named_after =
+                                workspace.map(|_| link.workspace_or_version_id.as_str());
+                            record.workspace.as_deref() == named_after
+                        });
+                    let renamed = if own_name {
+                        resume::rename_saved(
+                            &mut state,
+                            opts.state_file.as_deref(),
+                            &link.host,
+                            &link.document_id,
+                            eid,
+                            &mid,
+                            &stem,
+                        )
+                    } else {
+                        Ok(false)
+                    };
+                    let renamed = match renamed {
                         Ok(renamed) => renamed,
                         Err(e) => {
                             summary.failed += 1;
@@ -602,6 +1045,8 @@ pub fn export_with_free_space(
                                 None,
                                 started,
                             )?;
+                            summary.record_failure(&e);
+                            name_failure(&mut log.borrow_mut(), events, names, &e);
                             report.borrow_mut().item_done(Err(&e), clock.monotonic());
                             events(Event::Error { plain: e });
                             continue;
@@ -631,8 +1076,8 @@ pub fn export_with_free_space(
                     } else {
                         summary.skipped += 1;
                     }
+                    refused_items.clear();
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
-                    refusal = None;
                 } else {
                     events(Event::Step {
                         text: format!(
@@ -646,30 +1091,50 @@ pub fn export_with_free_space(
                     let mut waited_for_limit = false;
                     let result = loop {
                         let waits = f.waits;
-                        let result = if tab["elementType"] == "ASSEMBLY" {
-                            assembly::save(&mut f, &link, &name, &tab, opts).and_then(|path| {
+                        let single = if tab["elementType"] == "ASSEMBLY" {
+                            Some(assembly::save(
+                                &mut f, &link, &mid, &name, workspace, &tab, opts,
+                            ))
+                        } else if drawing::is_drawing(&tab) {
+                            Some(drawing::save(
+                                &mut f, &link, &mid, &name, workspace, &tab, opts,
+                            ))
+                        } else {
+                            None
+                        };
+                        let result = if let Some(saved) = single {
+                            saved.and_then(|path| {
                                 let size = std::fs::metadata(&path)
-                                    .map_err(|_| "Could not check the saved STEP file.")?
+                                    .map_err(|_| "Could not check the saved file.")?
                                     .len();
                                 Ok((path, None, false, size))
                             })
+                        } else if uploaded {
+                            files::save(&mut f, &link, &mid, workspace, &tab, opts)
+                                .map(|(path, size)| (path, None, false, size))
                         } else {
-                            bundle::save(&mut f, &link, &mid, &name, &tab, opts)
+                            bundle::save(&mut f, &link, &mid, &name, workspace, &tab, opts)
                         };
                         if let Err(e) = &result {
-                            // A translation reports a limit in its answer, not as a refusal.
-                            let limited = opts.wait_for_allowance
-                                && e.starts_with(fetch::LIMIT_REACHED)
-                                && !e.contains(fetch::TWO_EMPTY_WAITS);
+                            // A translation reports a limit in its answer, not as a refusal. It can
+                            // be the account's, or one of this item only, such as its size. When
+                            // Onshape answers other requests, the first item is taken to be at
+                            // fault; a second one in a row, and each after a wait, are not. Onshape
+                            // counts each kind of request by itself, so it is waited for once.
+                            let limited = fetch::translation_limit(e);
+                            if limited
+                                && f.session_works()?
+                                && (waited_for_limit || own_limits == 0 || !opts.wait_for_allowance)
+                            {
+                                own_limits += 1;
+                                break Err(fetch::item_limit(e, waited_for_limit));
+                            }
+                            let limited = limited && opts.wait_for_allowance;
                             let changed = e.starts_with(bundle::CHANGED);
                             let again = (f.waits > waits || changed)
                                 && !tried_again
                                 && !fetch::ends_run(e)
                                 && disk::halt_reason(e).is_none();
-                            if limited && waited_for_limit {
-                                // Another limit, such as a size: a fault of this item only.
-                                break Err(fetch::item_limit(e));
-                            }
                             if limited {
                                 waited_for_limit = true;
                                 if let Err(e) = f.wait_for_limit() {
@@ -683,6 +1148,10 @@ pub fn export_with_free_space(
                                     let now = f.waits;
                                     match current_revision(&mut f, &link) {
                                         Ok(revision) => {
+                                            if mid != revision {
+                                                edited =
+                                                    look_again(&link, &name, workspace, &revision);
+                                            }
                                             mid.clone_from(&revision);
                                             revisions.insert(document_key(&link), (revision, now));
                                         }
@@ -707,10 +1176,18 @@ pub fn export_with_free_space(
                                         microversion: mid.clone(),
                                         path: path.clone(),
                                         step_path: step_path.clone(),
+                                        uploaded,
+                                        workspace: workspace
+                                            .map(|_| link.workspace_or_version_id.clone()),
                                     },
                                 },
                                 file_size,
                             );
+                            found.settle(&link, eid, &listed_mid, Some(&mid));
+                            // An uploaded file says nothing about translations.
+                            if !uploaded {
+                                own_limits = 0;
+                            }
                             summary.saved += 1;
                             f.saved_items = summary.saved;
                             report.borrow_mut().item_done(Ok(true), clock.monotonic());
@@ -723,13 +1200,21 @@ pub fn export_with_free_space(
                                 Some(file_size),
                                 started,
                             )?;
-                            refusal = None;
+                            refused_items.clear();
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
                             });
                             if let Some(path) = step_path {
                                 events(Event::Saved {
                                     path: bundle::display_path(&path),
+                                });
+                            }
+                            if uploaded && file_size == 0 {
+                                events(Event::Step {
+                                    text: format!(
+                                        "{} is an empty file in Onshape, so an empty file was saved.",
+                                        tab["name"].as_str().unwrap_or("The uploaded file")
+                                    ),
                                 });
                             }
                             if sketch_only {
@@ -742,6 +1227,8 @@ pub fn export_with_free_space(
                         Err(e) => {
                             f.check()?;
                             if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
+                                let reason = disk::halt_reason(&e).unwrap_or(disk::UNAVAILABLE);
+                                name_failure(&mut log.borrow_mut(), events, names, reason);
                                 return Err(e);
                             }
                             item_log(
@@ -758,32 +1245,33 @@ pub fn export_with_free_space(
                             summary.failed += 1;
                             summary.record_failure(&e);
                             report.borrow_mut().item_done(Err(&e), clock.monotonic());
-                            // The message names the assembly: compare the reasons without it.
+                            name_failure(&mut log.borrow_mut(), events, names, &e);
+                            // The message names the assembly or drawing: compare the reasons without it.
                             let reason = match tab["name"].as_str() {
                                 Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
                                     e.replacen(&format!("assembly {tab_name} "), "assembly ", 1)
                                 }
+                                Some(tab_name) if drawing::is_drawing(&tab) => {
+                                    e.replacen(&format!("drawing {tab_name} "), "drawing ", 1)
+                                }
                                 _ => e.clone(),
                             };
-                            if fetch::only_this_item(&e) {
-                                refusal = None;
-                            } else if refusal.as_ref().is_some_and(|(r, _)| r == &reason) {
-                                refusal.as_mut().unwrap().1 += 1;
-                            } else {
-                                refusal = Some((reason, 1));
-                            }
-                            if refusal.as_ref().is_some_and(|(_, count)| *count == 5) {
-                                let plain = format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(&e));
+                            if refused_items.stops_run(&mut f, &e, &reason)? {
+                                let plain = refused_text(&e);
                                 halt_code = HaltCode::refusal(&e);
                                 summary.halted = Some(plain.clone());
                                 events(Event::Error { plain });
                                 return Ok(());
                             }
+                            found.settle(&link, eid, &listed_mid, None);
                             events(Event::Error { plain: e });
                         }
                     }
                 }
-                events(Event::Progress { n: n + 1, total });
+                events(Event::Progress {
+                    n: done,
+                    total: total.unwrap_or(0),
+                });
                 show(true);
             }
         }
@@ -818,11 +1306,15 @@ pub fn export_with_free_space(
                     "run it again later"
                 };
                 let saved = if summary.saved == 1 {
-                    "1 Part Studio".to_owned()
+                    "1 tab".to_owned()
                 } else {
-                    format!("{} Part Studios", summary.saved)
+                    format!("{} tabs", summary.saved)
                 };
-                let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
+                let message = if f.listing {
+                    format!("{reason} The list of your documents was not read to the end, so nothing was exported; {continuation}. The list is then read from the start.")
+                } else {
+                    format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.")
+                };
                 halt_code = HaltCode::Limit;
                 summary.halted = Some(message.clone());
                 events(Event::Error { plain: message });
@@ -840,6 +1332,19 @@ pub fn export_with_free_space(
                 events(Event::Error { plain: e });
             }
         }
+    }
+    if log.borrow().has_failed_items() {
+        events(Event::Step {
+            text: format!(
+                "{FAILED_LIST} in the output folder lists each item that failed, with its reason."
+            ),
+        });
+    }
+    if summary.folders_not_opened > 0 {
+        let text = documents::not_opened_text(summary.folders_not_opened);
+        log.borrow_mut()
+            .append(&format!("{}\tfolders\t{text}\n", time::iso(clock.now())));
+        events(Event::Step { text });
     }
     let log_result = item_log(
         &mut log.borrow_mut(),
@@ -875,8 +1380,265 @@ pub fn export_with_free_space(
         failed: summary.failed,
         stopped: summary.stopped,
         halted: (summary.halted.is_some() && !summary.stopped).then(|| halt_code.as_str()),
+        folders_not_opened: summary.folders_not_opened,
+        not_saved: summary.not_saved.clone(),
     });
     Ok(summary)
+}
+/// Shows in the overview that a document, or a part of it, could not be listed.
+fn document_failed(report: &std::cell::RefCell<overview::Report>, id: &str, reason: &str) {
+    let mut report = report.borrow_mut();
+    let place = report.document(id, None);
+    report.document_failed(place, reason);
+}
+/// What to ask Onshape about next, once everything found so far is saved.
+enum Look {
+    /// The tabs of a document. Its name is known when it comes from the account's list, which
+    /// saves a request.
+    AtDocument(Link, Option<String>),
+    /// Which workspaces a document has beside its default one.
+    ForWorkspaces {
+        document: String,
+        name: String,
+        default: Option<String>,
+    },
+    /// The tabs of a workspace beside the default one.
+    AtWorkspace {
+        link: Link,
+        name: String,
+        workspace: String,
+    },
+}
+/// A document at the revision its tabs were listed at.
+#[derive(Clone)]
+struct Document {
+    link: Link,
+    mid: String,
+    name: String,
+    /// The name of the workspace, when it is not the default one.
+    workspace: Option<String>,
+}
+/// How the window and the list of failed items name a document.
+fn shown_document(name: &str, workspace: Option<&str>) -> String {
+    match workspace {
+        Some(workspace) => format!("{name} (workspace {workspace})"),
+        None => name.to_owned(),
+    }
+}
+struct Item {
+    document: Document,
+    tab: Value,
+}
+/// The tabs found so far, and those still to export.
+#[derive(Default)]
+struct Found {
+    models: VecDeque<Item>,
+    drawings: VecDeque<Item>,
+    /// Drawings of workspaces beside the default ones: after all others.
+    workspace_drawings: VecDeque<Item>,
+    /// Tabs to export, finished ones included.
+    count: usize,
+    /// Host, document, state in the link (such as a workspace), and tab.
+    seen: HashSet<[String; 4]>,
+    /// The tabs that are saved or will be, by host, document, revision, and tab. Each has the same
+    /// tab of other links at that revision: see [`Found::settle`].
+    by_revision: HashMap<[String; 4], Vec<Item>>,
+    /// Links to the same document count its tabs once: host, document, and tab.
+    left_out: HashSet<[String; 3]>,
+    told_assemblies: bool,
+    told_drawings: bool,
+    /// The document of each tab queued since the overview last counted them.
+    new: Vec<String>,
+}
+impl Found {
+    /// Adds the tabs of a document that are not known yet: those to save, and those of other types.
+    fn add(
+        &mut self,
+        document: &Document,
+        (tabs, mut left_out): (Vec<Value>, Vec<Value>),
+        opts: &Options,
+        events: &dyn Fn(Event),
+        not_saved: &mut BTreeMap<String, usize>,
+    ) {
+        let link = &document.link;
+        let id = |tab: &Value| tab["id"].as_str().unwrap_or("").to_owned();
+        for tab in tabs {
+            if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
+                if !self.told_assemblies {
+                    events(Event::Step {
+                        text: "Skipping assemblies: STEP files are turned off.".into(),
+                    });
+                    self.told_assemblies = true;
+                }
+                left_out.push(tab);
+                continue;
+            }
+            if drawing::is_drawing(&tab) && !opts.save_drawings {
+                if !self.told_drawings {
+                    events(Event::Step {
+                        text: "Skipping drawings: PDF files are turned off.".into(),
+                    });
+                    self.told_drawings = true;
+                }
+                left_out.push(tab);
+                continue;
+            }
+            // By link for a tab seen before an edit, by revision for two links to the same state.
+            let [by_revision, by_link] = [&document.mid, &link.workspace_or_version_id].map(|at| {
+                [
+                    link.host.clone(),
+                    link.document_id.clone(),
+                    at.clone(),
+                    id(&tab),
+                ]
+            });
+            if !self.seen.insert(by_link) {
+                continue;
+            }
+            let item = Item {
+                document: document.clone(),
+                tab,
+            };
+            if let Some(others) = self.by_revision.get_mut(&by_revision) {
+                others.push(item);
+                continue;
+            }
+            self.by_revision.insert(by_revision, Vec::new());
+            self.queue(item);
+        }
+        for tab in left_out {
+            let key = [link.host.clone(), link.document_id.clone(), id(&tab)];
+            if self.left_out.insert(key) {
+                *not_saved.entry(files::tab_type(&tab)).or_default() += 1;
+            }
+        }
+    }
+    fn queue(&mut self, item: Item) {
+        self.count += 1;
+        self.new.push(item.document.link.document_id.clone());
+        if drawing::is_drawing(&item.tab) {
+            if item.document.workspace.is_some() {
+                self.workspace_drawings.push_back(item);
+            } else {
+                self.drawings.push_back(item);
+            }
+        } else {
+            self.models.push_back(item);
+        }
+    }
+    /// A tab of `link`, listed at one revision, was saved at another one, or not at all (None). A
+    /// workspace moves on, so only a file confirmed at the listed revision also counts for other
+    /// links to that revision. Otherwise the first of those is exported itself.
+    fn settle(&mut self, link: &Link, eid: &str, listed: &str, saved: Option<&str>) {
+        if link.kind != "w" || saved == Some(listed) {
+            return;
+        }
+        let key = |revision: &str| {
+            [link.host.as_str(), &link.document_id, revision, eid].map(str::to_owned)
+        };
+        if let Some(revision) = saved {
+            self.by_revision.entry(key(revision)).or_default();
+        }
+        let mut others = self.by_revision.remove(&key(listed)).unwrap_or_default();
+        if !others.is_empty() {
+            let next = others.remove(0);
+            self.by_revision.insert(key(listed), others);
+            self.queue(next);
+        }
+    }
+}
+/// The document to list again after an edit. A link to one tab asks for no other.
+fn look_again(
+    link: &Link,
+    name: &str,
+    workspace: Option<&str>,
+    revision: &str,
+) -> Option<Document> {
+    link.element_id.is_none().then(|| Document {
+        link: link.clone(),
+        mid: revision.to_owned(),
+        name: name.to_owned(),
+        workspace: workspace.map(str::to_owned),
+    })
+}
+/// Failures in a row for the same reason.
+#[derive(Default)]
+struct InARow(Option<(String, usize)>);
+impl InARow {
+    fn clear(&mut self) {
+        self.0 = None;
+    }
+    /// Counts one more failure. True when it is the fifth for the same reason and going on could
+    /// only use up the allowance. `reason` is the error without the item's name.
+    fn stops_run(
+        &mut self,
+        f: &mut Fetcher<'_>,
+        error: &str,
+        reason: &str,
+    ) -> Result<bool, String> {
+        if fetch::only_this_item(error) {
+            self.clear();
+            return Ok(false);
+        }
+        let count = match &mut self.0 {
+            Some((last, count)) if last == reason => {
+                *count += 1;
+                *count
+            }
+            _ => {
+                self.0 = Some((reason.to_owned(), 1));
+                1
+            }
+        };
+        if count < 5 {
+            return Ok(false);
+        }
+        // Onshape answers, so the fault lies in these items, and every run would stop at them.
+        if fetch::server_fault(error) && f.session_works()? {
+            self.clear();
+            return Ok(false);
+        }
+        Ok(true)
+    }
+}
+fn refused_text(error: &str) -> String {
+    format!("Onshape refused the last 5 requests the same way, so the export stopped here: {} What was saved is kept; run it again later to carry on from here.", sentence(error))
+}
+/// Why a workspace was not looked at after five refusals in a row.
+fn skipped_text(error: &str) -> String {
+    format!("Onshape refused the last 5 requests about other workspaces the same way, so the rest of them were not asked for: {}", sentence(error))
+}
+/// Where to open a document, or one of its tabs, in Onshape.
+fn address(link: &Link, eid: &str) -> String {
+    let Link {
+        host,
+        document_id,
+        kind,
+        workspace_or_version_id,
+        ..
+    } = link;
+    let tab = if eid.is_empty() {
+        String::new()
+    } else {
+        format!("/e/{eid}")
+    };
+    format!("https://{host}/documents/{document_id}/{kind}/{workspace_or_version_id}{tab}")
+}
+/// Names a failed item, given as document, tab, and link, in the window and in the local list.
+/// The log never gets a name.
+fn name_failure(
+    log: &mut run_log::RunLog<'_>,
+    events: &dyn Fn(Event),
+    [document, tab, link]: [&str; 3],
+    reason: &str,
+) {
+    log.failed_item([document, tab, reason, link]);
+    events(Event::FailedItem {
+        document: document.to_owned(),
+        tab: tab.to_owned(),
+        reason: reason.to_owned(),
+        link: link.to_owned(),
+    });
 }
 fn item_log(
     log: &mut run_log::RunLog<'_>,
@@ -887,7 +1649,8 @@ fn item_log(
     started: SystemTime,
 ) -> Result<(), String> {
     // Error text can quote Onshape's reply, so callers pass fixed outcomes only;
-    // the window shows the full reason. Summary text contains counts and fixed states.
+    // the window and the list of failed items give the full reason. Summary text contains counts
+    // and fixed states.
     let result =
         if result.starts_with("summary ") || matches!(result, "saved" | "skipped" | "renamed") {
             result
@@ -951,24 +1714,34 @@ pub fn list_part_studios(
 ) -> Result<Vec<Value>, String> {
     f.use_host(&link.host)?;
     Ok(list_elements(f, link, mid)?
+        .0
         .into_iter()
         .filter(|t| t["elementType"] == "PARTSTUDIO")
         .collect())
 }
-fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Value>, String> {
+/// The tabs to save, and the tabs of types this app does not save. A link to one tab gives only it.
+fn list_elements(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let rows = f.json(
         "GET",
         &format!("/documents/d/{}/m/{mid}/elements", link.document_id),
         "",
         None,
     )?;
-    let all: Vec<Value> = rows
+    let (all, others): (Vec<Value>, Vec<Value>) = rows
         .as_array()
         .ok_or("Onshape did not provide the document tabs. Open the document in Onshape to check access, then try again.")?
         .iter()
-        .filter(|t| t["elementType"] == "PARTSTUDIO" || t["elementType"] == "ASSEMBLY")
         .cloned()
-        .collect();
+        .partition(|t| {
+            ["PARTSTUDIO", "ASSEMBLY", "BLOB"]
+                .iter()
+                .any(|kind| t["elementType"] == *kind)
+                || drawing::is_drawing(t)
+        });
     if let Some(e) = &link.element_id {
         if !rows
             .as_array()
@@ -980,11 +1753,11 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         }
         let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
         if selected.is_empty() {
-            return Err("The selected tab cannot be exported. Copy a link to a Part Studio or assembly tab instead.".into());
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, drawing, or uploaded file tab instead.".into());
         }
-        return Ok(selected);
+        return Ok((selected, Vec::new()));
     }
-    Ok(all)
+    Ok((all, others))
 }
 fn live_processes() -> Option<std::collections::HashSet<u32>> {
     #[cfg(windows)]
@@ -1203,6 +1976,24 @@ mod tests;
 mod hosts_tests;
 
 #[cfg(test)]
+mod all_documents_tests;
+
+#[cfg(test)]
+mod drawing_tests;
+
+#[cfg(test)]
+mod files_tests;
+
+#[cfg(test)]
+mod combined_tests;
+
+#[cfg(test)]
+mod waiting_tests;
+
+#[cfg(test)]
+mod random_account_tests;
+
+#[cfg(test)]
 mod listing_tests {
     use super::*;
     struct Tabs;
@@ -1219,7 +2010,10 @@ mod listing_tests {
                 status: 200,
                 text: serde_json::json!([
                     {"id": "0123456789abcdef01234567", "elementType": "DRAWING"},
-                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"}
+                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"},
+                    {"id": "0123456789abcdef0123456a", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
+                    {"id": "0123456789abcdef0123456b", "elementType": "APPLICATION", "dataType": "onshape-app/other"},
+                    {"id": "0123456789abcdef0123456c", "elementType": "BLOB"}
                 ])
                 .to_string(),
                 retry_after: None,
@@ -1287,7 +2081,7 @@ mod listing_tests {
         assert_eq!(summary.failed, 0);
     }
     #[test]
-    fn drawing_or_missing_selection_does_not_export_other_tabs() {
+    fn a_selected_tab_never_exports_other_tabs() {
         let mut transport = Tabs;
         let mut f = Fetcher::new(
             &mut transport,
@@ -1296,8 +2090,24 @@ mod listing_tests {
             Arc::new(AtomicBool::new(false)),
             Duration::ZERO,
         );
-        for id in ["0123456789abcdef01234567", "0123456789abcdef01234569"] {
-            let link = parse_link(&format!("https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/{id}")).unwrap();
+        let base =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        // Both ways Onshape can name a drawing tab, and an uploaded file, select that tab alone.
+        for id in [
+            "0123456789abcdef01234567",
+            "0123456789abcdef0123456a",
+            "0123456789abcdef0123456c",
+        ] {
+            let link = parse_link(&format!("{base}/e/{id}")).unwrap();
+            let (tabs, others) = list_elements(&mut f, &link, "revision").unwrap();
+            assert_eq!((tabs.len(), others.len()), (1, 0));
+            assert_eq!(tabs[0]["id"], id);
+        }
+        let (all, others) = list_elements(&mut f, &parse_link(base).unwrap(), "revision").unwrap();
+        assert_eq!((all.len(), others.len()), (4, 1));
+        // Another application's tab and a missing one.
+        for id in ["0123456789abcdef0123456b", "0123456789abcdef01234569"] {
+            let link = parse_link(&format!("{base}/e/{id}")).unwrap();
             let result = list_elements(&mut f, &link, "revision");
             let error = result.unwrap_err();
             assert!(error.contains("Copy a link") || error.contains("copy a fresh link"));

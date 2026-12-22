@@ -3,15 +3,19 @@
 `onshape-export --out DIR LINK...` or `onshape-export --out DIR --links-file FILE` (one link per line; blank lines are ignored)
 exports Onshape documents from a terminal. Each link stands alone, without other text around it. The
 command has its own browser profile, so sign in once here too, even if you already did in the app.
+`onshape-export --all --out DIR` exports every document you own instead: see [All documents you own](#all-documents-you-own).
 
 | Option | What it does |
 |---|---|
 | `--out DIR` | The folder to save into. |
 | `--links-file FILE` | Reads the links from a file, one per line. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized, but assemblies are exported again. |
+| `--all` | Exports every document the signed-in account owns, instead of links. |
+| `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also tries again every minute for up to 24 hours when there is no connection or Onshape is not available, and opens the browser window again when it is closed. Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
+| `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
 | `--version`, `-V` | Prints the version. |
@@ -25,6 +29,68 @@ at least one link. `--out` must name a folder, not a file.
 
 The state file is for `onshape-export` itself; its contents may change between versions. See [the state file guide](onshape-state.md) for where it lives, what is safe to delete, and moving an output folder.
 
+## All documents you own
+
+`onshape-export --all --out DIR` reads your account's document list, prints the number of documents, and
+exports them. It cannot be combined with links or `--links-file`.
+
+- It covers your own documents on `cad.onshape.com`. Documents in the trash are left out. So are
+  documents owned by another account or by a company: paste their links to export them. All are counted.
+- The workspace Onshape opens by default is saved of each document. Its other workspaces (branches) are neither saved
+  nor counted without `--all-workspaces`. Tabs of types this command does not save are counted in `not_saved`.
+- All files go into `DIR` itself, without the names of your Onshape folders. The name of an uploaded file does not include its
+  document, so files with the same name get a number. The state file records which document each one came from.
+- Documents inside folders are included, and so are folders inside folders. Each document is exported once. Reading a
+  folder costs one request, and one more for each further page (Onshape sends at most 20 entries a page).
+  An account without folders costs no extra requests.
+- If Onshape does not let your account open a folder (it answers 400, 403, or 404, or fails each time while it
+  answers another request), the export goes on without that
+  folder. If Onshape sends your whole list instead, the export goes on without that folder and the ones not read yet. The command and `lifeboat-onshape.log` say how many folders could not
+  be opened, because documents in them may be missing. The exit code is then 1.
+- With `--wait-for-allowance`, a page that Onshape does not send is asked for again, for up to one hour in all.
+- If the export had to wait while it read the list, it reads the list once more, because a document deleted in the meantime
+  moves the others and one could be missed. A document made or moved during the run is saved by the next one.
+- The list ends with a message, and nothing is exported, when there are more than 2000 folders or more than 32 levels of
+  them. Export with links then.
+- If the list, or a folder that did open, cannot be read to its end, the command says so and exports nothing (`halted` is
+  `list_incomplete`).
+- One document that fails does not stop the rest. The usual stops still apply.
+- Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
+  what is saved and pick up new documents.
+- Each run reads the list and the folders first. Then it asks about one document, two requests, saves its Part Studios,
+  assemblies, and uploaded files, and goes on with the next document. Drawings come last. What is saved stays saved when a
+  run ends early. A large account can take several days of Onshape's daily allowance: use `--wait-for-allowance` for one.
+  Without it, a run that uses up the allowance while it reads the list starts the list over next time.
+- When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
+  The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
+
+### Other workspaces
+
+`onshape-export --all --all-workspaces --out DIR` also saves the other workspaces (branches) of each document.
+
+- The default workspace of every document comes first. Then the command asks about the other workspaces of one document
+  after the other, and saves their Part Studios, assemblies, and uploaded files. The drawings of the default workspaces
+  follow, and the drawings of the other workspaces come last.
+- It costs one more request for each document, two for each other workspace, and what its tabs need. A workspace at a revision
+  that is already saved is not downloaded again and costs only those two. A workspace with changes of its own is at another
+  revision, so all its tabs are saved, also when only one was edited.
+- The file names say which workspace they are from: `<document> - workspace <workspace> - <tab>`, and
+  `<file> - workspace <workspace>.<type>` for an uploaded file. In a name that is too long, the longest parts are
+  shortened. Files with the same name get a number. The files of default workspaces keep the names they have without the option.
+- A file that several workspaces share is saved once, under the name of the first one that was saved. It keeps that name when
+  only another workspace is still at that revision.
+- When the other workspaces of a document cannot be listed, that counts as one failure, and `lifeboat-onshape-failed.txt` names
+  the document. Its default workspace is still saved. After five such failures in a row for the same reason, the command does
+  not ask about the rest. Each of those counts as a failure too.
+- The option can be switched on or off between runs into the same folder.
+
+## Items that failed
+
+`lifeboat-onshape-failed.txt` in the output folder lists each document and tab that could not be saved, with the reason and
+a link, separated by tabs. It exists only when something failed. The next run replaces it once it starts to save: after its
+saved progress was read and, with `--all`, after the list of your documents was read. **It contains the names of your
+documents and tabs**, as its first line says: keep it on the computer. `lifeboat-onshape.log` has no names and no reasons.
+
 ## Checking a folder
 
 `onshape-export --verify DIR [--state FILE] [--json]` reads the state file (by default the app's
@@ -33,14 +99,16 @@ or opening a browser:
 
 - each `.onshape-bundle` has an intact end record and zip directory;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
+- each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
 - no recorded file is missing;
-- each bundle and each assembly STEP file has the same size as when it was saved.
+- each bundle, assembly STEP file, drawing PDF, and uploaded file has the same size as when it was saved.
+  This is the only check for uploaded files (PDFs, images, and so on), whatever their name says.
 
 This finds cut-off STEP files. No size is recorded for a STEP file beside a bundle, so damage in the middle of one is not found.
 
-It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP`.
+It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `bad_pdf`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
 
 If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.
@@ -65,20 +133,28 @@ finished summary (or the requested help or version).
 | Type | Fields |
 |---|---|
 | `step` | `text` (string) |
-| `progress` | `n`, `total` (integers) |
+| `progress` | `n`, `total` (integers); the total is 0 until every document was looked at, because the number of items is unknown |
 | `allowance` | `day` (UTC date), `remaining` (integer, for this kind of request), `low`, `dropping_fast` (booleans, only true when three short pauses did not bring more); only when the header is present |
 | `request` | `count` (integer: requests sent, retries included) |
 | `sign_in_needed` | none |
+| `listed` | `documents`, `not_owned`, `trashed`, `folders`, `folders_not_opened` (integers); once, only with `--all`, before the export starts |
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
-| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted) |
+| `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
+| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out) |
 
-`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, or `other`. It is absent when the run was not halted or was stopped by the person.
+`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
+
+`not_saved` counts, per type, the tabs left out because the exporter does not save their type. For example:
+`{"feature_studio": 1, "variable_studio": 2}`. Assemblies are counted here too with `--no-step`. So are drawings with `--no-drawings`. They are not failures.
+Plain mode adds them to the last line.
 
 `renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 
+`folders_not_opened` counts the folders of `--all` that could not be opened, so documents in them may be missing. It is
+included even when zero.
 
 Texts, paths, and names can hold document names: keep them on the computer.
 
@@ -87,7 +163,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Some exports failed, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
+| 1 | Some exports failed, some folders of `--all` could not be opened, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
 | 2 | Wrong options or links, the output folder cannot be created, or the default profile path is unavailable. |
 | 3 | Sign-in did not complete. |
 | 4 | No Chrome or Edge found. |
@@ -95,7 +171,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
-Use `--state FILE` to skip unchanged assemblies too.
+Use `--state FILE` to skip unchanged assemblies, drawings, and uploaded files too.
 
 ## Error reasons
 

@@ -64,22 +64,54 @@ impl OutputNames {
     }
 
     pub(crate) fn output_path(&mut self, stem: &str, extension: &str) -> PathBuf {
+        // A bundle and its STEP share a stem, so they are reserved together, including when a
+        // later save fails. A drawing's PDF stands alone and may have a model's name.
+        let reserved: &[&str] = if extension == "pdf" {
+            &["pdf"]
+        } else {
+            &["onshape-bundle", "step"]
+        };
         let mut candidate = stem.to_owned();
         let mut n = 2;
         loop {
-            let bundle = name_key::key(&format!("{candidate}.onshape-bundle"));
-            let step = name_key::key(&format!("{candidate}.step"));
+            let names: Vec<String> = reserved
+                .iter()
+                .map(|extension| format!("{candidate}.{extension}"))
+                .collect();
+            let keys: Vec<String> = names.iter().map(|name| name_key::key(name)).collect();
             // A file that another program added after the listing counts as taken too.
-            let added = ["onshape-bundle", "step"].iter().any(|extension| {
-                std::fs::symlink_metadata(self.dir.join(format!("{candidate}.{extension}"))).is_ok()
-            });
-            if !added && !self.keys.contains(&bundle) && !self.keys.contains(&step) {
-                // Reserve both extensions together, including when a later save fails.
-                self.keys.insert(bundle);
-                self.keys.insert(step);
+            let added = names
+                .iter()
+                .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
+            if !added && !keys.iter().any(|key| self.keys.contains(key)) {
+                self.keys.extend(keys);
                 return self.dir.join(format!("{candidate}.{extension}"));
             }
             candidate = format!("{stem} ({n})");
+            n += 1;
+        }
+    }
+
+    /// A free name for one file saved as it is.
+    pub(crate) fn output_file(&mut self, stem: &str, extension: Option<&str>) -> PathBuf {
+        // These share a stem with a bundle or its STEP file, so they keep the pair's rule.
+        if let Some(extension) = extension.filter(|e| {
+            ["onshape-bundle", "step"]
+                .iter()
+                .any(|own| e.eq_ignore_ascii_case(own))
+        }) {
+            return self.output_path(stem, extension);
+        }
+        let suffix = extension.map(|e| format!(".{e}")).unwrap_or_default();
+        let mut name = format!("{stem}{suffix}");
+        let mut n = 2;
+        loop {
+            // A file that another program added after the listing counts as taken too.
+            let added = std::fs::symlink_metadata(self.dir.join(&name)).is_ok();
+            if !added && self.keys.insert(name_key::key(&name)) {
+                return self.dir.join(name);
+            }
+            name = format!("{stem} ({n}){suffix}");
             n += 1;
         }
     }
@@ -92,6 +124,17 @@ pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<Pat
 
 /// Start of the message when the document got a new revision during the export of an item.
 pub(crate) const CHANGED: &str = "The document changed while it was being exported";
+/// Call after the bytes of an item came from a workspace link: they are of revision `mid` only if
+/// the workspace is still at it. A version or a microversion never changes.
+pub(crate) fn still_at(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<(), String> {
+    if link.kind == "w" && current_revision(f, link)? != mid {
+        return Err(changed());
+    }
+    Ok(())
+}
+fn changed() -> String {
+    format!("{CHANGED}. Click Resume to export it again.")
+}
 pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     let error = error.to_string();
     if fetch::ends_run(&error) {
@@ -192,11 +235,42 @@ pub(crate) fn safe_name(name: &str) -> String {
     }
 }
 
+/// The name, without its extension, of the file of a tab. `workspace` is the name of a workspace
+/// beside the default one, and is then a part of it.
+pub(crate) fn tab_file_stem(document: &str, workspace: Option<&str>, tab: &str) -> String {
+    match workspace {
+        None => safe_name(&format!("{document} - {tab}")),
+        Some(workspace) => joined_name([document, workspace_label(workspace).as_str(), tab]),
+    }
+}
+/// The part of a file name that says which workspace the file is from.
+pub(crate) fn workspace_label(workspace: &str) -> String {
+    match workspace.trim() {
+        "" => "workspace without a name".into(),
+        name => format!("workspace {name}"),
+    }
+}
+/// The parts as one safe name. When that is too long, the longest parts lose their ends, so that
+/// all of them can still be read.
+pub(crate) fn joined_name<const N: usize>(parts: [&str; N]) -> String {
+    let mut parts = parts.map(|part| part.chars().take(80).collect::<String>());
+    loop {
+        let name = parts.join(" - ");
+        if name.len() <= 160 && name.chars().count() <= 80 {
+            return safe_name(&name);
+        }
+        if let Some(longest) = parts.iter_mut().max_by_key(|part| part.len()) {
+            longest.pop();
+        }
+    }
+}
+
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
     mid: &str,
     name: &str,
+    workspace: Option<&str>,
     tab_row: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
@@ -350,10 +424,11 @@ pub(crate) fn save(
                         Some("newSketch" | "assignVariable")
                     )
             });
-    let stem = safe_name(&format!(
-        "{name} - {}",
-        tab_row["name"].as_str().unwrap_or("Part Studio")
-    ));
+    let stem = tab_file_stem(
+        name,
+        workspace,
+        tab_row["name"].as_str().unwrap_or("Part Studio"),
+    );
     let out = f.output_path(&opts.out_dir, &stem, "onshape-bundle")?;
     let mut step = None;
     if !sketch_only {
@@ -452,7 +527,7 @@ pub(crate) fn save(
     )?["microversion"]
         .clone();
     if final_mid != mid {
-        return Err(format!("{CHANGED}. Click Resume to export it again."));
+        return Err(changed());
     }
 
     let mut sources = serde_json::Map::new();
@@ -505,13 +580,17 @@ pub(crate) fn save(
         "manifest.json".into(),
         json!({"microversion": mid, "path_kind": "m", "source": "generated"}),
     );
-    let manifest = json!({
+    let mut manifest = json!({
         "schema": BUNDLE_SCHEMA, "fetched_at": utc_now(), "fetcher": format!("onshape-export {}", env!("CARGO_PKG_VERSION")),
         "api_version": "v10",
         "document": {"host": link.host, "id": did, "name": name, "workspace_or_version": link.kind, "wvid": wid, "microversion": mid},
         "root_element": eid,
         "elements": [{"id": eid, "name": tab_row["name"], "type": "PARTSTUDIO", "files": paths}],
         "external": [], "omitted": omitted, "calls": f.requests, "consistent": true, "file_sources": sources});
+    // Tells a later run which workspace the file is named after.
+    if let Some(workspace) = workspace {
+        manifest["document"]["workspace_name"] = json!(workspace);
+    }
     let mut members: Vec<(String, Vec<u8>)> = vec![(
         "manifest.json".into(),
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -964,6 +1043,10 @@ mod unit_tests {
         // A bundle of the same stem blocks the STEP name too.
         std::fs::write(dir.join("part (2).onshape-bundle"), b"x").unwrap();
         assert_eq!(name("step"), dir.join("Part (3).step"));
+        // A PDF collides only with another PDF.
+        assert_eq!(name("pdf"), dir.join("Part.pdf"));
+        std::fs::write(dir.join("PART.PDF"), b"x").unwrap();
+        assert_eq!(name("pdf"), dir.join("Part (2).pdf"));
         // Other extensions and other stems do not collide.
         std::fs::write(dir.join("Other.txt"), b"x").unwrap();
         assert_eq!(
@@ -1031,6 +1114,17 @@ mod unit_tests {
             assert_eq!(safe_name(input), want);
         }
         assert_eq!(safe_name(&"x".repeat(200)).len(), 80);
+        assert_eq!(tab_file_stem("Doc", None, "Part"), "Doc - Part");
+        let in_workspace = |workspace| tab_file_stem("Doc", Some(workspace), "Part");
+        assert_eq!(in_workspace("a/b "), "Doc - workspace a_b - Part");
+        assert_eq!(in_workspace(" "), "Doc - workspace without a name - Part");
+        // All three parts of a long name can still be read.
+        for long in ["x".repeat(200), "界".repeat(80)] {
+            let stem = tab_file_stem(&long, Some(&long), "Part");
+            assert!(stem.chars().count() <= 80 && stem.len() <= 160, "{stem}");
+            assert!(stem.contains(" - workspace "), "{stem}");
+            assert!(stem.ends_with(" - Part"), "{stem}");
+        }
         // Truncation never leaves a trailing dot or space.
         let name = format!("{}. . .tail", "x".repeat(78));
         assert_eq!(safe_name(&name), "x".repeat(78));

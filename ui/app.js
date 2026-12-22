@@ -10,6 +10,7 @@ const commandLabels = {
   fusion_open_output: 'Opening Fusion output', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
+  onshape_confirm: 'Confirming Onshape export',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
   onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
@@ -503,6 +504,9 @@ function fusionStopWatching() {
 let onshapeRunning = false;
 let onshapeSaved = 0;
 let onshapeSummary = null;
+let onshapeListed = null;
+// The number of documents the running export waits for an agreement on, else null.
+let onshapeConfirm = null;
 let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
@@ -548,6 +552,121 @@ $('o-pace').addEventListener('change', () => {
   }
 });
 
+// The last export that did not finish, kept so that it can be resumed after a restart. Only the
+// checked links are stored, never the pasted text, which could hold anything.
+const UNFINISHED_KEY = 'onshape-unfinished';
+const UNFINISHED_VERSION = 1;
+let shownUnfinished = null;
+let runPanelShown = false;
+
+// The known fields of a request, or null when one is missing or has the wrong type.
+function checkedRequest(r) {
+  if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
+  if (typeof r.outputDir !== 'string' || !r.outputDir) return null;
+  if (['step', 'drawings', 'slow', 'waitForAllowance'].some(name => typeof r[name] !== 'boolean')) return null;
+  const all = r.allDocuments === true;
+  if (!all && !r.links.length) return null;
+  return {
+    links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
+    slow: r.slow, waitForAllowance: r.waitForAllowance,
+    ...(all ? { allDocuments: true } : {}),
+    ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
+    ...(all && r.confirmed === true ? { confirmed: true } : {}),
+  };
+}
+
+// Damaged data and data of another version count as nothing stored.
+function readUnfinished() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(UNFINISHED_KEY));
+    if (stored?.version !== UNFINISHED_VERSION) return null;
+    if (typeof stored.lastRan !== 'number' || isNaN(new Date(stored.lastRan))) return null;
+    const request = checkedRequest(stored.request);
+    return request && { lastRan: stored.lastRan, request };
+  } catch (_) {
+    return null;
+  }
+}
+
+function storeUnfinished(request) {
+  const checked = checkedRequest(request);
+  if (!checked) return;
+  try {
+    localStorage.setItem(UNFINISHED_KEY, JSON.stringify({ version: UNFINISHED_VERSION, lastRan: Date.now(), request: checked }));
+  } catch (_) {}
+}
+
+// Another app window can have stored its own export since: change only the one of this run.
+function ownUnfinished() {
+  const saved = readUnfinished();
+  return saved && lastRequest && saved.request.outputDir === lastRequest.outputDir ? saved : null;
+}
+
+function touchUnfinished(changes = {}) {
+  const saved = ownUnfinished();
+  if (saved) storeUnfinished({ ...saved.request, ...changes });
+}
+// A closed app or a power cut sends no last event, so the time is kept up to date during a run.
+setInterval(() => { if (onshapeRunning) touchUnfinished(); }, 60000);
+
+function forgetUnfinished() {
+  try { localStorage.removeItem(UNFINISHED_KEY); return true; } catch (_) { return false; }
+}
+
+// Shown only while no export runs and no result, with its own Resume button, is on the screen.
+function renderUnfinished() {
+  const saved = onshapeRunning || runPanelShown ? null : readUnfinished();
+  shownUnfinished = saved;
+  $('unfinished').hidden = !saved;
+  message($('unfinished-message'), '');
+  if (!saved) return;
+  const { links, outputDir, allDocuments, allWorkspaces } = saved.request;
+  const what = allDocuments ? 'all documents you own' + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
+    + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
+}
+
+function focusScreen() {
+  for (const s of document.querySelectorAll('.screen')) if (!s.hidden) s.querySelector('h1, h2').focus();
+}
+
+// Another app window can have finished, dismissed, or replaced the export this line names.
+function unfinishedAsShown() {
+  const saved = readUnfinished();
+  if (saved && shownUnfinished && JSON.stringify(saved.request) === JSON.stringify(shownUnfinished.request)) return saved;
+  renderUnfinished();
+  if ($('unfinished').hidden) focusScreen();
+  return null;
+}
+
+$('unfinished-resume').addEventListener('click', () => {
+  const saved = unfinishedAsShown();
+  if (saved) return startOnshape(saved.request, true);
+});
+$('unfinished-dismiss').addEventListener('click', () => {
+  if (!unfinishedAsShown()) return;
+  if (!forgetUnfinished()) {
+    message($('unfinished-message'), 'This could not be dismissed. Try again.', true);
+    return;
+  }
+  renderUnfinished();
+  focusScreen();
+});
+
+// The account's own documents need no links, so the link box makes room for the note.
+// Only they can have their other workspaces saved: a link names its workspace.
+$('o-all').checked = false;
+$('o-workspaces').checked = false;
+function updateScope() {
+  $('o-links-field').hidden = $('o-all').checked;
+  $('o-all-hint').hidden = !$('o-all').checked;
+  $('o-workspaces-field').hidden = !$('o-all').checked;
+}
+$('o-all').addEventListener('change', () => {
+  message($('o-message'), '');
+  updateScope();
+});
+
 async function onshapeOpen() {
   const available = await invoke('onshape_available');
   $('o-unavailable').hidden = available;
@@ -576,16 +695,21 @@ $('o-links').addEventListener('input', () => message($('o-message'), ''));
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  const all = $('o-all').checked;
   startOnshape({
-    links: $('o-links').value.split(/\r?\n/),
+    links: all ? [] : $('o-links').value.split(/\r?\n/),
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
+    drawings: $('o-drawings').checked,
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
+    ...(all ? { allDocuments: true } : {}),
+    ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
   });
 });
 
-async function startOnshape(request) {
+// fromLine: resumed from the line about an unfinished export, which then also shows a refusal.
+async function startOnshape(request, fromLine = false) {
   if (onshapeRunning) return;
   lastRequest = request;
   runFolder = request.outputDir;
@@ -594,25 +718,50 @@ async function startOnshape(request) {
   try {
     await eventsReady;
     await invoke('onshape_start', request);
+    if (fromLine && $('onshape').hidden) show('onshape');
   } catch (e) {
     onshapeRunning = false;
+    runPanelShown = false;
     $('o-run').hidden = true;
     $('o-form').hidden = false;
+    renderUnfinished();
+    if (fromLine && shownUnfinished) {
+      message($('unfinished-message'), e?.message || String(e), true);
+      $('unfinished-resume').focus();
+      return;
+    }
     message($('o-message'), e?.message || String(e), true);
-    if (!$('onshape').hidden) $('o-links').focus();
+    if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
   }
+}
+
+// Every item that was not saved stays listed: the status line shows only the newest error.
+function clearFailedItems() {
+  $('o-failed').hidden = true;
+  $('o-failed-list').textContent = '';
+}
+function showFailedItem(ev) {
+  const name = [ev.document, ev.tab].filter(Boolean).join(', ');
+  $('o-failed-list').appendChild(resultRow(name + ': ' + ev.reason, ev.link || name));
+  $('o-failed').hidden = false;
 }
 
 let countedProgress = false;
 function beginRun(job) {
+  clearFailedItems();
   onshapeRunning = true;
   runView = null;
   runPaused = false;
   $('o-view').hidden = true;
   $('r-stop').disabled = false;
+  runPanelShown = true;
+  renderUnfinished();
   countedProgress = false;
   onshapeSaved = 0;
   onshapeSummary = null;
+  onshapeListed = null;
+  onshapeConfirm = null;
+  $('o-confirm').hidden = true;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
@@ -648,29 +797,55 @@ const ONSHAPE_HALT = {
   disk_full: 'The output disk is full. Free some space or choose another folder, then run it again.',
   browser_closed: 'The browser window was closed. Run it again to carry on.',
   network: 'Onshape could not be reached. Check the internet connection, then run it again.',
+  list_incomplete: 'The list of your documents could not be read to the end, so nothing was exported. Check that Onshape opens in your browser, then run it again.',
   other: 'The export stopped early. Check lifeboat-onshape.log in the output folder, then run it again.',
 };
+
+// Counts only; what was left out is said, so a short list never passes for the whole account.
+function listedText(ev) {
+  const parts = [[ev.not_owned, 'owned by another account'], [ev.trashed, 'in the trash']]
+    .filter(([count]) => count > 0).map(([count, what]) => count + ' ' + what);
+  return (ev.documents ? 'You own ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's') + ' on cad.onshape.com.'
+    : ev.folders_not_opened ? 'No documents were found on cad.onshape.com.' : 'This account owns no documents on cad.onshape.com.')
+    + (parts.length ? ' Left out: ' + parts.join('; ') + '.' : '') + notOpenedText(ev);
+}
+
+// Said with the count and again at the end: documents in these folders may be missing.
+function notOpenedText(ev) {
+  const n = ev?.folders_not_opened;
+  return n > 0 ? ' ' + n + (n === 1 ? ' folder could not be opened, so documents in it' : ' folders could not be opened, so documents in them')
+    + ' may be missing. Export those documents with their links.' : '';
+}
+
+// "2 drawing tabs and 1 feature studio tab" from the counts per type in `finished`.
+function notSavedText(counts) {
+  const parts = Object.entries(counts || {}).map(([kind, n]) => n + ' ' + kind.replace(/_/g, ' ') + ' tab' + (n === 1 ? '' : 's'));
+  if (parts.length < 3) return parts.join(' and ');
+  return parts.slice(0, -1).join(', ') + ', and ' + parts[parts.length - 1];
+}
 
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.';
+    const { saved, failed, skipped, renamed, notSaved } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
     // `other` has no fixed cause, so the message that came with it says more.
     if (state === 'failed' && onshapeSummary.halted && !(onshapeSummary.halted === 'other' && guidance)) guidance = ONSHAPE_HALT[onshapeSummary.halted] || ONSHAPE_HALT.other;
-    if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
+    if (state === 'done') guidance = onshapeListed && !onshapeListed.documents ? listedText(onshapeListed) : 'Open the folder to see your files or choose Export more.';
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
     if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
     text = counts + ' ' + guidance;
+    if (!text.includes(notOpenedText(onshapeListed))) text += notOpenedText(onshapeListed);
     message($('o-step-text'), '');
   }
   // Never pull focus out of a field the person may be typing in.
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   const moveFocus = !$('onshape').hidden && !typing;
   onshapeRunning = false;
+  $('o-confirm').hidden = true;
   $('o-stop').hidden = true;
   $('o-live').hidden = true;
   $('o-paused').hidden = true;
@@ -718,6 +893,10 @@ setInterval(clearOldAllowance, 60000);
 
 function handleEvent(ev) {
   switch (ev.type) {
+    case 'started':
+      // A replayed start is already stored, or was finished or dismissed since.
+      if (!restoring && lastRequest && ev.documents) storeUnfinished({ ...lastRequest, links: ev.documents });
+      break;
     case 'allowance': {
       clearOldAllowance();
       if (ev.day !== allowanceDay) break;
@@ -743,11 +922,42 @@ function handleEvent(ev) {
     case 'step':
       message($('o-step-text'), ev.text);
       break;
+    case 'listed':
+      onshapeListed = ev;
+      message($('o-step-text'), listedText(ev));
+      break;
+    case 'confirm_needed': {
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+      $('o-run').querySelector('.progress').hidden = true;
+      message($('o-step-text'), (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. A large account can take several days, because Onshape limits how much it gives out each day.'
+        + (lastRequest?.allWorkspaces ? ' Looking for other workspaces takes longer.' : ''));
+      $('o-confirm').textContent = 'Export ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's');
+      $('o-confirm').disabled = false;
+      $('o-confirm').hidden = false;
+      onshapeConfirm = ev.documents;
+      showRun();
+      const button = $($('o-view').hidden ? 'o-confirm' : 'r-confirm');
+      if (!$('onshape').hidden && !typing) button.focus();
+      break;
+    }
+    case 'confirmed': {
+      const focused = ['o-confirm', 'r-confirm'].includes(document.activeElement?.id);
+      $('o-confirm').hidden = true;
+      onshapeConfirm = null;
+      showRun();
+      $('o-run').querySelector('.progress').hidden = false;
+      message($('o-step-text'), 'Starting the export…');
+      if (focused) $($('o-view').hidden ? 'o-stop' : 'r-headline').focus();
+      break;
+    }
     case 'progress':
       countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
       $('o-paused').hidden = true;
-      setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' items');
+      setProgress($('o-run'), ev.n, ev.total, ev.total ? ev.n + ' of ' + ev.total + ' items' : ev.n + ' items so far');
+      break;
+    case 'failed_item':
+      showFailedItem(ev);
       break;
     case 'paused':
       $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
@@ -778,7 +988,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '' };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved) };
       break;
     case 'overview':
       runView = ev;
@@ -789,6 +999,11 @@ function handleEvent(ev) {
       showRun();
       break;
     case 'ended':
+      if (ev.state === 'done') {
+        if (ownUnfinished()) forgetUnfinished();
+      } else if (!restoring) {
+        touchUnfinished();
+      }
       endRun(ev.state, ev.message);
       endOfRun(ev.state, ev.message);
       break;
@@ -826,6 +1041,11 @@ function receiveEvent(payload) {
   handleEvent(ev);
 }
 
+// Windows folders come back in their long form (\\?\D:\Exports); use the form the person chose.
+function plainFolder(path) {
+  return String(path).replace(/^\\\\\?\\UNC\\/, '\\\\').replace(/^\\\\\?\\/, '');
+}
+
 let lastSequence = 0;
 function receiveOrdered(payload) {
   if (payload.sequence <= lastSequence) return;
@@ -846,8 +1066,11 @@ const eventsReady = listen('onshape-event', payload => {
   try {
     const history = await invoke('onshape_history');
     if (history.request) lastRequest = {
-      links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+      links: history.request.documents, outputDir: plainFolder(history.request.output_dir), step: history.request.step,
+      drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
+      ...(history.request.all_documents ? { allDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -855,7 +1078,24 @@ const eventsReady = listen('onshape-event', payload => {
     restoring = false;
     for (const payload of pendingEvents) receiveOrdered(payload);
   }
-}).catch(e => message($('o-message'), String(e), true));
+}).catch(e => message($('o-message'), String(e), true)).then(renderUnfinished);
+
+async function confirmExport() {
+  $('o-confirm').disabled = true;
+  $('r-confirm').disabled = true;
+  try {
+    // The ordered confirmed event moves the panel on. Resume of this run does not ask again.
+    await invoke('onshape_confirm');
+    if (lastRequest) lastRequest.confirmed = true;
+    touchUnfinished({ confirmed: true });
+  } catch (e) {
+    $('o-confirm').disabled = false;
+    $('r-confirm').disabled = false;
+    message($('o-step-text'), e.message || String(e), true);
+    $('r-why').textContent = 'That did not work. ' + (e?.message || String(e));
+  }
+}
+$('o-confirm').addEventListener('click', confirmExport);
 
 $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
@@ -875,6 +1115,11 @@ $('o-again').addEventListener('click', () => {
   $('o-run').hidden = true;
   $('o-form').hidden = false;
   $('o-links').value = '';
+  $('o-all').checked = false;
+  $('o-workspaces').checked = false;
+  updateScope();
+  runPanelShown = false;
+  renderUnfinished();
   $('o-links').focus();
   onshapeOpen();
 });

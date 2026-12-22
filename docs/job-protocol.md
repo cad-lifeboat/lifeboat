@@ -49,7 +49,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
   "busy": null,
   "job": null,
   "jobs_dir": "/Users/someone/.cad-export/onshape-jobs",
-  "features": ["export", "documents", "step", "cancel", "canceled", "paused_until", "saved", "pace", "limit"]
+  "features": ["export", "documents", "step", "cancel", "canceled", "paused_until", "saved", "pace", "limit", "drawings"]
 }
 ```
 
@@ -87,8 +87,9 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `requester` | string | `""` | The requesting program, shown to the person in CAD Lifeboat's window ("Exporting for …"). At most 200 characters. |
 | `action` | string | `"export"` | `"export"` only. |
 | `output_dir` | string | required | Absolute path of the folder to save into; created if missing. |
-| `documents` | array of strings | required | 1 to 500 Onshape links, one per entry, as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs; a missing selected tab reports an error. Without a tab: every Part Studio and assembly in the document is exported (assemblies need `step: true`); with a Part Studio tab, that one; with an assembly tab, the assembly's STEP when `step` is true. |
+| `documents` | array of strings | required | A job always names its documents, and each link names its workspace: a job cannot ask for all documents of the account or for their other workspaces. 1 to 500 Onshape links, one per entry, as the address bar shows them with a document open: `https://cad.onshape.com/documents/<id>/w/<id>` (or a company's `https://<name>.onshape.com/…`; `/v/<id>` for a version), optionally `/e/<id>` for one tab. Microversion (`/m/<id>`) and HTTP links are accepted, including wrapped links, angle brackets, query strings, and fragments. A selected drawing exports no other tabs, and needs `drawings: true`; a missing selected tab reports an error. Without a tab: every Part Studio, assembly, drawing, and uploaded file in the document is exported (assemblies need `step: true`, and drawings need `drawings: true`); with a Part Studio tab, that one; with an assembly tab, the assembly's STEP when `step` is true; with a file tab, that file. The final `message` counts the tabs that were not saved, per type. That includes drawings when `drawings` is not true. |
 | `step` | boolean | `true` | Also write `<name>.step` beside each `<name>.onshape-bundle` (taken from the bundle, no extra request). False also skips assemblies. A Part Studio with no parts or only sketches has no STEP; the status `message` says so. |
+| `drawings` | boolean | `false` | Also save each drawing as `<name>.pdf`. Drawings come last. Each one costs several requests to Onshape. Offered by agents that list `drawings` in `features`; check for it before sending the key. |
 | `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
 
@@ -140,10 +141,10 @@ has a status file never runs again; use a new id to try again.
 | `state` | `queued`, `running`, `paused` (Onshape asked to slow down: see `paused_until`), then one final state: `done`, `failed`, or `canceled`. A requester must not wait for `queued`; it may never be seen. |
 | `reason` | With `failed` or `canceled`: `invalid_job`, `unsupported_protocol`, `output_unwritable`, `error` (the export failed; `message` says why in plain words), `canceled`, `interrupted` (the owning app stopped), `limit` (see below). An unknown reason means `error`. |
 | `message` | Plain words for the person: the current step, or why it ended. Names of documents may appear in it; keep it on the computer. |
-| `progress` | `done` of `total` Part Studios and assemblies (`total` is `null` until CAD Lifeboat knows it). |
+| `progress` | `done` of `total` Part Studios, assemblies, drawings, and uploaded files (`total` is `null` until CAD Lifeboat knows it). |
 | `paused_until` | While `paused`: when CAD Lifeboat carries on by itself. |
 | `resume_at` | With reason `limit`: when Onshape's allowance is expected to be available again, if Onshape said (otherwise `null`). Always `null` for other states. |
-| `saved` | Paths of the files written so far (bundles and STEP files), in order. |
+| `saved` | Paths of the files written so far (bundles, STEP files, drawing PDFs, and uploaded files), in order. |
 
 ### Stopped by Onshape's allowance (`limit`)
 

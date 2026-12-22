@@ -32,7 +32,8 @@
           "type": "integer"
         },
         "total": {
-          "type": "integer"
+          "type": "integer",
+          "description": "0 until every document was looked at, because the number of items is unknown."
         }
       },
       "required": [
@@ -95,6 +96,38 @@
       },
       "required": [
         "type"
+      ]
+    },
+    {
+      "title": "listed",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "listed"
+        },
+        "documents": {
+          "type": "integer"
+        },
+        "not_owned": {
+          "type": "integer"
+        },
+        "trashed": {
+          "type": "integer"
+        },
+        "folders": {
+          "type": "integer"
+        },
+        "folders_not_opened": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "documents",
+        "not_owned",
+        "trashed",
+        "folders",
+        "folders_not_opened"
       ]
     },
     {
@@ -169,6 +202,35 @@
       ]
     },
     {
+      "title": "failed_item",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "failed_item"
+        },
+        "document": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "string",
+          "description": "Empty when the whole document failed."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "document",
+        "tab",
+        "reason",
+        "link"
+      ]
+    },
+    {
       "title": "finished",
       "type": "object",
       "properties": {
@@ -187,6 +249,9 @@
         "renamed": {
           "type": "integer"
         },
+        "folders_not_opened": {
+          "type": "integer"
+        },
         "stopped": {
           "type": "boolean"
         },
@@ -195,7 +260,10 @@
         },
         "halted": {
           "type": "string",
-          "description": "Why the run ended early: limit, disk_full, browser_closed, network, or other."
+          "description": "Why the run ended early: limit, disk_full, browser_closed, network, list_incomplete, or other."
+        },
+        "not_saved": {
+          "type": "object"
         }
       },
       "required": [
@@ -204,6 +272,7 @@
         "failed",
         "skipped",
         "renamed",
+        "folders_not_opened",
         "stopped",
         "exit_code"
       ]
