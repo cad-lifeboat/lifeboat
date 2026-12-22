@@ -276,7 +276,8 @@ mod tests {
                 missing: 2,
                 changed: 1,
                 bad_bundles: 2,
-                bad_step: 2
+                bad_step: 2,
+                ..Default::default()
             }
         );
         assert!(!report.ok());
