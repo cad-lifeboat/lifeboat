@@ -40,6 +40,7 @@ struct Onshape<'a> {
     /// Per kind of request: start of its period, and requests in it.
     used: HashMap<&'static str, (f64, u64)>,
     refused: usize,
+    refused_before_restart: usize,
     requests: usize,
     signed_out: Option<f64>,
     asked_while_signed_out: usize,
@@ -124,6 +125,7 @@ impl Transport for Onshape<'_> {
         *used += 1;
         if *used > limit {
             self.refused += 1;
+            self.refused_before_restart += usize::from(!self.restarted_app);
             return answer(429, "Too many requests".into(), Some(0));
         }
         let left = Some(limit - *used);
@@ -159,6 +161,7 @@ fn five_days_without_anybody() {
         world: &world,
         used: HashMap::new(),
         refused: 0,
+        refused_before_restart: 0,
         requests: 0,
         signed_out: None,
         asked_while_signed_out: 0,
@@ -229,7 +232,9 @@ fn five_days_without_anybody() {
     assert!(!world.asleep.get().is_zero());
     assert!((96.0..144.0).contains(&hours), "{hours}");
     // Onshape never had to refuse, and a sign-in that takes hours is not asked for all the time.
-    assert_eq!(onshape.refused, 0);
+    // After a restart the app does not know how high a limit was, so a few refusals can follow.
+    assert_eq!(onshape.refused_before_restart, 0);
+    assert!(onshape.refused < 40, "{}", onshape.refused);
     assert!(onshape.asked_while_signed_out < 800);
     // The window told what was going on, and what it told about the time was right.
     let views = views.into_inner();

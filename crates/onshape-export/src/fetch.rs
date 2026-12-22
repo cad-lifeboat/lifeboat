@@ -571,7 +571,11 @@ impl<'a> Fetcher<'a> {
             }
             let day = time::iso(self.clock.now())[..10].to_owned();
             if self.allowance_day != day {
-                self.allowances.clear();
+                // A new day can bring a new allowance: one request shows what is left. The highest
+                // number stays, or the little that is left would look like all there is.
+                for (remaining, highest) in self.allowances.values_mut() {
+                    *remaining = (*highest).max(1);
+                }
                 self.allowance_day = day.clone();
             }
             // Onshape counts each kind of request by itself. In a real export some numbers were
