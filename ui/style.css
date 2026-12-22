@@ -181,3 +181,45 @@ input[type=checkbox] { accent-color: var(--navy); }
 button { max-width: 100%; overflow-wrap: anywhere; }
 .folder-row button { white-space: normal; }
 @media (max-width: 600px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+
+/* The page of a running export: the headline can be read from across the room. */
+.r-now { border-radius: 14px; padding: 22px 22px 18px; margin-bottom: 16px; background: var(--info-bg); border-left: 8px solid var(--navy); }
+.r-now h3 { font-size: 32px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 8px; }
+.r-now p { font-size: 17px; margin: 0 0 18px; }
+.r-now.is-waiting, .r-now.is-paused { background: var(--warn-bg); border-color: var(--warn); }
+.r-now.is-sign_in { background: var(--panel); border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.r-now.is-finished { background: var(--ok-bg); border-color: var(--ok); }
+.r-now.some-failed { border-color: var(--warn); }
+.r-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.r-controls > div { max-width: 236px; }
+.r-controls > div:first-child { max-width: 176px; }
+.r-controls button { min-height: 48px; padding: 10px 15px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
+.r-controls button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.r-controls button.big { font-size: 20px; padding: 8px 30px; }
+.r-document { font-size: 21px; font-weight: 650; margin: 0; }
+.r-part { color: var(--muted); font-size: 16px; margin: 2px 0 0; }
+.r-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 14px 0; }
+.r-counts > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; }
+.r-counts dt { color: var(--muted); font-size: 13px; line-height: 1.3; }
+.r-counts dd { margin: 0; font-size: 28px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.r-counts .bad dd { color: var(--accent); }
+.r-time { font-size: 17px; margin-bottom: 0; }
+#r-folder-row { margin-bottom: 0; }
+.r-list { list-style: none; margin: 0; padding: 0; }
+.r-list li { display: flex; gap: 10px; padding: 5px 0; font-size: 16px; }
+.r-list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.r-list .mark { width: 1.2em; text-align: center; color: var(--muted); }
+.r-list .when { color: var(--muted); }
+.r-list .done .mark, .r-list .saved .mark { color: var(--ok); }
+.r-list .now { font-weight: 650; }
+.r-list .begun .mark, .r-list .now .mark, .r-list .now .when { color: var(--navy); }
+.r-list .later .what { color: var(--muted); }
+.r-list .failed .mark, .r-list .failed .when { color: var(--accent); }
+#r-list { max-height: 340px; overflow: auto; margin-top: 10px; }
+.r-failures ul { list-style: none; padding: 0; margin: 0 0 14px; }
+.r-failures li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.r-failures li b, .r-failures li span { display: block; }
+.r-leave ul { margin: 0; padding-left: 20px; }
+.r-leave li { margin: 5px 0; }
+details.panel summary { cursor: pointer; font-weight: 600; font-size: 16px; }
+@media (max-width: 520px) { .r-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); } .r-now h3 { font-size: 26px; } }
