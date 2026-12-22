@@ -94,6 +94,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.wait_for_allowance = request.wait_for_allowance;
         options.min_interval = min_interval(self.slow || request.slow);
         let forward = |event: onshape_export::Event| {
             if let Ok(value) = serde_json::to_value(&event) {
@@ -280,6 +281,7 @@ pub fn onshape_start(
     output_dir: String,
     step: bool,
     slow: Option<bool>,
+    wait_for_allowance: Option<bool>,
 ) -> Result<(), String> {
     let documents = clean_links(&links)?;
     let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
@@ -303,6 +305,7 @@ pub fn onshape_start(
         output_dir,
         step,
         slow: slow.unwrap_or(false),
+        wait_for_allowance: wait_for_allowance.unwrap_or(true),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     std::thread::spawn(move || {
@@ -607,6 +610,7 @@ mod tests {
             output_dir: PathBuf::from("exports"),
             step: true,
             slow: false,
+            wait_for_allowance: true,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));

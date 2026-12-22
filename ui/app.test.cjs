@@ -1720,3 +1720,13 @@ test('Onshape summaries include renamed counts only when nonzero', () => {
     }
   }
 });
+
+test('carry on is on by default and remembers the checkbox', () => {
+  const storage = new Map();
+  const a = app(undefined, undefined, undefined, storage);
+  assert.equal(a.el('o-wait').checked, true);
+  a.el('o-wait').checked = false;
+  a.el('o-wait').change();
+  const b = app(undefined, undefined, undefined, storage);
+  assert.equal(b.el('o-wait').checked, false);
+});

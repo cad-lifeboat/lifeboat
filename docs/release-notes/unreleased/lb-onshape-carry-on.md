@@ -1,0 +1,1 @@
+- **Onshape exports carry on by themselves.** When Onshape's request limit is reached, the export waits until it resets, continues, and shows around which day it will be done. Leave the computer on and the app open. You can switch this off, and Stop works during the wait. In the command: `--wait-for-allowance`.

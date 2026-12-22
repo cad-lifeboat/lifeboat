@@ -10,6 +10,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--links-file FILE` | Reads the links from a file, one per line. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized, but assemblies are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
+| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |

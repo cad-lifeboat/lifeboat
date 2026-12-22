@@ -354,6 +354,7 @@ impl Job {
             output_dir: self.output_dir.clone(),
             step: self.step,
             slow: self.slow,
+            wait_for_allowance: false,
         }
     }
 }
@@ -826,6 +827,7 @@ pub struct Request {
     pub step: bool,
     /// Wait longer between requests to Onshape (6 s instead of 2 s).
     pub slow: bool,
+    pub wait_for_allowance: bool,
 }
 
 /// Claim the oldest pending job and run it. Returns the finished status, or None when there was
