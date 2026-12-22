@@ -218,6 +218,9 @@ pub struct Fetcher<'a> {
     pub pause_request: Option<Arc<AtomicBool>>,
     pub(crate) hold_file: Option<std::path::PathBuf>,
     now: overview::Now,
+    told_limits: Vec<overview::Limit>,
+    /// Kinds of requests that Onshape refused without saying what is left or until when.
+    refused: HashSet<String>,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -268,6 +271,8 @@ impl<'a> Fetcher<'a> {
             pause_request: None,
             hold_file: None,
             now: Default::default(),
+            told_limits: Vec::new(),
+            refused: Default::default(),
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -490,6 +495,14 @@ impl<'a> Fetcher<'a> {
                 return Ok(());
             }
             self.sleep(Duration::from_secs(5))?;
+        }
+    }
+    /// Tells the window what is left, when that changed.
+    fn tell_limits(&mut self) {
+        let limits = self.limits.view(&self.host);
+        if limits != self.told_limits {
+            self.told_limits.clone_from(&limits);
+            (self.events)(Event::Limits(limits));
         }
     }
     /// Tells the window about a request that is sent now.
@@ -878,8 +891,20 @@ impl<'a> Fetcher<'a> {
                 }
                 *count += 1;
                 let now = self.clock.now();
+                // Refused before any number came: how long the break is can only be found out step by
+                // step.
+                let never_counted = self
+                    .allowances
+                    .get(&group)
+                    .is_some_and(|(_, highest)| *highest <= 1);
+                let left = if never_counted && self.refused.contains(&group) {
+                    limits::SCARCE
+                } else {
+                    left
+                };
                 let wait = self.limits.step(&group, now, left, next_look(tried));
                 self.limits.planned(&group, now, now + wait, tried + 1);
+                self.tell_limits();
                 self.note_break(self.limits.learned(&group));
                 self.look_after(wait, tried)?;
                 self.refill(&group);
@@ -1003,6 +1028,7 @@ impl<'a> Fetcher<'a> {
                 let numbers = *allowance;
                 self.limits
                     .answered(&group, self.clock.now(), numbers, !back, tried);
+                self.tell_limits();
                 if back {
                     self.short_waits.remove(&group);
                 }
@@ -1050,6 +1076,32 @@ impl<'a> Fetcher<'a> {
                 self.wait_for_sign_in(true)?;
                 (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
+            }
+            let untold = r.remaining.is_none()
+                && raw_retry_after(r.retry_after.as_deref(), self.clock.now()).is_none();
+            if (r.status == 429 || over_limit) && untold && self.wait_for_allowance {
+                // Every look at a used-up limit is one more refusal, so they follow the same plan as
+                // a number that ran out, with steps that grow.
+                let allowance = self.allowances.entry(group.clone()).or_insert((0, 1));
+                allowance.0 = 0;
+                let numbers = *allowance;
+                let tried = self.short_waits.get(&group).copied().unwrap_or(0);
+                self.limits
+                    .answered(&group, self.clock.now(), numbers, true, tried);
+                self.refused.insert(group.clone());
+                continue;
+            }
+            if self.refused.remove(&group) && r.remaining.is_none() {
+                if let Some((remaining, highest)) = self.allowances.remove(&group) {
+                    let tried = self.short_waits.remove(&group).unwrap_or(0);
+                    self.limits.answered(
+                        &group,
+                        self.clock.now(),
+                        (remaining, highest),
+                        false,
+                        tried,
+                    );
+                }
             }
             if r.status == 429 || over_limit {
                 let delay = retry_after(r.retry_after.as_deref(), limited, self.clock.now());

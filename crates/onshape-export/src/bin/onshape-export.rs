@@ -318,6 +318,7 @@ fn plain_event(e: &Event) -> String {
         | Event::Now(_)
         | Event::Held { .. }
         | Event::BrowserOpened
+        | Event::Limits(_)
         | Event::Waiting { .. }
         | Event::LongBreak => String::new(),
         Event::Saved { path } => format!("Saved {}", path.display()),

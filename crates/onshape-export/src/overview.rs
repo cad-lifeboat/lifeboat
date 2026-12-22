@@ -115,6 +115,37 @@ pub struct Document {
     pub reason: Option<String>,
 }
 
+/// A tab of the current document.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Tab {
+    /// The tab's id and its workspace, only to find it again.
+    #[serde(skip)]
+    pub id: String,
+    pub name: String,
+    /// As in [`Document`].
+    pub state: &'static str,
+    /// `part_studio`, `assembly`, `drawing`, or `file`.
+    pub kind: &'static str,
+}
+
+/// What is left of one of Onshape's limits.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Limit {
+    /// `features`, `featurescript`, `body_details`, `sketches`, `step`, `assembly`, or `drawing`.
+    pub kind: &'static str,
+    pub left: u64,
+    /// The highest number seen.
+    pub highest: u64,
+    /// It ran low, and the export waits until it is back.
+    pub waiting: bool,
+    /// When it should be back, in milliseconds since 1970. Only from lengths that were measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub back_at: Option<u64>,
+    /// How long it takes to come back, once two waits agree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub learned_seconds: Option<u64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Overview {
     /// `running`, `waiting`, `sign_in`, or `finished`.
@@ -143,6 +174,9 @@ pub struct Overview {
     pub last_saved: Option<LastSaved>,
     /// Newest first.
     pub history: Vec<Happened>,
+    /// The tabs of the current document.
+    pub tabs: Vec<Tab>,
+    pub limits: Vec<Limit>,
     pub documents: Vec<Document>,
 }
 
@@ -155,6 +189,7 @@ pub(crate) struct Report<'a> {
     /// Where each document is in the list, by its id.
     places: HashMap<String, usize>,
     current: usize,
+    current_tab: String,
     started: Option<Duration>,
     waiting_since: Option<Duration>,
     waited: Duration,
@@ -169,7 +204,7 @@ pub(crate) struct Report<'a> {
 }
 
 /// A document's tabs: how many are known, done, saved now, and failed.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 struct Tally {
     total: usize,
     done: usize,
@@ -177,6 +212,7 @@ struct Tally {
     failed: usize,
     /// Its tabs were listed, so the total is known.
     looked: bool,
+    tabs: Vec<Tab>,
 }
 
 /// The name of a document from a link, until Onshape has told it.
@@ -201,6 +237,8 @@ impl Default for Report<'_> {
                 waits: 0,
                 last_saved: None,
                 history: Vec::new(),
+                tabs: Vec::new(),
+                limits: Vec::new(),
                 documents: Vec::new(),
             },
             clock: None,
@@ -208,6 +246,7 @@ impl Default for Report<'_> {
             items: Vec::new(),
             places: HashMap::new(),
             current: 0,
+            current_tab: String::new(),
             started: None,
             waiting_since: None,
             waited: Duration::ZERO,
@@ -292,8 +331,9 @@ impl<'a> Report<'a> {
     }
 
     /// One more tab of this document is to be saved.
-    pub fn tab_found(&mut self, document: usize) {
+    pub fn tab_found(&mut self, document: usize, tab: Tab) {
         self.items[document].total += 1;
+        self.items[document].tabs.push(tab);
         self.settle(document);
     }
 
@@ -313,7 +353,20 @@ impl<'a> Report<'a> {
         self.settle(document);
     }
 
-    pub fn item(&mut self, document: usize, name: &str, now: Duration) {
+    fn set_tab(&mut self, document: usize, id: &str, state: &'static str) {
+        let tabs = &mut self.items[document].tabs;
+        if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.state = state;
+        }
+    }
+
+    pub fn limits(&mut self, limits: Vec<Limit>) {
+        self.view.limits = limits;
+    }
+
+    pub fn item(&mut self, document: usize, id: &str, name: &str, now: Duration) {
+        self.set_tab(document, id, "now");
+        id.clone_into(&mut self.current_tab);
         self.started.get_or_insert(now);
         self.view.step = "save";
         // Drawings are saved last, so a document can be left before it is done.
@@ -346,6 +399,13 @@ impl<'a> Report<'a> {
             Ok(false) => {}
             Err(reason) => self.happened("failed", None, Some(reason.to_owned())),
         }
+        let id = std::mem::take(&mut self.current_tab);
+        let state = match result {
+            Ok(true) => "saved",
+            Ok(false) => "skipped",
+            Err(_) => "failed",
+        };
+        self.set_tab(self.current, &id, state);
         let tally = &mut self.items[self.current];
         tally.done += 1;
         match result {
@@ -379,7 +439,8 @@ impl<'a> Report<'a> {
     }
 
     /// A tab that was done is to be saved again. `new`: this run had saved it.
-    pub fn item_again(&mut self, document: usize, new: bool) {
+    pub fn item_again(&mut self, document: usize, id: &str, new: bool) {
+        self.set_tab(document, id, "later");
         let tally = &mut self.items[document];
         tally.done = tally.done.saturating_sub(1);
         tally.saved = tally.saved.saturating_sub(usize::from(new));
@@ -387,7 +448,8 @@ impl<'a> Report<'a> {
     }
 
     /// A tab that was done turns out to have failed.
-    pub fn item_lost(&mut self, document: usize, new: bool, reason: &str) {
+    pub fn item_lost(&mut self, document: usize, id: &str, new: bool, reason: &str) {
+        self.set_tab(document, id, "failed");
         let tally = &mut self.items[document];
         tally.saved = tally.saved.saturating_sub(usize::from(new));
         tally.failed += 1;
@@ -399,7 +461,7 @@ impl<'a> Report<'a> {
 
     /// The state of a document from its tabs.
     fn settle(&mut self, document: usize) {
-        let Some(&tally) = self.items.get(document) else {
+        let Some(tally) = self.items.get(document) else {
             return;
         };
         let state = if tally.looked && tally.done >= tally.total {
@@ -575,6 +637,9 @@ impl<'a> Report<'a> {
             return None;
         }
         self.sent = Some(now);
+        if let Some(tally) = self.items.get(self.current) {
+            self.view.tabs.clone_from(&tally.tabs);
+        }
         Some(Event::Overview(Box::new(self.view.clone())))
     }
 }
@@ -585,13 +650,22 @@ mod tests {
 
     const HOUR: Duration = Duration::from_secs(3600);
 
+    fn tab(id: &str) -> Tab {
+        Tab {
+            id: id.into(),
+            name: format!("Tab {id}"),
+            state: "later",
+            kind: "part_studio",
+        }
+    }
+
     fn report(documents: usize) -> Report<'static> {
         let mut report = Report::default();
         report.counting();
         for n in 0..documents {
             let place = report.document(&n.to_string(), Some(&format!("Document {n}")));
-            report.tab_found(place);
-            report.tab_found(place);
+            report.tab_found(place, tab(""));
+            report.tab_found(place, tab(""));
             report.looked(place);
         }
         report
@@ -599,7 +673,7 @@ mod tests {
 
     fn save(report: &mut Report, document: usize, now: Duration) {
         for part in 0..2 {
-            report.item(document, &format!("Part {part}"), now);
+            report.item(document, "", &format!("Part {part}"), now);
             report.item_done(Ok(true), now);
         }
     }
@@ -607,19 +681,19 @@ mod tests {
     #[test]
     fn a_document_is_done_when_all_its_tabs_are() {
         let mut r = report(4);
-        r.item(0, "A", HOUR);
+        r.item(0, "", "A", HOUR);
         assert_eq!(r.view.part.as_ref().unwrap().n, 1);
         r.item_done(Ok(true), HOUR);
         assert_eq!((r.view.saved, r.view.documents[0].state), (0, "now"));
-        r.item(0, "B", HOUR);
+        r.item(0, "", "B", HOUR);
         assert_eq!(r.view.part.as_ref().unwrap().n, 2);
         r.item_done(Ok(false), HOUR);
         for result in [Err("broken"), Ok(true)] {
-            r.item(1, "C", HOUR);
+            r.item(1, "", "C", HOUR);
             r.item_done(result, HOUR);
         }
         for _ in 0..2 {
-            r.item(2, "D", HOUR);
+            r.item(2, "", "D", HOUR);
             r.item_done(Ok(false), HOUR);
         }
         let states: Vec<_> = r.view.documents.iter().map(|d| d.state).collect();
@@ -639,23 +713,23 @@ mod tests {
         assert_eq!(r.view.document.as_ref().unwrap().total, 3);
         assert_eq!(r.view.documents[0].name, "A");
         // A drawing is saved last: until then its document is not done.
-        r.tab_found(first);
-        r.tab_found(first);
+        r.tab_found(first, tab(""));
+        r.tab_found(first, tab(""));
         r.looked(first);
-        r.item(first, "Part", HOUR);
+        r.item(first, "", "Part", HOUR);
         r.item_done(Ok(true), HOUR);
-        r.tab_found(second);
+        r.tab_found(second, tab(""));
         r.looked(second);
-        r.item(second, "File", HOUR);
+        r.item(second, "", "File", HOUR);
         r.item_done(Ok(true), HOUR);
         assert_eq!((r.view.saved, r.view.documents[0].state), (1, "later"));
-        r.item(first, "Drawing", HOUR);
+        r.item(first, "", "Drawing", HOUR);
         r.item_done(Ok(false), HOUR);
         assert_eq!((r.view.saved, r.view.documents[0].state), (2, "saved"));
         r.document_failed(third, "Onshape refused it.");
         assert_eq!((r.view.saved, r.view.failed), (2, 1));
         // A tab found later, as in another workspace, takes the document back.
-        r.tab_found(second);
+        r.tab_found(second, tab(""));
         assert_eq!((r.view.saved, r.view.documents[1].state), (1, "later"));
     }
 
@@ -739,9 +813,9 @@ mod tests {
         let mut r = Report::new(&clock);
         let place = r.document("a", Some("A"));
         for _ in 0..30 {
-            r.tab_found(place);
+            r.tab_found(place, tab(""));
         }
-        r.item(place, "Gear", HOUR);
+        r.item(place, "", "Gear", HOUR);
         r.tried_again();
         clock.0.set(104);
         r.tried_again();
@@ -781,12 +855,40 @@ mod tests {
             })
         );
         for _ in 0..25 {
-            r.item(place, "Gear", HOUR);
+            r.item(place, "", "Gear", HOUR);
             r.item_done(Err("broken"), HOUR);
         }
         assert_eq!(r.view.history.len(), HAPPENED);
         assert_eq!(r.view.history[0].detail.as_deref(), Some("broken"));
         assert_eq!(r.view.last_saved.as_ref().unwrap().at, 110_000);
+    }
+
+    #[test]
+    fn the_tabs_of_the_current_document_show_their_state() {
+        let mut r = Report::default();
+        let (a, b) = (r.document("a", Some("A")), r.document("b", Some("B")));
+        for id in ["1", "2", "3"] {
+            r.tab_found(a, tab(id));
+        }
+        r.tab_found(b, tab("4"));
+        let states = |r: &mut Report| {
+            let Some(Event::Overview(view)) = r.event(HOUR, false) else {
+                panic!("no overview")
+            };
+            view.tabs.iter().map(|tab| tab.state).collect::<Vec<_>>()
+        };
+        r.item(a, "1", "One", HOUR);
+        assert_eq!(states(&mut r), ["now", "later", "later"]);
+        r.item_done(Ok(true), HOUR);
+        r.item(a, "2", "Two", HOUR);
+        r.item_done(Err("broken"), HOUR);
+        r.item(a, "3", "Three", HOUR);
+        r.item_done(Ok(false), HOUR);
+        assert_eq!(states(&mut r), ["saved", "failed", "skipped"]);
+        r.item_again(a, "1", true);
+        assert_eq!(states(&mut r), ["later", "failed", "skipped"]);
+        r.item(b, "4", "Four", HOUR);
+        assert_eq!(states(&mut r), ["now"]);
     }
 
     #[test]

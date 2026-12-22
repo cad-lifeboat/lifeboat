@@ -78,6 +78,8 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         until: Option<String>,
     },
+    /// Internal, never sent to the caller of an export: what is left of Onshape's limits.
+    Limits(Vec<overview::Limit>),
     /// Internal, never sent to the caller of an export: the browser window is open again.
     BrowserOpened,
     /// What is done right now, for a window: see [`overview::Now`]. The command line leaves it out.
@@ -587,6 +589,11 @@ fn export_source(
                 show(false);
                 return;
             }
+            Event::Limits(limits) => {
+                report.borrow_mut().limits(limits.clone());
+                show(true);
+                return;
+            }
             Event::BrowserOpened => {
                 report.borrow_mut().browser_opened();
                 show(false);
@@ -824,10 +831,10 @@ fn export_source(
                         }
                     }
                 }
-                for id in found.new.drain(..) {
+                for (id, tab) in found.new.drain(..) {
                     let mut report = report.borrow_mut();
                     let place = report.document(&id, None);
-                    report.tab_found(place);
+                    report.tab_found(place, tab);
                 }
                 // Each document's models and files are saved before the next document is looked
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
@@ -1143,7 +1150,9 @@ fn export_source(
                         if redone.insert(key.map(str::to_owned)) {
                             again += 1;
                             done -= 1;
-                            report.borrow_mut().item_again(place, new);
+                            report
+                                .borrow_mut()
+                                .item_again(place, &shown_tab(link, eid), new);
                             if drawing::is_drawing(&item.tab) {
                                 found.drawings.push_back(item);
                             } else {
@@ -1159,7 +1168,9 @@ fn export_source(
                         not_repaired += 1;
                         summary.failed += 1;
                         summary.record_failure(reason);
-                        report.borrow_mut().item_lost(place, new, reason);
+                        report
+                            .borrow_mut()
+                            .item_lost(place, &shown_tab(link, eid), new, reason);
                         let address = address(link, eid);
                         let shown =
                             shown_document(&item.document.name, item.document.workspace.as_deref());
@@ -1239,6 +1250,7 @@ fn export_source(
                 let place = report.borrow_mut().document(&link.document_id, None);
                 report.borrow_mut().item(
                     place,
+                    &shown_tab(&link, eid),
                     tab["name"].as_str().unwrap_or("Part Studio"),
                     clock.monotonic(),
                 );
@@ -1708,6 +1720,10 @@ fn export_source(
     });
     Ok(summary)
 }
+/// How the overview tells the tabs of a document and its workspaces apart.
+fn shown_tab(link: &Link, tab: &str) -> String {
+    format!("{}/{tab}", link.workspace_or_version_id)
+}
 /// Shows in the overview that a document, or a part of it, could not be listed.
 fn document_failed(report: &std::cell::RefCell<overview::Report>, id: &str, reason: &str) {
     let mut report = report.borrow_mut();
@@ -1782,7 +1798,7 @@ struct Found {
     told_assemblies: bool,
     told_drawings: bool,
     /// The document of each tab queued since the overview last counted them.
-    new: Vec<String>,
+    new: Vec<(String, overview::Tab)>,
 }
 impl Found {
     /// Adds the tabs of a document that are not known yet: those to save, and those of other types.
@@ -1849,7 +1865,25 @@ impl Found {
     }
     fn queue(&mut self, item: Item) {
         self.count += 1;
-        self.new.push(item.document.link.document_id.clone());
+        let kind = match item.tab["elementType"].as_str() {
+            _ if drawing::is_drawing(&item.tab) => "drawing",
+            Some("ASSEMBLY") => "assembly",
+            Some("BLOB") => "file",
+            _ => "part_studio",
+        };
+        let link = &item.document.link;
+        self.new.push((
+            link.document_id.clone(),
+            overview::Tab {
+                id: shown_tab(link, item.tab["id"].as_str().unwrap_or("")),
+                name: item.tab["name"]
+                    .as_str()
+                    .unwrap_or("Part Studio")
+                    .to_owned(),
+                state: "later",
+                kind,
+            },
+        ));
         if drawing::is_drawing(&item.tab) {
             if item.document.workspace.is_some() {
                 self.workspace_drawings.push_back(item);

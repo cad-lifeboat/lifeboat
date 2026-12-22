@@ -1053,3 +1053,26 @@ fn counts_and_totals_of_several_hosts_cover_the_same_items() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[test]
+fn a_refusal_without_a_time_is_looked_at_on_the_plan() {
+    for hours in [5, 24] {
+        let dir = tmp_dir("waiting-untold");
+        let clock = TestClock::new();
+        let mut refusals = 0;
+        let mut account = Account::new(&clock, vec![drawing("sheet")], |path, now| {
+            (now < hours * HOUR && path.starts_with("/drawings/")).then(|| {
+                refusals += 1;
+                answer(429, String::new(), None).unwrap()
+            })
+        });
+        let run = run(&dir, &mut account, &clock, true, false);
+        assert_eq!(run.outcome(), (1, 0, 0), "{:?}", run.summary.halted);
+        assert_eq!(run.halted, Value::Null);
+        assert!(clock.monotonic() >= hours * HOUR);
+        assert!(clock.monotonic() <= (hours + 4) * HOUR + HOUR / 2);
+        drop(account);
+        assert!(refusals <= 16, "{refusals}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

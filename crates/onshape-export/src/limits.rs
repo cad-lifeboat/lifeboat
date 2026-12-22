@@ -11,7 +11,7 @@ const HOUR: u64 = 60 * MINUTE;
 /// The longest step between two looks while little is left.
 const LONGEST_STEP: u64 = 4 * HOUR;
 /// With this many left or fewer, each look counts: they are spaced further apart.
-const SCARCE: u64 = 20;
+pub(crate) const SCARCE: u64 = 20;
 /// Waits of one kind that differ by no more than this are the same length.
 const SLACK: u64 = 10 * MINUTE;
 /// Numbers older than this say nothing about the account anymore. Learned waits are kept.
@@ -250,6 +250,43 @@ impl Limits {
         length(&kind.waits).map(Duration::from_secs)
     }
 
+    /// The limits of this site that an export can run into, for the window.
+    pub(crate) fn view(&self, host: &str) -> Vec<overview::Limit> {
+        let site = key(host);
+        self.kinds
+            .iter()
+            .filter_map(|(key, kind)| {
+                let path = key.strip_prefix(&site)?;
+                let name = match path.rsplit('/').next()? {
+                    "features" => "features",
+                    "featurescript" => "featurescript",
+                    "bodydetails" => "body_details",
+                    "sketches" => "sketches",
+                    "step" => "step",
+                    "translations" if path.starts_with("/assemblies/") => "assembly",
+                    "translations" if path.starts_with("/drawings/") => "drawing",
+                    _ => return None,
+                };
+                // Refused before any number came: nothing to show.
+                if kind.highest <= 1 {
+                    return None;
+                }
+                let learned = length(&kind.waits);
+                Some(overview::Limit {
+                    kind: name,
+                    left: kind.remaining,
+                    highest: kind.highest,
+                    waiting: kind.low_since.is_some(),
+                    back_at: kind
+                        .low_since
+                        .zip(learned)
+                        .map(|(since, length)| (since + length) * 1000),
+                    learned_seconds: learned,
+                })
+            })
+            .collect()
+    }
+
     /// How long to wait before the next look. `usual`: the step when much is left and nothing is
     /// known (today's step). Each look takes one of what is `left`.
     pub(crate) fn step(
@@ -431,6 +468,33 @@ mod tests {
             "cad.onshape.com{}",
             fetch::endpoint_group(FEATURES)
         ))
+    }
+
+    #[test]
+    fn the_window_sees_only_what_is_known() {
+        let mut limits = Limits::default();
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        let group = |path: &str| format!("cad.onshape.com{path}");
+        limits.answered(&group(FEATURES), at(1000), (90, 100), false, 0);
+        limits.answered(&group("/documents"), at(1000), (900, 1000), false, 0);
+        limits.answered("other.onshape.com/x/features", at(1000), (5, 9), false, 0);
+        let view = limits.view("cad.onshape.com");
+        assert_eq!(view.len(), 1, "{view:?}");
+        assert_eq!(
+            (view[0].kind, view[0].left, view[0].highest),
+            ("features", 90, 100)
+        );
+        assert_eq!((view[0].waiting, view[0].back_at), (false, None));
+        // Low, and nothing measured yet: no time.
+        limits.answered(&group(FEATURES), at(2000), (9, 100), true, 0);
+        let view = limits.view("cad.onshape.com");
+        assert_eq!((view[0].waiting, view[0].back_at), (true, None));
+        // Two waits that agree.
+        let kind = limits.kinds.get_mut(&key(&group(FEATURES))).unwrap();
+        kind.waits = vec![(17_000, 18_000), (17_100, 18_100)];
+        let view = limits.view("cad.onshape.com");
+        assert_eq!(view[0].learned_seconds, Some(18_000));
+        assert_eq!(view[0].back_at, Some(20_000_000));
     }
 
     #[test]
