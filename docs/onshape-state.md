@@ -17,7 +17,7 @@ Beside the state file, at the same path plus a suffix:
 
 | File | Purpose |
 | --- | --- |
-| `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The file stays after the run and is reused. |
+| `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The app window checks it first and refuses at once. The file stays after the run and is reused. |
 | `<state>.rename` | The rename journal. It exists only while a rename is in progress or was interrupted. See below. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 

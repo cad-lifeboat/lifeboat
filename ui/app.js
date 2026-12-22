@@ -531,6 +531,106 @@ $('o-pace').addEventListener('change', () => {
   }
 });
 
+// The last export that did not finish, kept so that it can be resumed after a restart. Only the
+// checked links are stored, never the pasted text, which could hold anything.
+const UNFINISHED_KEY = 'onshape-unfinished';
+const UNFINISHED_VERSION = 1;
+let shownUnfinished = null;
+let runPanelShown = false;
+
+// The known fields of a request, or null when one is missing or has the wrong type.
+function checkedRequest(r) {
+  if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
+  if (typeof r.outputDir !== 'string' || !r.outputDir) return null;
+  if (['step', 'drawings', 'slow', 'waitForAllowance'].some(name => typeof r[name] !== 'boolean')) return null;
+  const all = r.allDocuments === true;
+  if (!all && !r.links.length) return null;
+  return {
+    links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
+    slow: r.slow, waitForAllowance: r.waitForAllowance,
+    ...(all ? { allDocuments: true } : {}),
+    ...(all && r.confirmed === true ? { confirmed: true } : {}),
+  };
+}
+
+// Damaged data and data of another version count as nothing stored.
+function readUnfinished() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(UNFINISHED_KEY));
+    if (stored?.version !== UNFINISHED_VERSION) return null;
+    if (typeof stored.lastRan !== 'number' || isNaN(new Date(stored.lastRan))) return null;
+    const request = checkedRequest(stored.request);
+    return request && { lastRan: stored.lastRan, request };
+  } catch (_) {
+    return null;
+  }
+}
+
+function storeUnfinished(request) {
+  const checked = checkedRequest(request);
+  if (!checked) return;
+  try {
+    localStorage.setItem(UNFINISHED_KEY, JSON.stringify({ version: UNFINISHED_VERSION, lastRan: Date.now(), request: checked }));
+  } catch (_) {}
+}
+
+// Another app window can have stored its own export since: change only the one of this run.
+function ownUnfinished() {
+  const saved = readUnfinished();
+  return saved && lastRequest && saved.request.outputDir === lastRequest.outputDir ? saved : null;
+}
+
+function touchUnfinished(changes = {}) {
+  const saved = ownUnfinished();
+  if (saved) storeUnfinished({ ...saved.request, ...changes });
+}
+// A closed app or a power cut sends no last event, so the time is kept up to date during a run.
+setInterval(() => { if (onshapeRunning) touchUnfinished(); }, 60000);
+
+function forgetUnfinished() {
+  try { localStorage.removeItem(UNFINISHED_KEY); return true; } catch (_) { return false; }
+}
+
+// Shown only while no export runs and no result, with its own Resume button, is on the screen.
+function renderUnfinished() {
+  const saved = onshapeRunning || runPanelShown ? null : readUnfinished();
+  shownUnfinished = saved;
+  $('unfinished').hidden = !saved;
+  message($('unfinished-message'), '');
+  if (!saved) return;
+  const { links, outputDir, allDocuments } = saved.request;
+  const what = allDocuments ? 'all documents you own' : links.length + ' link' + (links.length === 1 ? '' : 's');
+  $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
+    + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
+}
+
+function focusScreen() {
+  for (const s of document.querySelectorAll('.screen')) if (!s.hidden) s.querySelector('h1, h2').focus();
+}
+
+// Another app window can have finished, dismissed, or replaced the export this line names.
+function unfinishedAsShown() {
+  const saved = readUnfinished();
+  if (saved && shownUnfinished && JSON.stringify(saved.request) === JSON.stringify(shownUnfinished.request)) return saved;
+  renderUnfinished();
+  if ($('unfinished').hidden) focusScreen();
+  return null;
+}
+
+$('unfinished-resume').addEventListener('click', () => {
+  const saved = unfinishedAsShown();
+  if (saved) return startOnshape(saved.request, true);
+});
+$('unfinished-dismiss').addEventListener('click', () => {
+  if (!unfinishedAsShown()) return;
+  if (!forgetUnfinished()) {
+    message($('unfinished-message'), 'This could not be dismissed. Try again.', true);
+    return;
+  }
+  renderUnfinished();
+  focusScreen();
+});
+
 // The account's own documents need no links, so the link box makes room for the note.
 $('o-all').checked = false;
 function updateScope() {
@@ -582,7 +682,8 @@ $('o-form').addEventListener('submit', (e) => {
   });
 });
 
-async function startOnshape(request) {
+// fromLine: resumed from the line about an unfinished export, which then also shows a refusal.
+async function startOnshape(request, fromLine = false) {
   if (onshapeRunning) return;
   lastRequest = request;
   runFolder = request.outputDir;
@@ -591,10 +692,18 @@ async function startOnshape(request) {
   try {
     await eventsReady;
     await invoke('onshape_start', request);
+    if (fromLine && $('onshape').hidden) show('onshape');
   } catch (e) {
     onshapeRunning = false;
+    runPanelShown = false;
     $('o-run').hidden = true;
     $('o-form').hidden = false;
+    renderUnfinished();
+    if (fromLine && shownUnfinished) {
+      message($('unfinished-message'), e?.message || String(e), true);
+      $('unfinished-resume').focus();
+      return;
+    }
     message($('o-message'), e?.message || String(e), true);
     if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
   }
@@ -603,6 +712,8 @@ async function startOnshape(request) {
 let countedProgress = false;
 function beginRun(job) {
   onshapeRunning = true;
+  runPanelShown = true;
+  renderUnfinished();
   countedProgress = false;
   onshapeSaved = 0;
   onshapeSummary = null;
@@ -733,6 +844,10 @@ setInterval(clearOldAllowance, 60000);
 
 function handleEvent(ev) {
   switch (ev.type) {
+    case 'started':
+      // A replayed start is already stored, or was finished or dismissed since.
+      if (!restoring && lastRequest && ev.documents) storeUnfinished({ ...lastRequest, links: ev.documents });
+      break;
     case 'allowance': {
       clearOldAllowance();
       if (ev.day !== allowanceDay) break;
@@ -813,6 +928,11 @@ function handleEvent(ev) {
       onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved) };
       break;
     case 'ended':
+      if (ev.state === 'done') {
+        if (ownUnfinished()) forgetUnfinished();
+      } else if (!restoring) {
+        touchUnfinished();
+      }
       endRun(ev.state, ev.message);
       break;
   }
@@ -849,6 +969,11 @@ function receiveEvent(payload) {
   handleEvent(ev);
 }
 
+// Windows folders come back in their long form (\\?\D:\Exports); use the form the person chose.
+function plainFolder(path) {
+  return String(path).replace(/^\\\\\?\\UNC\\/, '\\\\').replace(/^\\\\\?\\/, '');
+}
+
 let lastSequence = 0;
 function receiveOrdered(payload) {
   if (payload.sequence <= lastSequence) return;
@@ -869,7 +994,7 @@ const eventsReady = listen('onshape-event', payload => {
   try {
     const history = await invoke('onshape_history');
     if (history.request) lastRequest = {
-      links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+      links: history.request.documents, outputDir: plainFolder(history.request.output_dir), step: history.request.step,
       drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...(history.request.all_documents ? { allDocuments: true } : {}),
@@ -880,7 +1005,7 @@ const eventsReady = listen('onshape-event', payload => {
     restoring = false;
     for (const payload of pendingEvents) receiveOrdered(payload);
   }
-}).catch(e => message($('o-message'), String(e), true));
+}).catch(e => message($('o-message'), String(e), true)).then(renderUnfinished);
 
 $('o-confirm').addEventListener('click', async () => {
   $('o-confirm').disabled = true;
@@ -888,6 +1013,7 @@ $('o-confirm').addEventListener('click', async () => {
     // The ordered confirmed event moves the panel on. Resume of this run does not ask again.
     await invoke('onshape_confirm');
     if (lastRequest) lastRequest.confirmed = true;
+    touchUnfinished({ confirmed: true });
   } catch (e) {
     $('o-confirm').disabled = false;
     message($('o-step-text'), e.message || String(e), true);
@@ -914,6 +1040,8 @@ $('o-again').addEventListener('click', () => {
   $('o-links').value = '';
   $('o-all').checked = false;
   updateScope();
+  runPanelShown = false;
+  renderUnfinished();
   $('o-links').focus();
   onshapeOpen();
 });

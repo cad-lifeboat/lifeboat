@@ -74,12 +74,14 @@ Onshape's daily allowance.
 - Onshape gives each account a daily allowance of requests, shared with your own work. Before it runs
   out, CAD Lifeboat waits, keeps a reserve for you, says when it carries on, and then carries on by itself.
   Leave the computer on and the app open. If nothing new could be saved after two waits, the export stops.
-- Closing the app is safe. Start again with the same links and folder to carry on; saved items are skipped.
+- Closing the app or restarting the computer is safe. When you open CAD Lifeboat again, a line says that the export was
+  not finished and when it last ran. Click **Resume** to carry on with the same links, folder, and options; saved items are
+  skipped. Click **Dismiss** to forget it. Only the last export you started is remembered.
 - With **Carry on by itself when Onshape allows it again** switched off, the export stops instead of waiting
   for the allowance, and an item fails after a few tries without a connection.
 - After five identical refusals in a row the export stops.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
-  stops the export. **Resume**, shown until you close the app, starts the same export again and skips unchanged items already saved.
+  stops the export. **Resume** starts the same export again and skips unchanged items already saved.
 - A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
 - `lifeboat-onshape.log` in the output folder lists every Part Studio, assembly, drawing, and uploaded file with its result,
   and the reason when it failed.
@@ -110,6 +112,8 @@ from where it stopped.
 - Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer. Stop any export and close the browser window it opened, then click
   **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies
   and company sign-in data. It keeps your exports, resume file, and usual browser profile.
+- To resume an unfinished export, CAD Lifeboat keeps its document links, folder, and options on this computer. It removes them
+  when the export is done or you dismiss it. No password, cookie, or token is among them.
 - The exported files go only to the folder you choose.
 
 ## For other programs

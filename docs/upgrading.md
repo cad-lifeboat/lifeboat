@@ -29,11 +29,13 @@ and should survive an in-place upgrade. An unrecognized saved pace falls back
 to Normal with a notice. If storage cannot be read or written, the app reports
 that the choice applies only to the current session.
 
-Some choices are only held in memory: the output folder, pasted links, STEP
-checkbox, and last export request are not saved across app exits. This happens
-on an ordinary restart too. After upgrading, choose your previous output folder
-again. Paste the same links to continue. The folder initially defaults to
-`Documents/Lifeboat/Onshape` under your home folder, and STEP starts enabled.
+An Onshape export that was not finished is kept there too: its links, folder,
+and options. The app then opens with a line that gives the time it last ran. Click
+**Resume** to carry on, or **Dismiss** to forget it. If that
+line is missing, choose the previous output folder. Then paste the links again.
+
+The form itself starts fresh each time: the link box is empty, the folder is
+`Documents/Lifeboat/Onshape` under your home folder, and STEP is enabled.
 
 Onshape's sign-in is in `onshape-browser-profile` under Tauri's app data
 directory. It is separate from the installation and your normal browser profile.
@@ -62,7 +64,8 @@ Older records without a host default to `cad.onshape.com`; records without
 file sizes are still read and validated. An unreadable state file produces a
 notice and keeps saved designs, but some items may be saved again under new
 names. Do not move the folder expecting automatic path migration: records
-contain file paths. Upgrading does not resume a running job automatically.
+contain file paths. Upgrading does not resume an export automatically: click
+**Resume** when the app opens.
 
 ## Fusion is a separate update
 

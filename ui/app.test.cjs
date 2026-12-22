@@ -41,7 +41,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       createElement: () => el(Symbol()),
     },
     navigator: { clipboard: { writeText: async text => { el("clipboard").textContent = text; } } },
-    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; },
     clearTimeout: id => timers.delete(id),
     setInterval: () => 1, clearInterval, console,
@@ -1692,9 +1692,9 @@ test('the line about a wait shows the local date and time, for a job too', () =>
 });
 
 test('the wait hint says how to carry on after closing the app', () => {
-  assert.match(html, /Closing the app is safe\. Start again with the same links and folder to carry on\./);
+  assert.match(html, /Closing the app is safe\. When you open it again, choose Resume to carry on\./);
   assert.match(html, /If the browser window closes, CAD Lifeboat opens it again\./);
-  assert.doesNotMatch(html, /Resume carries on/);
+  assert.doesNotMatch(html, /same links/);
 });
 
  test('damaged and future pace settings reset visibly without rewriting storage', () => {
@@ -1759,7 +1759,7 @@ test('Fusion busy polling clears a previous result and its output buttons', () =
   assert.equal(a.el('f-open-report').hidden, true);
 });
 
-test('relaunch keeps pace but requires reselecting the previous export folder and links', async () => {
+test('relaunch without an unfinished export keeps pace and starts with a fresh form', async () => {
   const storage = new Map();
   const first = app(undefined, undefined, undefined, storage);
   first.el('o-pace').value = 'slow';
@@ -1929,4 +1929,222 @@ test('carry on is on by default and remembers the checkbox', () => {
   a.el('o-wait').change();
   const b = app(undefined, undefined, undefined, storage);
   assert.equal(b.el('o-wait').checked, false);
+});
+
+// An unfinished Onshape export is remembered across restarts.
+const UNFINISHED = 'onshape-unfinished';
+const LINK = 'https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567';
+const linkRequest = (over = {}) => ({ links: [LINK], outputDir: '/exports', step: false, drawings: true, slow: true, waitForAllowance: false, ...over });
+const record = (request = linkRequest(), over = {}) => JSON.stringify({ version: 1, lastRan: Date.UTC(2026, 11, 20, 12), request, ...over });
+const stored = storage => storage.has(UNFINISHED) ? JSON.parse(storage.get(UNFINISHED)) : null;
+async function reopened(storage, invoke = async () => ({}), history) {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return invoke(cmd, args); }, undefined, history, storage);
+  await a.run('eventsReady');
+  a.starts = () => calls.filter(c => c[0] === 'onshape_start').map(c => c[1]);
+  return a;
+}
+let sequence = 0;
+const send = (a, event, output_dir = '/exports') => a.run('receiveOrdered(' + JSON.stringify({ sequence: ++sequence, output_dir, event }) + ')');
+async function running(storage, request = linkRequest()) {
+  const a = await reopened(storage);
+  await a.run('startOnshape(' + JSON.stringify(request) + ')');
+  send(a, { type: 'started', documents: request.allDocuments ? [] : [LINK] }, request.outputDir);
+  return a;
+}
+
+test('an unfinished export shows one line with its time, and never starts by itself', async () => {
+  const a = await reopened(new Map([[UNFINISHED, record()]]));
+  await new Promise(setImmediate);
+  assert.equal(a.el('unfinished').hidden, false);
+  const when = new Date(Date.UTC(2026, 11, 20, 12)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  assert.equal(a.el('unfinished-text').textContent, 'An Onshape export (1 link) into /exports was not finished. It last ran on ' + when + '.');
+  assert.deepEqual(a.starts(), []);
+  assert.equal(a.run('onshapeRunning'), false);
+  const none = await reopened(new Map());
+  assert.equal(none.el('unfinished').hidden, true);
+});
+
+test('Resume after a restart sends the same request, for links and for all documents', async () => {
+  const requests = [linkRequest(), linkRequest({ links: [], allDocuments: true, confirmed: true, step: true, slow: false }),
+    linkRequest({ links: [], allDocuments: true, drawings: false, waitForAllowance: true })];
+  for (const request of requests) {
+    const storage = new Map();
+    await running(storage, request);
+    const a = await reopened(storage);
+    if (request.allDocuments) assert.match(a.el('unfinished-text').textContent, /\(all documents you own\)/);
+    await a.el('unfinished-resume').click();
+    assert.deepEqual(a.starts(), [request]);
+    assert.equal(a.el('unfinished').hidden, true);
+    assert.equal(a.el('onshape').hidden, false);
+    assert.equal(a.el('o-run').hidden, false);
+  }
+});
+
+test('the request is stored when the export starts, with checked links instead of the pasted text', async () => {
+  const storage = new Map();
+  const a = await reopened(storage);
+  await a.run('startOnshape(' + JSON.stringify(linkRequest({ links: ['password hunter2 ' + LINK + '?token=abc'], cookie: 'abc' })) + ')');
+  assert.equal(stored(storage), null);
+  send(a, { type: 'started', documents: [LINK] });
+  assert.deepEqual(stored(storage).request, linkRequest());
+  assert.doesNotMatch(storage.get(UNFINISHED), /hunter2|token|cookie|abc"/);
+});
+
+test('an agreed document count is remembered, so Resume does not ask again', async () => {
+  const storage = new Map();
+  const a = await running(storage, linkRequest({ links: [], allDocuments: true }));
+  assert.equal(stored(storage).request.confirmed, undefined);
+  await a.el('o-confirm').click();
+  assert.equal(stored(storage).request.confirmed, true);
+});
+
+test('only a finished export is forgotten; canceled, failed, and closed ones are kept', async () => {
+  for (const [state, kept] of [['done', false], ['canceled', true], ['failed', true], [null, true]]) {
+    const storage = new Map();
+    const a = await running(storage);
+    if (state) send(a, { type: 'ended', state });
+    assert.equal(storage.has(UNFINISHED), kept, String(state));
+    assert.equal(a.el('unfinished').hidden, true, 'the result panel has its own Resume');
+    const next = await reopened(storage);
+    assert.equal(next.el('unfinished').hidden, !kept, String(state));
+  }
+});
+
+test('the time of the last run moves on while the export runs', async () => {
+  const storage = new Map();
+  const a = await running(storage);
+  storage.set(UNFINISHED, record());
+  a.run('touchUnfinished()');
+  assert.ok(stored(storage).lastRan > Date.UTC(2026, 11, 20, 12));
+  assert.deepEqual(stored(storage).request, linkRequest());
+});
+
+test('Dismiss forgets the export and moves focus to the heading', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage);
+  a.el('unfinished-dismiss').focus();
+  a.el('unfinished-dismiss').click();
+  assert.equal(storage.has(UNFINISHED), false);
+  assert.equal(a.el('unfinished').hidden, true);
+  assert.equal(a.active(), 'homeh1, h2');
+  assert.deepEqual(a.starts(), []);
+  const locked = { get: () => record(), set() {}, delete() { throw Error('locked'); } };
+  const b = await reopened(locked);
+  b.el('unfinished-dismiss').click();
+  assert.equal(b.el('unfinished').hidden, false);
+  assert.equal(b.el('unfinished-message').textContent, 'Error: This could not be dismissed. Try again.');
+});
+
+test('a refused Resume says why, keeps the line, and creates nothing', async () => {
+  const reasons = ['The output folder is no longer available. Reconnect the drive or choose an existing folder.',
+    'An export is already running for this folder. Wait for it to finish, or stop it.', 'Line 1 is not an Onshape document link.'];
+  for (const reason of reasons) {
+    const storage = new Map([[UNFINISHED, record()]]);
+    const used = new Set();
+    const a = await reopened(storage, async cmd => { used.add(cmd); if (cmd === 'onshape_start') throw reason; return {}; });
+    await a.el('unfinished-resume').click();
+    assert.equal(a.el('unfinished').hidden, false);
+    assert.equal(a.el('unfinished-message').textContent, 'Error: ' + reason);
+    assert.equal(a.el('unfinished-message').attrs.role, 'alert');
+    assert.equal(a.active(), 'unfinished-resume');
+    assert.equal(storage.get(UNFINISHED), record());
+    assert.equal(a.run('onshapeRunning'), false);
+    assert.deepEqual([...used], ['app_info', 'onshape_start']);
+  }
+});
+
+test('a running export hides the line, and a double Resume starts one export', async () => {
+  const history = { request: { documents: [LINK], output_dir: '/exports', step: false, drawings: true, slow: true, wait_for_allowance: false },
+    events: [{ sequence: 1, output_dir: '/exports', event: { type: 'started', documents: [LINK] } }] };
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage, undefined, history);
+  assert.equal(a.el('unfinished').hidden, true);
+  assert.equal(storage.get(UNFINISHED), record(), 'a replayed start changes nothing');
+  await a.el('unfinished-resume').click();
+  assert.deepEqual(a.starts(), []);
+  const b = await reopened(storage);
+  b.el('unfinished-resume').click();
+  b.el('unfinished-resume').click();
+  await new Promise(setImmediate);
+  assert.equal(b.starts().length, 1);
+});
+
+test('two app windows: a line that is out of date starts and removes nothing', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage);
+  storage.delete(UNFINISHED);
+  await a.el('unfinished-resume').click();
+  assert.deepEqual(a.starts(), []);
+  assert.equal(a.el('unfinished').hidden, true);
+  assert.equal(a.active(), 'homeh1, h2');
+
+  storage.set(UNFINISHED, record());
+  const b = await reopened(storage);
+  const other = record(linkRequest({ outputDir: '/other' }));
+  storage.set(UNFINISHED, other);
+  b.el('unfinished-dismiss').click();
+  assert.equal(storage.get(UNFINISHED), other);
+  assert.match(b.el('unfinished-text').textContent, /into \/other /);
+
+  // The end of this window's run leaves the other window's export alone.
+  const c = await running(new Map());
+  c.run('localStorage.setItem(' + JSON.stringify(UNFINISHED) + ',' + JSON.stringify(other) + ')');
+  send(c, { type: 'ended', state: 'done' });
+  assert.equal(c.run('readUnfinished().request.outputDir'), '/other');
+});
+
+test('a job from another program is not remembered and does not forget the export', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage);
+  for (const state of ['running', 'done']) {
+    a.run('receiveOrdered(' + JSON.stringify({ sequence: ++sequence, job: 'j', output_dir: '/exports', event: { type: 'job_status', status: { state, saved: [] } } }) + ')');
+  }
+  assert.equal(storage.get(UNFINISHED), record());
+  a.el('o-again').click();
+  assert.equal(a.el('unfinished').hidden, false);
+});
+
+test('damaged, older, and newer stored exports are ignored without an error', async () => {
+  const bad = ['', '{', 'null', '[]', '7', '"text"', '{}', record(undefined, { version: 0 }), record(undefined, { version: 2 }),
+    record(undefined, { version: undefined }), record(undefined, { lastRan: 'yesterday' }), record(undefined, { lastRan: 1e300 }),
+    record(null), record(linkRequest({ links: [] })), record(linkRequest({ links: [1] })), record(linkRequest({ links: 'x' })),
+    record(linkRequest({ outputDir: '' })), record(linkRequest({ step: 'yes' })), record(linkRequest({ waitForAllowance: undefined }))];
+  for (const value of bad) {
+    const storage = new Map([[UNFINISHED, value]]);
+    const a = await reopened(storage);
+    assert.equal(a.el('unfinished').hidden, true, value);
+    assert.equal(a.el('o-message').textContent, '', value);
+    assert.equal(storage.get(UNFINISHED), value);
+  }
+});
+
+test('storage that cannot be used does not stop an export', async () => {
+  const fail = () => { throw Error('permission denied'); };
+  const a = await running({ get: fail, set: fail, delete: fail });
+  send(a, { type: 'ended', state: 'done' });
+  assert.equal(a.run('onshapeRunning'), false);
+  assert.equal(a.el('unfinished').hidden, true);
+});
+
+test('Windows long folder names from a reload match the stored folder', async () => {
+  const a = app();
+  for (const [long, short] of [['\\\\?\\D:\\Exports', 'D:\\Exports'], ['\\\\?\\UNC\\server\\share', '\\\\server\\share'], ['/exports', '/exports']]) {
+    assert.equal(a.run('plainFolder(' + JSON.stringify(long) + ')'), short);
+  }
+});
+
+test('the line has names, live text, and room for long folder names', async () => {
+  const line = html.match(/<div id="unfinished"[\s\S]*?<\/div>\s*<\/div>/)[0];
+  assert.match(line, /class="panel info" role="region" aria-label="Unfinished Onshape export" hidden/);
+  assert.match(line, /id="unfinished-text" role="status" aria-live="polite"/);
+  assert.match(line, /id="unfinished-message"[^>]*role="status" aria-live="polite"/);
+  assert.deepEqual([...line.matchAll(/<button id="([^"]+)" type="button" aria-describedby="unfinished-text">([^<]+)</g)].map(m => [m[1], m[2]]),
+    [['unfinished-resume', 'Resume'], ['unfinished-dismiss', 'Dismiss']]);
+  assert.doesNotMatch(line, /tabindex/);
+  assert.ok(html.indexOf('id="unfinished"') < html.indexOf('id="home"'));
+  assert.match(css, /\.panel, \.message[^{]*\{ overflow-wrap: anywhere; \}/);
+  const folder = '/' + 'long'.repeat(100);
+  const a = await reopened(new Map([[UNFINISHED, record(linkRequest({ outputDir: folder }))]]));
+  assert.ok(a.el('unfinished-text').textContent.includes(folder));
 });

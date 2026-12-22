@@ -193,6 +193,12 @@ fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
     onshape_export::parse_pasted_links(&links.join("\n"))
 }
 
+/// The first event of a window export. It carries the checked links, which the window keeps to
+/// resume the export after a restart.
+fn started_event(request: &Request) -> Value {
+    json!({"type": "started", "documents": request.documents})
+}
+
 /// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
 fn ended_event(result: Result<(), String>, stopped: bool) -> Value {
     match result {
@@ -331,6 +337,13 @@ pub fn onshape_start(
         return Err("Choose a folder to save into.".into());
     }
     lifeboat_core::require_output_folder(&output_dir)?;
+    // Another app window or the command can be exporting into this folder.
+    if onshape_export::progress_in_use(&output_dir.join(STATE_FILE)) {
+        return Err(
+            "An export is already running for this folder. Wait for it to finish, or stop it."
+                .into(),
+        );
+    }
     let exporter = exporter(&app, slow.unwrap_or(false))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
@@ -368,7 +381,7 @@ pub fn onshape_start(
                 },
             );
         };
-        emit(json!({"type": "started"}));
+        emit(started_event(&request));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
@@ -817,6 +830,25 @@ mod tests {
         );
         let e = clean_links(&["not a link".into()]).unwrap_err();
         assert!(e.starts_with("Line 1 is not an Onshape document link."));
+    }
+
+    #[test]
+    fn started_event_has_the_checked_links_only() {
+        let link =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        let request = Request {
+            documents: clean_links(&[format!("my note {link}?token=private")]).unwrap(),
+            output_dir: PathBuf::from("exports"),
+            step: true,
+            drawings: true,
+            slow: false,
+            wait_for_allowance: true,
+            all_documents: false,
+        };
+        assert_eq!(
+            started_event(&request),
+            json!({"type": "started", "documents": [link]})
+        );
     }
 
     #[test]

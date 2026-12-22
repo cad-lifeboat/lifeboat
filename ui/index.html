@@ -9,6 +9,15 @@
 <body>
   <main>
     <p id="command-waits" role="status" aria-live="polite" aria-atomic="true" style="white-space: pre-line" hidden></p>
+    <!-- An Onshape export that did not finish; above every screen, so it is seen when the app opens. -->
+    <div id="unfinished" class="panel info" role="region" aria-label="Unfinished Onshape export" hidden>
+      <p id="unfinished-text" role="status" aria-live="polite" aria-atomic="true"></p>
+      <div class="actions">
+        <button id="unfinished-resume" type="button" aria-describedby="unfinished-text">Resume</button>
+        <button id="unfinished-dismiss" type="button" aria-describedby="unfinished-text">Dismiss</button>
+        <span id="unfinished-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+      </div>
+    </div>
     <!-- Home -->
     <section id="home" class="screen">
       <header class="brand">
@@ -103,7 +112,7 @@
           </select>
         </label>
         <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
-        <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. Closing the app is safe. Start again with the same links and folder to carry on.</p>
+        <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. Closing the app is safe. When you open it again, choose Resume to carry on.</p>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
         <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
         <div class="actions">

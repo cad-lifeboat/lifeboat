@@ -34,6 +34,7 @@ pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
+pub use resume::in_use as progress_in_use;
 use time::utc_now;
 pub use verify::{verify, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";

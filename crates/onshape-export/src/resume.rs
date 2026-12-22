@@ -122,20 +122,27 @@ impl State {
 // Lock a separate file: atomic progress replacement changes the state file's inode.
 // Keep the lock file in place so all processes continue locking the same inode.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
     let mut name = path.as_os_str().to_os_string();
     name.push(".lock");
-    let file = std::fs::OpenOptions::new()
+    std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(PathBuf::from(name));
+        .open(PathBuf::from(name))
+}
+/// Whether another export holds this progress file now. The export itself still takes the lock:
+/// this only refuses a second one before it starts.
+pub fn in_use(path: &Path) -> bool {
+    open_lock(path).is_ok_and(|file| file.try_lock().is_err())
+}
+pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
     // No lock file (a folder that cannot be written): run as before; saving progress reports it.
-    let Ok(file) = file else {
+    let Ok(file) = open_lock(path) else {
         return Ok(None);
     };
     // A child process another thread is starting can hold a copy of the lock until it runs its

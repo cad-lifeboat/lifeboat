@@ -4037,7 +4037,10 @@ fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
     let root = dir();
     let mut opts = Options::new(root.join("profile"), root.clone());
     opts.state_file = Some(root.join("state"));
+    let state = root.join("state");
+    assert!(!resume::in_use(&state));
     let held = resume::lock(opts.state_file.as_deref()).unwrap();
+    assert!(resume::in_use(&state));
     let mut fake = Fake {
         limited: false,
         missing_configuration: false,
