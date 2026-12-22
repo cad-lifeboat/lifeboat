@@ -31,7 +31,7 @@ function waitUntil(iso) {
   return at.toDateString() === new Date().toDateString() ? time : at.toLocaleDateString([], { weekday: 'long' }) + ', ' + time;
 }
 
-// The headline, and what is happening and why.
+// The headline with what is happening and the reason.
 function runWords(view) {
   const total = view.document ? view.document.total : 0;
   switch (view.state) {

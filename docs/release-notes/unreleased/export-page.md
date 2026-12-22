@@ -1,0 +1,1 @@
+- **A new page for a running export**: it shows the plan, which document it is at, how many are left, how long it takes once that is known, what it is waiting for, and every document that could not be saved with the reason. **Pause** and **Resume** act at once.

@@ -1,0 +1,1 @@
+- **Exports that run for days without you**: the browser window stays open when an export pauses, stops, or ends, so your Onshape sign-in stays too. When Onshape needs a break, the app looks again every 20 minutes and carries on by itself.
