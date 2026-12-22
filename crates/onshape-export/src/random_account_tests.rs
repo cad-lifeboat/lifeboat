@@ -337,7 +337,7 @@ impl<'a> Account<'a> {
             stop_at_file: None,
         };
         account.flat = account.random.one_in(2);
-        account.page_size = account.random.pick(&[2, 5, 20]);
+        account.page_size = account.random.pick(&[2, 2, 5, 20]);
         for n in 0..account.random.pick(&[0, 0, 1, 4]) {
             let parent = account.any_folder();
             account.folders.push(AccountFolder {
@@ -472,10 +472,11 @@ impl<'a> Account<'a> {
         self.stop_at_file = None;
         // Alone in their run, because other faults would hide what these two lead to.
         let alone = match self.random.below(8) {
-            0 if faults => Some((
-                1 + self.random.below(self.lists()),
-                Fault::DeleteDuringLimit,
-            )),
+            0 if faults => {
+                // Who is signed in takes two requests, then come the pages: this is after the first.
+                let at = 4 + self.random.below(self.pages().div_ceil(2));
+                Some((at, Fault::DeleteDuringLimit))
+            }
             1 if faults => Some((1, Fault::AllSlow)),
             _ => None,
         };
@@ -624,7 +625,8 @@ impl<'a> Account<'a> {
                     until: now + Duration::from_secs(600),
                     stated: true,
                 });
-                if let Some(n) = self.any_document() {
+                // The first one, so that all others move up.
+                if let Some(n) = self.documents.iter().position(AccountDocument::is_exported) {
                     self.documents[n].gone = true;
                     target = format!(" of document {n}");
                 }
@@ -1010,7 +1012,9 @@ impl<'a> Account<'a> {
             Fault::DeleteDuringLimit => self.started.len() > 1,
             _ => false,
         });
-        let trouble = summary.failed + summary.folders_not_opened > 0;
+        // A document that was listed and then deleted is reported as failed.
+        let deleted = usize::from(matches!(self.started[..], [Fault::DeleteDuringLimit]));
+        let trouble = summary.failed > deleted || summary.folders_not_opened > 0;
         if moved || trouble || summary.stopped || summary.halted.is_some() {
             return;
         }
