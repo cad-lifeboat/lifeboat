@@ -174,10 +174,17 @@ class DocsDriftTests(unittest.TestCase):
         self.assertEqual(flags, documented)
         library = (ROOT / 'crates/onshape-export/src/lib.rs').read_text()
         events = library.split('pub enum Event {', 1)[1].split('/// Prepare', 1)[0]
+        # Never printed, so not documented for readers of the command line's output.
+        hidden = r'    ///[^\n]*(?:never sent to the caller|command line leaves it out)[^\n]*\n(?:    ///[^\n]*\n)*    (\w+)'
+        not_printed = set(re.findall(hidden, events))
+        self.assertEqual(not_printed, {'Waiting', 'LongBreak', 'Overview'})
+        self.assertIn('if matches!(&e, Event::Overview(_)) {\n                return;', cli)
         rows = dict(re.findall(r'^\| `(\w+)` \| (.*?) \|$',
                                doc.split('## JSON output', 1)[1].split('Texts, paths', 1)[0], re.M))
         expected = set()
-        for name, body in re.findall(r'^    (\w+)(?: \{(.*?)\n    \})?,', events, re.M | re.S):
+        for name, body in re.findall(r'^    (\w+)(?: \{(.*?)\n    \}|\([^\n]*\))?,', events, re.M | re.S):
+            if name in not_printed:
+                continue
             name = re.sub(r'(?<!^)(?=[A-Z])', '_', name).lower()
             expected.add(name)
             self.assertIn(name, rows)

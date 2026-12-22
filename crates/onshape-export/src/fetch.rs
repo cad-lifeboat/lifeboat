@@ -1465,7 +1465,7 @@ mod carry_on_tests {
     fn a_limit_that_stays_low_for_days_never_ends_the_export() {
         let clock = clock(None, None);
         // Full again after three days.
-        struct Days(Rc<TestClock>, usize, usize);
+        struct Days(std::rc::Rc<TestClock>, usize, usize);
         impl Transport for Days {
             fn call(
                 &mut self,
