@@ -12,8 +12,8 @@
     "windows": [
       {
         "title": "CAD Lifeboat",
-        "width": 760,
-        "height": 720,
+        "width": 1200,
+        "height": 700,
         "minWidth": 560,
         "minHeight": 480,
         "resizable": true,

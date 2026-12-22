@@ -58,6 +58,7 @@ let previousScreen = 'fusion';
 
 function show(id) {
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
+  layoutPage();
   window.scrollTo(0, 0);
   // Back on Home, focus returns to the button that opened the screen; a new screen starts at its heading.
   if (id === 'home') $('go-' + previousScreen).focus();
@@ -755,6 +756,9 @@ function beginRun(job) {
   runPaused = false;
   runPausedAt = 0;
   $('o-view').hidden = true;
+  layoutPage();
+  listFilter = null;
+  listFollows = true;
   $('r-stop').disabled = false;
   runPanelShown = true;
   renderUnfinished();

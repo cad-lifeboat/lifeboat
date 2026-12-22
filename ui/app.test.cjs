@@ -1527,7 +1527,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-start', 'r-browser', 'r-pause', 'r-stop', 'r-open', 'r-more', 'r-again', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-start', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -2017,7 +2017,8 @@ test('a running export says where it is, how much is left, and what comes next',
   const { a, text, shown } = await running();
   assert.ok(shown('o-view') && !shown('o-run') && !shown('o-form'));
   assert.equal(text('r-headline'), 'Saving your documents');
-  assert.equal(text('r-document'), 'Document 14 of 312: Vise');
+  assert.equal(text('r-document-n'), 'Document 14 of 312');
+  assert.equal(text('r-document'), 'Vise');
   assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
   assert.deepEqual(['r-saved', 'r-left', 'r-skipped', 'r-failed'].map(text), ['11', '299', '2', '0']);
   assert.equal(text('r-time-left'), 'I’ll know after the first 25 documents.');
@@ -2041,7 +2042,7 @@ test('the time left is a range in one unit, and never a number before it is know
 test('a wait says why, counts down to the next try, and stands in the plan', async () => {
   const { a, text, shown } = await running(undefined, { state: 'waiting', waits: 1, wait: { kind: 'onshape', until: '2026-12-22T15:40:00Z', per_round: 90 } });
   assert.equal(text('r-headline'), 'Waiting for Onshape');
-  assert.match(text('r-why'), /about 90 tabs at a time.*goes on by itself; you can leave/);
+  assert.match(text('r-why'), /about 90 tabs at a time.*goes on by itself/);
   const next = seconds => { a.run(`renderNextTry(runView, Date.parse('2026-12-22T15:40:00Z') - ${seconds * 1000})`); return text('r-next'); };
   assert.match(next(720), /^Next try: .*, in 12 minutes$/);
   assert.match(next(5400), /, in 1 hour 30 minutes$/);
@@ -2051,7 +2052,7 @@ test('a wait says why, counts down to the next try, and stands in the plan', asy
   assert.match(next(-5), /, now$/);
   assert.ok(shown('r-next'));
   assert.ok(planOf(a).includes('◐|Save the documents|goes on after'));
-  assert.ok(planOf(a).includes('●|Wait for Onshape when it needs a break (1 time so far)|now'));
+  assert.ok(planOf(a).includes('●|Wait for Onshape (1 time)|now'));
 });
 
 test('the check of the saved files stands in the plan, and the end shows its result', async () => {
@@ -2069,6 +2070,92 @@ test('the check of the saved files stands in the plan, and the end shows its res
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 312, check: { n: 2, total: 2, files: 1234, not_right: 2 } });
   assert.ok(planOf(a).includes('✓|Check the saved files (1234 files checked, 2 not right)|done'));
   assert.match(text('r-why'), /Saved files: 1234 files checked, 2 not right; those were saved once more\./);
+});
+
+const LIMIT = { kind: 'features', left: 0, highest: 100, waiting: true };
+const limitsOf = a => a.el('r-limit-list').children.map(row => row.children.map(part => part.textContent).filter(Boolean).join('|'));
+
+test('a wait says which limit it is, and only what was measured about it', async () => {
+  const wait = { kind: 'onshape', per_round: 90 };
+  const { send, text } = await running(undefined, { state: 'waiting', wait, limits: [LIMIT] });
+  assert.equal(text('r-why'), 'Onshape lets us read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
+  const why = learned_seconds => { send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, learned_seconds }] }); return text('r-why'); };
+  assert.match(why(17100), /then it needs a break of up to 5 hours\./);
+  assert.match(why(2000), /then it needs a break of up to 35 minutes\./);
+  for (const kind of ['features', 'featurescript', 'body_details', 'sketches', 'step', 'assembly', 'drawing', 'other', 'new']) {
+    send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, kind }] });
+    assert.match(text('r-why'), /^Onshape lets us .* about 100 .*, then it needs a break\. /, kind);
+  }
+});
+
+test('the limits show what is left, and a time only when it is known', async () => {
+  const back = new Date(2026, 11, 22, 21, 30).getTime();
+  const { a, send, shown, text } = await running(undefined, { limits: [
+    { kind: 'sketches', left: 500, highest: 500 }, { kind: 'features', left: 25, highest: 100, back_at: Date.now() + 9e6 }, { kind: 'step', left: 0, highest: 60 }, { kind: 'drawing' }] });
+  assert.ok(shown('r-limits'));
+  const rows = limitsOf(a);
+  assert.equal(rows[0], 'STEP files|used up|Back later; not known when yet');
+  assert.match(rows[1], /^Features\|25 of 100 left\|More at about .*\d:\d\d/);
+  assert.equal(rows.length, 2);
+  assert.equal(text('r-limits-rest'), 'Nothing used yet: sketches');
+  a.context.back = back;
+  a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], back - 1000)");
+  assert.match(limitsOf(a)[0], /\|Back at about .*9:30/);
+  send(VIEW);
+  assert.ok(!shown('r-limits'));
+});
+
+test('the tabs of the current document stand with their kind and state, and the page works without them', async () => {
+  const tabs = [{ name: 'Plate', state: 'saved', kind: 'part_studio' }, { name: 'Jaw', state: 'now', kind: 'assembly' }, { name: 'Sheet', state: 'later', kind: 'drawing' }];
+  const { a, send, shown, text } = await running(undefined, { tabs });
+  assert.deepEqual(a.el('r-tabs').children.map(row => row.children[0].textContent + row.children[1].textContent + ' ' + row.children[2].textContent), ['✓Plate Part Studio', '●Jaw assembly', '○Sheet drawing']);
+  assert.equal(a.el('r-tabs').children[1].children[2].children[0].textContent, ', now');
+  assert.equal(text('r-part'), 'Tab 3 of 5');
+  send(VIEW);
+  assert.ok(!shown('r-tabs'));
+  assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
+});
+
+test('only the rows that changed are touched', async () => {
+  const documents = Array.from({ length: 1000 }, (_, i) => ({ name: 'D' + i, state: i ? 'later' : 'now' }));
+  const { a, send } = await running(undefined, { documents });
+  const before = a.el('r-list').children;
+  const nodes = [...before], parts = before.map(row => row.children);
+  send({ ...VIEW, documents: documents.map((d, i) => ({ ...d, state: i === 0 ? 'saved' : i === 1 ? 'now' : 'later' })) });
+  const after = a.el('r-list').children;
+  assert.ok(after.every((row, i) => row === nodes[i]));
+  assert.deepEqual(after.flatMap((row, i) => row.children === parts[i] ? [] : [i]), [0, 1]);
+});
+
+test('the list follows the current document until the person scrolls away', async () => {
+  const documents = Array.from({ length: 50 }, (_, i) => ({ name: 'D' + i, state: i < 20 ? 'saved' : i === 20 ? 'now' : 'later' }));
+  const { a, send, shown } = await running(undefined, { documents });
+  const list = a.el('r-list');
+  list.clientHeight = 200;
+  list.children.forEach((row, i) => Object.assign(row, { offsetTop: 30 * i, offsetHeight: 30 }));
+  const next = n => send({ ...VIEW, documents: documents.map((d, i) => ({ ...d, state: i < n ? 'saved' : i === n ? 'now' : 'later' })) });
+  next(21);
+  assert.equal(list.scrollTop, 19 * 30);
+  list.scroll();
+  assert.ok(!shown('r-follow'));
+  list.scrollTop = 0;
+  list.scroll();
+  next(22);
+  assert.equal(list.scrollTop, 0);
+  assert.ok(shown('r-follow'));
+  a.el('r-follow').click();
+  assert.equal(list.scrollTop, 20 * 30);
+  assert.ok(!shown('r-follow'));
+});
+
+test('only a running export makes the page wide', async () => {
+  const { a } = await running();
+  const wide = () => a.el('page').classList.contains('run-page');
+  assert.ok(wide());
+  a.run("show('home')");
+  assert.ok(!wide());
+  a.run("show('onshape')");
+  assert.ok(wide());
 });
 
 test('no connection is its own reason', async () => {
@@ -2137,11 +2224,11 @@ test('nothing slides, and nothing is promised for shortly', () => {
 test('looking for documents shows how many were found and no bar', async () => {
   const { a, send, at } = await watching({ doing: 'list', found: 214, answered: true }, { step: 'count', part: undefined, document: { n: 0, total: 214, name: '' }, saved: 0, skipped: 0 });
   assert.equal(at(8), 'Looking for your documents: 214 found so far, 8 seconds');
-  assert.equal(a.el('r-where.progress').hidden, true);
+  assert.equal(a.el('r-all.progress').hidden, true);
   // Afterwards the bar moves by what is saved: a failure does not move it.
   send({ ...VIEW, document: { ...VIEW.document, total: 100 }, saved: 30, skipped: 10, failed: 20 });
-  assert.equal(a.el('r-where.progress').hidden, false);
-  assert.equal(a.el('r-where.fill').style.width, '40%');
+  assert.equal(a.el('r-all.progress').hidden, false);
+  assert.equal(a.el('r-all.fill').style.width, '40%');
 });
 
 test('the last saved tab and what happened stand on the page, newest first', async () => {
@@ -2219,10 +2306,16 @@ test('the end lists what is missing and why, and Try again starts the same expor
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 309, failed: 1, waits: 2 });
   send({ type: 'ended', state: 'failed', message: 'Saved 309 tabs; 1 could not be saved.' });
   assert.equal(text('r-headline'), '311 of 312 documents saved');
-  assert.equal(text('r-failures-title'), '1 document not saved completely');
-  assert.deepEqual(a.el('r-failure-list').children[0].children.map(c => c.textContent), ['Clip', 'It has an error in Onshape.']);
+  assert.equal(text('r-all-title'), 'Not saved completely');
+  const seen = () => a.el('r-list').children.filter(row => !row.hidden);
+  assert.equal(seen().length, 1);
+  assert.equal(seen()[0].children[1].textContent, 'Clip');
+  assert.equal(seen()[0].children[1].children[0].textContent, 'It has an error in Onshape.');
+  a.el('r-show-all').click();
+  assert.equal(seen().length, 3);
+  assert.equal(a.el('r-show-all').attrs['aria-pressed'], 'true');
   assert.equal(text('r-folder'), '/exports');
-  assert.ok(shown('r-more') && !shown('r-pause') && !shown('r-stop') && !shown('r-leave'));
+  assert.ok(shown('r-more') && !shown('r-pause') && !shown('r-stop') && !shown('r-foot') && shown('r-again'));
   assert.ok(planOf(a).every(row => row.endsWith('done')));
   const starts = () => calls.filter(([cmd]) => cmd === 'onshape_start').length;
   assert.equal(starts(), 1);

@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <main>
+  <main id="page">
     <p id="command-waits" role="status" aria-live="polite" aria-atomic="true" style="white-space: pre-line" hidden></p>
     <!-- An Onshape export that did not finish; above every screen, so it is seen when the app opens. -->
     <div id="unfinished" class="panel info" role="region" aria-label="Unfinished Onshape export" hidden>
@@ -84,8 +84,10 @@
 
     <!-- Onshape -->
     <section id="onshape" class="screen" hidden>
-      <button class="back" type="button" data-back>← Back</button>
-      <h2 tabindex="-1">Onshape</h2>
+      <div class="screen-head">
+        <button class="back" type="button" data-back>← Back</button>
+        <h2 tabindex="-1">Onshape</h2>
+      </div>
       <div id="o-unavailable" role="status" aria-live="polite" aria-atomic="true" class="panel note" hidden>This copy of CAD Lifeboat cannot export from Onshape. Install a version with Onshape export to continue.</div>
       <div id="o-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
 
@@ -128,59 +130,90 @@
 
       <div id="o-view" hidden>
         <div id="r-now" class="r-now">
-          <div role="status" aria-live="polite" aria-atomic="true">
+          <div class="r-say" role="status" aria-live="polite" aria-atomic="true">
             <h3 id="r-headline" tabindex="-1"></h3>
             <p id="r-why"></p>
           </div>
-          <!-- Changes every second, so it is not announced; the headline above is. -->
-          <p id="r-right-now" class="r-right-now" aria-live="off" hidden><span class="label">Right now</span><span id="r-doing"></span></p>
-          <p id="r-next" class="r-next" aria-live="off" hidden></p>
-          <p id="r-last" class="r-last" aria-live="off" hidden></p>
+          <div id="r-live" class="r-live">
+            <!-- Changes every second, so it is not announced; the headline above is. -->
+            <p id="r-right-now" class="r-right-now" aria-live="off" hidden><span class="label">Right now</span><span id="r-doing"></span></p>
+            <p id="r-next" class="r-next" aria-live="off" hidden></p>
+            <p id="r-last" class="r-last" aria-live="off" hidden></p>
+            <p id="r-folder-row" class="r-folder" hidden><span class="label">Your files are in</span><b id="r-folder"></b></p>
+          </div>
           <div class="r-controls">
-            <div><button id="r-browser" class="big calm" type="button" hidden>Show the browser window</button><span id="r-browser-hint" class="hint" role="status" hidden></span></div>
-            <div><button id="r-pause" class="big calm" type="button">Pause</button><span id="r-pause-hint" class="hint"></span></div>
-            <div><button id="r-stop" type="button">Stop and keep what’s saved</button><span id="r-stop-hint" class="hint">Ends this export. You can start it again later.</span></div>
-            <div><button id="r-open" type="button">Open folder</button></div>
-            <div><button id="r-more" type="button" hidden>New export</button></div>
+            <div class="r-buttons">
+              <button id="r-browser" class="calm" type="button" hidden>Show the browser window</button>
+              <button id="r-pause" class="calm" type="button">Pause</button>
+              <button id="r-again" class="calm" type="button" aria-describedby="r-again-hint" hidden>Try again</button>
+              <button id="r-stop" type="button" aria-describedby="r-stop-hint">Stop</button>
+              <button id="r-open" type="button">Open folder</button>
+              <button id="r-more" type="button" hidden>New export</button>
+            </div>
+            <p id="r-browser-hint" class="hint" role="status" hidden></p>
+            <p id="r-pause-hint" class="hint"></p>
+            <p id="r-stop-hint" class="hint">Stop ends this export. What’s saved stays.</p>
+            <p id="r-again-hint" class="hint" hidden>Try again saves what is missing. Everything saved stays.</p>
           </div>
         </div>
-        <div id="r-failures" class="panel r-failures" hidden>
-          <h3 id="r-failures-title"></h3>
-          <ul id="r-failure-list"></ul>
-          <div class="actions"><button id="r-again" type="button">Try again</button><span class="message">Saves what is missing. Everything saved stays.</span></div>
+        <div class="r-middle">
+          <div id="r-where" class="panel r-where">
+            <div class="r-place"><span id="r-document-n"></span><span id="r-part"></span></div>
+            <p id="r-document" class="r-document"></p>
+            <ul id="r-tabs" class="r-list r-tabs" tabindex="0" aria-label="Tabs of this document" hidden></ul>
+          </div>
+          <div id="r-all" class="panel r-all">
+            <div class="r-all-head">
+              <h3 id="r-all-title">All documents</h3>
+              <div id="r-filter" class="r-filter" role="group" aria-label="Which documents to show" hidden>
+                <button id="r-show-all" type="button" aria-pressed="true">All</button>
+                <button id="r-show-failed" type="button" aria-pressed="false">Not complete</button>
+              </div>
+            </div>
+            <div class="progress"><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
+            <p id="r-empty" class="r-empty">Your documents appear here as soon as all of them are found.</p>
+            <ul id="r-list" class="r-list" tabindex="0" aria-labelledby="r-all-title"></ul>
+            <button id="r-follow" class="r-follow" type="button" hidden>Go to the current document</button>
+          </div>
         </div>
-        <div id="r-where" class="panel">
-          <p id="r-document" class="r-document"></p>
-          <p id="r-part" class="r-part"></p>
-          <div class="progress"><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
-          <dl class="r-counts">
-            <div><dt>Documents saved</dt><dd id="r-saved"></dd></div>
-            <div><dt>Documents left</dt><dd id="r-left"></dd></div>
-            <div><dt>Already saved before</dt><dd id="r-skipped"></dd></div>
+        <div class="r-right">
+          <div id="r-happened" class="panel r-happened">
+            <h3 id="r-happened-title">What happened</h3>
+            <p id="r-nothing" class="r-empty">Nothing yet. What is saved and every wait appear here, with the time.</p>
+            <ul id="r-history" class="r-list" tabindex="0" aria-labelledby="r-happened-title"></ul>
+          </div>
+          <div id="r-limits" class="panel r-limits" hidden>
+            <h3 id="r-limits-title">Onshape’s limits</h3>
+            <ul id="r-limit-list" aria-labelledby="r-limits-title"></ul>
+            <p id="r-limits-rest" class="hint" hidden></p>
+          </div>
+        </div>
+        <div class="r-left panel">
+          <h3>The plan</h3>
+          <ol id="r-plan" class="r-list"></ol>
+          <h3 id="r-counts-title">Documents</h3>
+          <dl id="r-counts" aria-labelledby="r-counts-title" class="r-counts">
+            <div><dt>Saved</dt><dd id="r-saved"></dd></div>
+            <div><dt>Left</dt><dd id="r-left"></dd></div>
+            <div><dt>Saved before</dt><dd id="r-skipped"></dd></div>
             <div><dt>Not complete</dt><dd id="r-failed"></dd></div>
           </dl>
           <p id="r-time" class="r-time"><span class="label">Time left</span> <b id="r-time-left"></b></p>
-          <p id="r-folder-row"><span class="label">Your files are in</span> <b id="r-folder"></b></p>
         </div>
-        <div id="r-happened" class="panel" hidden>
-          <h3 id="r-happened-title">What happened</h3>
-          <ul id="r-history" class="r-list" tabindex="0" aria-labelledby="r-happened-title"></ul>
+        <div id="r-foot" class="r-foot">
+          <div id="r-leave" class="r-leave">
+            <span id="r-leave-line"></span>
+            <details id="r-leave-more" class="r-pop"><summary>What if I close something?</summary>
+              <ul>
+                <li><b>Lock the screen:</b> yes, the export goes on.</li>
+                <li><b>Close the browser window:</b> CAD Lifeboat opens it again.</li>
+                <li><b>Go back to another page of CAD Lifeboat:</b> this doesn’t stop anything.</li>
+                <li><b>Quit CAD Lifeboat, or restart the computer:</b> the export goes on when CAD Lifeboat is open again. After a restart it opens by itself once you’re logged in.</li>
+              </ul>
+            </details>
+          </div>
+          <details id="r-speed" class="r-pop r-speed"><summary>Change the speed</summary><div id="r-speed-slot"></div></details>
         </div>
-        <div class="panel">
-          <h3>The plan</h3>
-          <ol id="r-plan" class="r-list"></ol>
-        </div>
-        <div id="r-leave" class="panel r-leave">
-          <h3>Can I leave?</h3>
-          <ul>
-            <li><b>Lock the screen:</b> yes, the export goes on.</li>
-            <li><b>Close the browser window:</b> CAD Lifeboat opens it again.</li>
-            <li><b>Go back to another page of CAD Lifeboat:</b> this doesn’t stop anything.</li>
-            <li><b>Quit CAD Lifeboat, or restart the computer:</b> the export goes on when CAD Lifeboat is open again. After a restart it opens by itself once you’re logged in.</li>
-          </ul>
-        </div>
-        <details id="r-all" class="panel"><summary id="r-all-title"></summary><ul id="r-list" class="r-list"></ul></details>
-        <details id="r-speed" class="panel"><summary>Speed</summary><div id="r-speed-slot"></div></details>
       </div>
 
       <div id="o-run" class="panel" hidden>
