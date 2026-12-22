@@ -2011,6 +2011,21 @@ test('only a finished export is forgotten; canceled, failed, and closed ones are
   }
 });
 
+test('folders that did not open keep Resume and the unfinished request, and what was saved is counted', async () => {
+  const storage = new Map();
+  const request = linkRequest({ links: [], allDocuments: true, confirmed: true });
+  const a = await running(storage, request);
+  const missing = '2 folders could not be opened, so documents in them may be missing. Export those documents with their links.';
+  send(a, { type: 'listed', documents: 4, not_owned: 0, trashed: 0, folders: 5, folders_not_opened: 2 });
+  send(a, { type: 'finished', saved: 3, failed: 0, skipped: 1, renamed: 0, folders_not_opened: 2 });
+  send(a, { type: 'ended', state: 'failed', message: 'Saved 3 tabs. ' + missing + ' Run it again to retry.' });
+  assert.equal(a.el('o-step-text').textContent, 'Error: 3 saved, 0 failed, 1 already saved. ' + missing + ' Run it again to retry.');
+  assert.equal(a.el('o-resume').hidden, false);
+  assert.deepEqual(stored(storage).request, request);
+  const next = await reopened(storage);
+  assert.equal(next.el('unfinished').hidden, false);
+});
+
 test('the time of the last run moves on while the export runs', async () => {
   const storage = new Map();
   const a = await running(storage);

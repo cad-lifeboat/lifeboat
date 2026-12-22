@@ -95,6 +95,9 @@ fn file() -> Value {
 fn drawing(id: &str) -> Value {
     json!({"id": id, "name": id, "elementType": "APPLICATION", "dataType": "onshape-app/drawing"})
 }
+fn assembly() -> Value {
+    json!({"id": "asm", "name": "asm", "elementType": "ASSEMBLY"})
+}
 fn id(n: usize) -> String {
     format!("{n:024x}")
 }
@@ -169,7 +172,7 @@ impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
             json!({"microversion": "mid"})
         } else if path.ends_with("/elements") {
             Value::Array(self.tabs.clone())
-        } else if path.starts_with("/drawings/") {
+        } else if path.starts_with("/drawings/") || path.starts_with("/assemblies/") {
             self.polls = 0;
             json!({"id": "job", "requestState": "ACTIVE"})
         } else if path == "/translations/job" {
@@ -205,6 +208,8 @@ impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
 struct Run {
     summary: Summary,
     texts: Vec<String>,
+    /// The number done and the total of each progress event.
+    progress: Vec<(usize, usize)>,
     halted: Value,
 }
 impl Run {
@@ -227,28 +232,49 @@ fn run(
     wait: bool,
     own_list: bool,
 ) -> Run {
+    let links = [link("cad", 'w', 1000)];
+    let links = if own_list { None } else { Some(&links[..]) };
+    run_links(dir, transport, clock, wait, links)
+}
+/// A link to document 0.
+fn link(host: &str, kind: char, workspace_or_version: usize) -> String {
+    format!(
+        "https://{host}.onshape.com/documents/{}/{kind}/{}",
+        id(0),
+        id(workspace_or_version)
+    )
+}
+/// links: None exports all documents of the account.
+fn run_links(
+    dir: &Path,
+    transport: &mut dyn Transport,
+    clock: &TestClock,
+    wait: bool,
+    links: Option<&[String]>,
+) -> Run {
     let mut opts = Options::new(dir.join("profile"), dir.to_path_buf());
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(dir.join("state.json"));
     opts.wait_for_allowance = wait;
     let texts = RefCell::new(Vec::new());
+    let progress = RefCell::new(Vec::new());
     let halted = RefCell::new(Value::Null);
     let events = |event: Event| match event {
         Event::Step { text } | Event::Error { plain: text } => texts.borrow_mut().push(text),
+        Event::Progress { n, total } => progress.borrow_mut().push((n, total)),
         Event::Finished { halted: code, .. } => *halted.borrow_mut() = json!(code),
         _ => {}
     };
     let cancel = Arc::new(AtomicBool::new(false));
-    let link = format!("https://cad.onshape.com/documents/{}/w/{}", id(0), id(1000));
-    let summary = if own_list {
-        export_all_with_transport(&opts, &events, cancel, transport, clock, &|_| true)
-    } else {
-        export_with_transport(&[link], &opts, &events, cancel, transport, clock)
+    let summary = match links {
+        None => export_all_with_transport(&opts, &events, cancel, transport, clock, &|_| true),
+        Some(links) => export_with_transport(links, &opts, &events, cancel, transport, clock),
     }
     .unwrap();
     Run {
         summary,
         texts: texts.into_inner(),
+        progress: progress.into_inner(),
         halted: halted.into_inner(),
     }
 }
@@ -389,9 +415,9 @@ fn after_a_wait_a_drawing_uses_the_new_revision() {
     });
     let first = run(&dir, &mut account, &clock, true, false);
     assert_eq!(first.outcome(), (2, 0, 0));
-    // The file was started before the edit, so it is saved again; the drawing is up to date.
+    // The file was asked for again after the edit, so both are up to date.
     let second = run(&dir, &mut account, &clock, true, false);
-    assert_eq!(second.outcome(), (1, 1, 0));
+    assert_eq!(second.outcome(), (0, 2, 0));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -695,9 +721,9 @@ fn a_tab_added_during_a_wait_is_saved() {
         None
     });
     let run = run(&dir, &mut account, &clock, true, false);
-    // The first two files once each, the new file, and the new drawing.
+    // The first file again, because the document changed around it, and each of the others once.
     assert_eq!(run.outcome(), (4, 0, 0));
-    assert_eq!(account.count("/blobelements/"), 3);
+    assert_eq!(account.count("/blobelements/"), 4);
     assert!(dir.join("2.txt").is_file());
     assert!(dir.join("Doc - sheet.pdf").is_file());
     std::fs::remove_dir_all(dir).unwrap();
@@ -726,4 +752,170 @@ fn a_run_that_ends_while_documents_are_looked_at_keeps_what_it_saved() {
     assert_eq!(second.outcome(), (1, 2, 0));
     assert_eq!(account.count("/blobelements/"), 1);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Element and revision of each saved item, after checking that its file is of that revision.
+fn saved_revisions(dir: &Path) -> Vec<(String, String)> {
+    let state = resume::load(Some(&dir.join("state.json"))).unwrap();
+    let mut saved: Vec<_> = state
+        .iter()
+        .map(|record| {
+            let text = std::fs::read_to_string(&record.path).unwrap();
+            assert!(text.contains(&record.microversion), "{text}");
+            (record.element.clone(), record.microversion.clone())
+        })
+        .collect();
+    saved.sort();
+    saved
+}
+
+#[test]
+fn a_workspace_edited_while_its_drawing_waits_does_not_stand_in_for_the_version() {
+    let dir = tmp_dir("waiting-drawing-edit");
+    let clock = TestClock::new();
+    // The person edits after the tabs of the workspace were listed. Nothing is waited for.
+    let (mut reads, mut started) = (0, Vec::new());
+    let mut account = Account::new(&clock, vec![drawing("sheet")], |path, _| {
+        if path.ends_with("/currentmicroversion") && path.contains("/w/") {
+            reads += 1;
+            return revision(if reads > 1 { "edited" } else { "before" });
+        }
+        if path.ends_with("/currentmicroversion") {
+            return revision("before");
+        }
+        if path.ends_with("/m/edited/elements") {
+            let tabs = Value::Array(vec![drawing("sheet"), drawing("new")]);
+            return answer(200, tabs.to_string(), None);
+        }
+        if path.starts_with("/drawings/") {
+            started.push(path.contains("/w/"));
+            return None;
+        }
+        if path.contains("/externaldata/") {
+            let at = if started.last() == Some(&true) {
+                "edited"
+            } else {
+                "before"
+            };
+            return answer(200, format!("%PDF-1.7\n{at}\n%%EOF\n"), None);
+        }
+        None
+    });
+    let links = [link("cad", 'w', 1000), link("cad", 'v', 2000)];
+    let first = run_links(&dir, &mut account, &clock, false, Some(&links));
+    assert_eq!((first.outcome(), first.waits()), ((3, 0, 0), 0));
+    let expected = [("new", "edited"), ("sheet", "before"), ("sheet", "edited")]
+        .map(|(tab, at)| (tab.to_owned(), at.to_owned()));
+    assert_eq!(saved_revisions(&dir), expected);
+    // The version alone is up to date, and it really was saved.
+    let second = run_links(&dir, &mut account, &clock, false, Some(&links[1..]));
+    assert_eq!(second.outcome(), (0, 1, 0));
+    drop(account);
+    assert_eq!(started, [true, false, true]);
+    // The list, once before the first drawing, and once after each of the two drawings.
+    assert_eq!(reads, 4);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_of_a_workspace_stands_in_for_a_version_only_at_the_same_revision() {
+    for (edit, outcome) in [(false, (1, 0, 0)), (true, (2, 0, 0))] {
+        let dir = tmp_dir("waiting-stand-in");
+        let clock = TestClock::new();
+        let mut started = false;
+        let mut account = Account::new(&clock, vec![file()], |path, _| {
+            started |= path.starts_with("/blobelements/");
+            let read = path.contains("/w/") && path.ends_with("/currentmicroversion");
+            if edit && started && read {
+                revision("edited")
+            } else {
+                None
+            }
+        });
+        let links = [link("cad", 'w', 1000), link("cad", 'v', 2000)];
+        let run = run_links(&dir, &mut account, &clock, false, Some(&links));
+        assert_eq!(run.outcome(), outcome, "{edit}");
+        // Two tries for the edited workspace, and one for the version.
+        let tries = if edit { 3 } else { 1 };
+        assert_eq!(account.count("/blobelements/"), tries, "{edit}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_item_edited_while_it_is_saved_gets_one_more_try() {
+    for (tab, start) in [
+        (file(), "/blobelements/"),
+        (drawing("sheet"), "/drawings/"),
+        (assembly(), "/assemblies/"),
+    ] {
+        for (edits, outcome) in [(1, (1, 0, 0)), (usize::MAX, (0, 0, 1))] {
+            let dir = tmp_dir("waiting-item-edit");
+            let clock = TestClock::new();
+            let mut starts = 0;
+            let mut account = Account::new(&clock, vec![tab.clone()], |path, _| {
+                starts += usize::from(path.starts_with(start));
+                if path.ends_with("/currentmicroversion") {
+                    revision(&format!("edit-{}", edits.min(starts)))
+                } else {
+                    None
+                }
+            });
+            let run = run(&dir, &mut account, &clock, false, false);
+            assert_eq!(run.outcome(), outcome, "{start} {edits}");
+            assert_eq!(account.count(start), 2, "{start} {edits}");
+            assert_eq!(run.count(bundle::CHANGED), outcome.2, "{start} {edits}");
+            let state = resume::load(Some(&dir.join("state.json"))).unwrap();
+            assert_eq!(state.len(), outcome.0, "{start} {edits}");
+            assert!(state.iter().all(|r| r.microversion == "edit-1"));
+            // Nothing is left of a try whose revision is not known.
+            let files = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .filter(|entry| {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    name.starts_with("Doc - ") || name.starts_with("notes")
+                })
+                .count();
+            assert_eq!(files, outcome.0, "{start} {edits}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn counts_and_totals_of_several_hosts_cover_the_same_items() {
+    // Whether the item of the first host was saved by an earlier run, and what the wait says.
+    for (saved_before, text) in [(false, "1 of 2 saved."), (true, "0 of 1 saved.")] {
+        let dir = tmp_dir("waiting-hosts");
+        let clock = TestClock::new();
+        let links = [link("cad", 'w', 1000), link("acme", 'w', 1000)];
+        if saved_before {
+            let mut account = Account::new(&clock, vec![file()], |_, _| None);
+            run_links(&dir, &mut account, &clock, true, Some(&links[..1]));
+        }
+        let mut files = usize::from(saved_before);
+        let mut account = Account::new(&clock, vec![file()], |path, _| {
+            files += usize::from(path.starts_with("/blobelements/"));
+            // The first request for the file of the second host.
+            if files == 2 && path.starts_with("/blobelements/") {
+                limit(7200)
+            } else {
+                None
+            }
+        });
+        let run = run_links(&dir, &mut account, &clock, true, Some(&links));
+        let saved = 2 - usize::from(saved_before);
+        assert_eq!(run.outcome(), (saved, 2 - saved, 0));
+        assert_eq!(run.waits(), 1);
+        assert_eq!(
+            run.count(&format!("{text} Carries on at")),
+            1,
+            "{:?}",
+            run.texts
+        );
+        // No total is claimed before the documents of the last host were looked at.
+        assert_eq!(run.progress, [(1, 0), (2, 2)]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

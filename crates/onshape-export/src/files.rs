@@ -36,6 +36,7 @@ fn own_names(opts: &Options) -> Vec<String> {
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
+    mid: &str,
     tab: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, u64), String> {
@@ -68,6 +69,7 @@ pub(crate) fn save(
         }
     })?;
     let size = pending.file().metadata().map_err(bundle::save_error)?.len();
+    bundle::still_at(f, link, mid)?;
     f.check()?;
     pending.commit_new(&path).map_err(bundle::save_error)?;
     Ok((path, size))

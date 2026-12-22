@@ -652,3 +652,32 @@ fn folders_that_always_fail_are_waited_for_one_hour_in_all() {
     assert!(account.calls.len() < 100, "{}", account.calls.len());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn the_last_list_of_failed_items_stays_until_this_run_exports() {
+    let dir = tests::dir();
+    let list = dir.join(FAILED_LIST);
+    let read = || std::fs::read_to_string(&list).unwrap();
+    std::fs::write(&list, "earlier").unwrap();
+    let account = || Account::new(vec![page(vec![document(1)], None)]);
+    let go = || Arc::new(AtomicBool::new(false));
+
+    // Not confirmed.
+    let declined = run_with(&dir, &mut account(), go(), &|| false);
+    assert_eq!(declined.asked, Some(1));
+    assert_eq!(read(), "earlier");
+    // The saved progress cannot be read.
+    std::fs::create_dir(dir.join("state")).unwrap();
+    let unreadable = run(&dir, &mut account());
+    assert_eq!((unreadable.asked, unreadable.outcome()), (None, (0, 0, 1)));
+    assert_eq!(read(), "earlier");
+    std::fs::remove_dir(dir.join("state")).unwrap();
+    // This run exports, so its own list replaces the earlier one.
+    let mut refused = account();
+    refused.refused = Some(id(1));
+    assert_eq!(run(&dir, &mut refused).outcome(), (0, 0, 1));
+    assert!(read().contains("Doc 1") && !read().contains("earlier"));
+    assert_eq!(run(&dir, &mut account()).outcome(), (1, 0, 0));
+    assert!(!list.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

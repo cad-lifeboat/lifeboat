@@ -31,6 +31,7 @@ mod time;
 mod translation;
 mod verify;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
+pub use documents::not_opened_text;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
@@ -504,7 +505,10 @@ fn export_source(
         type NamedLink = (Link, Option<String>);
         let mut groups: Vec<(String, Vec<NamedLink>)> = Vec::new();
         let links = match source {
-            Source::Links(links) => links,
+            Source::Links(links) => {
+                log.borrow().forget_failed_items();
+                links
+            }
             Source::Owned(confirm) => {
                 f.use_host(documents::LIST_HOST)?;
                 f.wait_for_sign_in(false)?;
@@ -534,6 +538,7 @@ fn export_source(
                     return Ok(());
                 }
                 f.check()?;
+                log.borrow().forget_failed_items();
                 let mut group = Vec::new();
                 for document in list.documents {
                     if let Some(link) = document.link {
@@ -590,10 +595,14 @@ fn export_source(
             }
         }
         let mut found = Found::default();
-        for (host, group) in groups {
+        // Counts of the whole run: they are compared with all saved and skipped items.
+        let mut done = 0;
+        let mut told_total = false;
+        let hosts = groups.len();
+        for (n, (host, group)) in groups.into_iter().enumerate() {
+            let last_host = n + 1 == hosts;
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
-            found.count = 0;
             f.total_items = None;
             // The revision each document is exported at, and `f.waits` when it was read.
             let mut revisions = HashMap::new();
@@ -604,8 +613,8 @@ fn export_source(
             let mut refused_documents = InARow::default();
             let mut refused_items = InARow::default();
             let mut edited: Option<Document> = None;
-            let mut done = 0;
-            let mut told_total = false;
+            // Documents whose revision was read again before their first drawing.
+            let mut drawings_begun = HashSet::new();
             loop {
                 // An edit may have added tabs to a document whose tabs are already known.
                 if let Some(document) = edited.take() {
@@ -723,7 +732,7 @@ fn export_source(
                 } else {
                     break;
                 };
-                let total = (unlisted == 0).then_some(found.count);
+                let total = (last_host && unlisted == 0).then_some(found.count);
                 if !told_total && total.is_some_and(|total| total - done > 200) {
                     told_total = true;
                     events(Event::Step { text: format!("Found {} Part Studios, assemblies, drawings, and uploaded files. Onshape limits how many requests an account can make per day; {}", found.count, if opts.wait_for_allowance { "a run this size may wait for the next day and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
@@ -738,7 +747,9 @@ fn export_source(
                         },
                     tab,
                 } = item;
-                f.total_items = total.map(|total| total.saturating_sub(summary.skipped));
+                let listed_mid = mid.clone();
+                f.total_items =
+                    total.map(|total| total.saturating_sub(summary.skipped + summary.renamed));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let started = clock.now();
@@ -748,9 +759,12 @@ fn export_source(
                 let address = address(&link, eid);
                 let names = [name.as_str(), tab["name"].as_str().unwrap_or(""), &address];
                 // Another item, or a wait, may have shown that the document changed since it was
-                // listed. A version or a microversion never changes.
+                // listed. Drawings are saved long after that, so the first one of a document always
+                // looks. A version or a microversion never changes.
+                let first_drawing =
+                    drawing::is_drawing(&tab) && drawings_begun.insert(document_key(&link));
                 if let Some((current, waits)) = revisions.get_mut(&document_key(&link)) {
-                    if *waits != f.waits && link.kind == "w" {
+                    if (*waits != f.waits || first_drawing) && link.kind == "w" {
                         let now = f.waits;
                         match current_revision(&mut f, &link) {
                             Ok(revision) => {
@@ -767,6 +781,7 @@ fn export_source(
                     mid.clone_from(current);
                 }
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                    found.settle(&link, eid, &listed_mid, Some(&mid));
                     let stem = bundle::safe_name(&format!(
                         "{name} - {}",
                         tab["name"].as_str().unwrap_or("Part Studio")
@@ -837,9 +852,9 @@ fn export_source(
                     let result = loop {
                         let waits = f.waits;
                         let single = if tab["elementType"] == "ASSEMBLY" {
-                            Some(assembly::save(&mut f, &link, &name, &tab, opts))
+                            Some(assembly::save(&mut f, &link, &mid, &name, &tab, opts))
                         } else if drawing::is_drawing(&tab) {
-                            Some(drawing::save(&mut f, &link, &name, &tab, opts))
+                            Some(drawing::save(&mut f, &link, &mid, &name, &tab, opts))
                         } else {
                             None
                         };
@@ -851,7 +866,7 @@ fn export_source(
                                 Ok((path, None, false, size))
                             })
                         } else if uploaded {
-                            files::save(&mut f, &link, &tab, opts)
+                            files::save(&mut f, &link, &mid, &tab, opts)
                                 .map(|(path, size)| (path, None, false, size))
                         } else {
                             bundle::save(&mut f, &link, &mid, &name, &tab, opts)
@@ -914,6 +929,7 @@ fn export_source(
                                 },
                                 file_size,
                             );
+                            found.settle(&link, eid, &listed_mid, Some(&mid));
                             summary.saved += 1;
                             f.saved_items = summary.saved;
                             resume::store(opts.state_file.as_deref(), &state)?;
@@ -987,6 +1003,7 @@ fn export_source(
                                 events(Event::Error { plain });
                                 return Ok(());
                             }
+                            found.settle(&link, eid, &listed_mid, None);
                             events(Event::Error { plain: e });
                         }
                     }
@@ -1119,10 +1136,13 @@ struct Item {
 struct Found {
     models: VecDeque<Item>,
     drawings: VecDeque<Item>,
-    /// Tabs to export on this host, finished ones included.
+    /// Tabs to export, finished ones included.
     count: usize,
-    /// Host, document, state (a revision or a workspace), and tab.
+    /// Host, document, state in the link (such as a workspace), and tab.
     seen: HashSet<[String; 4]>,
+    /// The tabs that are saved or will be, by host, document, revision, and tab. Each has the same
+    /// tab of other links at that revision: see [`Found::settle`].
+    by_revision: HashMap<[String; 4], Vec<Item>>,
     /// Links to the same document count its tabs once: host, document, and tab.
     left_out: HashSet<[String; 3]>,
     told_assemblies: bool,
@@ -1151,8 +1171,7 @@ impl Found {
                 left_out.push(tab);
                 continue;
             }
-            let is_drawing = drawing::is_drawing(&tab);
-            if is_drawing && !opts.save_drawings {
+            if drawing::is_drawing(&tab) && !opts.save_drawings {
                 if !self.told_drawings {
                     events(Event::Step {
                         text: "Skipping drawings: PDF files are turned off.".into(),
@@ -1162,7 +1181,7 @@ impl Found {
                 left_out.push(tab);
                 continue;
             }
-            // By revision for two links to the same state, by workspace for a tab seen before an edit.
+            // By link for a tab seen before an edit, by revision for two links to the same state.
             let [by_revision, by_link] = [&document.mid, &link.workspace_or_version_id].map(|at| {
                 [
                     link.host.clone(),
@@ -1171,28 +1190,53 @@ impl Found {
                     id(&tab),
                 ]
             });
-            let known = self.seen.contains(&by_revision) || self.seen.contains(&by_link);
-            self.seen.insert(by_revision);
-            self.seen.insert(by_link);
-            if known {
+            if !self.seen.insert(by_link) {
                 continue;
             }
-            self.count += 1;
-            let queue = if is_drawing {
-                &mut self.drawings
-            } else {
-                &mut self.models
-            };
-            queue.push_back(Item {
+            let item = Item {
                 document: document.clone(),
                 tab,
-            });
+            };
+            if let Some(others) = self.by_revision.get_mut(&by_revision) {
+                others.push(item);
+                continue;
+            }
+            self.by_revision.insert(by_revision, Vec::new());
+            self.queue(item);
         }
         for tab in left_out {
             let key = [link.host.clone(), link.document_id.clone(), id(&tab)];
             if self.left_out.insert(key) {
                 *not_saved.entry(files::tab_type(&tab)).or_default() += 1;
             }
+        }
+    }
+    fn queue(&mut self, item: Item) {
+        self.count += 1;
+        if drawing::is_drawing(&item.tab) {
+            self.drawings.push_back(item);
+        } else {
+            self.models.push_back(item);
+        }
+    }
+    /// A tab of `link`, listed at one revision, was saved at another one, or not at all (None). A
+    /// workspace moves on, so only a file confirmed at the listed revision also counts for other
+    /// links to that revision. Otherwise the first of those is exported itself.
+    fn settle(&mut self, link: &Link, eid: &str, listed: &str, saved: Option<&str>) {
+        if link.kind != "w" || saved == Some(listed) {
+            return;
+        }
+        let key = |revision: &str| {
+            [link.host.as_str(), &link.document_id, revision, eid].map(str::to_owned)
+        };
+        if let Some(revision) = saved {
+            self.by_revision.entry(key(revision)).or_default();
+        }
+        let mut others = self.by_revision.remove(&key(listed)).unwrap_or_default();
+        if !others.is_empty() {
+            let next = others.remove(0);
+            self.by_revision.insert(key(listed), others);
+            self.queue(next);
         }
     }
 }

@@ -124,6 +124,17 @@ pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<Pat
 
 /// Start of the message when the document got a new revision during the export of an item.
 pub(crate) const CHANGED: &str = "The document changed while it was being exported";
+/// Call after the bytes of an item came from a workspace link: they are of revision `mid` only if
+/// the workspace is still at it. A version or a microversion never changes.
+pub(crate) fn still_at(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<(), String> {
+    if link.kind == "w" && current_revision(f, link)? != mid {
+        return Err(changed());
+    }
+    Ok(())
+}
+fn changed() -> String {
+    format!("{CHANGED}. Click Resume to export it again.")
+}
 pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     let error = error.to_string();
     if fetch::ends_run(&error) {
@@ -484,7 +495,7 @@ pub(crate) fn save(
     )?["microversion"]
         .clone();
     if final_mid != mid {
-        return Err(format!("{CHANGED}. Click Resume to export it again."));
+        return Err(changed());
     }
 
     let mut sources = serde_json::Map::new();

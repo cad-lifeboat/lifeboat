@@ -66,7 +66,8 @@ exports them. It cannot be combined with links or `--links-file`.
 ## Items that failed
 
 `lifeboat-onshape-failed.txt` in the output folder lists each document and tab that could not be saved, with the reason and
-a link, separated by tabs. It exists only when something failed, and the next run replaces it. **It contains the names of your
+a link, separated by tabs. It exists only when something failed. The next run replaces it once it starts to save: after its
+saved progress was read and, with `--all`, after the list of your documents was read. **It contains the names of your
 documents and tabs**, as its first line says: keep it on the computer. `lifeboat-onshape.log` has no names and no reasons.
 
 ## Checking a folder

@@ -226,7 +226,7 @@ fn cut_off(read: usize, reason: &str) -> String {
 }
 
 /// Says how many folders could not be opened. Used at the end of the run and in the log.
-pub(crate) fn not_opened_text(folders: usize) -> String {
+pub fn not_opened_text(folders: usize) -> String {
     let (what, them) = if folders == 1 {
         ("folder", "it")
     } else {
