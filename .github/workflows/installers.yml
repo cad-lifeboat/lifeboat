@@ -30,7 +30,7 @@ jobs:
       matrix:
         # The macOS app is a universal build (arm64 and x86_64), cross-compiled on an arm64 runner.
         include: >-
-          ${{ fromJSON(inputs.mac_only && '[{"name": "macOS universal", "os": "macos-15", "args": "--target universal-apple-darwin --bundles app", "targets": "aarch64-apple-darwin,x86_64-apple-darwin"}]' || inputs.macos && '[{"name": "macOS universal", "os": "macos-15", "args": "--target universal-apple-darwin --bundles app", "targets": "aarch64-apple-darwin,x86_64-apple-darwin"}, {"name": "Windows x64", "os": "windows-latest", "args": "--bundles nsis,msi", "targets": ""}, {"name": "Linux x64", "os": "ubuntu-22.04", "args": "--bundles appimage,deb", "targets": ""}]' || '[{"name": "Windows x64", "os": "windows-latest", "args": "--bundles nsis,msi", "targets": ""}, {"name": "Linux x64", "os": "ubuntu-22.04", "args": "--bundles appimage,deb", "targets": ""}]') }}
+          ${{ fromJSON(inputs.mac_only && '[{"name": "macOS universal", "os": "macos-15-intel", "args": "--target universal-apple-darwin --bundles app", "targets": "aarch64-apple-darwin,x86_64-apple-darwin"}]' || inputs.macos && '[{"name": "macOS universal", "os": "macos-15-intel", "args": "--target universal-apple-darwin --bundles app", "targets": "aarch64-apple-darwin,x86_64-apple-darwin"}, {"name": "Windows x64", "os": "windows-latest", "args": "--bundles nsis,msi", "targets": ""}, {"name": "Linux x64", "os": "ubuntu-22.04", "args": "--bundles appimage,deb", "targets": ""}]' || '[{"name": "Windows x64", "os": "windows-latest", "args": "--bundles nsis,msi", "targets": ""}, {"name": "Linux x64", "os": "ubuntu-22.04", "args": "--bundles appimage,deb", "targets": ""}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7

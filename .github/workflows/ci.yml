@@ -37,7 +37,7 @@ jobs:
         # macOS runs on pushes to main, not on pull requests: GitHub stopped assigning runners to
         # our macOS jobs on every label we tried (macos-15-intel, macos-15, macos-26: "not acquired
         # by Runner of type hosted"; macos-14 is retired), which held every pull request.
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "macos-15", "windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["macos-15-intel", "macos-26", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
