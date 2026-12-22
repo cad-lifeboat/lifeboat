@@ -172,3 +172,8 @@ followed by an unpunctuated conjunction. Rewrite ambiguous clauses as short
 sentences. Use `onshape_export::join_list` for generated English lists.
 Released notes stay unchanged. The check's allowlist is empty; any future entry
 must quote third-party text exactly and give a one-line reason.
+
+CI checks Rust formatting with rustfmt. To check
+locally without cargo, run `python3 scripts/check_rust_format.py` (all tracked
+`.rs` files, or pass paths). It needs only `rustfmt`, prints one line per
+unformatted file, and exits 1 if any are found.

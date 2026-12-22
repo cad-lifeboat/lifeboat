@@ -125,6 +125,14 @@ fn links_file_text(bytes: &[u8]) -> Result<&str, String> {
         format!("Invalid text encoding on line {line}. Save the links file as UTF-8.")
     })
 }
+/// Makes a path from the command line a full path without touching the disk; a path that is
+/// already full comes back unchanged. An empty value is an argument error.
+fn full_path(value: String, option: &str) -> Result<PathBuf, String> {
+    if value.is_empty() {
+        return Err(format!("{option} needs a path."));
+    }
+    std::path::absolute(&value).map_err(|_| format!("{option} needs a usable path."))
+}
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let mut verify = None;
@@ -156,7 +164,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--verify" => &mut verify,
                     _ => &mut file,
                 };
-                if slot.replace(PathBuf::from(value)).is_some() {
+                if slot.replace(full_path(value, &a)?).is_some() {
                     return Err(format!("Pass {a} only once."));
                 }
             }
@@ -686,6 +694,54 @@ mod tests {
             vec!["--verify", "a", LINK],
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
+        }
+    }
+    #[test]
+    fn relative_paths_become_full_paths_and_full_ones_stay() {
+        let cwd = std::env::current_dir().unwrap();
+        let Command::Export {
+            out,
+            profile,
+            state,
+            ..
+        } = args(&["--out", "out", "--profile", "p", "--state", "s.json", LINK]).unwrap()
+        else {
+            panic!("export")
+        };
+        assert_eq!(out, cwd.join("out"));
+        assert_eq!(profile.unwrap(), cwd.join("p"));
+        assert_eq!(state.unwrap(), cwd.join("s.json"));
+        let Command::Verify { out, state, .. } = args(&["--verify", "v", "--state", "s"]).unwrap()
+        else {
+            panic!("verify")
+        };
+        assert_eq!(out, cwd.join("v"));
+        assert_eq!(state.unwrap(), cwd.join("s"));
+        let full = cwd.join("already").join("full");
+        let full_text = full.to_str().unwrap();
+        let Command::Export { out, .. } = args(&["--out", full_text, LINK]).unwrap() else {
+            panic!("export")
+        };
+        assert_eq!(out, full);
+    }
+    #[cfg(windows)]
+    #[test]
+    fn windows_shared_and_verbatim_paths_are_unchanged() {
+        for path in [
+            r"\\server\share\out",
+            r"\\?\C:\out",
+            r"\\?\UNC\server\share\out",
+        ] {
+            let Command::Export { out, .. } = args(&["--out", path, LINK]).unwrap() else {
+                panic!("export")
+            };
+            assert_eq!(out, PathBuf::from(path));
+        }
+    }
+    #[test]
+    fn empty_path_values_are_argument_errors() {
+        for option in ["--out", "--profile", "--state", "--links-file", "--verify"] {
+            assert!(args(&["--out", "o", option, "", LINK]).is_err(), "{option}");
         }
     }
     #[test]
