@@ -414,7 +414,11 @@ pub(crate) fn store<T: Serialize + ?Sized>(p: Option<&Path>, s: &T) -> Result<()
 
 /// Local repair only: no transport or request is needed.
 pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, String> {
-    if record.path.extension().and_then(|s| s.to_str()) == Some("step") {
+    // An assembly's STEP and a drawing's PDF stand alone: there is no bundle to restore from.
+    if matches!(
+        record.path.extension().and_then(|s| s.to_str()),
+        Some("step" | "pdf")
+    ) {
         return Ok(None);
     }
     let path = record

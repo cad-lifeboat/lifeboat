@@ -15,6 +15,8 @@ pub struct VerifyReport {
     pub bad_bundles: usize,
     /// STEP files without a valid ISO-10303-21 header and ending.
     pub bad_step: usize,
+    /// Drawing PDFs without a valid %PDF- header and %%EOF ending.
+    pub bad_pdf: usize,
     /// An interrupted rename left a valid plan beside the state file. Running the export again
     /// finishes it. Files it moves are looked up at their old or new path.
     pub rename_pending: bool,
@@ -22,7 +24,7 @@ pub struct VerifyReport {
 impl VerifyReport {
     /// True when no recorded file has a problem.
     pub fn ok(&self) -> bool {
-        self.missing + self.changed + self.bad_bundles + self.bad_step == 0
+        self.missing + self.changed + self.bad_bundles + self.bad_step + self.bad_pdf == 0
     }
 }
 
@@ -40,22 +42,10 @@ fn valid_step(path: &Path) -> bool {
     let Ok(mut file) = std::fs::File::open(path) else {
         return false;
     };
-    let Ok(len) = file.metadata().map(|m| m.len()) else {
-        return false;
-    };
-    let mut head = Vec::new();
-    if file.by_ref().take(256).read_to_end(&mut head).is_err()
-        || !head.trim_ascii_start().starts_with(b"ISO-10303-21;")
-    {
-        return false;
-    }
-    let mut tail = Vec::new();
-    if file.seek(SeekFrom::Start(len.saturating_sub(256))).is_err()
-        || file.read_to_end(&mut tail).is_err()
-    {
-        return false;
-    }
-    tail.trim_ascii_end().ends_with(b"END-ISO-10303-21;")
+    drawing::ends(&mut file, 256).is_ok_and(|(head, tail)| {
+        head.trim_ascii_start().starts_with(b"ISO-10303-21;")
+            && tail.trim_ascii_end().ends_with(b"END-ISO-10303-21;")
+    })
 }
 
 /// Walk the zip central directory: every entry must be well formed and point at a local header.
@@ -176,6 +166,10 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
                 }
             } else if has_extension(&path, "step") && !valid_step(&path) {
                 report.bad_step += 1;
+            } else if has_extension(&path, "pdf")
+                && !std::fs::File::open(&path).is_ok_and(|mut file| drawing::valid_pdf(&mut file))
+            {
+                report.bad_pdf += 1;
             }
         }
     }
@@ -281,6 +275,35 @@ mod tests {
             }
         );
         assert!(!report.ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn drawing_pdfs_are_checked_at_both_ends() {
+        let dir = tmp_dir("verify-pdf");
+        let cases: [(&str, &[u8], usize); 5] = [
+            ("good.pdf", b"%PDF-1.7\nbody\n%%EOF", 0),
+            ("space.pdf", b"%PDF-1.7\nbody\n%%EOF\r\n \n", 0),
+            ("cut.pdf", b"%PDF-1.7\nbody", 1),
+            ("junk.pdf", b"%PDF-1.7\n%%EOF junk", 1),
+            ("html.pdf", b"<html>%PDF-1.7\n%%EOF", 1),
+        ];
+        for (name, bytes, bad_pdf) in cases {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let file = state(&dir, vec![row(&path, None, Some(bytes.len() as u64))]);
+            let report = verify(&file).unwrap();
+            assert_eq!(
+                report,
+                VerifyReport {
+                    checked: 1,
+                    bad_pdf,
+                    ..Default::default()
+                },
+                "{name}"
+            );
+            assert_eq!(report.ok(), bad_pdf == 0);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

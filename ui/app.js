@@ -561,6 +561,7 @@ $('o-form').addEventListener('submit', (e) => {
     links: $('o-links').value.split(/\r?\n/),
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
+    drawings: $('o-drawings').checked,
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
   });
@@ -803,6 +804,7 @@ const eventsReady = listen('onshape-event', payload => {
     const history = await invoke('onshape_history');
     if (history.request) lastRequest = {
       links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+      drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
     };
     if (history.events.length) show('onshape');

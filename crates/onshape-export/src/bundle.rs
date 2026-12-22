@@ -64,19 +64,27 @@ impl OutputNames {
     }
 
     pub(crate) fn output_path(&mut self, stem: &str, extension: &str) -> PathBuf {
+        // A bundle and its STEP share a stem, so they are reserved together, including when a
+        // later save fails. A drawing's PDF stands alone and may have a model's name.
+        let reserved: &[&str] = if extension == "pdf" {
+            &["pdf"]
+        } else {
+            &["onshape-bundle", "step"]
+        };
         let mut candidate = stem.to_owned();
         let mut n = 2;
         loop {
-            let bundle = name_key::key(&format!("{candidate}.onshape-bundle"));
-            let step = name_key::key(&format!("{candidate}.step"));
+            let names: Vec<String> = reserved
+                .iter()
+                .map(|extension| format!("{candidate}.{extension}"))
+                .collect();
+            let keys: Vec<String> = names.iter().map(|name| name_key::key(name)).collect();
             // A file that another program added after the listing counts as taken too.
-            let added = ["onshape-bundle", "step"].iter().any(|extension| {
-                std::fs::symlink_metadata(self.dir.join(format!("{candidate}.{extension}"))).is_ok()
-            });
-            if !added && !self.keys.contains(&bundle) && !self.keys.contains(&step) {
-                // Reserve both extensions together, including when a later save fails.
-                self.keys.insert(bundle);
-                self.keys.insert(step);
+            let added = names
+                .iter()
+                .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
+            if !added && !keys.iter().any(|key| self.keys.contains(key)) {
+                self.keys.extend(keys);
                 return self.dir.join(format!("{candidate}.{extension}"));
             }
             candidate = format!("{stem} ({n})");
@@ -963,6 +971,10 @@ mod unit_tests {
         // A bundle of the same stem blocks the STEP name too.
         std::fs::write(dir.join("part (2).onshape-bundle"), b"x").unwrap();
         assert_eq!(name("step"), dir.join("Part (3).step"));
+        // A PDF collides only with another PDF.
+        assert_eq!(name("pdf"), dir.join("Part.pdf"));
+        std::fs::write(dir.join("PART.PDF"), b"x").unwrap();
+        assert_eq!(name("pdf"), dir.join("Part (2).pdf"));
         // Other extensions and other stems do not collide.
         std::fs::write(dir.join("Other.txt"), b"x").unwrap();
         assert_eq!(

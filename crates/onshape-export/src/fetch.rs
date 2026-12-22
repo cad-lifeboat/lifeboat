@@ -685,7 +685,7 @@ fn public_diagnostic(text: &str) -> String {
 
 /// Whether the cause lies in this document or tab, so the next one may well work. Anything else,
 /// unknown messages too, counts toward the stop after five: going on could use up the allowance.
-/// An assembly's message wraps the cause, so look inside it.
+/// An assembly's or drawing's message wraps the cause, so look inside it.
 pub(crate) fn only_this_item(error: &str) -> bool {
     error.ends_with(TRANSLATION_FAILED)
         || [404, 410, 422]
@@ -696,6 +696,7 @@ pub(crate) fn only_this_item(error: &str) -> bool {
             "The selected tab is no longer available",
             "sent a feature list this app cannot read",
             "sent an empty STEP file",
+            "sent a damaged PDF file",
             "The document changed while it was being exported",
         ]
         .iter()

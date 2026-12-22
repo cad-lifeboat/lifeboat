@@ -101,7 +101,7 @@ test('Stop failure restores the Stop button', async () => {
 
 test('snapshot restores the request once and rebuilds completed controls', async () => {
   const history = {
-    request: { documents: ['document'], output_dir: '/exports', step: true },
+    request: { documents: ['document'], output_dir: '/exports', step: true, drawings: false },
     events: [
       { sequence: 1, output_dir: '/exports', event: { type: 'started' } },
       { sequence: 20000, event: { type: 'request', count: 19999 } },
@@ -111,6 +111,7 @@ test('snapshot restores the request once and rebuilds completed controls', async
   const a = app(undefined, undefined, history);
   await a.run('eventsReady');
   assert.equal(a.run('lastRequest.outputDir'), '/exports');
+  assert.equal(a.run('lastRequest.drawings'), false);
   assert.equal(a.el('o-resume').hidden, false);
   assert.equal(a.el('o-stop').hidden, true);
   assert.equal(a.el('o-requests').textContent, '');
@@ -704,12 +705,14 @@ test('submit sends links split by line, the folder and the STEP choice', async (
   a.el('o-links').value = 'https://a\r\nhttps://b\nhttps://c';
   a.el('o-folder').value = '/out';
   a.el('o-step').checked = true;
+  a.el('o-drawings').checked = false;
   a.el('o-form').submit({ preventDefault() {} });
   await a.run('eventsReady');
   await new Promise(setImmediate);
   assert.deepEqual(plain(requests[0].links), ['https://a', 'https://b', 'https://c']);
   assert.equal(requests[0].outputDir, '/out');
   assert.equal(requests[0].step, true);
+  assert.equal(requests[0].drawings, false);
   assert.equal(requests[0].slow, false);
 });
 
@@ -813,7 +816,7 @@ test('controls have names and preserve native tab order', () => {
     assert.ok(/aria-label="[^"]+"/.test(match[1]) || match[2].replace(/<[^>]*>/g, '').trim());
   }
   assert.match(html, /for="o-folder"/);
-  for (const id of ['o-links', 'o-pace', 'o-step']) {
+  for (const id of ['o-links', 'o-pace', 'o-step', 'o-drawings']) {
     assert.ok(new RegExp('<label[^>]*>[\\s\\S]*?id="' + id + '"[\\s\\S]*?<\\/label>').test(html), id);
   }
   assert.doesNotMatch(html, /tabindex="[1-9]/);
@@ -1176,14 +1179,14 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-message'].includes(id) ? 'o-form'
+      const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-message'].includes(id) ? 'o-form'
         : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => {
       assert.ok(visible(a.active()), 'focused control must be visible');
-      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-result-title', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
+      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-result-title', 'o-links', 'o-folder', 'o-pace', 'o-step', 'o-drawings'].includes(a.active()), 'focus must be on the heading or a control');
       assert.equal(a.el(a.active()).disabled, false);
     };
     await a.run('eventsReady');
@@ -1585,6 +1588,7 @@ test('relaunch keeps pace but requires reselecting the previous export folder an
   assert.equal(next.el('o-links').value, '');
   assert.equal(next.run('lastRequest'), null);
   assert.match(html, /id="o-step"[^>]*checked/);
+  assert.match(html, /id="o-drawings"[^>]*checked/);
 });
 
 test('result headings receive focus once and never on a hidden screen', () => {

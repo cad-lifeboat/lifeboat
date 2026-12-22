@@ -14,6 +14,7 @@ mod assembly;
 mod browser;
 mod bundle;
 mod disk;
+mod drawing;
 mod fetch;
 mod links;
 mod name_key;
@@ -24,6 +25,7 @@ mod resume;
 #[cfg(test)]
 mod test_support;
 mod time;
+mod translation;
 mod verify;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
@@ -99,6 +101,8 @@ pub struct Options {
     pub headless: bool,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
+    /// Save drawing tabs as PDF. Each drawing costs several requests.
+    pub save_drawings: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -112,6 +116,7 @@ impl Options {
             headless: false,
             window_geometry: None,
             save_step: true,
+            save_drawings: true,
             browser_cleanup: None,
         }
     }
@@ -330,6 +335,7 @@ pub fn export_with_free_space(
         headless: opts.headless,
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
+        save_drawings: opts.save_drawings,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -397,6 +403,7 @@ pub fn export_with_free_space(
             }
         }
         let mut skipped_assemblies = false;
+        let mut skipped_drawings = false;
         for (host, group) in groups {
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
@@ -427,6 +434,12 @@ pub fn export_with_free_space(
                             .unwrap_or("onshape")
                             .to_owned();
                     let tabs = list_elements(&mut f, &link, &mid)?;
+                    if !opts.save_drawings
+                        && link.element_id.is_some()
+                        && tabs.iter().any(drawing::is_drawing)
+                    {
+                        return Err("The selected tab is a drawing, and saving drawings is turned off. Turn it on, or copy a link to a Part Studio or assembly tab.".into());
+                    }
                     Ok((mid, name, tabs))
                 })();
                 match found {
@@ -440,6 +453,15 @@ pub fn export_with_free_space(
                                             .into(),
                                     });
                                     skipped_assemblies = true;
+                                }
+                                continue;
+                            }
+                            if drawing::is_drawing(&tab) && !opts.save_drawings {
+                                if !skipped_drawings {
+                                    events(Event::Step {
+                                        text: "Skipping drawings: PDF files are turned off.".into(),
+                                    });
+                                    skipped_drawings = true;
                                 }
                                 continue;
                             }
@@ -495,10 +517,13 @@ pub fn export_with_free_space(
                     }
                 }
             }
+            // Models first: if the allowance runs out, it was not spent on drawings. The sort is
+            // stable, so the order is otherwise unchanged.
+            work.sort_by_key(|(_, _, _, tab)| drawing::is_drawing(tab));
             let total = work.len();
             f.total_items = Some(total);
             if total > 200 {
-                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
+                events(Event::Step { text: format!("Found {total} Part Studios, assemblies, and drawings. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
             }
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
                 f.total_items = Some(total.saturating_sub(summary.skipped));
@@ -573,15 +598,20 @@ pub fn export_with_free_space(
                     let mut tried_again = false;
                     let result = loop {
                         let waits = f.waits;
-                        let result = if tab["elementType"] == "ASSEMBLY" {
-                            assembly::save(&mut f, &link, &name, &tab, opts, clock).and_then(
-                                |path| {
-                                    let size = std::fs::metadata(&path)
-                                        .map_err(|_| "Could not check the saved STEP file.")?
-                                        .len();
-                                    Ok((path, None, false, size))
-                                },
-                            )
+                        let single = if tab["elementType"] == "ASSEMBLY" {
+                            Some(assembly::save(&mut f, &link, &name, &tab, opts, clock))
+                        } else if drawing::is_drawing(&tab) {
+                            Some(drawing::save(&mut f, &link, &name, &tab, opts, clock))
+                        } else {
+                            None
+                        };
+                        let result = if let Some(saved) = single {
+                            saved.and_then(|path| {
+                                let size = std::fs::metadata(&path)
+                                    .map_err(|_| "Could not check the saved file.")?
+                                    .len();
+                                Ok((path, None, false, size))
+                            })
                         } else {
                             bundle::save(&mut f, &link, &mid, &name, &tab, opts)
                         };
@@ -662,10 +692,13 @@ pub fn export_with_free_space(
                             }
                             summary.failed += 1;
                             summary.record_failure(&e);
-                            // The message names the assembly: compare the reasons without it.
+                            // The message names the assembly or drawing: compare the reasons without it.
                             let reason = match tab["name"].as_str() {
                                 Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
                                     e.replacen(&format!("assembly {tab_name} "), "assembly ", 1)
+                                }
+                                Some(tab_name) if drawing::is_drawing(&tab) => {
+                                    e.replacen(&format!("drawing {tab_name} "), "drawing ", 1)
                                 }
                                 _ => e.clone(),
                             };
@@ -837,7 +870,11 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         .as_array()
         .ok_or("Onshape did not provide the document tabs. Open the document in Onshape to check access, then try again.")?
         .iter()
-        .filter(|t| t["elementType"] == "PARTSTUDIO" || t["elementType"] == "ASSEMBLY")
+        .filter(|t| {
+            t["elementType"] == "PARTSTUDIO"
+                || t["elementType"] == "ASSEMBLY"
+                || drawing::is_drawing(t)
+        })
         .cloned()
         .collect();
     if let Some(e) = &link.element_id {
@@ -851,7 +888,7 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         }
         let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
         if selected.is_empty() {
-            return Err("The selected tab cannot be exported. Copy a link to a Part Studio or assembly tab instead.".into());
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, or drawing tab instead.".into());
         }
         return Ok(selected);
     }
@@ -1074,6 +1111,9 @@ mod tests;
 mod hosts_tests;
 
 #[cfg(test)]
+mod drawing_tests;
+
+#[cfg(test)]
 mod listing_tests {
     use super::*;
     struct Tabs;
@@ -1090,7 +1130,10 @@ mod listing_tests {
                 status: 200,
                 text: serde_json::json!([
                     {"id": "0123456789abcdef01234567", "elementType": "DRAWING"},
-                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"}
+                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"},
+                    {"id": "0123456789abcdef0123456a", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
+                    {"id": "0123456789abcdef0123456b", "elementType": "APPLICATION", "dataType": "onshape-app/other"},
+                    {"id": "0123456789abcdef0123456c", "elementType": "BLOB"}
                 ])
                 .to_string(),
                 retry_after: None,
@@ -1158,7 +1201,7 @@ mod listing_tests {
         assert_eq!(summary.failed, 0);
     }
     #[test]
-    fn drawing_or_missing_selection_does_not_export_other_tabs() {
+    fn a_selected_tab_never_exports_other_tabs() {
         let mut transport = Tabs;
         let mut f = Fetcher::new(
             &mut transport,
@@ -1167,8 +1210,24 @@ mod listing_tests {
             Arc::new(AtomicBool::new(false)),
             Duration::ZERO,
         );
-        for id in ["0123456789abcdef01234567", "0123456789abcdef01234569"] {
-            let link = parse_link(&format!("https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/{id}")).unwrap();
+        let base =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        // Both ways Onshape can name a drawing tab select that tab alone.
+        for id in ["0123456789abcdef01234567", "0123456789abcdef0123456a"] {
+            let link = parse_link(&format!("{base}/e/{id}")).unwrap();
+            let tabs = list_elements(&mut f, &link, "revision").unwrap();
+            assert_eq!(tabs.len(), 1);
+            assert_eq!(tabs[0]["id"], id);
+        }
+        let all = list_elements(&mut f, &parse_link(base).unwrap(), "revision").unwrap();
+        assert_eq!(all.len(), 3);
+        // An unsupported tab, another application's tab, and a missing one.
+        for id in [
+            "0123456789abcdef0123456c",
+            "0123456789abcdef0123456b",
+            "0123456789abcdef01234569",
+        ] {
+            let link = parse_link(&format!("{base}/e/{id}")).unwrap();
             let result = list_elements(&mut f, &link, "revision");
             let error = result.unwrap_err();
             assert!(error.contains("Copy a link") || error.contains("copy a fresh link"));

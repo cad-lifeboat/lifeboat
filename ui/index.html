@@ -92,7 +92,7 @@
         <label class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
+          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, and drawing in it.</span>
         </label>
         <label>Export speed
           <select id="o-pace">
@@ -103,6 +103,7 @@
         <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
         <p class="hint">The computer must be on and the app open to carry on. Closing the app is safe; Resume carries on.</p>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+        <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>

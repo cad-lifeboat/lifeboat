@@ -94,6 +94,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.save_drawings = request.drawings;
         options.wait_for_allowance = request.wait_for_allowance;
         options.min_interval = min_interval(self.slow || request.slow);
         let forward = |event: onshape_export::Event| {
@@ -274,12 +275,14 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
 
 /// Start an export from the window. Events arrive as "onshape-event".
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
     app: AppHandle,
     state: State<'_, OnshapeState>,
     links: Vec<String>,
     output_dir: String,
     step: bool,
+    drawings: Option<bool>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
 ) -> Result<(), String> {
@@ -304,6 +307,7 @@ pub fn onshape_start(
         documents,
         output_dir,
         step,
+        drawings: drawings.unwrap_or(true),
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
     };
@@ -609,6 +613,7 @@ mod tests {
             documents: vec!["document".into(); 500],
             output_dir: PathBuf::from("exports"),
             step: true,
+            drawings: true,
             slow: false,
             wait_for_allowance: true,
         }));

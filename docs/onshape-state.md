@@ -27,7 +27,7 @@ Without a state file the exporter stores nothing and renames nothing. It still f
 
 <!-- Code: `Record`, `HostedRecord`, `State::serialize` (resume.rs); `store` (resume.rs); the save path in `export_with_free_space` (lib.rs) -->
 
-The file is a JSON array, pretty printed, with one object per saved Part Studio or assembly:
+The file is a JSON array, pretty printed, with one object per saved Part Studio, assembly, or drawing:
 
 ```json
 [
@@ -45,7 +45,7 @@ The file is a JSON array, pretty printed, with one object per saved Part Studio 
 
 - `document`, `element`, and `microversion` identify the tab at the version that was saved. A tab saved again after it changes gets a new record.
 - `host` names the Onshape address. It is left out for `cad.onshape.com`, and a record without it is read as `cad.onshape.com`.
-- `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file.
+- `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file, and a drawing record at its PDF.
 - `file_size` is the size in bytes when the file was saved. It may be missing.
 - Paths are stored as the run was given them. A relative `--out` gives relative paths, which then depend on the folder you run from.
 
@@ -93,10 +93,10 @@ Only while no export is running.
 | --- | --- | --- |
 | `<state>.lock` | Yes | It is created again. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
-| The state file | Yes, but costly | Bundles in the output folder are found again from the manifest inside each (`recover`), so they are skipped. Assemblies have no such manifest and are exported again. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
+| The state file | Yes, but costly | Bundles in the output folder are found again from the manifest inside each (`recover`), so they are skipped. Assemblies and drawings have no such manifest and are exported again. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
 | `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
-| `.onshape-bundle` and `.step` files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
+| `.onshape-bundle`, `.step`, and `.pdf` files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
 | The output folder itself | No | See below. |
 
 Do not edit the state file by hand. A changed `path` or `file_size` makes the record fail the checks above and be dropped.
@@ -111,7 +111,7 @@ To move a folder with its history:
 2. Move the whole output folder, including the state file if it sits inside it.
 3. Next run, give the new location to `--out` (and `--state`).
 
-Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files are not recovered and are exported again. Moving back to the old location before the next run keeps every record.
+Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files and drawing PDFs are not recovered and are exported again. Moving back to the old location before the next run keeps every record.
 
 When `--out` is on another disk than the state file:
 

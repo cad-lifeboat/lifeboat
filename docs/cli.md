@@ -8,10 +8,11 @@ command has its own browser profile, so sign in once here too, even if you alrea
 |---|---|
 | `--out DIR` | The folder to save into. |
 | `--links-file FILE` | Reads the links from a file, one per line. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized, but assemblies are exported again. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies and drawings are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
+| `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
 | `--version`, `-V` | Prints the version. |
@@ -33,11 +34,12 @@ or opening a browser:
 
 - each `.onshape-bundle` has an intact end record and zip directory;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
+- each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
 - no recorded file is missing, or a different size from when it was saved.
 
-It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP`.
+It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `bad_pdf`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
 
 If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.
@@ -92,7 +94,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
-Use `--state FILE` to skip unchanged assemblies too.
+Use `--state FILE` to skip unchanged assemblies and drawings too.
 
 ## Error reasons
 

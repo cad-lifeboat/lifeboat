@@ -1,0 +1,86 @@
+//! Save one drawing tab as a PDF.
+use super::*;
+use std::io::{Read, Seek, SeekFrom};
+
+/// Whether a row of the document's tab list is a drawing: either an application tab with the
+/// drawing data type, or the plain DRAWING type. Both are accepted until a real export shows
+/// which one Onshape sends.
+pub(crate) fn is_drawing(tab: &Value) -> bool {
+    tab["elementType"] == "DRAWING"
+        || (tab["elementType"] == "APPLICATION" && tab["dataType"] == "onshape-app/drawing")
+}
+
+/// The first and last `len` bytes of a file, without reading the middle.
+pub(crate) fn ends(file: &mut std::fs::File, len: u64) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let size = file.metadata()?.len();
+    let (mut head, mut tail) = (Vec::new(), Vec::new());
+    file.rewind()?;
+    file.by_ref().take(len).read_to_end(&mut head)?;
+    file.seek(SeekFrom::Start(size.saturating_sub(len)))?;
+    file.take(len).read_to_end(&mut tail)?;
+    Ok((head, tail))
+}
+
+/// Check the start and end of a PDF. Only whitespace may follow the end marker.
+pub(crate) fn valid_pdf(file: &mut std::fs::File) -> bool {
+    ends(file, 1024).is_ok_and(|(head, tail)| {
+        head.starts_with(b"%PDF-") && tail.trim_ascii_end().ends_with(b"%%EOF")
+    })
+}
+
+// POST /drawings/d/{did}/{w|v}/{wvid}/e/{eid}/translations.
+// This request shape is verified against Onshape only during a real export.
+fn translate(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    eid: &str,
+    file: &mut std::fs::File,
+    clock: &dyn Clock,
+) -> Result<(), String> {
+    translation::run(
+        f,
+        &link.document_id,
+        &format!(
+            "/drawings/d/{}/{}/{}/e/{eid}/translations",
+            link.document_id, link.kind, link.workspace_or_version_id
+        ),
+        json!({
+            "formatName": "PDF", "storeInDocument": false, "notifyUser": false,
+            "triggerAutoDownload": false, "currentSheetOnly": false
+        }),
+        "PDF",
+        file,
+        clock,
+    )?;
+    if !valid_pdf(file) {
+        return Err(" Onshape sent a damaged PDF file, so it was not saved.".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn save(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    name: &str,
+    tab: &Value,
+    opts: &Options,
+    clock: &dyn Clock,
+) -> Result<PathBuf, String> {
+    let tab_name = tab["name"].as_str().unwrap_or("Drawing");
+    let stem = bundle::safe_name(&format!("{name} - {tab_name}"));
+    let path = f.output_path(&opts.out_dir, &stem, "pdf")?;
+    let mut pending =
+        PendingFile::new(&path).map_err(|e| format!("Could not save the PDF file: {e}"))?;
+    translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file(), clock).map_err(|e| {
+        if e.starts_with(fetch::LIMIT_REACHED) {
+            e
+        } else {
+            format!("Onshape could not export the drawing {tab_name} to PDF. Check that the drawing opens in Onshape without errors, then try again. {}", e.trim())
+        }
+    })?;
+
+    // As for assemblies: a workspace edited during the export is not a failure.
+    f.check()?;
+    pending.commit_new(&path).map_err(bundle::save_error)?;
+    Ok(path)
+}

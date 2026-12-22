@@ -32,6 +32,7 @@ pub const FEATURES: &[&str] = &[
     "saved",
     "pace",
     "limit",
+    "drawings",
 ];
 const MAX_DOCUMENTS: usize = 500;
 
@@ -343,6 +344,9 @@ pub struct Job {
     pub output_dir: PathBuf,
     pub documents: Vec<String>,
     pub step: bool,
+    /// Also save drawings as PDF: the job's `"drawings": true`. Off unless asked for, so a
+    /// requester that does not know the field gets the same files and requests as before.
+    pub drawings: bool,
     /// Slower pace (a longer wait between requests to Onshape): the job's `"pace": "slow"`.
     pub slow: bool,
 }
@@ -353,6 +357,7 @@ impl Job {
             documents: self.documents.clone(),
             output_dir: self.output_dir.clone(),
             step: self.step,
+            drawings: self.drawings,
             slow: self.slow,
             wait_for_allowance: false,
         }
@@ -393,6 +398,7 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
                 "output_dir",
                 "documents",
                 "step",
+                "drawings",
                 "pace",
             ]
             .contains(&key.as_str())
@@ -450,6 +456,11 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
         Some(Value::Bool(b)) => *b,
         Some(_) => return Err("\"step\" must be true or false.".into()),
     };
+    let drawings = match object.get("drawings") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err("\"drawings\" must be true or false.".into()),
+    };
     let slow = match object.get("pace") {
         None => false,
         Some(Value::String(s)) if s == "normal" => false,
@@ -463,6 +474,7 @@ pub fn parse_job(id: &str, value: &Value) -> Result<Job, String> {
         output_dir,
         documents,
         step,
+        drawings,
         slow,
     })
 }
@@ -825,6 +837,8 @@ pub struct Request {
     pub output_dir: PathBuf,
     /// Also write <name>.step beside each <name>.onshape-bundle (taken from the bundle).
     pub step: bool,
+    /// Also save drawings as PDF (several requests each).
+    pub drawings: bool,
     /// Wait longer between requests to Onshape (6 s instead of 2 s).
     pub slow: bool,
     pub wait_for_allowance: bool,
@@ -1196,6 +1210,7 @@ mod malformed_files {
         for (field, value) in [
             ("documents", json!(42)),
             ("step", json!("yes")),
+            ("drawings", json!("yes")),
             ("requested", json!([])),
         ] {
             let mut wrong = good.clone();

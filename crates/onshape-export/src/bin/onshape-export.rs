@@ -66,7 +66,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -78,6 +78,8 @@ Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
 130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for a known allowance reset and continues automatically.
+--no-step leaves out separate STEP copies and assemblies.
+--no-drawings leaves out drawing PDFs, which cost several requests each.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -95,6 +97,7 @@ enum Command {
         state: Option<PathBuf>,
         json: bool,
         save_step: bool,
+        save_drawings: bool,
         wait_for_allowance: bool,
         links: Vec<String>,
     },
@@ -140,6 +143,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut verify = None;
     let mut wait_for_allowance = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
+    let mut save_drawings = true;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
         match arg.as_str() {
@@ -176,6 +180,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--json" => json = true,
             "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
             "--no-step" => save_step = false,
+            "--no-drawings" if !save_drawings => return Err("Pass --no-drawings only once.".into()),
+            "--no-drawings" => save_drawings = false,
             _ if a.starts_with('-') => return Err(format!("Unknown option: {a:?}. Use --help.")),
             _ => links.push(a),
         }
@@ -186,6 +192,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || file.is_some()
             || !links.is_empty()
             || !save_step
+            || !save_drawings
             || wait_for_allowance
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
@@ -218,6 +225,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         state,
         json,
         save_step,
+        save_drawings,
         wait_for_allowance,
         links,
     })
@@ -328,6 +336,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         state,
         json,
         save_step,
+        save_drawings,
         wait_for_allowance,
         links,
     } = command
@@ -349,6 +358,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     );
     opts.state_file = state;
     opts.save_step = save_step;
+    opts.save_drawings = save_drawings;
     opts.wait_for_allowance = wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
     install();
@@ -447,14 +457,19 @@ fn verify_folder(
         serde_json::json!({
             "type": "finished", "checked": report.checked, "missing": report.missing,
             "changed": report.changed, "bad_bundles": report.bad_bundles,
-            "bad_step": report.bad_step, "rename_pending": report.rename_pending,
+            "bad_step": report.bad_step, "bad_pdf": report.bad_pdf, "rename_pending": report.rename_pending,
             "exit_code": code,
         })
         .to_string()
     } else {
         format!(
-            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP",
-            report.checked, report.missing, report.changed, report.bad_bundles, report.bad_step
+            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP, {} bad PDF",
+            report.checked,
+            report.missing,
+            report.changed,
+            report.bad_bundles,
+            report.bad_step,
+            report.bad_pdf
         )
     };
     VERIFIED.store(true, Ordering::Relaxed);
@@ -703,11 +718,30 @@ mod tests {
             vec!["--verify", "a", "--verify", "b"],
             vec!["--verify", "a", "--out", "b"],
             vec!["--verify", "a", "--no-step"],
+            vec!["--verify", "a", "--no-drawings"],
             vec!["--verify", "a", "--profile", "p"],
             vec!["--verify", "a", LINK],
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn drawings_are_on_unless_turned_off() {
+        assert!(matches!(
+            args(&["--out", "out", LINK]).unwrap(),
+            Command::Export {
+                save_drawings: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            args(&["--out", "out", "--no-drawings", LINK]).unwrap(),
+            Command::Export {
+                save_drawings: false,
+                save_step: true,
+                ..
+            }
+        ));
     }
     #[test]
     fn allowance_waiting_is_opt_in() {
