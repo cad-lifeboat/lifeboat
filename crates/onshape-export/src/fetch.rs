@@ -317,6 +317,9 @@ impl<'a> Fetcher<'a> {
                     "{WINDOW_CLOSED}, and opening it again did not work. Click Resume to try again."
                 ));
             }
+            if self.restarts >= 3 {
+                self.sleep(MINUTE)?;
+            }
             self.restarts += 1;
             if self.transport.restart().is_ok() && self.load_page().is_ok() {
                 (self.events)(Event::Step {
@@ -324,11 +327,7 @@ impl<'a> Fetcher<'a> {
                 });
                 return Ok(());
             }
-            self.sleep(if self.restarts < 3 {
-                Duration::from_secs(5)
-            } else {
-                MINUTE
-            })?;
+            self.sleep(Duration::from_secs(5))?;
         }
     }
     /// Wait here for as long as the person has paused the export.

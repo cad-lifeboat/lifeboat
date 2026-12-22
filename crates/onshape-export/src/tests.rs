@@ -4920,7 +4920,8 @@ mod unattended {
 
     #[test]
     fn a_window_that_stays_closed_ends_the_run_with_the_real_counts() {
-        for (wait, can_restart, restarts) in [(true, true, 3), (true, false, 3), (false, true, 0)] {
+        for (wait, can_restart, restarts) in [(true, true, 60), (true, false, 60), (false, true, 0)]
+        {
             let clock = clock();
             let mut studios = 0;
             let mut transport = shaky(&clock, |path, _| {
@@ -4930,6 +4931,10 @@ mod unattended {
             transport.can_restart = can_restart;
             let run = run(&mut transport, &clock, wait, None);
             assert_eq!(transport.restarts.len(), restarts);
+            // Three quick tries, then one a minute.
+            for pair in transport.restarts.windows(2).skip(2) {
+                assert!(pair[1] - pair[0] >= Duration::from_secs(60));
+            }
             assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
             assert!(run.summary.halted.unwrap().contains("window was closed"));
             assert_eq!(run.finished["saved"], 1);
