@@ -403,6 +403,29 @@ fn a_file_never_takes_the_name_of_the_progress_file() {
     std::fs::remove_dir_all(out).unwrap();
 }
 
+/// The next run would take "Part.step" for the STEP file of "Part.onshape-bundle".
+#[test]
+fn a_file_never_takes_the_name_of_a_bundles_step_file() {
+    for name in ["Part.step", "Part.step.", " part.STEP. . "] {
+        let out = tests::dir();
+        let mut server = Server::new(vec![
+            ("Part.onshape-bundle", Answer::Bytes(b"bundle".to_vec())),
+            (name, Answer::Bytes(b"file".to_vec())),
+        ]);
+        let (summary, _) = run(&[link()], &options(&out), &mut server);
+        assert_eq!((summary.saved, summary.failed), (2, 0));
+        let names = saved_names(&out);
+        assert!(names.contains(&"Part.onshape-bundle".to_owned()));
+        assert!(
+            names
+                .iter()
+                .any(|saved| saved.eq_ignore_ascii_case("Part (2).step")),
+            "{name:?} was saved as one of {names:?}"
+        );
+        std::fs::remove_dir_all(out).unwrap();
+    }
+}
+
 #[test]
 fn long_reserved_and_temporary_looking_names_stay_usable() {
     let out = tests::dir();

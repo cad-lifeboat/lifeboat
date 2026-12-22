@@ -389,10 +389,11 @@ impl<'a> Account<'a> {
         self.stop_at_file = None;
         // Alone in their run, because other faults would hide what these two lead to.
         let alone = match self.random.below(8) {
-            0 if faults => Some((
-                1 + self.random.below(self.lists()),
-                Fault::DeleteDuringLimit,
-            )),
+            0 if faults => {
+                // While the list is read, after the first of its pages.
+                let at = 3 + self.random.below(self.pages());
+                Some((at, Fault::DeleteDuringLimit))
+            }
             1 if faults => Some((1, Fault::AllSlow)),
             _ => None,
         };
