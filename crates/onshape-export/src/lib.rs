@@ -463,7 +463,8 @@ fn export_source(
         }
         resume::recover(&opts.out_dir, &mut state);
         // A document's name is known when it comes from the account's list, which saves a request.
-        let mut groups: Vec<(String, Vec<(Link, Option<String>)>)> = Vec::new();
+        type NamedLink = (Link, Option<String>);
+        let mut groups: Vec<(String, Vec<NamedLink>)> = Vec::new();
         let links = match source {
             Source::Links(links) => links,
             Source::Owned(confirm) => {
