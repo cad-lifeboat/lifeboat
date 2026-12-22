@@ -1979,6 +1979,9 @@ mod hosts_tests;
 mod all_documents_tests;
 
 #[cfg(test)]
+mod unattended_review_tests;
+
+#[cfg(test)]
 mod drawing_tests;
 
 #[cfg(test)]

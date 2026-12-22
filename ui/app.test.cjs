@@ -2540,3 +2540,10 @@ test('an export of all documents goes on after a restart with the same choices a
   assert.equal(a.el('o-workspaces').checked, true);
   assert.equal(a.el('o-folder').value, '/chosen');
 });
+
+test('the first sign-in is not said to be one that Onshape has ended', () => {
+  const a = app();
+  // The overview of a first run while the browser waits for the sign-in: nothing is found yet.
+  const why = a.run("runWords({ state: 'sign_in', step: 'sign_in', saved: 0, skipped: 0, failed: 0 })[1]");
+  assert.doesNotMatch(why, /has ended your sign-in/);
+});
