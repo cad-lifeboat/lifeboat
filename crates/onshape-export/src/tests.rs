@@ -4956,7 +4956,8 @@ mod unattended {
         assert_eq!((run.summary.saved, run.summary.failed), (2, 1));
         assert_eq!(run.summary.halted, None);
         assert_eq!(count(&run, "Carries on at"), 1);
-        assert!(run.log.contains("Size limit reached"));
+        assert_eq!(count(&run, "after a wait. Size limit reached"), 1);
+        assert!(!run.log.contains("Size limit reached"));
     }
 
     #[test]
