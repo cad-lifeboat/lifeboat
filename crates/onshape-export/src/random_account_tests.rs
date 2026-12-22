@@ -76,7 +76,7 @@ const FILE_NAMES: [&str; 17] = [
 const LIKE_A_STEP: &str = "Part - Part.step.";
 
 /// SplitMix64: the same numbers for the same seed everywhere.
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 impl Random {
     fn draw(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -85,13 +85,13 @@ impl Random {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         z ^ (z >> 31)
     }
-    fn below(&mut self, end: usize) -> usize {
+    pub(super) fn below(&mut self, end: usize) -> usize {
         (self.draw() % end as u64) as usize
     }
-    fn one_in(&mut self, n: usize) -> bool {
+    pub(super) fn one_in(&mut self, n: usize) -> bool {
         self.below(n) == 0
     }
-    fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+    pub(super) fn pick<T: Copy>(&mut self, from: &[T]) -> T {
         from[self.below(from.len())]
     }
 }
@@ -113,15 +113,15 @@ enum Kind {
     Other(&'static str, &'static str),
 }
 #[derive(Debug)]
-struct Tab {
-    id: String,
+pub(super) struct Tab {
+    pub(super) id: String,
     name: &'static str,
     kind: Kind,
     /// The document's version that added it.
     since: usize,
 }
 impl Tab {
-    fn is_saved(&self) -> bool {
+    pub(super) fn is_saved(&self) -> bool {
         !matches!(self.kind, Kind::Other(..))
     }
     fn row(&self) -> Value {
@@ -150,23 +150,23 @@ impl Tab {
         }
     }
 }
-struct Workspace {
+pub(super) struct Workspace {
     id: String,
     name: &'static str,
     /// The document's versions it has been at, the current one last.
-    versions: Vec<usize>,
+    pub(super) versions: Vec<usize>,
 }
 impl Workspace {
     fn version(&self) -> usize {
         *self.versions.last().unwrap()
     }
 }
-struct AccountDocument {
-    id: String,
+pub(super) struct AccountDocument {
+    pub(super) id: String,
     /// The default one first. Several can be at the same version.
-    workspaces: Vec<Workspace>,
+    pub(super) workspaces: Vec<Workspace>,
     name: &'static str,
-    own: bool,
+    pub(super) own: bool,
     folder: Option<String>,
     /// The version that each version was made from, by an edit in one workspace. Version 1 has
     /// none, and version 0 does not exist.
@@ -174,14 +174,14 @@ struct AccountDocument {
     /// Deleted, and still listed when it is in the trash.
     gone: bool,
     in_trash: bool,
-    tabs: Vec<Tab>,
+    pub(super) tabs: Vec<Tab>,
 }
 impl AccountDocument {
-    fn is_exported(&self) -> bool {
+    pub(super) fn is_exported(&self) -> bool {
         self.own && !self.gone
     }
     /// The workspaces to save.
-    fn looked_at(&self, all_workspaces: bool) -> &[Workspace] {
+    pub(super) fn looked_at(&self, all_workspaces: bool) -> &[Workspace] {
         let end = if all_workspaces {
             self.workspaces.len()
         } else {
@@ -190,7 +190,7 @@ impl AccountDocument {
         &self.workspaces[..end]
     }
     /// A tab added in one workspace is only in the versions made from that one.
-    fn has(&self, tab: &Tab, version: usize) -> bool {
+    pub(super) fn has(&self, tab: &Tab, version: usize) -> bool {
         let mut version = version;
         while version > tab.since {
             version = self.made_from[version];
@@ -211,7 +211,7 @@ fn version_of(revision: &str) -> usize {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Translation {
+pub(super) enum Translation {
     /// Asked about this many times before it is ready.
     Slow {
         polls: usize,
@@ -223,7 +223,7 @@ enum Translation {
     },
 }
 #[derive(Clone, Copy, Debug)]
-enum Fault {
+pub(super) enum Fault {
     /// stated: Onshape says when the limit ends.
     Limit {
         seconds: u64,
@@ -270,11 +270,11 @@ struct Job {
     content: String,
 }
 
-struct Account<'a> {
+pub(super) struct Account<'a> {
     seed: u64,
     clock: &'a TestClock,
-    random: Random,
-    documents: Vec<AccountDocument>,
+    pub(super) random: Random,
+    pub(super) documents: Vec<AccountDocument>,
     folders: Vec<AccountFolder>,
     /// The account's own list also has what is in folders. Onshape does not say.
     flat: bool,
@@ -284,7 +284,7 @@ struct Account<'a> {
     events: Vec<String>,
 
     // Of the current run.
-    run: usize,
+    pub(super) run: usize,
     requests: usize,
     /// Faults to come, the next one last, each with the request it comes before.
     planned: Vec<(usize, Fault)>,
@@ -296,10 +296,10 @@ struct Account<'a> {
     translation: Option<Translation>,
     all_slow: bool,
     /// Whether the run saves all workspaces, or only the default ones.
-    all_workspaces: bool,
+    pub(super) all_workspaces: bool,
     workspaces_made: usize,
     /// For each workspace of each document: the place in its versions when the run began.
-    versions: Vec<Vec<usize>>,
+    pub(super) versions: Vec<Vec<usize>>,
     jobs: Vec<Job>,
     /// Requests that were answered.
     answered: Vec<String>,
@@ -308,7 +308,7 @@ struct Account<'a> {
     stop_at_file: Option<usize>,
 }
 impl<'a> Account<'a> {
-    fn new(seed: u64, clock: &'a TestClock) -> Self {
+    pub(super) fn new(seed: u64, clock: &'a TestClock) -> Self {
         let mut account = Self {
             seed,
             clock,
@@ -416,7 +416,7 @@ impl<'a> Account<'a> {
         }
         version
     }
-    fn new_tab(&mut self, since: usize) -> Tab {
+    pub(super) fn new_tab(&mut self, since: usize) -> Tab {
         self.tabs_made += 1;
         let mut name = self.random.pick(&NAMES);
         let kind = match self.random.below(7) {
@@ -452,7 +452,7 @@ impl<'a> Account<'a> {
     }
 
     /// Prepares the next run, with or without faults. Returns whether it waits by itself.
-    fn begin(&mut self, faults: bool) -> bool {
+    pub(super) fn begin(&mut self, faults: bool) -> bool {
         self.run += 1;
         self.requests = 0;
         self.planned.clear();
@@ -567,7 +567,7 @@ impl<'a> Account<'a> {
             Some(self.random.pick(&own))
         }
     }
-    fn start(&mut self, fault: Fault) {
+    pub(super) fn start(&mut self, fault: Fault) {
         let now = self.clock.monotonic();
         let mut target = String::new();
         match fault {
@@ -644,7 +644,7 @@ impl<'a> Account<'a> {
 
     /// Tabs to save, also those of documents that are deleted or not the account's. A tab counts
     /// once for each workspace that has it.
-    fn items(&self) -> usize {
+    pub(super) fn items(&self) -> usize {
         let mut items = 0;
         for document in &self.documents {
             for workspace in document.looked_at(self.all_workspaces) {
@@ -686,7 +686,7 @@ impl<'a> Account<'a> {
         2 + self.pages() + self.searches() + 4 * self.workspaces()
     }
     /// The most requests of a run without a fault.
-    fn work(&self) -> usize {
+    pub(super) fn work(&self) -> usize {
         self.lists() + ITEM * self.items()
     }
     /// The most requests this run may send, with the faults so far.
@@ -762,7 +762,7 @@ impl<'a> Account<'a> {
         }
     }
     /// The answer when nothing is wrong.
-    fn answer(&mut self, path: &str, query: &str) -> Answer {
+    pub(super) fn answer(&mut self, path: &str, query: &str) -> Answer {
         let not_found = || answer(404, String::new(), None);
         let json = |value: Value| answer(200, value.to_string(), None);
         let parts: Vec<&str> = path.split('/').skip(1).collect();
@@ -919,7 +919,7 @@ impl<'a> Account<'a> {
     }
 
     /// What must be true after every run. Returns the folder as it is now.
-    fn check_run(&self, dir: &Path, summary: &Summary, before: &Folder) -> Folder {
+    pub(super) fn check_run(&self, dir: &Path, summary: &Summary, before: &Folder) -> Folder {
         let after = Folder::read(dir);
         for (name, bytes) in &before.files {
             assert!(
@@ -1099,7 +1099,7 @@ impl<'a> Account<'a> {
 }
 impl Drop for Account<'_> {
     fn drop(&mut self) {
-        if thread::panicking() {
+        if thread::panicking() && self.run > 0 {
             eprintln!(
                 "LIFEBOAT_SEEDS={0}-{0} repeats this: {1} documents, {2} folders\n{3}",
                 self.seed,
@@ -1155,8 +1155,8 @@ impl Transport for Account<'_> {
 }
 
 /// The output folder: what is recorded, and each file but the export's own.
-struct Folder {
-    state: resume::State,
+pub(super) struct Folder {
+    pub(super) state: resume::State,
     files: BTreeMap<String, Vec<u8>>,
 }
 /// A file's name, equal for names that some disks take for the same.
@@ -1164,7 +1164,7 @@ fn file_key(path: &Path) -> String {
     name_key::key(&path.file_name().unwrap().to_string_lossy())
 }
 impl Folder {
-    fn read(dir: &Path) -> Self {
+    pub(super) fn read(dir: &Path) -> Self {
         let dir = output_folder(dir).unwrap();
         let mut state = resume::load(Some(&dir.join("state.json"))).unwrap();
         assert_eq!(state.notice, None);
@@ -1260,7 +1260,7 @@ fn check_account(seed: u64) {
 }
 
 /// FROM-TO, both included.
-fn seed_range(text: &str) -> Option<(u64, u64)> {
+pub(super) fn seed_range(text: &str) -> Option<(u64, u64)> {
     let (from, to) = text.split_once('-')?;
     let (from, to) = (from.trim().parse().ok()?, to.trim().parse().ok()?);
     (from <= to).then_some((from, to))

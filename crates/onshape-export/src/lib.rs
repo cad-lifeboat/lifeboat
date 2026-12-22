@@ -2273,6 +2273,8 @@ mod listing_tests {
 #[cfg(test)]
 mod http_retry_tests;
 #[cfg(test)]
+mod random_unattended_tests;
+#[cfg(test)]
 mod unattended_tests;
 
 #[cfg(test)]
