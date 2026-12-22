@@ -26,6 +26,17 @@ pub struct Wait {
     pub per_round: Option<usize>,
 }
 
+/// The check of the saved files at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Check {
+    /// Tabs looked at, and tabs to look at.
+    pub n: usize,
+    pub total: usize,
+    /// Files looked at, and how many of them were not right.
+    pub files: usize,
+    pub not_right: usize,
+}
+
 /// Hours left, as a range.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct TimeLeft {
@@ -47,8 +58,10 @@ pub struct Document {
 pub struct Overview {
     /// `running`, `waiting`, `sign_in`, or `finished`.
     pub state: &'static str,
-    /// `sign_in`, `count`, `save`, or `done`.
+    /// `sign_in`, `count`, `save`, `check`, or `done`.
     pub step: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub document: Option<Place>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -107,6 +120,7 @@ impl Default for Report {
             view: Overview {
                 state: "running",
                 step: "sign_in",
+                check: None,
                 document: None,
                 part: None,
                 saved: 0,
@@ -222,6 +236,39 @@ impl Report {
         }
         self.settle(self.current);
         self.time_left(now);
+    }
+
+    /// The saved files are being checked.
+    pub fn checking(&mut self, n: usize, total: usize, files: usize, not_right: usize) {
+        self.view.step = "check";
+        self.view.part = None;
+        self.view.eta = None;
+        self.view.eta_after_break = false;
+        self.view.check = Some(Check {
+            n,
+            total,
+            files,
+            not_right,
+        });
+    }
+
+    /// A tab that was done is to be saved again. `new`: this run had saved it.
+    pub fn item_again(&mut self, document: usize, new: bool) {
+        let tally = &mut self.items[document];
+        tally.done = tally.done.saturating_sub(1);
+        tally.saved = tally.saved.saturating_sub(usize::from(new));
+        self.settle(document);
+    }
+
+    /// A tab that was done turns out to have failed.
+    pub fn item_lost(&mut self, document: usize, new: bool, reason: &str) {
+        let tally = &mut self.items[document];
+        tally.saved = tally.saved.saturating_sub(usize::from(new));
+        tally.failed += 1;
+        self.view.documents[document]
+            .reason
+            .get_or_insert_with(|| reason.to_owned());
+        self.settle(document);
     }
 
     /// The state of a document from its tabs.

@@ -108,7 +108,7 @@ fn enterprise_transport_and_hosted_resume() {
     let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let output = root.join("saved.step");
-    std::fs::write(&output, b"step").unwrap();
+    std::fs::write(&output, b"ISO-10303-21;END-ISO-10303-21;").unwrap();
     let state_path = root.join("state.json");
     // Historical files lack a host.
     std::fs::write(
@@ -260,7 +260,7 @@ fn enterprise_single_sign_on_page_waits() {
     let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let output = root.join("saved.step");
-    std::fs::write(&output, b"step").unwrap();
+    std::fs::write(&output, b"ISO-10303-21;END-ISO-10303-21;").unwrap();
     let state_path = root.join("state.json");
     let state = vec![resume::HostedRecord {
         host: "acme.onshape.com".into(),

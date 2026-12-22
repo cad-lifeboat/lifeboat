@@ -140,6 +140,35 @@ impl State {
             .find(|&i| valid_record(&self.records[i], self.size(&self.records[i].path)))?;
         Some(&mut self.records[index].record)
     }
+    /// Every record of a tab at one revision, also those whose files are not right.
+    pub(crate) fn indices(&self, host: &str, d: &str, e: &str, m: &str) -> Vec<usize> {
+        self.by_key
+            .get(&[host.into(), d.into(), e.into(), m.into()])
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub(crate) fn size_at(&self, index: usize) -> Option<u64> {
+        self.sizes.get(&self.records[index].path).copied()
+    }
+    pub(crate) fn record_mut(&mut self, index: usize) -> &mut Record {
+        &mut self.records[index].record
+    }
+    /// Forget the records of these files, so that their tabs are saved again. No file is removed.
+    pub(crate) fn take_out(&mut self, paths: &HashSet<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let records = std::mem::take(&mut self.records);
+        self.by_key.clear();
+        for record in records {
+            if paths.contains(&record.path) {
+                self.sizes.remove(&record.path);
+            } else {
+                self.index_record(&record);
+                self.records.push(record);
+            }
+        }
+    }
     pub(crate) fn push(&mut self, record: HostedRecord) {
         if let Ok(meta) = std::fs::metadata(&record.path) {
             self.sizes.insert(record.path.clone(), meta.len());

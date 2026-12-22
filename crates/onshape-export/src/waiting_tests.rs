@@ -71,6 +71,8 @@ struct Account<'a, F> {
     answered: Vec<String>,
     polls: usize,
     restarts: usize,
+    /// The translation asked for last is an assembly's, so its answer is a STEP file.
+    assembly: bool,
 }
 impl<'a, F: FnMut(&str, Duration) -> Answer> Account<'a, F> {
     fn new(clock: &'a TestClock, tabs: Vec<Value>, fail: F) -> Self {
@@ -83,6 +85,7 @@ impl<'a, F: FnMut(&str, Duration) -> Answer> Account<'a, F> {
             answered: Vec::new(),
             polls: 0,
             restarts: 0,
+            assembly: false,
         }
     }
     fn count(&self, part: &str) -> usize {
@@ -177,6 +180,7 @@ impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
             Value::Array(self.tabs.clone())
         } else if path.starts_with("/drawings/") || path.starts_with("/assemblies/") {
             self.polls = 0;
+            self.assembly = path.starts_with("/assemblies/");
             json!({"id": "job", "requestState": "ACTIVE"})
         } else if path == "/translations/job" {
             self.polls += 1;
@@ -194,6 +198,8 @@ impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
         };
         let text = if path.starts_with("/blobelements/") {
             UPLOADED.to_owned()
+        } else if path.contains("/externaldata/") && self.assembly {
+            "ISO-10303-21;\nEND-ISO-10303-21;\n".to_owned()
         } else if path.contains("/externaldata/") {
             PDF.to_owned()
         } else {

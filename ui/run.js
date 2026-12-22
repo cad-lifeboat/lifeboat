@@ -5,6 +5,7 @@ const RUN_STEPS = [
   ['count', 'Find your documents'],
   ['save', 'Save the documents'],
   ['wait', 'Wait for Onshape when it needs a break'],
+  ['check', 'Check the saved files'],
   ['done', 'Done'],
 ];
 
@@ -31,11 +32,18 @@ function waitUntil(iso) {
   return at.toDateString() === new Date().toDateString() ? time : at.toLocaleDateString([], { weekday: 'long' }) + ', ' + time;
 }
 
+// What the check of the saved files found, for the end.
+function checkResult(check) {
+  return plural(check.files, 'file') + ' checked, ' + (check.not_right ? check.not_right + ' not right' : 'all right');
+}
+
 // The headline with what is happening and the reason.
 function runWords(view) {
   const total = view.document ? view.document.total : 0;
   // Folders that did not open, and tabs that are not saved, are said with the end.
-  const leftOut = notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '');
+  const check = view.check;
+  const checked = check && check.files ? ' Saved files: ' + checkResult(check) + (check.not_right ? '; those were saved once more.' : '.') : '';
+  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '');
   switch (view.state) {
     case 'sign_in':
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
@@ -56,6 +64,7 @@ function runWords(view) {
       return ['All ' + plural(total, 'document') + ' saved', 'You can open the folder now.' + leftOut];
     default:
       if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
+      if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       return ['Saving your documents', 'You can leave. CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
   }
@@ -112,28 +121,38 @@ function renderRun(view) {
   if (at && at.total) {
     const done = view.saved + view.skipped + view.failed;
     // Before the first tab is saved there is no current document.
-    $('r-document').textContent = finished || !at.n ? plural(at.total, 'document') : 'Document ' + at.n + ' of ' + at.total + (at.name ? ': ' + at.name : '');
+    $('r-document').textContent = finished || view.step === 'check' || !at.n ? plural(at.total, 'document') : 'Document ' + at.n + ' of ' + at.total + (at.name ? ': ' + at.name : '');
     $('r-part').textContent = !finished && view.part ? 'Tab ' + view.part.n + ' of ' + view.part.total + ': ' + view.part.name : '';
     $('r-part').hidden = finished || !view.part;
     setProgress($('r-where'), done, at.total, Math.floor(100 * done / at.total) + '%');
     for (const [id, value] of [['r-saved', view.saved], ['r-left', at.total - done], ['r-skipped', view.skipped], ['r-failed', view.failed]]) $(id).textContent = String(value);
     $('r-failed').parentNode.className = view.failed ? 'bad' : '';
   }
-  $('r-time').hidden = ended;
+  if (view.step === 'check' && view.check) {
+    $('r-part').textContent = 'Checking tab ' + view.check.n + ' of ' + view.check.total;
+    $('r-part').hidden = false;
+  }
+  $('r-time').hidden = ended || view.step === 'check';
   $('r-time-left').textContent = timeLeft(view);
 
-  const order = ['sign_in', 'count', 'save', 'done'];
+  const order = ['sign_in', 'count', 'save', 'check', 'done'];
   const now = finished ? order.length : order.indexOf(view.step);
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
     if (id === 'wait') state = view.state === 'waiting' ? 'now' : now > 2 ? 'done' : 'later';
+    let what = text;
+    if (id === 'wait' && view.waits) what += ' (' + plural(view.waits, 'time') + (finished ? '' : ' so far') + ')';
+    if (id === 'check' && view.check) {
+      if (state === 'done') what += ' (' + checkResult(view.check) + ')';
+      else if (state === 'now') what += ' (' + view.check.n + ' of ' + view.check.total + ' tabs)';
+    }
     // Interrupted by a wait or a new sign-in: begun, but not what happens now.
     if (view.state === 'waiting' && place === now) state = 'begun';
     if (view.state === 'sign_in' && id !== 'wait') state = id === 'sign_in' ? 'now' : place < now ? 'done' : place === now ? 'begun' : 'later';
     if ((view.state === 'paused' || view.state === 'stopped') && place === now) state = 'begun';
     const row = runNode('li', state);
-    row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', text + (id === 'wait' && view.waits ? ' (' + plural(view.waits, 'time') + (finished ? '' : ' so far') + ')' : '')), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' || view.state === 'stopped' ? view.state : 'goes on after', later: 'later' }[state]));
+    row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', what), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' || view.state === 'stopped' ? view.state : 'goes on after', later: 'later' }[state]));
     return row;
   }));
 

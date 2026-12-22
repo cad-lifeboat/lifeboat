@@ -403,7 +403,7 @@ impl<'a> Fetcher<'a> {
         }
     }
     /// Wait here for as long as the person has paused the export.
-    fn while_paused(&mut self) -> Result<(), String> {
+    pub(crate) fn while_paused(&mut self) -> Result<(), String> {
         let since = self.clock.monotonic();
         while self
             .pause_request

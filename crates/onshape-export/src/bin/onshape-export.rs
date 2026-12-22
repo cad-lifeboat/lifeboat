@@ -270,6 +270,10 @@ fn prepare_output(out: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(out)
         .map_err(|_| "Choose a writable folder with --out DIR, not a file.".into())
 }
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 fn plain_event(e: &Event) -> String {
     match e {
         Event::Step { text } => text.clone(),
@@ -312,6 +316,21 @@ fn plain_event(e: &Event) -> String {
         // For a window, or inside the export only: never printed.
         Event::Overview(_) | Event::Waiting { .. } | Event::LongBreak => String::new(),
         Event::Saved { path } => format!("Saved {}", path.display()),
+        Event::Checked {
+            checked,
+            not_right,
+            not_repaired,
+        } => {
+            let files = plural(*checked, "saved file");
+            match (*not_right, *not_repaired) {
+                (0, _) => format!("Checked {files}: all are right."),
+                (wrong, 0) => format!("Checked {files}: {wrong} not right, and saved again."),
+                (wrong, left) => format!(
+                    "Checked {files}: {wrong} not right. Still not right after saving again: {}.",
+                    plural(left, "tab")
+                ),
+            }
+        }
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
         Event::Error { plain } => plain.clone(),
         // The reason follows in the error.
