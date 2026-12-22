@@ -16,8 +16,14 @@ pub struct Place {
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Wait {
-    /// `onshape` (a limit) or `network` (no connection, or Onshape is not available).
+    /// `onshape` (a limit), `network` (no connection, or Onshape is not available), `list`,
+    /// `refused`, or `held` (another program on this computer holds the export).
     pub kind: String,
+    /// When it began, in milliseconds since 1970.
+    pub since: u64,
+    /// The reason that program gave.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// When it is tried again. Absent for a new try every minute.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub until: Option<String>,
@@ -25,6 +31,61 @@ pub struct Wait {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per_round: Option<usize>,
 }
+
+/// What is done right now. The window counts the seconds itself. Times are milliseconds since 1970.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Now {
+    /// `sign_in`, `connect`, `list`, `document`, `tabs`, `geometry`, `file`, or `make_` or `load_`
+    /// with `step`, `assembly`, or `drawing`.
+    pub doing: &'static str,
+    /// When this work began, over all its tries.
+    pub since: u64,
+    /// When anything last arrived.
+    pub heard: u64,
+    pub answered: bool,
+    pub bytes: u64,
+    pub attempt: u32,
+    pub attempts: u32,
+    /// When a request without an answer is given up.
+    pub gives_up: Option<u64>,
+    /// The last try failed, and the next one is at this time.
+    pub retry_at: Option<u64>,
+    /// Documents found so far, while the list is read.
+    pub found: Option<usize>,
+}
+
+/// Milliseconds since 1970.
+pub(crate) fn millis(at: std::time::SystemTime) -> u64 {
+    at.duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct LastSaved {
+    pub name: String,
+    pub at: u64,
+}
+
+/// One line of what happened.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Happened {
+    pub at: u64,
+    /// `saved`, `failed`, `waited`, `tried_again`, `sign_in_needed`, `signed_in`, or
+    /// `browser_opened`.
+    pub what: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// How long a wait took.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u64>,
+    /// The kind of a wait, or the reason of a failure.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Lines of what happened that are kept.
+const HAPPENED: usize = 20;
 
 /// The check of the saved files at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -78,11 +139,18 @@ pub struct Overview {
     pub wait: Option<Wait>,
     /// Long breaks for Onshape so far.
     pub waits: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_saved: Option<LastSaved>,
+    /// Newest first.
+    pub history: Vec<Happened>,
     pub documents: Vec<Document>,
 }
 
-pub(crate) struct Report {
+pub(crate) struct Report<'a> {
     view: Overview,
+    /// For the times of day. Tests of the counts alone need none.
+    clock: Option<&'a dyn crate::Clock>,
+    signing_in: bool,
     items: Vec<Tally>,
     /// Where each document is in the list, by its id.
     places: HashMap<String, usize>,
@@ -114,7 +182,7 @@ struct Tally {
 /// The name of a document from a link, until Onshape has told it.
 const UNNAMED: &str = "A document that is not opened yet";
 
-impl Default for Report {
+impl Default for Report<'_> {
     fn default() -> Self {
         Self {
             view: Overview {
@@ -131,8 +199,12 @@ impl Default for Report {
                 eta_after_break: false,
                 wait: None,
                 waits: 0,
+                last_saved: None,
+                history: Vec::new(),
                 documents: Vec::new(),
             },
+            clock: None,
+            signing_in: false,
             items: Vec::new(),
             places: HashMap::new(),
             current: 0,
@@ -149,7 +221,52 @@ impl Default for Report {
     }
 }
 
-impl Report {
+impl<'a> Report<'a> {
+    pub fn new(clock: &'a dyn crate::Clock) -> Self {
+        Self {
+            clock: Some(clock),
+            ..Default::default()
+        }
+    }
+
+    fn at(&self) -> u64 {
+        self.clock.map_or(0, |clock| millis(clock.now()))
+    }
+
+    fn part_name(&self) -> Option<String> {
+        self.view.part.as_ref().map(|part| part.name.clone())
+    }
+
+    fn happened(&mut self, what: &'static str, seconds: Option<u64>, detail: Option<String>) {
+        let about_item = matches!(what, "saved" | "failed" | "tried_again");
+        let line = Happened {
+            at: self.at(),
+            what,
+            name: self.part_name().filter(|_| about_item),
+            seconds,
+            detail,
+        };
+        let history = &mut self.view.history;
+        // Tries of the same thing in a row are one line, with the time of the last.
+        if what == "tried_again"
+            && history
+                .first()
+                .is_some_and(|last| last.what == what && last.name == line.name)
+        {
+            history.remove(0);
+        }
+        history.insert(0, line);
+        history.truncate(HAPPENED);
+    }
+
+    pub fn tried_again(&mut self) {
+        self.happened("tried_again", None, None);
+    }
+
+    pub fn browser_opened(&mut self) {
+        self.happened("browser_opened", None, None);
+    }
+
     pub fn counting(&mut self) {
         self.view.step = "count";
     }
@@ -220,6 +337,15 @@ impl Report {
 
     /// The current item is done: `saved`, `skipped`, or failed with its reason.
     pub fn item_done(&mut self, result: Result<bool, &str>, now: Duration) {
+        match result {
+            Ok(true) => {
+                let at = self.at();
+                self.view.last_saved = self.part_name().map(|name| LastSaved { name, at });
+                self.happened("saved", None, None);
+            }
+            Ok(false) => {}
+            Err(reason) => self.happened("failed", None, Some(reason.to_owned())),
+        }
         let tally = &mut self.items[self.current];
         tally.done += 1;
         match result {
@@ -377,20 +503,42 @@ impl Report {
         if let Some(since) = self.waiting_since.take() {
             self.waited += now.saturating_sub(since);
         }
-        self.view.wait = None;
+        let at = self.at();
+        if let Some(wait) = self.view.wait.take() {
+            let seconds = at.saturating_sub(wait.since) / 1000;
+            if seconds >= 5 {
+                self.happened("waited", Some(seconds), Some(wait.kind));
+            }
+        }
+        if std::mem::replace(&mut self.signing_in, cause == "sign_in") && cause.is_empty() {
+            self.happened("signed_in", None, None);
+        }
         self.view.state = "running";
         match cause {
             "" => {}
-            "sign_in" => self.view.state = "sign_in",
+            "sign_in" => {
+                self.view.state = "sign_in";
+                self.happened("sign_in_needed", None, None);
+            }
             _ => {
                 self.waiting_since = Some(now);
                 self.view.state = "waiting";
                 self.view.wait = Some(Wait {
                     kind: cause.to_owned(),
+                    since: at,
+                    reason: None,
                     until,
                     per_round: self.per_round,
                 });
             }
+        }
+    }
+
+    /// Another program on this computer holds the export.
+    pub fn held(&mut self, reason: &str, until: Option<String>, now: Duration) {
+        self.wait("held", until, now);
+        if let Some(wait) = &mut self.view.wait {
+            wait.reason = Some(reason.to_owned());
         }
     }
 
@@ -437,7 +585,7 @@ mod tests {
 
     const HOUR: Duration = Duration::from_secs(3600);
 
-    fn report(documents: usize) -> Report {
+    fn report(documents: usize) -> Report<'static> {
         let mut report = Report::default();
         report.counting();
         for n in 0..documents {
@@ -576,6 +724,69 @@ mod tests {
         r.wait("", None, HOUR * 3);
         assert_eq!(r.view.state, "running");
         assert_eq!(r.waited, HOUR);
+    }
+
+    #[test]
+    fn what_happened_is_kept_with_its_times() {
+        struct At(std::cell::Cell<u64>);
+        impl crate::Clock for At {
+            fn now(&self) -> std::time::SystemTime {
+                std::time::UNIX_EPOCH + Duration::from_secs(self.0.get())
+            }
+            fn sleep(&self, _: Duration) {}
+        }
+        let clock = At(std::cell::Cell::new(100));
+        let mut r = Report::new(&clock);
+        let place = r.document("a", Some("A"));
+        for _ in 0..30 {
+            r.tab_found(place);
+        }
+        r.item(place, "Gear", HOUR);
+        r.tried_again();
+        clock.0.set(104);
+        r.tried_again();
+        clock.0.set(110);
+        r.item_done(Ok(true), HOUR);
+        r.held("Paused by a test on this computer", None, HOUR);
+        assert_eq!(
+            r.view.wait.as_ref().unwrap().reason.as_deref(),
+            Some("Paused by a test on this computer")
+        );
+        clock.0.set(170);
+        r.wait("", None, HOUR);
+        r.wait("sign_in", None, HOUR);
+        r.wait("", None, HOUR);
+        let lines: Vec<_> = r
+            .view
+            .history
+            .iter()
+            .map(|h| (h.what, h.at, h.seconds))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("signed_in", 170_000, None),
+                ("sign_in_needed", 170_000, None),
+                ("waited", 170_000, Some(60)),
+                ("saved", 110_000, None),
+                ("tried_again", 104_000, None),
+            ]
+        );
+        assert_eq!(r.view.history[2].detail.as_deref(), Some("held"));
+        assert_eq!(
+            r.view.last_saved,
+            Some(LastSaved {
+                name: "Gear".into(),
+                at: 110_000
+            })
+        );
+        for _ in 0..25 {
+            r.item(place, "Gear", HOUR);
+            r.item_done(Err("broken"), HOUR);
+        }
+        assert_eq!(r.view.history.len(), HAPPENED);
+        assert_eq!(r.view.history[0].detail.as_deref(), Some("broken"));
+        assert_eq!(r.view.last_saved.as_ref().unwrap().at, 110_000);
     }
 
     #[test]

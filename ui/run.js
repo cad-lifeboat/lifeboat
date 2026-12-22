@@ -49,8 +49,9 @@ function runWords(view) {
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
       return ['Please sign in to Onshape', 'Onshape has ended your sign-in. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
     case 'paused':
-      return ['Paused', 'Nothing is being saved now. Choose Resume when you want to go on. Your sign-in stays, and so does everything saved so far.'];
+      return ['Paused', 'Nothing new starts until you choose Resume. Your sign-in stays, and so does everything saved so far.'];
     case 'waiting':
+      if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: your sign-in and everything saved so far stay. The export goes on by itself after this pause.'];
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
       if (view.wait.kind === 'list') return ['Waiting for your list of documents', 'Onshape did not send the list of your documents. CAD Lifeboat tries again and goes on by itself.'];
       if (view.wait.kind === 'refused') return ['Waiting before the next try', 'Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour, and goes on by itself.'];
@@ -77,17 +78,132 @@ function runNode(tag, className, text) {
   return node;
 }
 
-// "Next try: 3:40 PM, in 12 minutes", counting down, so that a wait looks alive.
+// "45 seconds", "12 minutes 5 seconds", "1 hour 30 minutes".
+function span(seconds) {
+  const s = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(s / 3600), minutes = Math.floor(s % 3600 / 60), rest = s % 60;
+  if (hours) return plural(hours, 'hour') + (minutes ? ' ' + plural(minutes, 'minute') : '');
+  if (minutes) return plural(minutes, 'minute') + (rest ? ' ' + plural(rest, 'second') : '');
+  return plural(s, 'second');
+}
+
+// The same with its seconds, however long it is, for the line that shows that the app is alive.
+function running(since, now) {
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  return s < 3600 ? span(s) : Math.floor(s / 3600) + ' h ' + Math.floor(s % 3600 / 60) + ' min ' + s % 60 + ' s';
+}
+
+// What is being fetched, and what Onshape is making: [text, whether Onshape works on it first].
+function doingWords(now, view) {
+  const document = view.document?.name;
+  const part = now.name || view.part?.name || document;
+  const of = (what, name) => what + (name ? ' of ' + name : '');
+  switch (now.doing) {
+    case 'sign_in': return ['Checking your sign-in to Onshape'];
+    case 'connect': return ['Checking the connection to Onshape'];
+    case 'list': return ['Looking for your documents'];
+    case 'document': return ['Opening ' + (now.name || document || 'the next document')];
+    case 'tabs': return ['Looking at what is in ' + (now.name || document || 'your documents')];
+    case 'geometry': return [of('Downloading the shape', part)];
+    case 'make_step': return [of('the STEP file', part), true];
+    case 'load_step': return [of('Downloading the STEP file', part)];
+    case 'make_assembly': return ['the STEP file of the assembly' + (part ? ' ' + part : ''), true];
+    case 'load_assembly': return ['Downloading the STEP file of the assembly' + (part ? ' ' + part : '')];
+    case 'make_drawing': return ['the PDF of the drawing' + (part ? ' ' + part : ''), true];
+    case 'load_drawing': return ['Downloading the PDF of the drawing' + (part ? ' ' + part : '')];
+    case 'file': return ['Downloading the file' + (part ? ' ' + part : '')];
+    default: return ['Working with Onshape'];
+  }
+}
+
+const SILENT = 30000;
+
+// The one line that is true at this second. `now` is what the app reported last; the time is counted here.
+function rightNow(view, now, at) {
+  const wait = view.wait;
+  if (view.state === 'finished' || view.state === 'stopped') return '';
+  if (view.state === 'waiting') return wait.since ? 'Waiting since ' + waitUntil(wait.since) + ', ' + running(wait.since, at) + ' so far' : 'Waiting for the next try';
+  if (view.state === 'sign_in') {
+    const asked = (view.history || []).find(h => h.what === 'sign_in_needed' || h.what === 'signed_in');
+    return 'Waiting for your sign-in' + (asked?.what === 'sign_in_needed' ? ', ' + running(asked.at, at) + ' so far' : '');
+  }
+  // What was under way when the person chose Pause is still finished.
+  const busy = now && !now.answered && !now.retry_at;
+  if (view.state === 'paused' && !busy) return 'Paused by you' + (view.pausedAt ? ' since ' + waitUntil(view.pausedAt) + ', ' + running(view.pausedAt, at) + ' so far' : '');
+  if (view.step === 'check') return 'Reading the saved files on this computer' + (view.check ? ': tab ' + view.check.n + ' of ' + view.check.total : '');
+  if (!now) return view.step === 'sign_in' ? 'Opening the browser window' : 'Getting ready';
+  // `attempt` is the try that runs or just failed; the next one is told.
+  const next = now.attempts > now.attempt ? ' (try ' + (now.attempt + 1) + ' of ' + now.attempts + ')' : '';
+  const inTime = until => { const s = Math.ceil((until - at) / 1000); return s > 0 ? 'in ' + span(s) : 'now'; };
+  if (now.retry_at) return 'The connection to Onshape failed. Trying again ' + inTime(now.retry_at) + next;
+  const heard = Math.max(now.heard || 0, now.since || 0);
+  if (!now.answered && heard && at - heard >= SILENT) {
+    const text = 'No answer from Onshape for ' + running(heard, at) + '.';
+    if (!now.gives_up) return text;
+    return text + (next ? ' Trying again ' + inTime(now.gives_up) + next : ' This is the last try; it ends ' + inTime(now.gives_up));
+  }
+  const [what, making] = doingWords(now, view);
+  const time = now.since ? running(now.since, at) : '';
+  if (making) return 'Onshape is making ' + what + (time ? ': ' + time + ' so far' : '') + '; big parts take a few minutes';
+  const parts = [now.found != null && now.found + ' found so far', now.bytes && size(now.bytes), time].filter(Boolean);
+  return what + (parts.length ? ': ' + parts.join(', ') : '');
+}
+
+function setText(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
+
+// Everything that counts. Runs by itself, so the page is right even when a download hangs.
+function renderSeconds(at = Date.now()) {
+  const view = shownRun();
+  if (!view) return;
+  const doing = rightNow(view, runNow, at);
+  $('r-right-now').hidden = !doing;
+  setText('r-doing', doing);
+  renderNextTry(view, at);
+  const last = view.last_saved;
+  $('r-last').hidden = !last || !doing;
+  if (last) setText('r-last', 'Last saved: ' + last.name + ', ' + (at - last.at < 1000 ? 'just now' : span(at - last.at < 3600000 && at - last.at >= 60000 ? Math.floor((at - last.at) / 60000) * 60 : (at - last.at) / 1000) + ' ago'));
+}
+
+// "Next try: 3:40 PM, in 12 minutes 4 seconds", counting down, so that a wait looks alive.
 function renderNextTry(view, now = Date.now()) {
   const row = $('r-next');
   const until = view.state === 'waiting' && view.wait.until ? new Date(view.wait.until) : null;
+  const held = view.state === 'waiting' && view.wait.kind === 'held';
   row.hidden = !(view.state === 'waiting');
   if (row.hidden) return;
-  if (!until || isNaN(until)) { row.textContent = 'Next try: within a minute'; return; }
+  if (!until || isNaN(until)) { setText('r-next', held ? 'Goes on as soon as that program allows it' : 'Next try: within a minute'); return; }
   const seconds = Math.max(0, Math.round((until - now) / 1000));
-  const hours = Math.floor(seconds / 3600);
-  const left = hours ? plural(hours, 'hour') + (hours < 10 && seconds % 3600 >= 60 ? ' ' + plural(Math.floor(seconds % 3600 / 60), 'minute') : '') : seconds >= 100 ? plural(Math.round(seconds / 60), 'minute') : plural(seconds, 'second');
-  row.textContent = 'Next try: ' + waitUntil(view.wait.until) + (seconds ? ', in ' + left : ', now');
+  setText('r-next', (held ? 'Goes on: ' : 'Next try: ') + waitUntil(view.wait.until) + (seconds ? ', in ' + span(seconds) : ', now'));
+}
+
+// One row of "What happened": [mark, text, more].
+function historyWords(entry) {
+  const name = entry.name || 'a tab';
+  const took = entry.seconds ? ', ' + span(entry.seconds) : '';
+  const waited = { onshape: 'for Onshape', network: 'for the internet', list: 'for your list of documents', refused: 'after Onshape refused several tabs', held: 'for another program on this computer', sign_in: 'for your sign-in' };
+  switch (entry.what) {
+    case 'saved': return ['✓', 'Saved ' + name];
+    case 'failed': return ['!', 'Could not save ' + name, entry.detail];
+    case 'waited': return ['◷', 'Waited ' + (waited[entry.detail] || 'for the next try') + took];
+    case 'tried_again': return ['↻', 'Tried again' + (entry.name ? ': ' + entry.name : '')];
+    case 'sign_in_needed': return ['●', 'Onshape asked for your sign-in'];
+    case 'signed_in': return ['✓', 'You signed in to Onshape'];
+    case 'browser_opened': return ['↻', 'Opened the browser window again'];
+    case 'held': return ['◷', entry.detail || 'Paused by another program on this computer'];
+    default: return ['●', entry.name || entry.detail || 'Went on'];
+  }
+}
+
+function renderHistory(entries) {
+  $('r-happened').hidden = !entries.length;
+  $('r-history').replaceChildren(...entries.slice(0, 20).map(entry => {
+    const [mark, text, more] = historyWords(entry);
+    const row = runNode('li', entry.what === 'failed' ? 'failed' : mark === '✓' ? 'saved' : '');
+    const what = runNode('span', 'what', text);
+    if (more) what.append(runNode('span', '', more));
+    row.append(runNode('span', 'mark', mark), what, runNode('span', 'when', waitUntil(entry.at)));
+    return row;
+  }));
 }
 
 function renderRun(view) {
@@ -114,7 +230,7 @@ function renderRun(view) {
   // One thing to do: sign in.
   $('r-open').parentNode.hidden = view.state === 'sign_in';
   $('r-browser').parentNode.hidden = $('r-browser').hidden;
-  renderNextTry(view);
+  renderHistory(view.history || []);
 
   const at = view.document;
   $('r-where').hidden = !at || !at.total;
@@ -124,7 +240,10 @@ function renderRun(view) {
     $('r-document').textContent = finished || view.step === 'check' || !at.n ? plural(at.total, 'document') : 'Document ' + at.n + ' of ' + at.total + (at.name ? ': ' + at.name : '');
     $('r-part').textContent = !finished && view.part ? 'Tab ' + view.part.n + ' of ' + view.part.total + ': ' + view.part.name : '';
     $('r-part').hidden = finished || !view.part;
-    setProgress($('r-where'), done, at.total, Math.floor(100 * done / at.total) + '%');
+    // The bar moves only by what is saved, and shows nothing while the documents are still being looked for.
+    const saved = view.saved + view.skipped;
+    setProgress($('r-where'), saved, at.total, Math.floor(100 * saved / at.total) + '%');
+    $('r-where').querySelector('.progress').hidden = view.step === 'count' || view.step === 'sign_in';
     for (const [id, value] of [['r-saved', view.saved], ['r-left', at.total - done], ['r-skipped', view.skipped], ['r-failed', view.failed]]) $(id).textContent = String(value);
     $('r-failed').parentNode.className = view.failed ? 'bad' : '';
   }
@@ -182,22 +301,39 @@ function renderRun(view) {
 // The window's own export. The last snapshot, whether the person paused, and what the end was.
 let runView = null;
 let runPaused = false;
+let runPausedAt = 0;
+// What the app does at this moment, reported last.
+let runNow = null;
 
-function showRun() {
-  if (!runView) return;
-  const shown = { ...runView, folder: runFolder };
+function setPaused(paused) {
+  if (paused && !runPaused) runPausedAt = restoring ? 0 : Date.now();
+  runPaused = paused;
+}
+
+// The last snapshot as it is shown.
+function shownRun() {
+  if (!runView) return null;
+  const shown = { ...runView, folder: runFolder, pausedAt: runPausedAt };
   // A pause wins over a wait: that is what the person chose last.
   if (runPaused && (shown.state === 'running' || shown.state === 'waiting')) shown.state = 'paused';
+  return shown;
+}
+
+function showRun() {
+  const shown = shownRun();
+  if (!shown) return;
   if ($('o-view').hidden) {
     $('o-view').hidden = false;
     $('o-run').hidden = true;
     $('r-speed-slot').appendChild($('o-live'));
     renderRun(shown);
+    renderSeconds();
     // The button that had the focus is gone.
     if (!$('onshape').hidden) $('r-headline').focus();
     return;
   }
   renderRun(shown);
+  renderSeconds();
 }
 
 function endOfRun(state, message) {
@@ -210,17 +346,18 @@ function endOfRun(state, message) {
   if (!$('onshape').hidden) $('r-headline').focus();
 }
 
-setInterval(() => { if (runView && !runPaused) renderNextTry(runView); }, 1000);
+// Twice a second, so that no second is left out.
+setInterval(() => renderSeconds(), 500);
 
 $('r-pause').addEventListener('click', async () => {
   if (runView && runView.state === 'stopped') { if (lastRequest) startOnshape(lastRequest); return; }
   const paused = !runPaused;
-  runPaused = paused;
+  setPaused(paused);
   showRun();
   try {
     await invoke('onshape_pause', { paused });
   } catch (e) {
-    runPaused = !paused;
+    setPaused(!paused);
     showRun();
     $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
   }
@@ -260,7 +397,7 @@ async function resumeUnfinished(tries = 60) {
   show('onshape');
   await startOnshape(request);
   if (paused && onshapeRunning) {
-    runPaused = true;
+    setPaused(true);
     await invoke('onshape_pause', { paused: true });
   }
   if (!onshapeRunning && !runView && tries > 1) setTimeout(() => resumeUnfinished(tries - 1).catch(() => {}), 60000);

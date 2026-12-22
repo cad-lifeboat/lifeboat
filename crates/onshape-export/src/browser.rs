@@ -1279,6 +1279,8 @@ pub(crate) struct Session<'a> {
     tab: Tab,
     browser: Option<Browser>,
     opts: &'a Options,
+    /// This run started the browser, so its other pages are old ones it opened again.
+    started: bool,
 }
 impl<'a> Session<'a> {
     pub(crate) fn open(opts: &'a Options) -> Result<Self, String> {
@@ -1320,6 +1322,7 @@ impl<'a> Session<'a> {
             tab,
             browser: Some(browser),
             opts,
+            started,
         })
     }
 }
@@ -1358,6 +1361,11 @@ impl Transport for Session<'_> {
         self.tab.set_cancel(cancel);
     }
     fn navigate(&mut self, origin: &str) -> Result<(), String> {
+        // On a slow computer the old pages come a moment later. Only before the first page is
+        // loaded: later, another page can be the person's sign-in.
+        if self.started {
+            self.tab.close_other_pages();
+        }
         self.tab.navigate(origin)
     }
     fn download_origin(
@@ -1733,6 +1741,8 @@ mod launch_tests {
         cleanup.close();
         assert!(existing_port(&opts.profile_dir).is_none());
         let mut third = Session::open(&opts).unwrap();
+        // The old page can come late on a slow computer.
+        thread::sleep(Duration::from_secs(3));
         assert_eq!(visit(&mut third, "document.cookie"), "on=1");
         let pages: Value =
             serde_json::from_str(&http(third.tab.port, "GET", "/json/list").unwrap()).unwrap();

@@ -254,6 +254,7 @@ fn read_listing(
             }
             return Err(cut_off(seen.len(), &reason));
         }
+        f.found(list.documents.len());
         // No folder is inside itself: this is the account's own list again.
         if folder.is_some_and(|(id, _)| lists(&page, id)) {
             return Ok(Listing::NotTheFolder);

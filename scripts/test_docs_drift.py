@@ -177,8 +177,8 @@ class DocsDriftTests(unittest.TestCase):
         # Never printed, so not documented for readers of the command line's output.
         hidden = r'    ///[^\n]*(?:never sent to the caller|command line leaves it out)[^\n]*\n(?:    ///[^\n]*\n)*    (\w+)'
         not_printed = set(re.findall(hidden, events))
-        self.assertEqual(not_printed, {'Waiting', 'LongBreak', 'Overview'})
-        self.assertRegex(cli, r'if matches!\(&e, Event::Overview\(_\)\) \{\s+return;')
+        self.assertEqual(not_printed, {'Waiting', 'LongBreak', 'Overview', 'Now', 'Held', 'BrowserOpened'})
+        self.assertRegex(cli, r'if matches!\(&e, Event::Overview\(_\) \| Event::Now\(_\)\) \{\s+return;')
         rows = dict(re.findall(r'^\| `(\w+)` \| (.*?) \|$',
                                doc.split('## JSON output', 1)[1].split('Texts, paths', 1)[0], re.M))
         expected = set()

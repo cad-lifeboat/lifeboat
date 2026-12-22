@@ -110,8 +110,7 @@ button.link { background: none; border: 0; padding: 0; color: var(--navy); text-
 .progress { display: flex; align-items: center; gap: 12px; margin: 8px 0 12px; }
 .bar { flex: 1; height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
 .fill { height: 100%; width: 0; background: var(--navy); transition: width .2s; }
-.bar.indeterminate .fill { width: 30%; animation: slide 1.2s infinite ease-in-out; }
-@keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+.bar[hidden] + .progress-text { text-align: left; }
 .progress-text { color: var(--muted); min-width: 9em; text-align: right; font-variant-numeric: tabular-nums; }
 .progress-text:empty { display: none; }
 
@@ -198,6 +197,9 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-controls button { min-height: 48px; padding: 10px 15px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
 .r-controls button.calm { background: var(--navy); color: var(--panel); border-color: var(--navy); font-weight: 600; }
 .r-now .r-next { font-size: 21px; font-weight: 650; margin: 0 0 18px; font-variant-numeric: tabular-nums; }
+.r-now .r-right-now { font-size: 19px; font-weight: 600; line-height: 1.4; min-height: 2.8em; margin: 0 0 14px; font-variant-numeric: tabular-nums; }
+.r-right-now .label { display: block; font-size: 13px; font-weight: 550; color: var(--muted); }
+.r-now .r-last { font-size: 15px; margin: 0 0 18px; }
 .r-controls button.big { font-size: 20px; padding: 8px 30px; }
 .r-document { font-size: 21px; font-weight: 650; margin: 0; }
 .r-part { color: var(--muted); font-size: 16px; margin: 2px 0 0; }
@@ -209,7 +211,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-time { font-size: 17px; margin-bottom: 0; }
 #r-folder-row { margin-bottom: 0; }
 .r-list { list-style: none; margin: 0; padding: 0; }
-.r-list li { display: flex; gap: 10px; padding: 5px 0; font-size: 16px; }
+.r-list li { display: flex; gap: 10px; margin: 0; padding: 5px 0; max-height: none; overflow: visible; font-size: 16px; }
 .r-list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .r-list .mark { width: 1.2em; text-align: center; color: var(--muted); }
 .r-list .when { color: var(--muted); }
@@ -218,6 +220,8 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-list .begun .mark, .r-list .now .mark, .r-list .now .when { color: var(--navy); }
 .r-list .later .what { color: var(--muted); }
 .r-list .failed .mark, .r-list .failed .when { color: var(--accent); }
+#r-history { max-height: 260px; overflow: auto; }
+#r-history .what span { display: block; color: var(--muted); font-size: 14px; }
 #r-list { max-height: 340px; overflow: auto; margin-top: 10px; }
 .r-failures ul { list-style: none; padding: 0; margin: 0 0 14px; }
 .r-failures li { padding: 8px 0; border-bottom: 1px solid var(--line); }

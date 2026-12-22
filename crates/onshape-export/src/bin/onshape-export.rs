@@ -314,7 +314,12 @@ fn plain_event(e: &Event) -> String {
         }
         Event::Paused { until } => format!("Paused until {until}"),
         // For a window, or inside the export only: never printed.
-        Event::Overview(_) | Event::Waiting { .. } | Event::LongBreak => String::new(),
+        Event::Overview(_)
+        | Event::Now(_)
+        | Event::Held { .. }
+        | Event::BrowserOpened
+        | Event::Waiting { .. }
+        | Event::LongBreak => String::new(),
         Event::Saved { path } => format!("Saved {}", path.display()),
         Event::Checked {
             checked,
@@ -488,8 +493,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let output_error = std::cell::Cell::new(None);
     let output_cancel = cancel.clone();
     let on_event = |e: Event| {
-        // One large snapshot for a window; the other events say the same line by line.
-        if matches!(&e, Event::Overview(_)) {
+        // Snapshots for a window; the other events say the same line by line.
+        if matches!(&e, Event::Overview(_) | Event::Now(_)) {
             return;
         }
         match &e {

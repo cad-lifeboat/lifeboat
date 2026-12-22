@@ -2077,6 +2077,114 @@ test('no connection is its own reason', async () => {
   assert.equal(text('r-next'), 'Next try: within a minute');
 });
 
+// The line "Right now", at a second of the test's own clock. T is when the work began.
+const T = Date.parse('2026-12-22T15:00:00Z');
+async function watching(now, view) {
+  const run = await running(undefined, view);
+  if (now) run.send({ type: 'now', doing: 'load_step', since: T, heard: T, answered: false, bytes: 0, attempt: 1, attempts: 5, gives_up: T + 60000, retry_at: null, found: null, ...now });
+  return { ...run, at: seconds => { run.a.run(`renderSeconds(${T + seconds * 1000})`); return run.text('r-doing'); } };
+}
+
+test('the page says what is done right now and counts every second by itself', async () => {
+  const { a, send, at, text, shown } = await watching({ bytes: 3565158, heard: T + 11000 });
+  assert.equal(at(12), 'Downloading the STEP file of Jaw: 3.4 MB, 12 seconds');
+  assert.equal(at(13), 'Downloading the STEP file of Jaw: 3.4 MB, 13 seconds');
+  assert.ok(shown('r-right-now') && !shown('r-last'));
+  const says = now => { send({ type: 'now', since: T, heard: T + 39000, answered: true, bytes: 0, attempt: 1, attempts: 5, ...now }); return at(40); };
+  assert.equal(says({ doing: 'make_step' }), 'Onshape is making the STEP file of Jaw: 40 seconds so far; big parts take a few minutes');
+  assert.equal(says({ doing: 'make_assembly' }), 'Onshape is making the STEP file of the assembly Jaw: 40 seconds so far; big parts take a few minutes');
+  assert.equal(says({ doing: 'tabs' }), 'Looking at what is in Vise: 40 seconds');
+  for (const doing of ['sign_in', 'list', 'document', 'tabs', 'geometry', 'make_step', 'load_step', 'make_assembly', 'load_assembly', 'make_drawing', 'load_drawing', 'file', 'connect']) {
+    assert.doesNotMatch(says({ doing }), /Working with Onshape|undefined|null/, doing);
+  }
+  // Long work still shows its seconds, and the line ends with the export.
+  assert.equal(at(3725), 'Checking the connection to Onshape: 1 h 2 min 5 s');
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
+  a.run(`renderSeconds(${T})`);
+  assert.ok(!shown('r-right-now'));
+  assert.doesNotMatch(text('r-doing'), /undefined/);
+});
+
+test('the seconds are not read aloud, the headline is', () => {
+  for (const id of ['r-right-now', 'r-next', 'r-last']) assert.match(html, new RegExp(`id="${id}"[^>]*aria-live="off"`));
+  const spoken = html.split('id="r-now"')[1].split('</div>')[0];
+  assert.match(spoken, /aria-live="polite"[\s\S]*r-headline/);
+  assert.doesNotMatch(spoken, /r-doing/);
+});
+
+test('no answer for 30 seconds is said, with the next try and its number', async () => {
+  const { send, at } = await watching({});
+  assert.equal(at(29), 'Downloading the STEP file of Jaw: 29 seconds');
+  assert.equal(at(45), 'No answer from Onshape for 45 seconds. Trying again in 15 seconds (try 2 of 5)');
+  assert.equal(at(61), 'No answer from Onshape for 1 minute 1 second. Trying again now (try 2 of 5)');
+  const last = { type: 'now', doing: 'load_step', since: T, heard: T, answered: false, attempt: 5, attempts: 5, gives_up: T + 60000 };
+  send(last);
+  assert.equal(at(45), 'No answer from Onshape for 45 seconds. This is the last try; it ends in 15 seconds');
+  // An answered one waits for nobody, and a new byte ends the silence.
+  send({ ...last, answered: true });
+  assert.doesNotMatch(at(45), /No answer/);
+  send({ ...last, heard: T + 40000, bytes: 2097152 });
+  assert.equal(at(45), 'Downloading the STEP file of Jaw: 2.0 MB, 45 seconds');
+  send({ ...last, attempt: 1, attempts: 4, retry_at: T + 49000 });
+  assert.equal(at(45), 'The connection to Onshape failed. Trying again in 4 seconds (try 2 of 4)');
+});
+
+test('nothing slides, and nothing is promised for shortly', () => {
+  const code = css + ['app.js', 'run.js', 'index.html'].map(name => fs.readFileSync(__dirname + '/' + name, 'utf8')).join('');
+  assert.doesNotMatch(code, /indeterminate|slide|\bshortly\b/);
+});
+
+test('looking for documents shows how many were found and no bar', async () => {
+  const { a, send, at } = await watching({ doing: 'list', found: 214, answered: true }, { step: 'count', part: undefined, document: { n: 0, total: 214, name: '' }, saved: 0, skipped: 0 });
+  assert.equal(at(8), 'Looking for your documents: 214 found so far, 8 seconds');
+  assert.equal(a.el('r-where.progress').hidden, true);
+  // Afterwards the bar moves by what is saved: a failure does not move it.
+  send({ ...VIEW, document: { ...VIEW.document, total: 100 }, saved: 30, skipped: 10, failed: 20 });
+  assert.equal(a.el('r-where.progress').hidden, false);
+  assert.equal(a.el('r-where.fill').style.width, '40%');
+});
+
+test('the last saved tab and what happened stand on the page, newest first', async () => {
+  const history = [
+    { at: T, what: 'saved', name: 'P05f' }, { at: T - 1, what: 'failed', name: 'P04', detail: 'It has an error in Onshape.' },
+    { at: T - 2, what: 'waited', detail: 'onshape', seconds: 720 }, { at: T - 3, what: 'tried_again' }, { at: T - 4, what: 'signed_in' },
+    { at: T - 5, what: 'sign_in_needed' }, { at: T - 6, what: 'browser_opened' }, { at: T - 7, what: 'held', detail: 'Paused by a test on this computer' },
+    ...Array.from({ length: 15 }, () => ({ at: T - 9, what: 'saved', name: 'Old' })),
+  ];
+  const { a, at, text, shown } = await watching({}, { last_saved: { name: 'P05f', at: T }, history });
+  at(125);
+  assert.equal(text('r-last'), 'Last saved: P05f, 2 minutes ago');
+  at(0);
+  assert.equal(text('r-last'), 'Last saved: P05f, just now');
+  assert.ok(shown('r-happened'));
+  const rows = a.el('r-history').children;
+  assert.equal(rows.length, 20);
+  assert.deepEqual(rows.slice(0, 8).map(row => row.children[1].textContent), ['Saved P05f', 'Could not save P04', 'Waited for Onshape, 12 minutes', 'Tried again', 'You signed in to Onshape', 'Onshape asked for your sign-in', 'Opened the browser window again', 'Paused by a test on this computer']);
+  assert.equal(rows[1].children[1].children[0].textContent, 'It has an error in Onshape.');
+  assert.match(rows[0].children[2].textContent, /\d:\d\d/);
+});
+
+test('every wait says since when, and a pause by another program is never called the internet', async () => {
+  const { send, at, text } = await watching(null, { state: 'waiting', wait: { kind: 'held', since: T, reason: 'Paused by a test on this computer' } });
+  assert.match(at(245), /^Waiting since .*\d:\d\d.*, 4 minutes 5 seconds so far$/);
+  assert.equal(text('r-headline'), 'Paused by a test on this computer');
+  assert.equal(text('r-next'), 'Goes on as soon as that program allows it');
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'held', since: T, reason: 'Paused by a test on this computer', until: '2026-12-22T15:20:00Z' } });
+  at(245);
+  assert.match(text('r-next'), /^Goes on: .*, in 15 minutes 55 seconds$/);
+  send({ ...VIEW, state: 'sign_in', history: [{ at: T, what: 'sign_in_needed' }] });
+  assert.equal(at(65), 'Waiting for your sign-in, 1 minute 5 seconds so far');
+});
+
+test('after Pause the line shows what is still being finished, then since when it is paused', async () => {
+  const { a, send, at } = await watching({ bytes: 1048576 });
+  await a.el('r-pause').click();
+  assert.equal(at(5), 'Downloading the STEP file of Jaw: 1.0 MB, 5 seconds');
+  send({ type: 'now', doing: 'load_step', since: T, heard: T, answered: true, attempt: 1, attempts: 5 });
+  a.run(`runPausedAt = ${T}`);
+  assert.match(at(70), /^Paused by you since .*, 1 minute 10 seconds so far$/);
+});
+
 test('Pause and Resume act at once and never stop the export', async () => {
   const { a, calls, send, text } = await running();
   await a.el('r-pause').click();
@@ -2438,9 +2546,10 @@ test('progress without a known total says how many items are done and claims no 
   a.run("handleEvent({type:'progress', n:3, total:0})");
   assert.equal(a.el('o-run.progress-text').textContent, '3 items so far');
   assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], undefined);
-  assert.equal(a.el('o-run.bar').classList.contains('indeterminate'), true);
+  assert.equal(a.el('o-run.bar').hidden, true);
   a.run("handleEvent({type:'progress', n:4, total:8})");
   assert.equal(a.el('o-run.progress-text').textContent, '4 of 8 items');
+  assert.equal(a.el('o-run.bar').hidden, false);
   assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], '50');
 });
 

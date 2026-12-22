@@ -18,6 +18,74 @@ impl Sink for std::fs::File {
     }
 }
 
+/// Tells the window what arrives, at most once a second.
+struct Watched<'a> {
+    file: &'a mut std::fs::File,
+    now: overview::Now,
+    events: &'a dyn Fn(Event),
+    clock: &'a dyn Clock,
+    told: Duration,
+}
+impl std::io::Write for Watched<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(bytes)?;
+        self.now.bytes += n as u64;
+        self.now.heard = overview::millis(self.clock.now());
+        self.now.gives_up = Some(self.now.heard + SILENCE_MS);
+        let at = self.clock.monotonic();
+        if at.saturating_sub(self.told) >= Duration::from_secs(1) {
+            self.told = at;
+            (self.events)(Event::Now(self.now.clone()));
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+impl Sink for Watched<'_> {
+    fn restart(&mut self) -> std::io::Result<()> {
+        self.now.bytes = 0;
+        self.file.restart()
+    }
+}
+
+/// How long the browser page waits for the next bytes: `stallMs` in its script.
+pub(crate) const SILENCE_MS: u64 = 120_000;
+/// Tries of one request before a longer wait.
+const TRIES: u32 = 4;
+
+/// What a request is for, in the words of [`overview::Now`]. `before`: the work it may go on with.
+fn doing(path: &str, before: &'static str) -> &'static str {
+    if path == SESSION {
+        "sign_in"
+    } else if path == "/documents" || path.starts_with("/globaltreenodes") {
+        "list"
+    } else if path.ends_with("/export/step") {
+        "make_step"
+    } else if path.starts_with("/drawings/") {
+        "make_drawing"
+    } else if path.starts_with("/assemblies/") && path.ends_with("/translations") {
+        "make_assembly"
+    } else if path.starts_with("/translations/") {
+        before
+    } else if path.contains("/externaldata/") {
+        match before {
+            "make_assembly" | "load_assembly" => "load_assembly",
+            "make_drawing" | "load_drawing" => "load_drawing",
+            _ => "load_step",
+        }
+    } else if path.starts_with("/blobelements/") {
+        "file"
+    } else if path.starts_with("/partstudios/") || path.starts_with("/elements/") {
+        "geometry"
+    } else if path.ends_with("/elements") {
+        "tabs"
+    } else {
+        "document"
+    }
+}
+
 impl Sink for Vec<u8> {
     fn restart(&mut self) -> std::io::Result<()> {
         self.clear();
@@ -148,6 +216,8 @@ pub struct Fetcher<'a> {
     /// then hears of it at once, not after the wait.
     pub(crate) watch_sign_in: bool,
     pub pause_request: Option<Arc<AtomicBool>>,
+    pub(crate) hold_file: Option<std::path::PathBuf>,
+    now: overview::Now,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -196,6 +266,8 @@ impl<'a> Fetcher<'a> {
             live_interval: None,
             watch_sign_in: false,
             pause_request: None,
+            hold_file: None,
+            now: Default::default(),
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -414,19 +486,78 @@ impl<'a> Fetcher<'a> {
                 (self.events)(Event::Step {
                     text: "The browser window is open again.".into(),
                 });
+                (self.events)(Event::BrowserOpened);
                 return Ok(());
             }
             self.sleep(Duration::from_secs(5))?;
         }
     }
-    /// Wait here for as long as the person has paused the export.
+    /// Tells the window about a request that is sent now.
+    fn asking(&mut self, doing: &'static str, attempt: u32) {
+        let at = overview::millis(self.clock.now());
+        // Asking whether a file is made yet belongs to making it.
+        let goes_on = doing == self.now.doing && (attempt > 1 || doing.starts_with("make_"));
+        self.now = overview::Now {
+            doing,
+            since: if goes_on { self.now.since } else { at },
+            heard: at,
+            attempt,
+            attempts: TRIES,
+            gives_up: Some(at + SILENCE_MS),
+            found: self.now.found.filter(|_| doing == "list"),
+            ..Default::default()
+        };
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    fn answered(&mut self) {
+        self.now.heard = overview::millis(self.clock.now());
+        self.now.answered = true;
+        self.now.gives_up = None;
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    fn trying_again(&mut self, d: Duration) {
+        self.now.retry_at = Some(overview::millis(self.clock.now() + d));
+        self.now.gives_up = None;
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    /// So many documents of the account's list are known.
+    pub(crate) fn found(&mut self, documents: usize) {
+        self.now.found = Some(documents);
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    /// Why another program on this computer holds the export, and until when.
+    fn held(&self) -> Option<(String, Option<SystemTime>)> {
+        let bytes = std::fs::read(self.hold_file.as_ref()?).ok()?;
+        let hold: Value = serde_json::from_slice(&bytes).ok()?;
+        let reason: String = hold["reason"].as_str()?.chars().take(200).collect();
+        let until = hold["until"]
+            .as_u64()
+            .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)));
+        (until.is_none_or(|until| until > self.clock.now())).then_some((reason, until))
+    }
+    /// Wait here for as long as the person has paused the export, or another program holds it.
     pub(crate) fn while_paused(&mut self) -> Result<(), String> {
         let since = self.clock.monotonic();
-        while self
-            .pause_request
-            .as_ref()
-            .is_some_and(|pause| pause.load(Ordering::Relaxed))
-        {
+        let mut shown = None;
+        loop {
+            let held = self.held();
+            if held != shown {
+                match &held {
+                    Some((reason, until)) => (self.events)(Event::Held {
+                        reason: reason.clone(),
+                        until: until.map(time::iso),
+                    }),
+                    None => self.waiting("", None),
+                }
+                shown = held;
+            }
+            let paused = self
+                .pause_request
+                .as_ref()
+                .is_some_and(|pause| pause.load(Ordering::Relaxed));
+            if shown.is_none() && !paused {
+                break;
+            }
             self.sleep(Duration::from_millis(200))?;
         }
         // The list of documents may have changed meanwhile.
@@ -456,10 +587,12 @@ impl<'a> Fetcher<'a> {
             count: self.requests,
         });
         let origin = format!("https://{}", self.host);
+        self.asking("connect", 1);
         let result = self
             .transport
             .call_origin(&origin, "GET", SESSION, "", None, false);
         self.check()?;
+        self.answered();
         if result.as_ref().is_ok_and(not_loaded) {
             // A failure shows as another page that did not load.
             let _ = self.load_page();
@@ -768,9 +901,22 @@ impl<'a> Fetcher<'a> {
             (self.events)(Event::Request {
                 count: self.requests,
             });
+            self.asking(doing(path, self.now.doing), network.max(server) + 1);
             let result = if let Some(file) = output.as_deref_mut() {
-                self.transport
-                    .download_origin(&format!("https://{}", self.host), path, file)
+                let mut file = Watched {
+                    file,
+                    now: self.now.clone(),
+                    events: self.events,
+                    clock: self.clock,
+                    told: self.clock.monotonic(),
+                };
+                let result = self.transport.download_origin(
+                    &format!("https://{}", self.host),
+                    path,
+                    &mut file,
+                );
+                self.now = file.now;
+                result
             } else {
                 self.transport.call_origin(
                     &format!("https://{}", self.host),
@@ -807,14 +953,20 @@ impl<'a> Fetcher<'a> {
                         return Err("Could not reach Onshape after three retries. Check your connection and try again.".into());
                     }
                     (self.events)(Event::Step {
-                        text: "Waiting for the connection to Onshape. Retrying shortly.".into(),
+                        text: format!(
+                            "The connection to Onshape failed. Trying again in {} s.",
+                            2u64.pow(network + 1)
+                        ),
                     });
-                    self.sleep(Duration::from_secs(2u64.pow(network + 1)))?;
+                    let wait = Duration::from_secs(2u64.pow(network + 1));
+                    self.trying_again(wait);
+                    self.sleep(wait)?;
                     network += 1;
                     continue;
                 }
                 Err(e) => return Err(public_diagnostic(&e)),
             };
+            self.answered();
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
                 if let Some(delay) = raw.filter(|d| *d > Duration::from_secs(900)) {
@@ -931,6 +1083,7 @@ impl<'a> Fetcher<'a> {
                             ),
                         });
                     }
+                    self.trying_again(asked.max(backoff));
                     self.pause(asked.max(backoff))?;
                     server += 1;
                     continue;

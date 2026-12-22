@@ -72,6 +72,16 @@ pub enum Event {
         #[serde(skip_serializing_if = "Option::is_none")]
         until: Option<String>,
     },
+    /// Internal, never sent to the caller of an export: another program holds the export.
+    Held {
+        reason: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<String>,
+    },
+    /// Internal, never sent to the caller of an export: the browser window is open again.
+    BrowserOpened,
+    /// What is done right now, for a window: see [`overview::Now`]. The command line leaves it out.
+    Now(overview::Now),
     /// Internal, never sent to the caller of an export.
     /// The short pauses did not help, so a longer break for Onshape's limit begins.
     LongBreak,
@@ -166,6 +176,8 @@ pub struct Options {
     pub keep_browser_open: bool,
     /// While this is true, nothing is asked of Onshape. The browser stays as it is.
     pub pause: Option<Arc<AtomicBool>>,
+    /// Another program on this computer holds the export with this file: see `docs/hold.md`.
+    pub hold_file: Option<PathBuf>,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
@@ -188,6 +200,7 @@ impl Options {
             headless: false,
             keep_browser_open: false,
             pause: None,
+            hold_file: None,
             window_geometry: None,
             save_step: true,
             save_drawings: true,
@@ -533,6 +546,7 @@ fn export_source(
         headless: opts.headless,
         keep_browser_open: opts.keep_browser_open,
         pause: opts.pause.clone(),
+        hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
         save_drawings: opts.save_drawings,
@@ -545,7 +559,7 @@ fn export_source(
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
     let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
-    let report = std::cell::RefCell::new(overview::Report::default());
+    let report = std::cell::RefCell::new(overview::Report::new(clock));
     let show = |can_wait: bool| {
         let event = report.borrow_mut().event(clock.monotonic(), can_wait);
         if let Some(event) = event {
@@ -565,6 +579,22 @@ fn export_source(
             Event::LongBreak => {
                 report.borrow_mut().long_break(break_length.get());
                 return;
+            }
+            Event::Held { reason, until } => {
+                report
+                    .borrow_mut()
+                    .held(reason, until.clone(), clock.monotonic());
+                show(false);
+                return;
+            }
+            Event::BrowserOpened => {
+                report.borrow_mut().browser_opened();
+                show(false);
+                return;
+            }
+            Event::Now(now) if now.retry_at.is_some() => {
+                report.borrow_mut().tried_again();
+                show(true);
             }
             _ => {}
         }
@@ -592,6 +622,7 @@ fn export_source(
     f.live_interval = opts.live_interval.clone();
     f.watch_sign_in = opts.keep_browser_open && opts.wait_for_allowance;
     f.pause_request = opts.pause.clone();
+    f.hold_file = opts.hold_file.clone();
     f.own_list = matches!(source, Source::Owned(_));
     f.listing = f.own_list;
     let run = (|| -> Result<(), String> {
@@ -2467,6 +2498,8 @@ mod listing_tests {
 mod http_retry_tests;
 #[cfg(test)]
 mod random_unattended_tests;
+#[cfg(test)]
+mod right_now_tests;
 #[cfg(test)]
 mod unattended_tests;
 

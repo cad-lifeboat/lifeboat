@@ -115,6 +115,13 @@ impl Exporter for Library {
         // Closed only by the person, or when the app quits: closing it can end the sign-in.
         options.keep_browser_open = true;
         options.pause = Some(self.pause.clone());
+        // Only the window's own export: a job has its own requester.
+        if self.pace.is_some() {
+            options.hold_file = self
+                .profile_dir
+                .parent()
+                .map(|dir| dir.join("onshape-hold.json"));
+        }
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
         options.save_drawings = request.drawings;
@@ -311,7 +318,7 @@ impl History {
         }
         // A job status already contains its entire saved list, and an overview all documents.
         // Retain only the latest snapshot instead of hundreds of copies of the growing list.
-        if !matches!(kind.as_str(), "job_status" | "overview") {
+        if !matches!(kind.as_str(), "job_status" | "overview" | "now") {
             self.recent.push_back(event.clone());
             if self.recent.len() > 500 {
                 self.recent.pop_front();

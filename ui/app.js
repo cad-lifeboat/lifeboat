@@ -99,12 +99,13 @@ function setProgress(root, done, total, text) {
   bar.setAttribute('aria-valuetext', text || 'In progress');
   if (total) {
     bar.setAttribute('aria-valuenow', Math.max(0, Math.min(100, Math.round(100 * done / total))));
-    bar.classList.remove('indeterminate');
+    bar.hidden = false;
     fill.style.width = Math.min(100, Math.round((100 * done) / total)) + '%';
   } else {
     bar.removeAttribute('aria-valuenow');
-    bar.classList.add('indeterminate');
-    fill.style.width = '';
+    // Without a total nobody knows how far it is, so there is no bar: only the text.
+    bar.hidden = true;
+    fill.style.width = '0%';
   }
   const progressText = root.querySelector('.progress-text');
   progressText.setAttribute('aria-live', 'polite');
@@ -750,7 +751,9 @@ function beginRun(job) {
   clearFailedItems();
   onshapeRunning = true;
   runView = null;
+  runNow = null;
   runPaused = false;
+  runPausedAt = 0;
   $('o-view').hidden = true;
   $('r-stop').disabled = false;
   runPanelShown = true;
@@ -847,7 +850,6 @@ function endRun(state, text) {
   $('o-paused').hidden = true;
   $('o-run').querySelector('.progress').hidden = state !== 'done' && !hasSavedFiles && !countedProgress;
   const bar = $('o-run').querySelector('.bar');
-  bar.classList.remove('indeterminate');
   if (state === 'done') {
     $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '. Open the folder to see your files or choose Export more.');
     setProgress($('o-run'), 1, 1, 'Complete');
@@ -966,8 +968,12 @@ function handleEvent(ev) {
       runView = ev;
       showRun();
       break;
+    case 'now':
+      runNow = ev;
+      renderSeconds();
+      break;
     case 'pause':
-      runPaused = ev.paused;
+      setPaused(ev.paused);
       showRun();
       break;
     case 'ended':

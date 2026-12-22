@@ -346,7 +346,7 @@ fn short_network_drop_retries_and_announces_wait() {
     assert!(events
         .borrow()
         .iter()
-        .any(|e| matches!(e, Event::Step { text } if text.contains("Retrying"))));
+        .any(|e| matches!(e, Event::Step { text } if text.contains("Trying again in 2 s"))));
 }
 
 #[test]
