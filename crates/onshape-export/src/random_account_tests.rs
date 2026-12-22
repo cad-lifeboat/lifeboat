@@ -867,7 +867,9 @@ impl<'a> Account<'a> {
             Fault::DeleteDuringLimit => self.started.len() > 1,
             _ => false,
         });
-        let trouble = summary.failed + summary.folders_not_opened > 0;
+        // A document that was listed and then deleted is reported as failed.
+        let deleted = usize::from(matches!(self.started[..], [Fault::DeleteDuringLimit]));
+        let trouble = summary.failed > deleted || summary.folders_not_opened > 0;
         if moved || trouble || summary.stopped || summary.halted.is_some() {
             return;
         }
