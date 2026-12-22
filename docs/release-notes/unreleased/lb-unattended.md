@@ -1,1 +1,0 @@
-- An Onshape export that waits by itself now also carries on after a lost connection (for up to 24 hours), a closed browser window, a limit reported by a STEP translation, and an edit to a document during the export. If it still has to stop, it shows how many items were really saved.
