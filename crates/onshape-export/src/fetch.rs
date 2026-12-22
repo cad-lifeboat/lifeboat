@@ -310,9 +310,11 @@ impl<'a> Fetcher<'a> {
         });
         loop {
             self.check()?;
-            if self.restarts >= 3 {
+            // Left alone, keep trying: an update or a busy computer can take a while.
+            let patience = if self.wait_for_allowance { 60 } else { 3 };
+            if self.restarts >= patience {
                 return Err(format!(
-                    "{WINDOW_CLOSED}, and opening it again failed three times. Click Resume to try again."
+                    "{WINDOW_CLOSED}, and opening it again did not work. Click Resume to try again."
                 ));
             }
             self.restarts += 1;
@@ -322,7 +324,11 @@ impl<'a> Fetcher<'a> {
                 });
                 return Ok(());
             }
-            self.sleep(Duration::from_secs(5))?;
+            self.sleep(if self.restarts < 3 {
+                Duration::from_secs(5)
+            } else {
+                MINUTE
+            })?;
         }
     }
     /// Wait here for as long as the person has paused the export.
@@ -780,7 +786,9 @@ impl<'a> Fetcher<'a> {
         }
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
+        let mut looks = 0;
         loop {
+            looks += 1;
             let body = self.text("GET", "/users/sessioninfo", "", None)?;
             if !body.trim().is_empty() {
                 self.account = account_label(&body);
@@ -793,7 +801,8 @@ impl<'a> Fetcher<'a> {
                 self.announce_sign_in();
                 announced = true;
             }
-            self.sleep(Duration::from_secs(5))?;
+            // Often for the first 10 minutes. Then the person is away.
+            self.sleep(Duration::from_secs(if looks < 120 { 5 } else { 30 }))?;
         }
     }
     pub fn text(&mut self, m: &str, p: &str, q: &str, b: Option<Value>) -> Result<String, String> {

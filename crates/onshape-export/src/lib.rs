@@ -1308,6 +1308,8 @@ mod listing_tests {
 
 #[cfg(test)]
 mod http_retry_tests;
+#[cfg(test)]
+mod unattended_tests;
 
 #[cfg(test)]
 mod failure_summary_tests {
