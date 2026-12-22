@@ -664,7 +664,7 @@ impl<'a> Fetcher<'a> {
         mut output: Option<&mut std::fs::File>,
     ) -> Result<Option<String>, String> {
         let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
-        let mut signed_in_again = false;
+        let (mut sign_ins, mut signed_in) = (0, UNIX_EPOCH);
         let group = format!("{}{}", self.host, endpoint_group(path));
         loop {
             self.check()?;
@@ -859,12 +859,19 @@ impl<'a> Fetcher<'a> {
                 if path == "/users/sessioninfo" {
                     return Ok(Some(String::new()));
                 }
-                if signed_in_again {
+                // Refused again right after signing in: no access. Later, after a wait, the
+                // sign-in may have ended again.
+                let since = self
+                    .clock
+                    .now()
+                    .duration_since(signed_in)
+                    .unwrap_or_default();
+                if sign_ins == 5 || sign_ins > 0 && since < MINUTE {
                     return Err(refused_message(&self.account));
                 }
-                signed_in_again = true;
                 self.announce_sign_in();
                 self.wait_for_sign_in(true)?;
+                (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
             }
             if r.status == 429 || over_limit {
@@ -939,6 +946,7 @@ impl<'a> Fetcher<'a> {
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
         let (mut looks, mut tries) = (0, 0);
+        let began = self.clock.now();
         loop {
             looks += 1;
             let body = match self.text("GET", "/users/sessioninfo", "", None) {
@@ -952,6 +960,9 @@ impl<'a> Fetcher<'a> {
             if !body.trim().is_empty() {
                 self.account = account_label(&body);
                 self.user_id = account_id(&body);
+                // A wait like any other: the list of documents may have changed meanwhile.
+                let waited = self.clock.now().duration_since(began).unwrap_or_default();
+                self.pauses += usize::from(waited >= MINUTE);
                 if announced {
                     self.waiting("", None);
                 }

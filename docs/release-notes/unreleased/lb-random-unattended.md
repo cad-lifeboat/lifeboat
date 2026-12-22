@@ -1,0 +1,1 @@
+- **A sign-in that ends during a long wait**: you're asked to sign in again, also when it happens twice to the same item, instead of the item failing as refused. If signing in takes a while during the reading of your document list, the list is read once more.
