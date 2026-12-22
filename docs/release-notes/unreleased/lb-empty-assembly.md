@@ -1,0 +1,1 @@
+- **Empty assemblies**: a new Onshape document starts with an empty assembly tab. It no longer leaves a STEP file without any shape, which looked like a failed design. The tab counts as done, with the note "empty assembly".

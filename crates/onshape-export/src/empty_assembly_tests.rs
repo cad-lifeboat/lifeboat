@@ -1,0 +1,234 @@
+use super::*;
+use std::cell::RefCell;
+
+const ID: &str = "0123456789abcdef01234567";
+const ASM: &str = "abcdef0123456789abcdef01";
+
+/// An assembly with nothing in it: one product and its origin.
+const EMPTY: &str = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+FILE_NAME('Assembly 1','2026-01-01T00:00:00',(''),(''),'','','');
+FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF { 1 0 10303 442 1 1 4 }'));
+ENDSEC;
+DATA;
+#1=APPLICATION_CONTEXT('managed model based 3d engineering');
+#2=APPLICATION_PROTOCOL_DEFINITION('international standard','ap242',2014,#1);
+#3=PRODUCT_CONTEXT('',#1,'mechanical');
+#4=PRODUCT('Assembly 1','it''s (empty); #99','',(#3));
+#5=PRODUCT_DEFINITION_FORMATION('','',#4);
+#6=PRODUCT_DEFINITION_CONTEXT('part definition',#1,'design');
+#7=PRODUCT_DEFINITION('design','',#5,#6);
+#8=PRODUCT_DEFINITION_SHAPE('','',#7);
+#9=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#10=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#11=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#12=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-07),#9,'distance_accuracy_value','');
+#13=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#12))
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#9,#10,#11))REPRESENTATION_CONTEXT('',''));
+/* the origin */
+#14=CARTESIAN_POINT('',(0.,0.,0.));
+#15=DIRECTION('',(0.,0.,1.));
+#16=DIRECTION('',(1.,0.,0.));
+#17=AXIS2_PLACEMENT_3D('',#14,#15,#16);
+#18=SHAPE_REPRESENTATION('',(#17),#13);
+#19=SHAPE_DEFINITION_REPRESENTATION(#8,#18);
+#20=PRODUCT_RELATED_PRODUCT_CATEGORY('part','',(#4));
+ENDSEC;
+END-ISO-10303-21;
+";
+
+/// The empty file with more entries in its data section.
+fn with(entries: &str) -> String {
+    EMPTY.replace("ENDSEC;\nEND-ISO", &format!("{entries}\nENDSEC;\nEND-ISO"))
+}
+
+#[test]
+fn only_a_whole_file_without_shape_is_empty() {
+    assert!(assembly::is_empty_step(EMPTY.as_bytes()));
+    assert!(assembly::is_empty_step(
+        EMPTY.replace('\n', "\r\n").as_bytes()
+    ));
+    let one_part = with("#30=MANIFOLD_SOLID_BREP('Part 1',#31);");
+    let sub_assemblies = with(
+        "#30=PRODUCT('Sub','','',(#3));\n#31=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#7,#7,$);",
+    );
+    let placed = with("#30=ITEM_DEFINED_TRANSFORMATION('','',#17,#17);");
+    let surfaces = with("#30=SHELL_BASED_SURFACE_MODEL('',(#31));");
+    let wires = with("#30=GEOMETRIC_CURVE_SET('',(#31));");
+    let unknown = with("#30=SOMETHING_NEW('');");
+    let part_of_several = with("#30=(PRODUCT_CONTEXT()SOMETHING_NEW());");
+    let lone_point = EMPTY.replace("(#17),#13", "(#17,#14),#13");
+    let second_product = with("#30=PRODUCT('Other','','',(#3));");
+    for kept in [
+        one_part,
+        sub_assemblies,
+        placed,
+        surfaces,
+        wires,
+        unknown,
+        part_of_several,
+        lone_point,
+        second_product,
+    ] {
+        assert!(!assembly::is_empty_step(kept.as_bytes()), "{kept}");
+    }
+    for damaged in [
+        "",
+        "assembly placed parts",
+        "ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n",
+        &EMPTY[..EMPTY.len() - 20],
+        &EMPTY.replace("#1=APPLICATION_CONTEXT('", "#1=APPLICATION_CONTEXT("),
+        &EMPTY.replace("#18=SHAPE_REPRESENTATION('',(#17),#13);", "#18=;"),
+        &EMPTY.replace("(#8,#18);", "(#8,#18;"),
+        &EMPTY.replace("/* the origin */", "/* the origin"),
+        &format!("{EMPTY}more"),
+    ] {
+        assert!(!assembly::is_empty_step(damaged.as_bytes()), "{damaged}");
+    }
+}
+
+struct Server {
+    step: String,
+    revision: &'static str,
+    calls: Vec<String>,
+}
+impl Transport for Server {
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.calls.push(path.to_owned());
+        let text = if path.ends_with("/elements") {
+            json!([{"id":ASM,"name":"Assembly 1","elementType":"ASSEMBLY"}]).to_string()
+        } else if path.ends_with("currentmicroversion") {
+            json!({"microversion":self.revision}).to_string()
+        } else if path.starts_with("/assemblies/") {
+            json!({"requestState":"DONE","resultExternalDataIds":["assembly"]}).to_string()
+        } else if path.ends_with("/externaldata/assembly") {
+            self.step.clone()
+        } else {
+            "{}".into()
+        };
+        Ok(Response {
+            status: 200,
+            text,
+            retry_after: None,
+            remaining: None,
+        })
+    }
+}
+impl Server {
+    fn new(step: &str) -> Self {
+        Self {
+            step: step.to_owned(),
+            revision: "mid",
+            calls: Vec::new(),
+        }
+    }
+    /// How often the assembly was asked to be translated or downloaded since the last look.
+    fn asked(&mut self) -> usize {
+        std::mem::take(&mut self.calls)
+            .iter()
+            .filter(|path| path.starts_with("/assemblies/") || path.contains("/externaldata/"))
+            .count()
+    }
+}
+
+struct Still;
+impl Clock for Still {
+    fn now(&self) -> SystemTime {
+        UNIX_EPOCH
+    }
+    fn sleep(&self, _: Duration) {}
+}
+
+fn run(opts: &Options, server: &mut Server) -> (Summary, Vec<Event>) {
+    let events = RefCell::new(Vec::new());
+    let summary = export_with_transport(
+        &[format!(
+            "https://cad.onshape.com/documents/{ID}/w/{ID}/e/{ASM}"
+        )],
+        opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        server,
+        &Still,
+    )
+    .unwrap();
+    (summary, events.into_inner())
+}
+
+fn options() -> (PathBuf, Options) {
+    let dir = super::tests::dir();
+    let mut opts = Options::new(dir.join("profile"), dir.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("state"));
+    (dir, opts)
+}
+
+fn step_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().contains(".step"))
+        .count()
+}
+
+#[test]
+fn an_empty_assembly_is_done_without_a_file_and_not_asked_for_again() {
+    let (dir, opts) = options();
+    let mut server = Server::new(EMPTY);
+    let (summary, events) = run(&opts, &mut server);
+    assert_eq!((summary.saved, summary.failed, summary.skipped), (1, 0, 0));
+    assert_eq!(server.asked(), 2);
+    assert_eq!(step_files(&dir), 0);
+    assert!(events.iter().any(|e| matches!(e, Event::Step { text }
+        if text == "Assembly 1: empty assembly, so there is no STEP file for it.")));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::Error { .. } | Event::Saved { .. } | Event::FailedItem { .. }
+    )));
+    let page = events.iter().rev().find_map(|e| match e {
+        Event::Overview(page) => Some((page.saved, page.failed)),
+        _ => None,
+    });
+    assert_eq!(page, Some((1, 0)));
+
+    let (summary, _) = run(&opts, &mut server);
+    assert_eq!((summary.saved, summary.failed, summary.skipped), (0, 0, 1));
+    assert_eq!(server.asked(), 0);
+
+    // An edited tab is asked for again, and saved when it holds something now.
+    server.revision = "later";
+    server.step = with("#30=MANIFOLD_SOLID_BREP('Part 1',#31);");
+    assert_eq!(run(&opts, &mut server).0.saved, 1);
+    assert_eq!(server.asked(), 2);
+    assert_eq!(step_files(&dir), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_saved_by_an_older_version_stays() {
+    let (dir, opts) = options();
+    let path = dir.join("old.step");
+    std::fs::write(&path, EMPTY).unwrap();
+    std::fs::write(
+        dir.join("state"),
+        json!([{"document":ID,"element":ASM,"microversion":"mid","path":path,
+            "file_size":EMPTY.len()}])
+        .to_string(),
+    )
+    .unwrap();
+    let mut server = Server::new(EMPTY);
+    let (summary, _) = run(&opts, &mut server);
+    assert_eq!((summary.saved, summary.skipped), (0, 1));
+    assert_eq!(server.asked(), 0);
+    assert_eq!(std::fs::read(&path).unwrap(), EMPTY.as_bytes());
+    assert!(!dir.join("state.empty").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -39,6 +39,37 @@ impl std::ops::DerefMut for HostedRecord {
         &mut self.record
     }
 }
+/// Assembly tabs that hold nothing, so there is no file to record: host, document, tab, and
+/// revision. Kept beside the progress file, which lists only files.
+#[derive(Default)]
+pub(crate) struct Empties {
+    path: Option<PathBuf>,
+    tabs: HashSet<[String; 4]>,
+}
+impl Empties {
+    /// A missing or damaged list is an empty one: those tabs are asked for again.
+    pub(crate) fn load(state_file: Option<&Path>) -> Self {
+        let path = state_file.map(|state_file| {
+            let mut name = state_file.as_os_str().to_os_string();
+            name.push(".empty");
+            PathBuf::from(name)
+        });
+        let tabs = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { path, tabs }
+    }
+    pub(crate) fn contains(&self, host: &str, d: &str, e: &str, m: &str) -> bool {
+        self.tabs.contains(&[host, d, e, m].map(str::to_owned))
+    }
+    pub(crate) fn add(&mut self, host: &str, d: &str, e: &str, m: &str) -> Result<(), String> {
+        self.tabs.insert([host, d, e, m].map(str::to_owned));
+        store(self.path.as_deref(), &self.tabs)
+    }
+}
+
 const UNREADABLE: &str = "The list of saved files could not be read completely. Saved files are kept; some may be saved again under a new name.";
 
 #[derive(Default)]
