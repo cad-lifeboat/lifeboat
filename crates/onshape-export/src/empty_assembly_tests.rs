@@ -38,6 +38,44 @@ ENDSEC;
 END-ISO-10303-21;
 ";
 
+/// As Onshape wrote it in a real export (2026-12-22), without its texts: the origin is also shown
+/// as a mapped item of the assembly itself.
+const REAL: &str = "ISO-10303-21;
+HEADER;
+FILE_DESCRIPTION((''),'2;1');
+ENDSEC;
+DATA;
+#3=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));
+#4=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#3);
+#5=(CONVERSION_BASED_UNIT('',#4)NAMED_UNIT(#6)PLANE_ANGLE_UNIT());
+#6=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);
+#7=(NAMED_UNIT(*)SI_UNIT($,.STERADIAN.)SOLID_ANGLE_UNIT());
+#8=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));
+#9=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.000000E-03),#8,'','');
+#10=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#9))
+GLOBAL_UNIT_ASSIGNED_CONTEXT((#8,#5,#7))REPRESENTATION_CONTEXT('',''));
+#12=CARTESIAN_POINT('',(0.,0.,0.));
+#13=DIRECTION('',(0.,0.,1.));
+#14=DIRECTION('',(1.,0.,0.));
+#15=AXIS2_PLACEMENT_3D('',#12,#13,#14);
+#16=SHAPE_REPRESENTATION('',(#15),#10);
+#27=MAPPED_ITEM('',#26,#15);
+#26=REPRESENTATION_MAP(#15,#16);
+#28=APPLICATION_CONTEXT('');
+#29=APPLICATION_PROTOCOL_DEFINITION('','',2022,#28);
+#30=PRODUCT_CONTEXT('',#28,'');
+#31=PRODUCT_DEFINITION_CONTEXT('',#28,'');
+#24=PRODUCT('','','',(#30));
+#32=PRODUCT_RELATED_PRODUCT_CATEGORY('','',(#24));
+#33=PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE('','',#24,.NOT_KNOWN.);
+#25=PRODUCT_DEFINITION('','',#33,#31);
+#23=PRODUCT_DEFINITION_SHAPE('','',#25);
+#34=SHAPE_DEFINITION_REPRESENTATION(#23,#16);
+#11=DRAUGHTING_MODEL('',(#27),#10);
+ENDSEC;
+END-ISO-10303-21;
+";
+
 /// The empty file with more entries in its data section.
 fn with(entries: &str) -> String {
     EMPTY.replace("ENDSEC;\nEND-ISO", &format!("{entries}\nENDSEC;\nEND-ISO"))
@@ -46,6 +84,7 @@ fn with(entries: &str) -> String {
 #[test]
 fn only_a_whole_file_without_shape_is_empty() {
     assert!(assembly::is_empty_step(EMPTY.as_bytes()));
+    assert!(assembly::is_empty_step(REAL.as_bytes()));
     assert!(assembly::is_empty_step(
         EMPTY.replace('\n', "\r\n").as_bytes()
     ));
