@@ -347,11 +347,15 @@ fn a_limit_reported_for_a_drawing_waits_once_and_then_fails_only_that_drawing() 
     for (refusals, outcome) in [(1, (3, 0, 0)), (2, (2, 0, 1))] {
         let dir = tmp_dir("waiting-translation");
         let clock = TestClock::new();
-        let mut starts = 0;
+        let (mut starts, mut limited) = (0, false);
         let tabs = vec![file(), drawing("one"), drawing("two")];
         let mut account = Account::new(&clock, tabs, |path, _| {
+            if limited && path == "/users/sessioninfo" {
+                return answer(429, String::new(), None);
+            }
             starts += usize::from(path.starts_with("/drawings/"));
-            if path.starts_with("/drawings/") && starts <= refusals {
+            limited = path.starts_with("/drawings/") && starts <= refusals;
+            if limited {
                 failed_translation()
             } else {
                 None
@@ -444,8 +448,8 @@ fn a_window_closed_while_the_list_is_read_is_opened_again_or_ends_the_run() {
 fn a_list_longer_than_three_allowances_is_read_and_exported() {
     let dir = tmp_dir("waiting-long-list");
     let clock = TestClock::new();
-    // The first run saves all files. The second only finds them saved, and asks for the revision
-    // again after each wait: more than three allowances without a saved item.
+    // The first run saves all files. The second only finds them saved: more than three allowances
+    // without a saved item.
     for outcome in [(35, 0, 0), (0, 35, 0)] {
         let mut account = Account::new(&clock, vec![file()], |_, _| None);
         account.documents = 35;
@@ -459,11 +463,13 @@ fn a_list_longer_than_three_allowances_is_read_and_exported() {
         let run = run(&dir, &mut account, &clock, true, true);
         assert_eq!(run.outcome(), outcome, "{:?}", run.summary.halted);
         assert_eq!(run.halted, Value::Null);
-        assert!(run.waits() > 9, "{}", run.waits());
+        assert!(run.waits() > 7, "{}", run.waits());
         assert_eq!(
             run.count("Start again for all your documents with the same folder"),
             run.waits()
         );
+        // The number of items is not known while documents are still looked at.
+        assert!(run.count("saved so far. Carries on at") > 0);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -484,9 +490,9 @@ fn a_long_list_that_stops_at_the_reserve_waits_a_day_each_time() {
     let run = run(&dir, &mut account, &clock, true, true);
     assert_eq!(run.outcome(), (45, 0, 0), "{:?}", run.summary.halted);
     assert_eq!(run.halted, Value::Null);
-    // The list alone needs four allowances. No wait is one of the hourly tries.
+    // No wait is one of the hourly tries.
     let waits = run.waits();
-    assert!((5..9).contains(&waits), "{waits}");
+    assert!((4..9).contains(&waits), "{waits}");
     assert!(clock.monotonic() >= 24 * HOUR * waits as u32);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -513,7 +519,8 @@ fn a_list_that_does_not_move_ends_after_two_waits() {
         });
         account.documents = 15;
         let run = run(&dir, &mut account, &clock, true, true);
-        assert_eq!(run.outcome(), (0, 0, 0));
+        // What was looked at is saved.
+        assert_eq!(run.outcome(), (looked_at.unwrap_or(0), 0, 0));
         assert_eq!(run.halted, "limit");
         assert!(run
             .summary
@@ -531,8 +538,12 @@ fn a_list_that_does_not_move_ends_after_two_waits() {
 fn a_translation_limit_that_stays_ends_a_run_over_the_whole_account() {
     let dir = tmp_dir("waiting-list-translations");
     let clock = TestClock::new();
+    let mut limited = false;
     let mut account = Account::new(&clock, vec![drawing("sheet")], |path, _| {
-        if path.starts_with("/drawings/") {
+        if limited && path == "/users/sessioninfo" {
+            answer(429, String::new(), None)
+        } else if path.starts_with("/drawings/") {
+            limited = true;
             failed_translation()
         } else {
             None
@@ -544,5 +555,175 @@ fn a_translation_limit_that_stays_ends_a_run_over_the_whole_account() {
     assert_eq!(run.outcome(), (0, 0, 2));
     assert_eq!(run.halted, "limit");
     assert_eq!(run.waits(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn files(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|n| json!({"id": format!("f{n}"), "name": format!("{n}.txt"), "elementType": "BLOB"}))
+        .collect()
+}
+
+#[test]
+fn five_lasting_server_errors_stop_the_run_only_when_nothing_else_works() {
+    // Whether Onshape answers other requests, whether waiting is on, and what comes of it.
+    for (works, wait, outcome) in [
+        (true, false, (2, 0, 6)),
+        (true, true, (2, 0, 6)),
+        (false, false, (0, 0, 5)),
+    ] {
+        let dir = tmp_dir("waiting-lasting-500");
+        let clock = TestClock::new();
+        let mut started = false;
+        let mut account = Account::new(&clock, files(8), |path, _| {
+            let broken = (0..6).any(|n| path.ends_with(&format!("/e/f{n}")));
+            started |= broken;
+            let refused = broken || started && !works && path == "/users/sessioninfo";
+            if refused {
+                answer(500, String::new(), None)
+            } else {
+                None
+            }
+        });
+        let run = run(&dir, &mut account, &clock, wait, false);
+        assert_eq!(run.outcome(), outcome, "{works} {wait}");
+        let halted = if works { Value::Null } else { json!("network") };
+        assert_eq!(run.halted, halted, "{works} {wait}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn five_refused_items_stop_the_run_although_each_document_can_be_listed() {
+    let dir = tmp_dir("waiting-refused-items");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock, vec![file()], |path, _| {
+        if path.starts_with("/blobelements/") {
+            answer(400, String::new(), None)
+        } else {
+            None
+        }
+    });
+    account.documents = 8;
+    let run = run(&dir, &mut account, &clock, false, true);
+    assert_eq!(run.outcome(), (0, 0, 5));
+    assert_eq!(run.halted, "other");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_fault_of_the_list_is_waited_out_for_up_to_one_hour() {
+    for (seconds, saved, halted) in [
+        (60, 1, Value::Null),
+        (3000, 1, Value::Null),
+        (1_000_000, 0, json!("list_incomplete")),
+    ] {
+        let dir = tmp_dir("waiting-list-503");
+        let clock = TestClock::new();
+        let mut account = Account::new(&clock, vec![file()], |path, now| {
+            if path == "/documents" && now < Duration::from_secs(seconds) {
+                answer(503, String::new(), None)
+            } else {
+                None
+            }
+        });
+        let run = run(&dir, &mut account, &clock, true, true);
+        assert_eq!(run.outcome(), (saved, 0, 0), "{seconds}");
+        assert_eq!(run.halted, halted, "{seconds}");
+        assert!(clock.monotonic() < 2 * HOUR);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_document_that_moves_in_the_list_during_a_wait_is_found() {
+    let dir = tmp_dir("waiting-list-moved");
+    let clock = TestClock::new();
+    let mut reads = 0;
+    let mut account = Account::new(&clock, vec![file()], |path, _| {
+        if path != "/documents" {
+            return None;
+        }
+        let page = |documents: &[usize], more: bool| {
+            let items: Vec<Value> = documents
+                .iter()
+                .map(|n| {
+                    json!({"id": id(*n), "name": format!("Doc {n}"),
+                        "defaultWorkspace": {"id": id(1000 + n)}})
+                })
+                .collect();
+            let next = more.then_some("https://cad.onshape.com/api/documents?filter=0&offset=20");
+            answer(200, json!({"items": items, "next": next}).to_string(), None)
+        };
+        reads += 1;
+        match reads {
+            1 => page(&[0, 1], true),
+            // Document 0 is deleted during this wait, so document 2 moves to the first page.
+            2 => limit(7200),
+            3 => page(&[3], false),
+            4 => page(&[1, 2], true),
+            5 => page(&[3], false),
+            _ => panic!("the list is read at most twice"),
+        }
+    });
+    let run = run(&dir, &mut account, &clock, true, true);
+    assert_eq!(run.outcome(), (4, 0, 0));
+    assert_eq!(run.halted, Value::Null);
+    // The wait says that the list is not kept.
+    assert_eq!(run.count("is then read from the start"), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_tab_added_during_a_wait_is_saved() {
+    let dir = tmp_dir("waiting-new-tab");
+    let clock = TestClock::new();
+    let mut edited = false;
+    let mut account = Account::new(&clock, files(2), |path, _| {
+        if path.starts_with("/blobelements/") && !edited {
+            edited = true;
+            return limit(7200);
+        }
+        if edited && path.ends_with("/currentmicroversion") {
+            return revision("edited");
+        }
+        if path.ends_with("/m/edited/elements") {
+            let mut tabs = files(3);
+            tabs.push(drawing("sheet"));
+            return answer(200, Value::Array(tabs).to_string(), None);
+        }
+        None
+    });
+    let run = run(&dir, &mut account, &clock, true, false);
+    // The first two files once each, the new file, and the new drawing.
+    assert_eq!(run.outcome(), (4, 0, 0));
+    assert_eq!(account.count("/blobelements/"), 3);
+    assert!(dir.join("2.txt").is_file());
+    assert!(dir.join("Doc - sheet.pdf").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_run_that_ends_while_documents_are_looked_at_keeps_what_it_saved() {
+    let dir = tmp_dir("waiting-early-end");
+    let clock = TestClock::new();
+    let last = id(2);
+    let mut account = Account::new(&clock, vec![file()], |path, _| {
+        if path.contains(&last) {
+            limit(7200)
+        } else {
+            None
+        }
+    });
+    account.documents = 3;
+    let first = run(&dir, &mut account, &clock, false, true);
+    assert_eq!(first.outcome(), (2, 0, 0));
+    assert_eq!(first.halted, "limit");
+    assert_eq!(first.count("carries on where it stopped"), 1);
+    let mut account = Account::new(&clock, vec![file()], |_, _| None);
+    account.documents = 3;
+    let second = run(&dir, &mut account, &clock, false, true);
+    assert_eq!(second.outcome(), (1, 2, 0));
+    assert_eq!(account.count("/blobelements/"), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }

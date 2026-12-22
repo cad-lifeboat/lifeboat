@@ -180,9 +180,10 @@ fn export_outcome(
     }
     if failed > 0 && !stopped {
         return Err(format!(
-            "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
+            "Saved {}; {} could not be saved. Run it again to retry them. {} in the output folder has the reason for each.",
             plural(saved, "tab"),
-            failed
+            failed,
+            onshape_export::FAILED_LIST
         ));
     }
     Ok(())
@@ -230,7 +231,7 @@ pub struct WindowEvent {
 }
 
 // Keep the request once, recent diagnostics, and the state needed to rebuild
-// the current screen. Saved paths must survive eviction of recent events.
+// the current screen. Saved paths and failed items must survive eviction of recent events.
 #[derive(Default)]
 struct History {
     sequence: usize,
@@ -258,7 +259,7 @@ impl History {
         self.sequence += 1;
         event.sequence = self.sequence;
         let kind = event.event["type"].as_str().unwrap_or("").to_owned();
-        if matches!(kind.as_str(), "saved" | "no_step") {
+        if matches!(kind.as_str(), "saved" | "no_step" | "failed_item") {
             self.saved.push(event.clone());
         } else {
             self.latest.insert(kind.clone(), event.clone());
@@ -628,6 +629,27 @@ mod tests {
     }
 
     #[test]
+    fn failed_items_survive_a_long_run() {
+        let mut history = History::default();
+        for _ in 0..3 {
+            history.push(event("failed_item"));
+        }
+        for _ in 0..20_000 {
+            history.push(event("request"));
+        }
+        for _ in 0..800 {
+            history.push(event("failed_item"));
+        }
+        let failed = history
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.event["type"] == "failed_item")
+            .count();
+        assert_eq!(failed, 803);
+    }
+
+    #[test]
     fn new_run_clears_history_without_reusing_sequences() {
         let mut history = History::default();
         let previous = history.push(event("saved")).sequence;
@@ -750,7 +772,7 @@ mod tests {
             let result = summary_outcome(&summary);
             let message = result.as_ref().unwrap_err();
             assert!(message.contains(&format!("\n{total} failed: Onshape refused access.")));
-            assert!(message.contains("lifeboat-onshape.log"));
+            assert!(message.contains("lifeboat-onshape-failed.txt"));
             assert_eq!(
                 ended_event(result.clone(), false)["message"],
                 message.as_str()
@@ -763,7 +785,7 @@ mod tests {
     fn outcome_failures_ask_for_a_rerun() {
         let e = export_outcome(1, 2, false, None).unwrap_err();
         assert!(e.starts_with("Saved 1 tab; 2 could not be saved."));
-        assert!(e.contains("lifeboat-onshape.log"));
+        assert!(e.contains("lifeboat-onshape-failed.txt"));
     }
 
     #[test]

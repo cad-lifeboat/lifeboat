@@ -22,6 +22,7 @@ fn own_names(opts: &Options) -> Vec<String> {
     let journal = state.map(resume::journal);
     [
         Some(Path::new("lifeboat-onshape.log")),
+        Some(Path::new(run_log::FAILED_LIST)),
         state,
         journal.as_deref(),
     ]

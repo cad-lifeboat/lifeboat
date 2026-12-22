@@ -600,8 +600,20 @@ async function startOnshape(request) {
   }
 }
 
+// Every item that was not saved stays listed: the status line shows only the newest error.
+function clearFailedItems() {
+  $('o-failed').hidden = true;
+  $('o-failed-list').textContent = '';
+}
+function showFailedItem(ev) {
+  const name = [ev.document, ev.tab].filter(Boolean).join(', ');
+  $('o-failed-list').appendChild(resultRow(name + ': ' + ev.reason, ev.link || name));
+  $('o-failed').hidden = false;
+}
+
 let countedProgress = false;
 function beginRun(job) {
+  clearFailedItems();
   onshapeRunning = true;
   countedProgress = false;
   onshapeSaved = 0;
@@ -779,7 +791,10 @@ function handleEvent(ev) {
       countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
       $('o-paused').hidden = true;
-      setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' items');
+      setProgress($('o-run'), ev.n, ev.total, ev.total ? ev.n + ' of ' + ev.total + ' items' : ev.n + ' items so far');
+      break;
+    case 'failed_item':
+      showFailedItem(ev);
       break;
     case 'paused':
       $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';

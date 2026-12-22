@@ -117,6 +117,8 @@ pub struct Fetcher<'a> {
     window_saved: usize,
     /// The export of the account's own list, which can need several waits before the first item.
     pub(crate) own_list: bool,
+    /// That list is being read: nothing of it is kept when the run ends now.
+    pub(crate) listing: bool,
     /// Steps through that list since the last wait: see [`Fetcher::advanced`].
     window_steps: usize,
     last_reset: Option<SystemTime>,
@@ -163,6 +165,7 @@ impl<'a> Fetcher<'a> {
             total_items: None,
             window_saved: 0,
             own_list: false,
+            listing: false,
             window_steps: 0,
             last_reset: None,
             wait_ended: None,
@@ -264,10 +267,18 @@ impl<'a> Fetcher<'a> {
         } else {
             "with the same links and folder"
         };
+        let saved = match self.total_items {
+            Some(total) => format!("{} of {total} saved.", self.saved_items),
+            None => format!("{} saved so far.", self.saved_items),
+        };
+        let closing = if self.listing {
+            "Closing the app is safe, but the list of your documents is then read from the start."
+        } else {
+            "Closing the app is safe."
+        };
         let text = format!(
-            "{} of {} saved. Carries on at {}.{}{} The computer must be on and the app open. Closing the app is safe. Start again {again} to carry on.",
-            self.saved_items, self.total_items.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-            time::iso(until), estimate,
+            "{saved} Carries on at {}.{estimate}{} The computer must be on and the app open. {closing} Start again {again} to carry on.",
+            time::iso(until),
             if stated { "" } else { " Onshape gave no time, so this assumes its limit is per day." }
         );
         (self.events)(Event::Step { text: text.clone() });
@@ -336,7 +347,7 @@ impl<'a> Fetcher<'a> {
         self.transport.navigate(&format!("https://{}/", self.host))
     }
     /// One cheap request that works whenever Onshape can be reached: who is signed in.
-    fn reachable(&mut self) -> Result<bool, String> {
+    fn ask_session(&mut self) -> Result<Result<Response, String>, String> {
         if let Some(last) = self.last {
             let elapsed = self.clock.monotonic().saturating_sub(last);
             self.sleep(self.interval.saturating_sub(elapsed))?;
@@ -352,15 +363,36 @@ impl<'a> Fetcher<'a> {
             .transport
             .call_origin(&origin, "GET", SESSION, "", None, false);
         self.check()?;
-        Ok(match result {
-            Ok(r) if not_loaded(&r) => {
-                // A failure shows as another page that did not load.
-                let _ = self.load_page();
-                false
-            }
-            Ok(r) => r.status < 500,
+        if result.as_ref().is_ok_and(not_loaded) {
+            // A failure shows as another page that did not load.
+            let _ = self.load_page();
+        }
+        Ok(result)
+    }
+    fn reachable(&mut self) -> Result<bool, String> {
+        Ok(match self.ask_session()? {
+            Ok(r) => !not_loaded(&r) && r.status < 500,
             Err(e) => !network_error(&e, true),
         })
+    }
+    /// Whether Onshape gives this account an answer right now. Then a fault or a limit reported
+    /// for one item is not the whole account's.
+    pub(crate) fn session_works(&mut self) -> Result<bool, String> {
+        Ok(self
+            .ask_session()?
+            .is_ok_and(|r| (200..300).contains(&r.status) && r.remaining != Some(0)))
+    }
+    /// Waits before the same page of the account's list is asked for again.
+    pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
+        (self.events)(Event::Step {
+            text: format!(
+                "Onshape did not send a page of your document list. Trying again in {} min.",
+                d.as_secs().div_ceil(60)
+            ),
+        });
+        self.pause(d)?;
+        self.waits += 1;
+        Ok(())
     }
     /// After the quick tries failed. False: Onshape answers another request, so the fault lies in
     /// this one. True: Onshape could not be reached, and now it can.
@@ -770,6 +802,12 @@ pub(crate) fn ends_run(error: &str) -> bool {
         .any(|start| error.starts_with(start))
 }
 
+/// Whether Onshape failed to answer this request at all, also inside an assembly's or drawing's
+/// message.
+pub(crate) fn server_fault(error: &str) -> bool {
+    error.contains("Onshape is unavailable") || error.contains("Could not reach Onshape")
+}
+
 fn browser_gone(error: &str) -> bool {
     error.starts_with(WINDOW_CLOSED) || error.starts_with("The Onshape tab was closed")
 }
@@ -922,6 +960,9 @@ pub(crate) fn endpoint_group(path: &str) -> String {
 /// Why a translation was given up. The leading space lets it follow the sentence that names the item.
 pub(crate) const TRANSLATION_TIMED_OUT: &str =
     " Translation timed out after 10 minutes. Try again.";
+/// Only the message of [`translation_failure`] says this. A refused request says it differently.
+const WITHIN_A_DAY: &str = "Onshape resets it within a day. ";
+
 /// How the message ends when Onshape ran a translation and it failed.
 pub(crate) const TRANSLATION_FAILED: &str = "(Onshape answered FAILED)";
 
@@ -929,7 +970,7 @@ pub(crate) fn translation_failure(job: &Value) -> String {
     let reason = job["failureReason"].as_str().unwrap_or("");
     let diagnostic = public_diagnostic(reason);
     if limit_message(reason) || reason.to_lowercase().contains("limit") {
-        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; Onshape resets it within a day. {diagnostic}")
+        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; {WITHIN_A_DAY}{diagnostic}")
     } else {
         format!(
             "{diagnostic} (Onshape answered {})",
@@ -938,12 +979,20 @@ pub(crate) fn translation_failure(job: &Value) -> String {
     }
 }
 
-/// The message of [`translation_failure`] for a limit that is still reported after a wait.
-pub(crate) fn item_limit(error: &str) -> String {
-    let reason = error.rsplit_once("within a day. ").map_or("", |(_, r)| r);
-    format!("Onshape still reported a limit for this item after a wait. {reason}")
-        .trim_end()
-        .to_owned()
+/// Whether a translation failed with a text about a limit: the account's, or this item's size.
+pub(crate) fn translation_limit(error: &str) -> bool {
+    error.starts_with(LIMIT_REACHED) && error.contains(WITHIN_A_DAY)
+}
+
+/// The message of [`translation_failure`] for a limit of this item only.
+pub(crate) fn item_limit(error: &str, waited: bool) -> String {
+    let reason = error.split_once(WITHIN_A_DAY).map_or("", |(_, r)| r);
+    let what = if waited {
+        "Onshape still reported a limit for this item after a wait."
+    } else {
+        "Onshape reported a limit for this item but answers other requests."
+    };
+    format!("{what} {reason}").trim_end().to_owned()
 }
 
 /// Remote diagnostics can contain echoed headers and signed URLs. Suppress the entire
@@ -988,8 +1037,8 @@ pub(crate) fn only_this_item(error: &str) -> bool {
             "sent a damaged PDF file",
             "returned an empty PDF file",
             "The document changed while it was being exported",
-            "still reported a limit for this item",
             TRANSLATION_TIMED_OUT.trim_start(),
+            "reported a limit for this item",
         ]
         .iter()
         .any(|text| error.contains(text))

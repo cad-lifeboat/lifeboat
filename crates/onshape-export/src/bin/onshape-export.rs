@@ -72,13 +72,15 @@ const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FIL
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
 FILE contains one Onshape document link per line; blank lines are ignored.
 --all exports every document you own on cad.onshape.com, instead of links. It prints
-their number first. A large account can take several days of Onshape's daily allowance:
-add --wait-for-allowance to carry on by itself. The state file defaults to the app's in DIR.
+their number first. One workspace of each document is saved, the one Onshape opens by default.
+A large account can take several days of Onshape's daily allowance: add --wait-for-allowance
+to carry on by itself. The state file defaults to the app's in DIR.
 Missing output folders are created. -- ends options before links.
 --help (-h) and --version (-V) exit successfully anywhere before --.
-Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
-3 sign-in did not complete, 4 browser not found, 5 other export error,
-130 stopped (Ctrl-C, or the program reading the output closed it).
+Items that failed are listed by name in lifeboat-onshape-failed.txt in the output folder.
+Exit codes: 0 done, 1 not everything was exported (a failed item, a folder that did not open),
+2 invalid arguments or output folder, 3 sign-in did not complete, 4 browser not found,
+5 other export error, 130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
@@ -256,6 +258,8 @@ fn prepare_output(out: &std::path::Path) -> Result<(), String> {
 fn plain_event(e: &Event) -> String {
     match e {
         Event::Step { text } => text.clone(),
+        // The total is unknown until every document was looked at.
+        Event::Progress { n, total: 0 } => format!("{n} tabs done"),
         Event::Progress { n, total } => format!("{n}/{total} tabs done"),
         Event::Request { count } => format!("Request {count}"),
         Event::Allowance { remaining, .. } => {
@@ -293,14 +297,23 @@ fn plain_event(e: &Event) -> String {
         Event::Saved { path } => format!("Saved {}", path.display()),
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
         Event::Error { plain } => plain.clone(),
+        // The reason follows in the error.
+        Event::FailedItem { document, tab, .. } if tab.is_empty() => {
+            format!("Not saved: {document}.")
+        }
+        Event::FailedItem { document, tab, .. } => format!("Not saved: {document}, {tab}."),
         Event::Finished {
             saved,
             failed,
             stopped,
+            folders_not_opened,
             not_saved,
             ..
         } => {
             let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
+            if *folders_not_opened > 0 {
+                line += &format!(", folders not opened: {folders_not_opened}");
+            }
             if !not_saved.is_empty() {
                 line += &format!(", not saved: {}", onshape_export::not_saved_text(not_saved));
             }
@@ -328,6 +341,11 @@ fn exit_code(
     } else {
         0
     }
+}
+/// A halt (daily allowance, refusals, disk) leaves items unexported, and documents in a folder that
+/// could not be opened are not even counted: not a success.
+fn incomplete(summary: &onshape_export::Summary) -> bool {
+    summary.failed > 0 || summary.halted.is_some() || summary.folders_not_opened > 0
 }
 fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
     writeln!(writer, "{line}")
@@ -484,10 +502,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let browser_missing = result.as_ref().err().is_some_and(|e| {
         e == "Install Google Chrome, or use Microsoft Edge, then open this app again."
     });
-    // A halt (daily allowance, refusals, disk) leaves items unexported: not a success.
-    let failed = result
-        .as_ref()
-        .is_ok_and(|s| s.failed > 0 || s.halted.is_some());
+    let failed = result.as_ref().is_ok_and(incomplete);
     Ok(exit_code(
         failed,
         stopped,
@@ -607,6 +622,7 @@ fn main() {
             renamed: 0,
             stopped: false,
             halted: None,
+            folders_not_opened: 0,
             not_saved: Default::default(),
         });
         let line = if json {
@@ -650,6 +666,7 @@ mod tests {
             renamed: 0,
             stopped: false,
             halted: None,
+            folders_not_opened: 0,
             not_saved: Default::default(),
         };
         let mut stdout = Vec::new();
@@ -685,6 +702,12 @@ mod tests {
                 part_studio: name.into(),
             },
             Event::Error { plain: name.into() },
+            Event::FailedItem {
+                document: name.into(),
+                tab: name.into(),
+                reason: name.into(),
+                link: LINK.into(),
+            },
             Event::Finished {
                 saved: 1,
                 failed: 2,
@@ -692,6 +715,7 @@ mod tests {
                 renamed: 0,
                 stopped: true,
                 halted: Some("limit"),
+                folders_not_opened: 1,
                 not_saved: [("drawing".to_owned(), 2)].into(),
             },
         ];
@@ -726,7 +750,9 @@ mod tests {
                 assert_eq!(value["exit_code"], 130);
                 assert_eq!(value["halted"], "limit");
                 assert_eq!(value["not_saved"]["drawing"], 2);
-                assert!(plain_event(&event).ends_with(", not saved: 2 drawing tabs"));
+                assert_eq!(value["folders_not_opened"], 1);
+                assert!(plain_event(&event)
+                    .ends_with(", folders not opened: 1, not saved: 2 drawing tabs"));
             }
         }
     }
@@ -1052,6 +1078,43 @@ mod tests {
         assert_eq!(exit_code(true, false, false, false, true), 5);
     }
     #[test]
+    fn a_failure_a_halt_or_a_folder_not_opened_is_not_a_success() {
+        use onshape_export::Summary;
+        assert!(!incomplete(&Summary::default()));
+        for summary in [
+            Summary {
+                failed: 1,
+                ..Default::default()
+            },
+            Summary {
+                halted: Some("limit".into()),
+                ..Default::default()
+            },
+            Summary {
+                folders_not_opened: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(incomplete(&summary));
+        }
+    }
+    #[test]
+    fn progress_and_failed_items_read_well_in_plain_output() {
+        let progress = |n, total| plain_event(&Event::Progress { n, total });
+        assert_eq!(progress(3, 0), "3 tabs done");
+        assert_eq!(progress(3, 7), "3/7 tabs done");
+        let failed = |tab: &str| {
+            plain_event(&Event::FailedItem {
+                document: "Gearbox".into(),
+                tab: tab.into(),
+                reason: "No access.".into(),
+                link: LINK.into(),
+            })
+        };
+        assert_eq!(failed(""), "Not saved: Gearbox.");
+        assert_eq!(failed("Housing"), "Not saved: Gearbox, Housing.");
+    }
+    #[test]
     fn closed_pipe_is_an_error_instead_of_a_panic() {
         struct Closed;
         impl io::Write for Closed {
@@ -1095,6 +1158,12 @@ mod tests {
             Event::Error {
                 plain: "Could not save".into(),
             },
+            Event::FailedItem {
+                document: "Gearbox".into(),
+                tab: String::new(),
+                reason: "Could not save".into(),
+                link: LINK.into(),
+            },
             Event::Finished {
                 renamed: 2,
                 skipped: 0,
@@ -1102,6 +1171,7 @@ mod tests {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                folders_not_opened: 0,
                 not_saved: Default::default(),
             },
         ];
@@ -1115,6 +1185,7 @@ mod tests {
             "saved",
             "no_step",
             "error",
+            "failed_item",
             "finished",
         ];
         for (event, kind) in events.into_iter().zip(types) {

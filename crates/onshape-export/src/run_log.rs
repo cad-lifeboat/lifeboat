@@ -6,6 +6,11 @@ use std::{
 };
 
 pub(crate) const LIMIT: usize = 1024 * 1024;
+/// The list of what the latest export could not save. Unlike the log, it has names in it.
+pub const FAILED_LIST: &str = "lifeboat-onshape-failed.txt";
+const FAILED_HEADER: &str = "This file contains the names of your documents and tabs: keep it on your computer. It lists what the latest export could not save. The next export replaces it.\nDocument\tTab\tReason\tLink\n";
+const FAILED_NOTICE: &str =
+    "Could not write lifeboat-onshape-failed.txt. The export goes on without that list.";
 const NOTICE: &str = "Could not write the export log. Export will continue without logging.";
 
 pub(crate) struct RunLog<'a> {
@@ -14,6 +19,8 @@ pub(crate) struct RunLog<'a> {
     lock: Option<(File, std::path::PathBuf)>,
     size: usize,
     events: &'a dyn Fn(Event),
+    /// Failed items in the local list so far, or None when it cannot be written.
+    failed: Option<usize>,
 }
 
 impl<'a> RunLog<'a> {
@@ -43,6 +50,8 @@ impl<'a> RunLog<'a> {
                 file.seek(SeekFrom::End(0))?;
                 size as usize
             };
+            // The list of an earlier run says nothing about this one.
+            let _ = std::fs::remove_file(folder.join(FAILED_LIST));
             Ok((lock, file, size))
         })();
         match opened {
@@ -51,6 +60,7 @@ impl<'a> RunLog<'a> {
                 lock: Some((lock, folder.join("lifeboat-onshape.log.lock"))),
                 size,
                 events,
+                failed: Some(0),
             },
             Err(_) => {
                 events(Event::Step {
@@ -61,6 +71,7 @@ impl<'a> RunLog<'a> {
                     lock: None,
                     size: 0,
                     events,
+                    failed: None,
                 }
             }
         }
@@ -79,6 +90,38 @@ impl<'a> RunLog<'a> {
         file.write_all(tail)?;
         file.set_len(tail.len() as u64)?;
         Ok(tail.len())
+    }
+
+    /// Adds a document, tab, reason, and link to the local list, which is made at the first one.
+    pub(crate) fn failed_item(&mut self, columns: [&str; 4]) {
+        let (Some(count), Some((_, lock))) = (self.failed, &self.lock) else {
+            return;
+        };
+        let line = columns
+            .map(|column| column.replace(|c: char| c.is_control(), " "))
+            .join("\t");
+        let result = (|| -> std::io::Result<()> {
+            let mut options = OpenOptions::new();
+            options.create(true);
+            if count == 0 {
+                options.write(true).truncate(true);
+            } else {
+                options.append(true);
+            }
+            let mut file = options.open(lock.with_file_name(FAILED_LIST))?;
+            let header = if count == 0 { FAILED_HEADER } else { "" };
+            file.write_all(format!("{header}{line}\n").as_bytes())
+        })();
+        self.failed = result.is_ok().then_some(count + 1);
+        if result.is_err() {
+            (self.events)(Event::Step {
+                text: FAILED_NOTICE.into(),
+            });
+        }
+    }
+
+    pub(crate) fn has_failed_items(&self) -> bool {
+        self.failed.is_some_and(|count| count > 0)
     }
 
     pub(crate) fn append(&mut self, line: &str) {

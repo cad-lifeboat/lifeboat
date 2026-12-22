@@ -125,7 +125,13 @@ fn saved_names(out: &Path) -> Vec<String> {
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| {
-            !["lifeboat-onshape.log", "state.json", "state.json.lock"].contains(&name.as_str())
+            ![
+                "lifeboat-onshape.log",
+                FAILED_LIST,
+                "state.json",
+                "state.json.lock",
+            ]
+            .contains(&name.as_str())
         })
         .collect();
     names.sort();
@@ -228,6 +234,36 @@ fn failed_downloads_leave_nothing_and_are_fetched_next_time() {
     assert!(errors[1].contains("3 of 9 bytes"));
     // Neither a partial file nor a temporary one.
     assert_eq!(saved_names(&out), ["good.pdf"]);
+    // Both are named in the window and in the local list, in order, and nowhere in the log.
+    let named: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            Event::FailedItem {
+                document,
+                tab,
+                reason,
+                link,
+            } => Some([document, tab, reason, link].map(String::as_str)),
+            _ => None,
+        })
+        .collect();
+    let links = [0, 1].map(|n| format!("{}/e/{}", link(), tab_id(n)));
+    assert_eq!(
+        named,
+        [
+            ["Document", "gone.pdf", errors[0], &links[0]],
+            ["Document", "cut.pdf", errors[1], &links[1]],
+        ]
+    );
+    let list = std::fs::read_to_string(out.join(FAILED_LIST)).unwrap();
+    let lines: Vec<_> = list.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].contains("contains the names of your documents and tabs"));
+    assert_eq!(lines[1], "Document\tTab\tReason\tLink");
+    assert_eq!(lines[2], named[0].join("\t"));
+    assert_eq!(lines[3], named[1].join("\t"));
+    let log = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
+    assert!(!log.contains("Document") && !log.contains(".pdf"));
 
     server.downloads.clear();
     server.answers[0] = Answer::Bytes(b"back".to_vec());
@@ -235,6 +271,8 @@ fn failed_downloads_leave_nothing_and_are_fetched_next_time() {
     let (summary, _) = run(&[link()], &opts, &mut server);
     assert_eq!((summary.saved, summary.skipped, summary.failed), (2, 1, 0));
     assert_eq!(server.downloads, [tab_id(0), tab_id(1)]);
+    // Nothing failed this time, so no old list is left.
+    assert!(!out.join(FAILED_LIST).exists());
     assert_eq!(saved_names(&out), ["cut.pdf", "gone.pdf", "good.pdf"]);
     assert_eq!(std::fs::read(out.join("cut.pdf")).unwrap(), b"abcdefghi");
     std::fs::remove_dir_all(out).unwrap();
