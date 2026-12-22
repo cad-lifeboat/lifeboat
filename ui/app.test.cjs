@@ -1380,7 +1380,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -2256,14 +2256,14 @@ test('Dismiss forgets the export and moves focus to the heading', async () => {
   const storage = new Map([[UNFINISHED, record()]]);
   const a = await reopened(storage);
   a.el('unfinished-dismiss').focus();
-  a.el('unfinished-dismiss').click();
+  await a.el('unfinished-dismiss').click();
   assert.equal(storage.has(UNFINISHED), false);
   assert.equal(a.el('unfinished').hidden, true);
   assert.equal(a.active(), 'homeh1, h2');
   assert.deepEqual(a.starts(), []);
   const locked = { get: () => record(), set() {}, delete() { throw Error('locked'); } };
   const b = await reopened(locked);
-  b.el('unfinished-dismiss').click();
+  await b.el('unfinished-dismiss').click();
   assert.equal(b.el('unfinished').hidden, false);
   assert.equal(b.el('unfinished-message').textContent, 'Error: This could not be dismissed. Try again.');
 });
@@ -2485,4 +2485,18 @@ test('the page says when an export ends, and what a wait is for', () => {
     const words = a.run("runWords(" + JSON.stringify({ state: 'waiting', wait: { kind }, saved: 0, skipped: 0, failed: 0 }) + ")");
     assert.match(words[0], headline);
   }
+});
+
+test('the first sign-in is not said to be one that Onshape has ended', () => {
+  const a = app();
+  // The overview of a first run while the browser waits for the sign-in: nothing is found yet.
+  const why = a.run("runWords({ state: 'sign_in', step: 'sign_in', saved: 0, skipped: 0, failed: 0 })[1]");
+  assert.doesNotMatch(why, /has ended your sign-in/);
+});
+
+test('Dismiss also stops what would start the export at the next login', async () => {
+  const used = [];
+  const a = await reopened(new Map([[UNFINISHED, record()]]), async cmd => { used.push(cmd); return {}; });
+  await a.el('unfinished-dismiss').click();
+  assert.equal(used.filter(cmd => cmd === 'onshape_forget_unfinished').length, 1);
 });
