@@ -14,7 +14,7 @@ use crate::test_support::tmp_dir;
 use std::collections::BTreeSet;
 
 /// How many accounts are tried when LIFEBOAT_SEEDS is not set.
-const SEEDS: u64 = 40;
+const SEEDS: u64 = 400;
 const WORKERS: usize = 4;
 const ME: &str = "me";
 /// Longer than the 24 hours an export waits for a connection.
@@ -174,6 +174,9 @@ struct AccountFolder {
 fn revision(version: usize) -> String {
     format!("r{version}")
 }
+fn version_of(revision: &str) -> usize {
+    revision.strip_prefix('r').unwrap().parse().unwrap()
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Translation {
@@ -211,6 +214,10 @@ enum Fault {
     Delete {
         to_trash: bool,
     },
+    /// A limit, and a document deleted before it ends: the rest of the list moves up meanwhile.
+    DeleteDuringLimit,
+    /// From now on no translation is ready within the 10 minutes an export waits for it.
+    AllSlow,
     Stop,
 }
 
@@ -239,6 +246,8 @@ struct Account<'a> {
     folders: Vec<AccountFolder>,
     /// The account's own list also has what is in folders. Onshape does not say.
     flat: bool,
+    /// The most entries Onshape sends in one page of a list.
+    page_size: usize,
     tabs_made: usize,
     events: Vec<String>,
 
@@ -253,6 +262,9 @@ struct Account<'a> {
     window_closed: bool,
     failed_starts: usize,
     translation: Option<Translation>,
+    all_slow: bool,
+    /// The version of each document when the run began.
+    versions: Vec<usize>,
     jobs: Vec<Job>,
     /// Requests that were answered.
     answered: Vec<String>,
@@ -269,6 +281,7 @@ impl<'a> Account<'a> {
             documents: Vec::new(),
             folders: Vec::new(),
             flat: false,
+            page_size: 20,
             tabs_made: 0,
             events: Vec::new(),
             run: 0,
@@ -280,12 +293,15 @@ impl<'a> Account<'a> {
             window_closed: false,
             failed_starts: 0,
             translation: None,
+            all_slow: false,
+            versions: Vec::new(),
             jobs: Vec::new(),
             answered: Vec::new(),
             cancel: Arc::new(AtomicBool::new(false)),
             stop_at_file: None,
         };
         account.flat = account.random.one_in(2);
+        account.page_size = account.random.pick(&[2, 5, 20]);
         for n in 0..account.random.pick(&[0, 0, 1, 4]) {
             let parent = account.any_folder();
             account.folders.push(AccountFolder {
@@ -332,7 +348,11 @@ impl<'a> Account<'a> {
                 plain_type: self.random.one_in(2),
             },
             4 | 5 => {
-                name = self.random.pick(&FILE_NAMES);
+                name = if self.random.one_in(4) {
+                    LIKE_A_STEP
+                } else {
+                    self.random.pick(&FILE_NAMES)
+                };
                 Kind::File {
                     empty: self.random.one_in(8),
                 }
@@ -362,13 +382,29 @@ impl<'a> Account<'a> {
         self.window_closed = false;
         self.failed_starts = 0;
         self.translation = None;
+        self.all_slow = false;
+        self.versions = self.documents.iter().map(|d| d.version).collect();
         self.jobs.clear();
         self.answered.clear();
         self.stop_at_file = None;
-        let wait = faults && self.random.one_in(2);
+        // Alone in their run, because other faults would hide what these two lead to.
+        let alone = match self.random.below(8) {
+            0 if faults => Some((
+                1 + self.random.below(self.lists()),
+                Fault::DeleteDuringLimit,
+            )),
+            1 if faults => Some((1, Fault::AllSlow)),
+            _ => None,
+        };
+        let deletes = matches!(alone, Some((_, Fault::DeleteDuringLimit)));
+        let wait = faults && (deletes || self.random.one_in(2));
         self.events
             .push(format!("run {}, faults: {faults}, waits: {wait}", self.run));
         if !faults {
+            return wait;
+        }
+        if let Some(planned) = alone {
+            self.planned.push(planned);
             return wait;
         }
         for _ in 0..=self.random.below(4) {
@@ -497,6 +533,17 @@ impl<'a> Account<'a> {
                     target = format!(" of document {n}");
                 }
             }
+            Fault::DeleteDuringLimit => {
+                self.limited = Some(Limited {
+                    until: now + Duration::from_secs(600),
+                    stated: true,
+                });
+                if let Some(n) = self.any_document() {
+                    self.documents[n].gone = true;
+                    target = format!(" of document {n}");
+                }
+            }
+            Fault::AllSlow => self.all_slow = true,
             Fault::Stop => self.cancel.store(true, Ordering::Relaxed),
         }
         self.events
@@ -512,11 +559,11 @@ impl<'a> Account<'a> {
             .filter(|tab| tab.is_saved())
             .count()
     }
-    /// Pages of the account's own list and of each folder: one for each, and one more for every 20
-    /// entries. An entry is in at most two of these lists.
+    /// Pages of the account's own list and of each folder: one for each, and one more for every
+    /// full page. An entry is in at most two of these lists.
     fn pages(&self) -> usize {
         let folders = self.folders.len();
-        folders + 1 + (self.documents.len() + folders) / 10
+        folders + 1 + 2 * (self.documents.len() + folders) / self.page_size
     }
     /// The most requests before any item, without a fault: who is signed in (twice), the pages,
     /// and the revision and the tabs of each document, both once more before its first drawing.
@@ -544,7 +591,10 @@ impl<'a> Account<'a> {
         let listed = self.pages() + self.documents.len() + self.items();
         let repeated = 2 * (listed + 2 * self.documents.len() + ITEM + 2);
         let refused = |fault: &Fault| match *fault {
-            Fault::Limit { .. } | Fault::Translation(Translation::Limited { .. }) => 10,
+            Fault::Limit { .. }
+            | Fault::DeleteDuringLimit
+            | Fault::Translation(Translation::Limited { .. }) => 10,
+            Fault::AllSlow => 80 * self.items(),
             Fault::Broken { seconds, .. } => 2 * TRIES * listed + seconds as usize / 60 + 2,
             Fault::Translation(Translation::Slow { .. }) => 80,
             Fault::Window { .. } => 2,
@@ -690,7 +740,7 @@ impl<'a> Account<'a> {
                     "defaultWorkspace": {"id": document.workspace}})
             });
         let entries: Vec<Value> = folders.chain(documents).collect();
-        let end = entries.len().min(start + 20);
+        let end = entries.len().min(start + self.page_size);
         let items = &entries[start.min(end)..end];
         let next = (end < entries.len()).then(|| {
             let folder = parent.map_or_else(String::new, |id| format!("&parentId={id}"));
@@ -701,6 +751,7 @@ impl<'a> Account<'a> {
     /// Starts a translation of the document as it is now.
     fn translate(&mut self, content: String) -> Value {
         let (polls, failure) = match self.translation.take() {
+            None if self.all_slow => (1000, None),
             None => (self.random.below(3), None),
             Some(Translation::Slow { polls }) => (polls, None),
             Some(Translation::Failed) => (1, Some("The shape has an error.")),
@@ -767,7 +818,72 @@ impl<'a> Account<'a> {
         }
         let files: BTreeSet<String> = after.files.keys().cloned().collect();
         assert_eq!(names, files, "the records, and the files in the folder");
+        self.check_new_content(summary, before, &after);
+        self.check_no_early_end(summary);
+        self.check_complete(summary, &after);
         after
+    }
+    /// Each new file has the content of the revision it is recorded at, also after an edit.
+    fn check_new_content(&self, summary: &Summary, before: &Folder, after: &Folder) {
+        for record in after.state.iter() {
+            if before.files.contains_key(&file_key(&record.path)) {
+                continue;
+            }
+            // The next run adds the STEP file that a stopped run did not write.
+            if summary.stopped && record.step_path.is_none() {
+                continue;
+            }
+            let tab = self
+                .documents
+                .iter()
+                .flat_map(|document| &document.tabs)
+                .find(|tab| tab.id == record.element)
+                .unwrap();
+            after.check_content(record, tab, version_of(&record.microversion));
+        }
+    }
+    /// Trouble with single tabs or documents, however many, never ends the run.
+    fn check_no_early_end(&self, summary: &Summary) {
+        let single = self.started.iter().all(|fault| match fault {
+            Fault::Translation(Translation::Limited { for_all }) => !for_all,
+            Fault::Translation(_) | Fault::AllSlow | Fault::Edit { .. } | Fault::Delete { .. } => {
+                true
+            }
+            _ => false,
+        });
+        if single {
+            assert_eq!(summary.halted, None, "one tab after another ended the run");
+        }
+    }
+    /// A run that ended by itself and reports no trouble has saved everything there was when it
+    /// began, whatever happened on the way.
+    fn check_complete(&self, summary: &Summary, folder: &Folder) {
+        // After a deletion the rest of the list moves up, and Onshape does not say so. The export
+        // allows for that only when it had to wait.
+        let moved = self.started.iter().any(|fault| match fault {
+            Fault::Delete { to_trash } => !to_trash,
+            Fault::DeleteDuringLimit => self.started.len() > 1,
+            _ => false,
+        });
+        let trouble = summary.failed + summary.folders_not_opened > 0;
+        if moved || trouble || summary.stopped || summary.halted.is_some() {
+            return;
+        }
+        for (document, version) in self.documents.iter().zip(&self.versions) {
+            if !document.is_exported() {
+                continue;
+            }
+            for tab in &document.tabs {
+                let saved = folder.state.iter().any(|record| {
+                    record.element == tab.id && version_of(&record.microversion) >= *version
+                });
+                assert!(
+                    saved || !tab.is_saved() || tab.since > *version,
+                    "not saved, and not reported: {tab:?} of document {}",
+                    document.id
+                );
+            }
+        }
     }
     /// What must be true after a run without a fault.
     fn check_all_saved(&self, dir: &Path, summary: &Summary, folder: &Folder) {
