@@ -36,8 +36,13 @@ or opening a browser:
 
 It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step` and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
+
+If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.
+`--verify` reads it (never changes it), looks for each affected file at its old or new path before
+calling it missing, and sets `rename_pending` to `true` (in plain mode it prints one sentence on
+stderr). Run the export again to finish the rename. A damaged plan is ignored.
 
 ## JSON output
 

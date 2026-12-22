@@ -146,12 +146,12 @@ pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String>
     Ok(Some(file))
 }
 #[derive(Serialize, Deserialize)]
-struct Rename {
-    moves: Vec<(PathBuf, PathBuf)>,
+pub(crate) struct Rename {
+    pub(crate) moves: Vec<(PathBuf, PathBuf)>,
     state: Value,
 }
 const RENAME_ERROR: &str = "Could not rename saved files. Close files using them and try again.";
-fn journal(path: &Path) -> PathBuf {
+pub(crate) fn journal(path: &Path) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(".rename");
     PathBuf::from(name)
