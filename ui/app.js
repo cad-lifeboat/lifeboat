@@ -693,7 +693,7 @@ function handleEvent(ev) {
       clearOldAllowance();
       if (ev.day !== allowanceDay) break;
       const warning = $('o-allowance');
-      // Most of Onshape's numbers are full again within a minute; low means that this one was not.
+      // Some of Onshape's numbers are full again within a minute; low means that this one was not.
       if (!ev.low) {
         warning.hidden = true;
         warning.textContent = '';

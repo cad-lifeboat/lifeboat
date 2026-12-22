@@ -2453,7 +2453,7 @@ fn allowance_stops_and_short_retry_holds() {
             "",
             30,
         ),
-        // Three short pauses first: most of Onshape's numbers are full again within a minute.
+        // Three short pauses first: some of Onshape's numbers are full again within a minute.
         (
             (0..4).map(|_| response(200, None, Some(0))).collect(),
             "Try tomorrow",

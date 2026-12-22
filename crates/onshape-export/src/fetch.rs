@@ -485,9 +485,10 @@ impl<'a> Fetcher<'a> {
                 self.allowances.clear();
                 self.allowance_day = day.clone();
             }
-            // Onshape counts each kind of request by itself, most of them for a short time only
-            // (seen: 10 STEP exports, full again within a minute). So below the reserve, first
-            // pause and look again. Only when that does not help is it a long-term allowance.
+            // Onshape counts each kind of request by itself. In a real export some numbers were
+            // full again within a minute (10 STEP exports) and others only fell for 17 minutes
+            // (100 feature lists). The answer does not say which, so below the reserve first pause
+            // and look again. Only when that does not help is it a long-term allowance.
             let low = self
                 .allowances
                 .get(&group)
@@ -1131,8 +1132,7 @@ mod carry_on_tests {
         assert!(transport.times[1] < UNIX_EPOCH + Duration::from_secs(120));
     }
 
-    /// Onshape's own numbers from a real export: each kind of request has its own, and they are
-    /// full again after a minute.
+    /// Numbers from a real export that were full again within about a minute.
     struct PerMinute {
         clock: std::rc::Rc<TestClock>,
         used: std::collections::HashMap<&'static str, (Duration, u64)>,
@@ -1152,8 +1152,7 @@ mod carry_on_tests {
             let (kind, limit) = [
                 ("/export/step", 10),
                 ("/assemblies/", 10),
-                ("/features", 100),
-                ("/bodydetails", 500),
+                ("/currentmicroversion", 400),
                 ("/translations/", 240),
             ]
             .into_iter()
@@ -1213,7 +1212,7 @@ mod carry_on_tests {
                     }
                     f.call(
                         "GET",
-                        "/partstudios/d/a/m/b/e/c/features",
+                        "/documents/d/a/w/b/currentmicroversion",
                         "",
                         None,
                         false,

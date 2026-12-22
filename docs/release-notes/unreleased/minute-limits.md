@@ -1,2 +1,0 @@
-- **No more waiting a day for a limit that resets in a minute**: Onshape limits each kind of request by itself, and most of these limits reset within about a minute. The app took a low number for the whole day's allowance, and then waited up to a day or stopped. Now it pauses for about a minute and carries on. Only when that does not help for about 7 minutes does it wait longer.
-- **No false warning**: the line "Onshape's daily allowance is running low" no longer appears for these short limits.
