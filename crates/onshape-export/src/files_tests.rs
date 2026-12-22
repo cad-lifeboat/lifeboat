@@ -129,6 +129,7 @@ fn saved_names(out: &Path) -> Vec<String> {
                 "lifeboat-onshape.log",
                 FAILED_LIST,
                 "state.json",
+                "state.json.limits",
                 "state.json.lock",
             ]
             .contains(&name.as_str())

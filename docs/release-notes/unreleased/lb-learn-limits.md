@@ -1,0 +1,1 @@
+- **Shorter and surer waits**: the app remembers how long Onshape's limits took to come back, also after a restart, and uses that to choose when to look again and to estimate the time left. With little left, it looks less often, so that Onshape does not refuse.

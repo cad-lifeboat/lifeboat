@@ -120,6 +120,9 @@ pub struct Fetcher<'a> {
     /// That list is being read: nothing of it is kept when the run ends now.
     pub(crate) listing: bool,
     last_reset: Option<SystemTime>,
+    pub(crate) limits: limits::Limits,
+    /// Told how long the break that begins takes, when that is known.
+    pub(crate) break_length: Option<&'a std::cell::Cell<Option<Duration>>>,
     /// Looks after a translation reported a limit, and the items saved at the last one.
     limit_looks: (usize, usize),
     /// Browser starts in a row without a sign that the new window works.
@@ -169,6 +172,8 @@ impl<'a> Fetcher<'a> {
             own_list: false,
             listing: false,
             last_reset: None,
+            limits: Default::default(),
+            break_length: None,
             limit_looks: (0, 0),
             restarts: 0,
             outage_since: None,
@@ -201,11 +206,61 @@ impl<'a> Fetcher<'a> {
         // A saved item since the last look: the limit was over in between.
         let looks = if self.saved_items > saved { 0 } else { looks };
         self.limit_looks = (looks + 1, self.saved_items);
-        self.look_again(SHORT_WAITS.len() + looks)
+        self.note_break(None);
+        let tried = SHORT_WAITS.len() + looks;
+        self.look_after(next_look(tried), tried)
+    }
+    fn note_break(&self, length: Option<Duration>) {
+        if let Some(cell) = self.break_length {
+            cell.set(length);
+        }
+    }
+    /// What an earlier run knew about this kind of request.
+    fn restore(&mut self, group: &str) {
+        if !self.wait_for_allowance || self.allowances.contains_key(group) {
+            return;
+        }
+        if let Some((remaining, highest, tried)) = self.limits.restore(group, self.clock.now()) {
+            self.allowances
+                .insert(group.to_owned(), (remaining, highest));
+            if tried > 0 {
+                self.short_waits.insert(group.to_owned(), tried);
+            }
+        }
+    }
+    /// Allow one request of this kind, to see what is left now.
+    fn refill(&mut self, group: &str) {
+        if let Some((remaining, highest)) = self.allowances.get_mut(group) {
+            *remaining = (*highest).max(1);
+        }
+    }
+    fn short_pause(&mut self, pause: Duration) -> Result<(), String> {
+        let until = self.clock.now() + pause;
+        (self.events)(Event::Paused {
+            until: time::iso(until),
+        });
+        self.waiting("onshape", Some(until));
+        self.pause(pause)?;
+        self.pauses += 1;
+        self.waiting("", None);
+        Ok(())
+    }
+    /// Sits out what an earlier run had planned before it ended.
+    fn sit_out_plan(&mut self, group: &str, until: SystemTime) -> Result<(), String> {
+        let left = until.duration_since(self.clock.now()).unwrap_or_default();
+        if self.short_waits.get(group).copied().unwrap_or(0) > SHORT_WAITS.len() {
+            self.note_break(self.limits.learned(group));
+            // This run has not told about the break yet.
+            self.look_after(left, SHORT_WAITS.len())
+        } else if left.is_zero() {
+            Ok(())
+        } else {
+            self.short_pause(left)
+        }
     }
     /// One wait of a limit whose end is not known.
-    fn look_again(&mut self, tried: usize) -> Result<(), String> {
-        let until = self.clock.now() + next_look(tried);
+    fn look_after(&mut self, wait: Duration, tried: usize) -> Result<(), String> {
+        let until = self.clock.now() + wait;
         if tried == SHORT_WAITS.len() {
             (self.events)(Event::LongBreak);
         }
@@ -262,6 +317,7 @@ impl<'a> Fetcher<'a> {
             "{saved} Carries on at {}.{estimate} The computer must be on and the app open. {closing} Start again {again} to carry on.",
             time::iso(until)
         );
+        self.note_break(None);
         (self.events)(Event::LongBreak);
         self.wait_until(until, &text)?;
         self.last_reset = Some(reset);
@@ -288,9 +344,14 @@ impl<'a> Fetcher<'a> {
         (self.events)(Event::Step { text: text.into() });
         self.waiting("onshape", Some(until));
         let mut looked = self.clock.monotonic();
+        let (began, planned) = (
+            looked,
+            until.duration_since(self.clock.now()).unwrap_or_default(),
+        );
         // Re-read wall time after every short wait, including after computer sleep or clock changes.
         while let Ok(left) = until.duration_since(self.clock.now()) {
-            if left.is_zero() {
+            // A clock that the person set back must not make the wait longer than it was.
+            if left.is_zero() || self.clock.monotonic().saturating_sub(began) >= planned {
                 break;
             }
             self.check()?;
@@ -578,6 +639,7 @@ impl<'a> Fetcher<'a> {
                 }
                 self.allowance_day = day.clone();
             }
+            self.restore(&group);
             // Onshape counts each kind of request by itself. In a real export some numbers were
             // full again within a minute (10 STEP exports) and others only fell for 17 minutes
             // (100 feature lists). The answer does not say which, so below the reserve first pause
@@ -586,42 +648,42 @@ impl<'a> Fetcher<'a> {
                 .allowances
                 .get(&group)
                 .and_then(|(remaining, highest)| {
-                    if *remaining == 0 {
+                    let reason = if *remaining == 0 {
                         Some("Onshape's request allowance is used up. Try tomorrow to carry on where it stopped.")
                     } else if *remaining < reserve(*highest) {
                         Some("Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape.")
                     } else {
                         None
-                    }
+                    };
+                    reason.map(|reason| (reason, *remaining))
                 });
-            if let Some(reason) = low {
-                let tried = self.short_waits.entry(group.clone()).or_insert(0);
-                if let Some(seconds) = SHORT_WAITS.get(*tried) {
-                    *tried += 1;
+            if let Some((reason, left)) = low {
+                if let Some(until) = self.limits.due(&group) {
+                    self.sit_out_plan(&group, until)?;
+                    self.refill(&group);
+                    continue;
+                }
+                let count = self.short_waits.entry(group.clone()).or_insert(0);
+                let tried = *count;
+                if let Some(seconds) = SHORT_WAITS.get(tried) {
+                    *count += 1;
                     let pause = Duration::from_secs(*seconds);
-                    let until = self.clock.now() + pause;
-                    (self.events)(Event::Paused {
-                        until: time::iso(until),
-                    });
-                    self.waiting("onshape", Some(until));
-                    self.pause(pause)?;
-                    self.pauses += 1;
-                    self.waiting("", None);
-                    // Allow one request to see what is left now.
-                    if let Some((remaining, highest)) = self.allowances.get_mut(&group) {
-                        *remaining = (*highest).max(1);
-                    }
+                    let now = self.clock.now();
+                    self.limits.planned(&group, now, now + pause, tried + 1);
+                    self.short_pause(pause)?;
+                    self.refill(&group);
                     continue;
                 }
                 if !self.wait_for_allowance {
                     return Err(format!("{LIMIT_REACHED}{reason}"));
                 }
-                let now = *tried;
-                *tried += 1;
-                self.look_again(now)?;
-                if let Some((remaining, highest)) = self.allowances.get_mut(&group) {
-                    *remaining = (*highest).max(1);
-                }
+                *count += 1;
+                let now = self.clock.now();
+                let wait = self.limits.step(&group, now, left, next_look(tried));
+                self.limits.planned(&group, now, now + wait, tried + 1);
+                self.note_break(self.limits.learned(&group));
+                self.look_after(wait, tried)?;
+                self.refill(&group);
                 continue;
             }
             if let Some(last) = self.last {
@@ -696,6 +758,7 @@ impl<'a> Fetcher<'a> {
                         .now()
                         .checked_add(delay)
                         .unwrap_or(self.clock.now());
+                    self.limits.told(&group, self.clock.now(), delay);
                     if self.wait_for_allowance {
                         self.wait_allowance(reset)?;
                         continue;
@@ -717,7 +780,12 @@ impl<'a> Fetcher<'a> {
                     allowance.0.saturating_sub(remaining) >= 100.min(allowance.1 / 10).max(1);
                 allowance.0 = remaining;
                 allowance.1 = allowance.1.max(remaining);
-                if remaining > 0 && remaining >= reserve(allowance.1) {
+                let back = remaining > 0 && remaining >= reserve(allowance.1);
+                let tried = self.short_waits.get(&group).copied().unwrap_or(0);
+                let numbers = *allowance;
+                self.limits
+                    .answered(&group, self.clock.now(), numbers, !back, tried);
+                if back {
                     self.short_waits.remove(&group);
                 }
                 // A number that is low for a minute is no news for the person.
@@ -769,6 +837,10 @@ impl<'a> Fetcher<'a> {
                 self.pause(delay)?;
                 self.waiting("", None);
                 self.pauses += usize::from(delay >= MINUTE);
+                // The time Onshape gave wins over what is planned from the numbers.
+                if raw_retry_after(r.retry_after.as_deref(), self.clock.now()).is_some() {
+                    self.refill(&group);
+                }
                 continue;
             }
             limited = 0;
@@ -855,9 +927,10 @@ impl<'a> Fetcher<'a> {
 }
 const MINUTE: Duration = Duration::from_secs(60);
 /// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
-const SHORT_WAITS: [u64; 3] = [65, 65, 300];
-/// After those, look again every 20 minutes, and after 6 hours every hour: Onshape does not say
-/// when a number is full again. A look costs one request.
+pub(crate) const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+/// After those, with much left, look again every 20 minutes, and after 6 hours every hour: Onshape
+/// does not say when a number is full again. A look costs one request, so see [`limits`] for the
+/// steps when little is left or the length has been learned.
 fn next_look(tried: usize) -> Duration {
     MINUTE
         * if tried < SHORT_WAITS.len() + 18 {
@@ -1501,7 +1574,7 @@ mod carry_on_tests {
     }
 
     #[test]
-    fn a_limit_that_lasts_is_looked_at_every_20_minutes_until_it_is_back() {
+    fn a_limit_with_much_left_is_looked_at_every_20_minutes_until_it_is_back() {
         let clock = clock(None, None);
         let left = |n| Response {
             remaining: Some(n),
@@ -1579,8 +1652,8 @@ mod carry_on_tests {
         f.call("GET", "/documents", "", None, false, false).unwrap();
         drop(f);
         assert_eq!(*observed.borrow(), (1, 0));
-        // 4 quick ones, 18 in the next 6 hours, then one an hour.
-        assert!((85..95).contains(&transport.1), "{}", transport.1);
+        // 3 left: after the quick ones, one look every 4 hours.
+        assert!((20..30).contains(&transport.1), "{}", transport.1);
     }
 
     #[test]

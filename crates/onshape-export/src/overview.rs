@@ -79,6 +79,11 @@ pub(crate) struct Report {
     waited: Duration,
     worked_items: usize,
     per_round: Option<usize>,
+    /// How long the last break takes, when that was learned.
+    period: Option<Duration>,
+    /// The most items between two breaks, and the items done at the last one.
+    round: usize,
+    at_break: usize,
     sent: Option<Duration>,
 }
 
@@ -122,6 +127,9 @@ impl Default for Report {
             waited: Duration::ZERO,
             worked_items: 0,
             per_round: None,
+            period: None,
+            round: 0,
+            at_break: 0,
             sent: None,
         }
     }
@@ -296,11 +304,24 @@ impl Report {
             self.view.eta_after_break = true;
             return;
         }
-        let hours = elapsed.as_secs_f64() / 3600.0 * left as f64 / self.worked_items as f64;
+        let each = |time: Duration| time.as_secs_f64() / 3600.0 / self.worked_items as f64;
+        let (low, high, mostly_waiting) = match self.period {
+            // The breaks ahead take as long as learned: one more may or may not be needed.
+            Some(period) if self.round > 0 => {
+                let work = each(elapsed.saturating_sub(self.waited)) * left as f64;
+                let breaks = (left / self.round) as f64 * period.as_secs_f64() / 3600.0;
+                let one = period.as_secs_f64() / 3600.0;
+                (work + breaks, work + breaks + one, breaks > work)
+            }
+            _ => {
+                let hours = each(elapsed) * left as f64;
+                (hours, hours, self.waited * 2 > elapsed)
+            }
+        };
         self.view.eta = Some(TimeLeft {
-            low_hours: hours * 0.75,
-            high_hours: hours * 1.35,
-            mostly_waiting: self.waited * 2 > elapsed,
+            low_hours: low * 0.75,
+            high_hours: high * 1.35,
+            mostly_waiting,
         });
     }
 
@@ -327,8 +348,14 @@ impl Report {
     }
 
     /// The first look of a long break, after the short ones did not help.
-    pub fn long_break(&mut self) {
+    pub fn long_break(&mut self, period: Option<Duration>) {
         self.view.waits += 1;
+        self.period = period;
+        let since = self.worked_items.saturating_sub(self.at_break);
+        if since >= 10 {
+            self.round = self.round.max(since);
+        }
+        self.at_break = self.worked_items;
         if self.per_round.is_none() && self.worked_items >= 10 {
             self.per_round = Some(self.worked_items);
         }
@@ -448,7 +475,7 @@ mod tests {
         save(&mut r, 24, HOUR);
         assert!(r.view.eta.is_none() && r.view.eta_after_break);
         r.wait("onshape", None, HOUR);
-        r.long_break();
+        r.long_break(None);
         r.wait("", None, HOUR * 5);
         save(&mut r, 25, HOUR * 5);
         // 26 documents in 5 hours, 274 left: 52.7 hours.
@@ -459,6 +486,23 @@ mod tests {
         assert_eq!(r.per_round, Some(50));
         r.finish();
         assert!(r.view.eta.is_none());
+    }
+
+    #[test]
+    fn a_learned_break_length_sets_the_time_left() {
+        let mut r = report(300);
+        for n in 0..25 {
+            save(&mut r, n, HOUR * n as u32 / 25);
+        }
+        r.wait("onshape", None, HOUR);
+        r.long_break(Some(HOUR * 12));
+        r.wait("", None, HOUR * 13);
+        save(&mut r, 25, HOUR * 13);
+        // 548 tabs left, 50 a round: 10 or 11 breaks of 12 hours, and 11 hours of work.
+        let eta = r.view.eta.unwrap();
+        assert!((97.0..99.0).contains(&eta.low_hours), "{eta:?}");
+        assert!((192.0..194.0).contains(&eta.high_hours), "{eta:?}");
+        assert!(eta.mostly_waiting);
     }
 
     #[test]
