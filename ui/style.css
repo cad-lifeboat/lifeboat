@@ -187,16 +187,16 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-now h3 { font-size: 32px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 8px; }
 .r-now p { font-size: 17px; margin: 0 0 18px; }
 .r-now.is-waiting, .r-now.is-paused, .r-now.is-stopped { background: var(--warn-bg); border-color: var(--warn); }
-.r-now.is-sign_in { background: var(--panel); border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.r-now.is-sign_in { background: var(--warn-bg); border-color: var(--warn); box-shadow: 0 0 0 2px var(--warn); }
 .r-now.is-finished { background: var(--ok-bg); border-color: var(--ok); }
-.r-now.some-failed { border-color: var(--warn); }
+.r-now.some-failed { background: var(--warn-bg); border-color: var(--warn); }
 .r-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 .r-controls > div { max-width: 236px; }
 .r-controls > div:nth-child(2) { max-width: 176px; }
 .r-controls > div:first-child { max-width: none; }
 .r-controls button { min-height: 48px; padding: 10px 15px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
 .r-controls button.calm { background: var(--navy); color: var(--panel); border-color: var(--navy); font-weight: 600; }
-.r-next { font-size: 17px; font-weight: 600; margin: 14px 0 0; font-variant-numeric: tabular-nums; }
+.r-now .r-next { font-size: 21px; font-weight: 650; margin: 0 0 18px; font-variant-numeric: tabular-nums; }
 .r-controls button.big { font-size: 20px; padding: 8px 30px; }
 .r-document { font-size: 21px; font-weight: 650; margin: 0; }
 .r-part { color: var(--muted); font-size: 16px; margin: 2px 0 0; }

@@ -1872,6 +1872,8 @@ test('a wait says why, counts down to the next try, and stands in the plan', asy
   assert.match(text('r-why'), /about 90 Part Studios at a time.*goes on by itself; you can leave/);
   const next = seconds => { a.run(`renderNextTry(runView, Date.parse('2026-12-22T15:40:00Z') - ${seconds * 1000})`); return text('r-next'); };
   assert.match(next(720), /^Next try: .*, in 12 minutes$/);
+  assert.match(next(5400), /, in 1 hour 30 minutes$/);
+  assert.match(next(7200), /, in 2 hours$/);
   assert.match(next(42), /, in 42 seconds$/);
   assert.match(next(7200), /, in 2 hours$/);
   assert.match(next(-5), /, now$/);

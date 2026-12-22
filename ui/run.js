@@ -70,7 +70,8 @@ function renderNextTry(view, now = Date.now()) {
   if (row.hidden) return;
   if (!until || isNaN(until)) { row.textContent = 'Next try: within a minute'; return; }
   const seconds = Math.max(0, Math.round((until - now) / 1000));
-  const left = seconds >= 5400 ? plural(Math.round(seconds / 3600), 'hour') : seconds >= 100 ? plural(Math.round(seconds / 60), 'minute') : plural(seconds, 'second');
+  const hours = Math.floor(seconds / 3600);
+  const left = hours ? plural(hours, 'hour') + (hours < 10 && seconds % 3600 >= 60 ? ' ' + plural(Math.floor(seconds % 3600 / 60), 'minute') : '') : seconds >= 100 ? plural(Math.round(seconds / 60), 'minute') : plural(seconds, 'second');
   row.textContent = 'Next try: ' + waitUntil(view.wait.until) + (seconds ? ', in ' + left : ', now');
 }
 
@@ -95,6 +96,8 @@ function renderRun(view) {
   $('r-open').className = finished ? 'big calm' : '';
   $('r-more').hidden = !ended;
   $('r-browser').hidden = view.state !== 'sign_in';
+  // One thing to do: sign in.
+  $('r-open').parentNode.hidden = view.state === 'sign_in';
   $('r-browser').parentNode.hidden = $('r-browser').hidden;
   renderNextTry(view);
 
