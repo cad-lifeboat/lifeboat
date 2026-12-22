@@ -473,8 +473,10 @@ impl<'a> Account<'a> {
         // Alone in their run, because other faults would hide what these two lead to.
         let alone = match self.random.below(8) {
             0 if faults => {
-                // Who is signed in takes two requests, then come the pages: this is after the first.
-                let at = 4 + self.random.below(self.pages().div_ceil(2));
+                // Many pages, and then a request for one of them after the first: the request
+                // before the first page asks who is signed in.
+                self.page_size = 2;
+                let at = 3 + self.random.below(self.pages().div_ceil(2));
                 Some((at, Fault::DeleteDuringLimit))
             }
             1 if faults => Some((1, Fault::AllSlow)),
@@ -622,7 +624,7 @@ impl<'a> Account<'a> {
             }
             Fault::DeleteDuringLimit => {
                 self.limited = Some(Limited {
-                    until: now + Duration::from_secs(600),
+                    until: now + Duration::from_secs(self.random.pick(&[600, 7200])),
                     stated: true,
                 });
                 // The first one, so that all others move up.

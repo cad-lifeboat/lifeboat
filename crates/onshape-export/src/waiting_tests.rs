@@ -689,41 +689,44 @@ fn a_fault_of_the_list_is_waited_out_for_up_to_one_hour() {
 
 #[test]
 fn a_document_that_moves_in_the_list_during_a_wait_is_found() {
-    let dir = tmp_dir("waiting-list-moved");
-    let clock = TestClock::new();
-    let mut reads = 0;
-    let mut account = Account::new(&clock, vec![file()], |path, _| {
-        if path != "/documents" {
-            return None;
-        }
-        let page = |documents: &[usize], more: bool| {
-            let items: Vec<Value> = documents
-                .iter()
-                .map(|n| {
-                    json!({"id": id(*n), "name": format!("Doc {n}"),
+    for (seconds, waits) in [(7200, 1), (600, 0)] {
+        let dir = tmp_dir("waiting-list-moved");
+        let clock = TestClock::new();
+        let mut reads = 0;
+        let mut account = Account::new(&clock, vec![file()], |path, _| {
+            if path != "/documents" {
+                return None;
+            }
+            let page = |documents: &[usize], more: bool| {
+                let items: Vec<Value> = documents
+                    .iter()
+                    .map(|n| {
+                        json!({"id": id(*n), "name": format!("Doc {n}"),
                         "defaultWorkspace": {"id": id(1000 + n)}})
-                })
-                .collect();
-            let next = more.then_some("https://cad.onshape.com/api/documents?filter=0&offset=20");
-            answer(200, json!({"items": items, "next": next}).to_string(), None)
-        };
-        reads += 1;
-        match reads {
-            1 => page(&[0, 1], true),
-            // Document 0 is deleted during this wait, so document 2 moves to the first page.
-            2 => limit(7200),
-            3 => page(&[3], false),
-            4 => page(&[1, 2], true),
-            5 => page(&[3], false),
-            _ => panic!("the list is read at most twice"),
-        }
-    });
-    let run = run(&dir, &mut account, &clock, true, true);
-    assert_eq!(run.outcome(), (4, 0, 0));
-    assert_eq!(run.halted, Value::Null);
-    // The wait says that the list is not kept.
-    assert_eq!(run.count("is then read from the start"), 1);
-    std::fs::remove_dir_all(dir).unwrap();
+                    })
+                    .collect();
+                let next =
+                    more.then_some("https://cad.onshape.com/api/documents?filter=0&offset=20");
+                answer(200, json!({"items": items, "next": next}).to_string(), None)
+            };
+            reads += 1;
+            match reads {
+                1 => page(&[0, 1], true),
+                // Document 0 is deleted during this wait, so document 2 moves to the first page.
+                2 => limit(seconds),
+                3 => page(&[3], false),
+                4 => page(&[1, 2], true),
+                5 => page(&[3], false),
+                _ => panic!("the list is read at most twice"),
+            }
+        });
+        let run = run(&dir, &mut account, &clock, true, true);
+        assert_eq!(run.outcome(), (4, 0, 0));
+        assert_eq!(run.halted, Value::Null);
+        // A long wait says that the list is not kept.
+        assert_eq!(run.count("is then read from the start"), waits);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[test]
