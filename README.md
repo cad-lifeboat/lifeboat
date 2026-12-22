@@ -11,7 +11,7 @@ CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two bu
 - **Onshape**: saves your Onshape Part Studios and assemblies through Chrome or Edge, with no API key.
   Sign in in the browser window CAD Lifeboat opens, including through your company’s single sign-on
   if needed.
-  If you close its Onshape tab, it opens a new one and carries on; closing the whole window stops the export.
+  If you close its Onshape tab, it opens a new one and carries on; if you close the whole window, it opens the window again, or stops when **Carry on by itself** is off.
   Each Part Studio becomes one `.onshape-bundle` file, with a `.step` beside it unless it has no
   parts (only sketches, or nothing). Assemblies save as `.step` only. You can turn off separate STEP
   files; this skips assemblies.
@@ -65,15 +65,18 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - Links from a company's Onshape (`https://<company>.onshape.com/documents/…`) work too: the window
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.
-- For a network fetch failure, CAD Lifeboat says it is waiting and retries up to three times.
+- When there is no connection, CAD Lifeboat says so and tries again every minute for up to 24 hours.
+  It does the same when Onshape is not available. If only one item fails, the export goes on with the rest.
 - Choose **Slower** for very large exports to space requests six seconds apart instead of two. Groups of more than 200 items on one Onshape host show a notice before those items export.
-- Onshape gives each account a daily allowance of requests, shared with your own work. CAD Lifeboat
-  stops before it runs out, keeps a reserve for you, and says when to carry on. Saved files are kept;
-  run it again later and it carries on where it stopped.
-- If the allowance is used up for more than 15 minutes, the export stops and says until when. After five
-  identical refusals in a row it also stops. If Onshape itself is down, CAD Lifeboat tries twice more unless Onshape asks for a wait over 15 minutes. The item then fails; repeated refusals can stop the run.
+- Onshape gives each account a daily allowance of requests, shared with your own work. Before it runs
+  out, CAD Lifeboat waits, keeps a reserve for you, says when it carries on, and then carries on by itself.
+  Leave the computer on and the app open. If nothing new could be saved after two waits, the export stops.
+- Closing the app is safe. Start again with the same links and folder to carry on; saved items are skipped.
+- With **Carry on by itself when Onshape allows it again** switched off, the export stops instead of waiting
+  for the allowance, and an item fails after a few tries without a connection.
+- After five identical refusals in a row the export stops.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
-  stops the export. **Resume** starts the same export again and skips unchanged items already saved.
+  stops the export. **Resume**, shown until you close the app, starts the same export again and skips unchanged items already saved.
 - A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
 - `lifeboat-onshape.log` in the output folder lists every Part Studio and assembly with its result,
   and the reason when it failed.

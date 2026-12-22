@@ -618,7 +618,7 @@ function beginRun(job) {
 const ONSHAPE_HALT = {
   limit: "Onshape's request allowance is used up; continue later.",
   disk_full: 'The output disk is full. Free some space or choose another folder, then run it again.',
-  signed_out: 'Onshape stopped giving access. Sign in to Onshape again, then run it again.',
+  browser_closed: 'The browser window was closed. Run it again to carry on.',
   network: 'Onshape could not be reached. Check the internet connection, then run it again.',
   other: 'The export stopped early. Check lifeboat-onshape.log in the output folder, then run it again.',
 };
@@ -631,7 +631,8 @@ function endRun(state, text) {
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
-    if (state === 'failed' && onshapeSummary.halted) guidance = ONSHAPE_HALT[onshapeSummary.halted] || ONSHAPE_HALT.other;
+    // `other` has no fixed cause, so the message that came with it says more.
+    if (state === 'failed' && onshapeSummary.halted && !(onshapeSummary.halted === 'other' && guidance)) guidance = ONSHAPE_HALT[onshapeSummary.halted] || ONSHAPE_HALT.other;
     if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
     if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
@@ -693,7 +694,7 @@ function handleEvent(ev) {
       if (ev.day !== allowanceDay) break;
       const warning = $('o-allowance');
       if (ev.remaining === 0) {
-        warning.textContent = "Onshape's daily allowance is used up. Try tomorrow.";
+        warning.textContent = "Onshape's daily allowance is used up." + (lastRequest?.waitForAllowance ? ' CAD Lifeboat waits and carries on by itself.' : ' Try tomorrow.');
         warning.hidden = false;
       } else if ((ev.low || ev.dropping_fast) && !allowanceWarned) {
         warning.textContent = (ev.low ? 'Onshape’s daily allowance is running low.' : 'Onshape’s daily allowance is dropping quickly.') + ' Choose pace Slower for the next run.';
@@ -765,7 +766,7 @@ function receiveEvent(payload) {
       }
       if (s.progress && s.progress.total) countedProgress = true;
       if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' items');
-      if (s.message) $('o-step-text').textContent = s.message;
+      if (s.message) message($('o-step-text'), s.message);
       $('o-paused').hidden = !s.paused_until;
       if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
       $('o-saved').textContent = '';

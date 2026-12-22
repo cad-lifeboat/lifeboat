@@ -4504,7 +4504,7 @@ fn summary_halt_codes_never_include_messages() {
     let cases = [
         (HaltCode::Limit, "limit"),
         (HaltCode::DiskFull, "disk_full"),
-        (HaltCode::SignedOut, "signed_out"),
+        (HaltCode::BrowserClosed, "browser_closed"),
         (HaltCode::Network, "network"),
         (HaltCode::Other, "other"),
     ];
@@ -4530,7 +4530,7 @@ fn repeated_refusal_codes_are_fixed() {
     for (error, expected) in [
         (
             "Onshape refused access to this document. private reply",
-            "signed_out",
+            "other",
         ),
         (
             "Could not reach Onshape after three retries. private reply",
@@ -4553,4 +4553,506 @@ fn summary_finished_and_stopped_keep_their_states() {
     summary.stopped = true;
     summary.halted = Some("private reply".into());
     assert!(summary_outcome(&summary, HaltCode::Limit).ends_with(";stopped"));
+}
+
+/// For the two cases below: a document edited during the run, or a translation that reports a
+/// limit once.
+struct Later(crash_fixture::Three, bool, usize);
+impl Transport for Later {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        let mut response = self.0.call(method, path, query, body, binary)?;
+        if self.1 && path.ends_with("currentmicroversion") {
+            // 1: listing, 2: end of the first studio, then the person edits.
+            self.2 += 1;
+            if self.2 > 2 {
+                response.text = json!({"microversion": "edited"}).to_string();
+            }
+        } else if !self.1 && path.ends_with("/export/step") && self.2 == 0 {
+            self.2 = 1;
+            response.text =
+                json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
+                    .to_string();
+        }
+        Ok(response)
+    }
+}
+
+#[test]
+fn an_edited_document_is_saved_at_its_new_revision() {
+    let path = dir();
+    let summary = crash_fixture::run(&path, &mut Later(crash_fixture::transport(), true, 0));
+    assert_eq!((summary.saved, summary.failed), (3, 0));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn a_limit_reported_by_a_translation_waits() {
+    let path = dir();
+    let mut options = Options::new(path.join("profile"), path.clone());
+    (options.wait_for_allowance, options.min_interval) = (true, Duration::ZERO);
+    let mut transport = Later(crash_fixture::transport(), false, 0);
+    let summary = export_with_transport(
+        &[link()],
+        &options,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut transport,
+        &FakeClock(RefCell::new(UNIX_EPOCH)),
+    )
+    .unwrap();
+    assert_eq!((summary.saved, summary.halted), (3, None));
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+mod unattended {
+    use super::*;
+    use crash_fixture::{Three, STUDIOS};
+
+    type Answer = Option<Result<Response, String>>;
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    /// Three studios behind a browser window and a connection that can fail. `fail` sees each
+    /// path and the time since the start, and answers instead of Onshape when it returns Some.
+    struct Shaky<'a, F> {
+        inner: Three,
+        clock: &'a FakeClock,
+        fail: F,
+        closes: Option<Duration>,
+        can_restart: bool,
+        restarts: Vec<Duration>,
+        navigations: usize,
+    }
+    impl<F> Shaky<'_, F> {
+        fn now(&self) -> Duration {
+            self.clock.monotonic()
+        }
+        fn closed(&self) -> bool {
+            self.closes.is_some_and(|at| self.now() >= at)
+        }
+    }
+    impl<F: FnMut(&str, Duration) -> Answer> Transport for Shaky<'_, F> {
+        fn alive(&mut self) -> bool {
+            !self.closed()
+        }
+        fn restart(&mut self) -> Result<(), String> {
+            self.restarts.push(self.now());
+            if !self.can_restart {
+                return Err("no browser".into());
+            }
+            self.closes = None;
+            Ok(())
+        }
+        fn navigate(&mut self, _: &str) -> Result<(), String> {
+            self.navigations += 1;
+            Ok(())
+        }
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            if self.closed() {
+                return closed_window();
+            }
+            let now = self.now();
+            match (self.fail)(path, now) {
+                Some(answer) => answer,
+                None => self.inner.call(method, path, query, body, binary),
+            }
+        }
+    }
+    fn shaky<F: FnMut(&str, Duration) -> Answer>(clock: &FakeClock, fail: F) -> Shaky<'_, F> {
+        Shaky {
+            inner: crash_fixture::transport(),
+            clock,
+            fail,
+            closes: None,
+            can_restart: true,
+            restarts: Vec::new(),
+            navigations: 0,
+        }
+    }
+    fn clock() -> FakeClock {
+        FakeClock(RefCell::new(UNIX_EPOCH))
+    }
+    fn closed_window() -> Result<Response, String> {
+        Err("The browser window was closed. Click Resume to open it again.".into())
+    }
+    fn answer(status: u16, text: String, retry_after: Option<&str>) -> Answer {
+        Some(Ok(Response {
+            status,
+            text,
+            retry_after: retry_after.map(str::to_owned),
+            remaining: None,
+        }))
+    }
+    fn revision(text: String) -> Answer {
+        answer(200, json!({"microversion": text}).to_string(), None)
+    }
+
+    struct Run {
+        summary: Summary,
+        texts: Vec<String>,
+        finished: Value,
+        log: String,
+    }
+    /// stop_at: press Stop when this text appears.
+    fn run(
+        transport: &mut dyn Transport,
+        clock: &FakeClock,
+        wait: bool,
+        stop_at: Option<&str>,
+    ) -> Run {
+        let path = dir();
+        let mut options = Options::new(path.join("profile"), path.clone());
+        (options.wait_for_allowance, options.min_interval) = (wait, Duration::ZERO);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let texts = RefCell::new(Vec::new());
+        let finished = RefCell::new(Value::Null);
+        let events = |event: Event| match event {
+            Event::Step { text } | Event::Error { plain: text } => {
+                if stop_at.is_some_and(|stop| text.contains(stop)) {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                texts.borrow_mut().push(text);
+            }
+            Event::Finished { .. } => *finished.borrow_mut() = json!(event),
+            _ => {}
+        };
+        let summary = export_with_transport(
+            &[link()],
+            &options,
+            &events,
+            cancel.clone(),
+            transport,
+            clock,
+        )
+        .unwrap();
+        let log = std::fs::read_to_string(path.join("lifeboat-onshape.log")).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+        Run {
+            summary,
+            texts: texts.into_inner(),
+            finished: finished.into_inner(),
+            log,
+        }
+    }
+    fn count(run: &Run, text: &str) -> usize {
+        run.texts.iter().filter(|t| t.contains(text)).count()
+    }
+    fn features(transport: &Three) -> Vec<&str> {
+        transport
+            .requests
+            .iter()
+            .filter(|path| path.ends_with("/features"))
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn a_document_edited_all_the_time_gets_one_more_try_per_item() {
+        let clock = clock();
+        let mut edits = 0;
+        let mut transport = shaky(&clock, |path, _| {
+            path.ends_with("currentmicroversion").then(|| {
+                edits += 1;
+                revision(format!("edit-{edits}"))
+            })?
+        });
+        let run = run(&mut transport, &clock, false, None);
+        assert_eq!((run.summary.saved, run.summary.failed), (0, 3));
+        assert_eq!(features(&transport.inner).len(), 6);
+    }
+
+    #[test]
+    fn after_a_wait_the_revision_is_read_before_the_next_item() {
+        let clock = clock();
+        let (mut limited, mut reads) = (false, 0);
+        let mut transport = shaky(&clock, |path, _| {
+            if path.ends_with("/sketches") && !limited {
+                limited = true;
+                return answer(429, String::new(), Some("7200"));
+            }
+            if !path.ends_with("currentmicroversion") {
+                return None;
+            }
+            // 1: listing, 2: end of the first studio, then the person edits.
+            reads += 1;
+            revision(if reads > 2 { "edited" } else { "mid" }.into())
+        });
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!((run.summary.saved, run.summary.failed), (3, 0));
+        let paths = features(&transport.inner);
+        assert_eq!(paths.len(), 3, "no item was fetched twice: {paths:?}");
+        assert!(paths[0].contains("/m/mid/"));
+        assert!(paths[1..].iter().all(|path| path.contains("/m/edited/")));
+        assert_eq!(count(&run, "Start again with the same links and folder"), 1);
+        assert_eq!(count(&run, "Resume carries on"), 0);
+    }
+
+    #[test]
+    fn a_window_closed_during_a_wait_is_opened_again_within_about_a_minute() {
+        let clock = clock();
+        let mut limited = false;
+        let mut transport = shaky(&clock, |path, _| {
+            if path.ends_with("/sketches") && !limited {
+                limited = true;
+                return answer(429, String::new(), Some("72000"));
+            }
+            None
+        });
+        transport.closes = Some(2 * HOUR);
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!(run.summary.saved, 3);
+        assert_eq!(run.summary.halted, None);
+        assert_eq!(transport.restarts.len(), 1);
+        assert!(transport.restarts[0] < 2 * HOUR + Duration::from_secs(70));
+        // The line about the wait is back on screen after the window opened.
+        assert_eq!(count(&run, "Carries on at"), 2);
+    }
+
+    #[test]
+    fn a_window_that_stays_closed_ends_the_run_with_the_real_counts() {
+        for (wait, can_restart, restarts) in [(true, true, 3), (true, false, 3), (false, true, 0)] {
+            let clock = clock();
+            let mut studios = 0;
+            let mut transport = shaky(&clock, |path, _| {
+                studios += usize::from(studios < 2 && path.ends_with("/features"));
+                (studios == 2).then(closed_window)
+            });
+            transport.can_restart = can_restart;
+            let run = run(&mut transport, &clock, wait, None);
+            assert_eq!(transport.restarts.len(), restarts);
+            assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
+            assert!(run.summary.halted.unwrap().contains("window was closed"));
+            assert_eq!(run.finished["saved"], 1);
+            assert_eq!(run.finished["halted"], "browser_closed");
+            assert!(run
+                .log
+                .contains("summary saved=1;failed=0;skipped=0;renamed=0;halted=browser_closed"));
+        }
+    }
+
+    fn outage(status: Option<u16>) -> Answer {
+        match status {
+            Some(status) => answer(status, String::new(), None),
+            None => Some(Err("page script failed: TypeError: Failed to fetch".into())),
+        }
+    }
+
+    #[test]
+    fn an_outage_of_five_hours_is_waited_out() {
+        for (status, line) in [
+            (None, "No connection. Trying again every minute."),
+            (
+                Some(503),
+                "Onshape is not available. Trying again every minute.",
+            ),
+        ] {
+            let clock = clock();
+            let (mut started, mut tries) = (false, 0);
+            let mut transport = shaky(&clock, |path, now| {
+                started |= path.ends_with("/sketches");
+                if !started || now >= 5 * HOUR {
+                    return None;
+                }
+                tries += 1;
+                outage(status)
+            });
+            let run = run(&mut transport, &clock, true, None);
+            assert_eq!((run.summary.saved, run.summary.failed), (3, 0));
+            assert_eq!(run.summary.halted, None);
+            assert_eq!(count(&run, line), 1);
+            assert_eq!(count(&run, "can be reached again"), 1);
+            drop(transport);
+            assert!(tries <= 5 * 60 + 5, "{tries}");
+        }
+    }
+
+    #[test]
+    fn an_outage_ends_the_run_after_a_day_and_stop_is_noticed_at_once() {
+        for stop in [None, Some("No connection.")] {
+            let clock = clock();
+            let mut studios = 0;
+            let mut transport = shaky(&clock, |path, _| {
+                studios += usize::from(studios < 2 && path.ends_with("/features"));
+                if studios == 2 {
+                    outage(None)
+                } else {
+                    None
+                }
+            });
+            let run = run(&mut transport, &clock, true, stop);
+            assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
+            if stop.is_some() {
+                assert!(run.summary.stopped);
+                assert!(clock.monotonic() < Duration::from_secs(30));
+            } else {
+                assert_eq!(run.finished["halted"], "network");
+                assert!(run.log.contains("saved=1;failed=0"));
+                assert!(clock.monotonic() >= 24 * HOUR && clock.monotonic() < 25 * HOUR);
+            }
+        }
+    }
+
+    #[test]
+    fn an_error_of_one_item_does_not_hold_up_the_rest() {
+        let clock = clock();
+        let mut sessions = 0;
+        let mut transport = shaky(&clock, |path, _| {
+            sessions += usize::from(path == "/users/sessioninfo");
+            if path.contains(STUDIOS[1]) {
+                outage(Some(503))
+            } else {
+                None
+            }
+        });
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!((run.summary.saved, run.summary.failed), (2, 1));
+        assert_eq!(run.summary.halted, None);
+        assert_eq!(count(&run, "every minute"), 0);
+        drop(transport);
+        assert_eq!(sessions, 2, "sign-in check and one request to compare");
+        assert!(clock.monotonic() < Duration::from_secs(60));
+    }
+
+    #[test]
+    fn a_page_that_did_not_load_is_loaded_again_and_is_not_a_sign_in() {
+        let clock = clock();
+        let mut transport = shaky(&clock, |_, now| {
+            (now < HOUR).then(|| answer(0, fetch::NOT_LOADED.into(), None))?
+        });
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!(run.summary.saved, 3);
+        assert_eq!(run.summary.halted, None);
+        assert!(transport.navigations > 30);
+        assert_eq!(count(&run, "Sign in to"), 0);
+    }
+
+    #[test]
+    fn a_translation_limit_of_one_item_does_not_stop_the_others() {
+        let clock = clock();
+        let mut asked = 0;
+        let mut transport = shaky(&clock, |path, _| {
+            // The first studio, and its second try after the wait.
+            asked += usize::from(path.ends_with("/export/step"));
+            if asked > 2 || !path.ends_with("/export/step") {
+                return None;
+            }
+            let job = json!({"requestState": "FAILED", "failureReason": "Size limit reached"});
+            answer(200, job.to_string(), None)
+        });
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!((run.summary.saved, run.summary.failed), (2, 1));
+        assert_eq!(run.summary.halted, None);
+        assert_eq!(count(&run, "Carries on at"), 1);
+        assert_eq!(count(&run, "after a wait. Size limit reached"), 1);
+        assert!(!run.log.contains("Size limit reached"));
+    }
+
+    #[test]
+    fn a_translation_limit_that_stays_ends_the_run_after_two_waits() {
+        let clock = clock();
+        let mut transport = shaky(&clock, |path, _| {
+            if !path.ends_with("/export/step") {
+                return None;
+            }
+            let job = json!({"requestState": "FAILED", "failureReason": "Daily limit reached"});
+            answer(200, job.to_string(), None)
+        });
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!((run.summary.saved, run.summary.failed), (0, 2));
+        assert_eq!(run.finished["halted"], "limit");
+        assert_eq!(count(&run, "Carries on at"), 2);
+        // Two tries each for the first two, and one for the third.
+        assert_eq!(features(&transport.inner).len(), 5);
+        assert!(clock.monotonic() < 26 * HOUR);
+    }
+
+    #[test]
+    fn a_large_run_says_what_happens_at_the_limit() {
+        for (wait, text) in [(true, "carry on by itself"), (false, "may stop partway")] {
+            let clock = clock();
+            let mut transport = shaky(&clock, |path, _| {
+                if !path.ends_with("/elements") {
+                    return None;
+                }
+                let tabs: Vec<_> = (0..201)
+                    .map(|n| json!({"id": format!("{n:024x}"), "elementType": "PARTSTUDIO"}))
+                    .collect();
+                answer(200, Value::Array(tabs).to_string(), None)
+            });
+            let run = run(&mut transport, &clock, wait, Some("Found 201"));
+            assert!(run.summary.stopped);
+            assert_eq!(count(&run, text), 1);
+            assert_eq!(count(&run, "may stop partway"), usize::from(!wait));
+        }
+    }
+
+    #[test]
+    fn a_wait_does_not_use_up_the_time_of_an_assembly_translation() {
+        struct Slow {
+            inner: AssemblyFake,
+            limited_at: &'static str,
+            limited: bool,
+            polls: usize,
+        }
+        impl Transport for Slow {
+            fn call(
+                &mut self,
+                method: &str,
+                path: &str,
+                query: &str,
+                body: Option<Value>,
+                binary: bool,
+            ) -> Result<Response, String> {
+                if path.contains("/translations") {
+                    if !self.limited && path.starts_with(self.limited_at) {
+                        self.limited = true;
+                        return answer(429, String::new(), Some("7200")).unwrap();
+                    }
+                    if path == "/translations/job" {
+                        self.polls += 1;
+                        if self.polls == 1 {
+                            let job = json!({"id": "job", "requestState": "ACTIVE"});
+                            return answer(200, job.to_string(), None).unwrap();
+                        }
+                    }
+                }
+                self.inner.call(method, path, query, body, binary)
+            }
+        }
+        for limited_at in ["/assemblies/", "/translations/job"] {
+            let mut transport = Slow {
+                inner: AssemblyFake {
+                    inner: Fake {
+                        limited: false,
+                        missing_configuration: false,
+                        step: true,
+                        downloaded: false,
+                    },
+                    status: "DONE",
+                    requests: 0,
+                    translations: 0,
+                },
+                limited_at,
+                limited: false,
+                polls: 0,
+            };
+            let run = run(&mut transport, &clock(), true, None);
+            assert_eq!((run.summary.saved, run.summary.failed), (2, 0));
+            assert!(transport.limited);
+            assert_eq!(transport.inner.translations, 1, "{limited_at}");
+        }
+    }
 }

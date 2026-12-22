@@ -77,7 +77,8 @@ Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
 3 sign-in did not complete, 4 browser not found, 5 other export error,
 130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
---wait-for-allowance waits for a known allowance reset and continues automatically.
+--wait-for-allowance waits for the request allowance or a lost connection, opens a closed
+browser window again, and continues automatically.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]

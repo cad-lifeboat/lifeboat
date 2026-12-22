@@ -115,6 +115,14 @@ fn every_event_matches_the_documented_schema() {
         Event::Finished {
             renamed: 0,
             skipped: 0,
+            saved: 300,
+            failed: 0,
+            stopped: false,
+            halted: Some("browser_closed"),
+        },
+        Event::Finished {
+            renamed: 0,
+            skipped: 0,
             saved: 0,
             failed: 0,
             stopped: true,

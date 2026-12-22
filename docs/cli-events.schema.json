@@ -194,7 +194,8 @@
           "type": "integer"
         },
         "halted": {
-          "type": "string"
+          "type": "string",
+          "description": "Why the run ended early: limit, disk_full, browser_closed, network, or other."
         }
       },
       "required": [
