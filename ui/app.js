@@ -11,6 +11,7 @@ const commandLabels = {
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
+  onshape_pace: 'Changing the export speed',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
 };
 const commandWaits = new Map();
@@ -523,6 +524,23 @@ try {
 } catch (_) {
   paceNotice('The saved Onshape pace could not be read. Using Normal for this session.');
 }
+// During an export: from the next request on, and for the next export too.
+$('o-run-pace').addEventListener('change', async () => {
+  const slow = $('o-run-pace').value === 'slow';
+  const request = lastRequest;
+  const text = $('o-run-pace-message');
+  try {
+    // False: the export has just ended.
+    if (!await invoke('onshape_pace', { slow })) return;
+    if (request) request.slow = slow;
+    message(text, 'Changed. It applies from the next request on.');
+    $('o-pace').value = slow ? 'slow' : 'normal';
+    try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {}
+  } catch (e) {
+    $('o-run-pace').value = slow ? 'normal' : 'slow';
+    message(text, 'The export speed could not be changed. ' + (e?.message || String(e)), true);
+  }
+});
 $('o-pace').addEventListener('change', () => {
   try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {
     paceNotice('The Onshape pace could not be saved. Your choice applies to this session.');
@@ -603,6 +621,11 @@ function beginRun(job) {
   setProgress($('o-run'), 0, 0, '');
   $('o-stop').hidden = false;
   $('o-stop').disabled = false;
+  $('o-live').hidden = false;
+  // A job from another program brings its own pace.
+  $('o-run-speed').hidden = !!job;
+  $('o-run-pace').value = lastRequest?.slow ? 'slow' : 'normal';
+  message($('o-run-pace-message'), '');
   for (const id of ['o-resume', 'o-open', 'o-again']) $(id).hidden = true;
   if (!$('onshape').hidden) $('o-stop').focus();
   const banner = $('o-job');
@@ -644,6 +667,7 @@ function endRun(state, text) {
   const moveFocus = !$('onshape').hidden && !typing;
   onshapeRunning = false;
   $('o-stop').hidden = true;
+  $('o-live').hidden = true;
   $('o-paused').hidden = true;
   $('o-run').querySelector('.progress').hidden = state !== 'done' && !hasSavedFiles && !countedProgress;
   const bar = $('o-run').querySelector('.bar');

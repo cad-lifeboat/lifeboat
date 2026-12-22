@@ -94,6 +94,9 @@ pub struct Options {
     pub state_file: Option<PathBuf>,
     /// Minimum time between transport attempt starts, including retries and downloads.
     pub min_interval: Duration,
+    /// The same time in milliseconds, when it may change while the export runs. It then replaces
+    /// `min_interval`, from the next request on.
+    pub live_interval: Option<Arc<std::sync::atomic::AtomicU64>>,
     /// Wait and carry on when Onshape's request allowance runs out, the connection is lost, or the
     /// browser window is closed, instead of stopping.
     pub wait_for_allowance: bool,
@@ -109,6 +112,7 @@ impl Options {
             out_dir,
             state_file: None,
             min_interval: Duration::from_secs(2),
+            live_interval: None,
             wait_for_allowance: false,
             headless: false,
             window_geometry: None,
@@ -319,6 +323,7 @@ pub fn export_with_free_space(
         out_dir: output_folder(&opts.out_dir)?,
         state_file: opts.state_file.as_deref().map(output_folder).transpose()?,
         min_interval: opts.min_interval,
+        live_interval: opts.live_interval.clone(),
         wait_for_allowance: opts.wait_for_allowance,
         headless: opts.headless,
         window_geometry: opts.window_geometry,
@@ -352,6 +357,7 @@ pub fn export_with_free_space(
         opts.min_interval,
     );
     f.wait_for_allowance = opts.wait_for_allowance;
+    f.live_interval = opts.live_interval.clone();
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;

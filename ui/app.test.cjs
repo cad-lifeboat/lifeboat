@@ -1248,7 +1248,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'open_folder', 'onshape_forget_sign_in',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1778,4 +1778,42 @@ test('carry on is on by default and remembers the checkbox', () => {
   a.el('o-wait').change();
   const b = app(undefined, undefined, undefined, storage);
   assert.equal(b.el('o-wait').checked, false);
+});
+
+test('the export speed can be changed during an export and is kept for Resume', async () => {
+  const calls = [];
+  const storage = new Map();
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_pace' ? true : {}; }, undefined, undefined, storage);
+  await new Promise(setImmediate);
+  a.run("startOnshape({links: ['x'], outputDir: '/tmp/x', step: true, slow: false, waitForAllowance: true})");
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-live').hidden, false);
+  assert.equal(a.el('o-run-speed').hidden, false);
+  assert.equal(a.el('o-run-pace').value, 'normal');
+  a.el('o-run-pace').value = 'slow';
+  await a.el('o-run-pace').change();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([cmd]) => cmd === 'onshape_pace'))), [['onshape_pace', { slow: true }]]);
+  assert.equal(a.run('lastRequest.slow'), true);
+  assert.equal(a.el('o-pace').value, 'slow');
+  assert.equal(storage.get('onshape-pace'), 'slow');
+  assert.match(a.el('o-run-pace-message').textContent, /next request/);
+  a.run("endRun('canceled')");
+  assert.equal(a.el('o-live').hidden, true);
+});
+
+test('a speed that could not be changed goes back and says so', async () => {
+  const a = app(async cmd => { if (cmd === 'onshape_pace') throw Error('Unavailable'); return {}; });
+  a.run("beginRun(null)");
+  a.el('o-run-pace').value = 'slow';
+  await a.el('o-run-pace').change();
+  assert.equal(a.el('o-run-pace').value, 'normal');
+  assert.match(a.el('o-run-pace-message').textContent, /could not be changed/);
+});
+
+test('a job from another program shows no speed, and going back is explained', () => {
+  const a = app();
+  a.run("beginRun({requester: 'x'})");
+  assert.equal(a.el('o-run-speed').hidden, true);
+  assert.equal(a.el('o-live').hidden, false);
+  assert.match(html, /Going back doesn’t stop the export/);
 });
