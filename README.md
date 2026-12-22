@@ -68,8 +68,9 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - When there is no connection, CAD Lifeboat says so and tries again every minute for up to 24 hours.
   It does the same when Onshape is not available. If only one item fails, the export goes on with the rest.
 - Choose **Slower** for very large exports to space requests six seconds apart instead of two. Groups of more than 200 items on one Onshape host show a notice before those items export.
-- Onshape gives each account a daily allowance of requests, shared with your own work. Before it runs
-  out, CAD Lifeboat waits, keeps a reserve for you, says when it carries on, and then carries on by itself.
+- Onshape limits how often each kind of request may be sent, shared with your own work. Most of these limits
+  reset within a minute. Before one runs out, CAD Lifeboat pauses for about a minute and carries on. When that
+  does not help for about 7 minutes, it takes the allowance as used up: it waits, says when it carries on, and then carries on by itself.
   Leave the computer on and the app open. If nothing new could be saved after two waits, the export stops.
 - Closing the app is safe. Start again with the same links and folder to carry on; saved items are skipped.
 - With **Carry on by itself when Onshape allows it again** switched off, the export stops instead of waiting

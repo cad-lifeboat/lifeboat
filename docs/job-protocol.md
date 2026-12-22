@@ -147,8 +147,8 @@ has a status file never runs again; use a new id to try again.
 
 ### Stopped by Onshape's allowance (`limit`)
 
-Onshape limits how many requests an account can make in a day. When the allowance is nearly used
-up, or Onshape asks for a wait too long to sit out, CAD Lifeboat stops on purpose instead of
+Onshape limits how many requests an account can make. Limits that reset within minutes only make the export
+pause. When the allowance stays nearly used up, or Onshape asks for a wait too long to sit out, CAD Lifeboat stops on purpose instead of
 failing the rest one by one. The job ends `failed` with reason `limit` (agents that list `limit` in
 `features`; older ones report `error`). `message` is the plain explanation; `resume_at` holds the time to carry on, when known. `saved` lists everything
 written before the stop, and it is all kept.

@@ -2453,15 +2453,23 @@ fn allowance_stops_and_short_retry_holds() {
             "",
             30,
         ),
-        (vec![response(200, None, Some(0))], "Try tomorrow", 0),
+        // Three short pauses first: most of Onshape's numbers are full again within a minute.
+        (
+            (0..4).map(|_| response(200, None, Some(0))).collect(),
+            "Try tomorrow",
+            65 + 65 + 300,
+        ),
         (
             vec![
                 response(200, None, Some(500)),
                 response(200, None, None),
                 response(200, None, Some(49)),
+                response(200, None, Some(49)),
+                response(200, None, Some(49)),
+                response(200, None, Some(49)),
             ],
             "nearly used up",
-            0,
+            65 + 65 + 300,
         ),
     ] {
         let clock = FakeClock(RefCell::new(UNIX_EPOCH));
