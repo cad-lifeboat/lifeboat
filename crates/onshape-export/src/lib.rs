@@ -568,14 +568,12 @@ pub fn export_with_free_space(
                     let result = loop {
                         let waits = f.waits;
                         let result = if tab["elementType"] == "ASSEMBLY" {
-                            assembly::save(&mut f, &link, &name, &tab, opts, clock).and_then(
-                                |path| {
-                                    let size = std::fs::metadata(&path)
-                                        .map_err(|_| "Could not check the saved STEP file.")?
-                                        .len();
-                                    Ok((path, None, false, size))
-                                },
-                            )
+                            assembly::save(&mut f, &link, &name, &tab, opts).and_then(|path| {
+                                let size = std::fs::metadata(&path)
+                                    .map_err(|_| "Could not check the saved STEP file.")?
+                                    .len();
+                                Ok((path, None, false, size))
+                            })
                         } else {
                             bundle::save(&mut f, &link, &mid, &name, &tab, opts)
                         };
