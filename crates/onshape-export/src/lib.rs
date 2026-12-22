@@ -94,7 +94,8 @@ pub struct Options {
     pub state_file: Option<PathBuf>,
     /// Minimum time between transport attempt starts, including retries and downloads.
     pub min_interval: Duration,
-    /// Wait and carry on when Onshape's request allowance runs out, instead of stopping.
+    /// Wait and carry on when Onshape's request allowance runs out, the connection is lost, or the
+    /// browser window is closed, instead of stopping.
     pub wait_for_allowance: bool,
     pub headless: bool,
     pub window_geometry: Option<WindowGeometry>,
@@ -131,15 +132,13 @@ pub struct Summary {
 enum HaltCode {
     Limit,
     DiskFull,
-    SignedOut,
+    BrowserClosed,
     Network,
     Other,
 }
 impl HaltCode {
     fn refusal(error: &str) -> Self {
-        if error.starts_with("Onshape refused access to this document") {
-            Self::SignedOut
-        } else if error.starts_with("Could not reach Onshape")
+        if error.starts_with("Could not reach Onshape")
             || error.starts_with("Onshape is unavailable")
         {
             Self::Network
@@ -152,7 +151,7 @@ impl HaltCode {
         match self {
             Self::Limit => "limit",
             Self::DiskFull => "disk_full",
-            Self::SignedOut => "signed_out",
+            Self::BrowserClosed => "browser_closed",
             Self::Network => "network",
             Self::Other => "other",
         }
@@ -268,14 +267,8 @@ pub fn export(
         events(Event::Step {
             text: "Opening Onshape in the browser…".into(),
         });
-        let browser = browser::launch_tracked(
-            &opts.profile_dir,
-            opts.headless,
-            opts.browser_cleanup.clone(),
-            opts.window_geometry,
-        )?;
-        let mut tab = browser.tab()?;
-        export_with_transport(links, opts, events, cancel, &mut tab, &SystemClock)
+        let mut session = browser::Session::open(opts)?;
+        export_with_transport(links, opts, events, cancel, &mut session, &SystemClock)
     })();
     if let Err(e) = &result {
         events(Event::Error { plain: e.clone() });
@@ -401,25 +394,13 @@ pub fn export_with_free_space(
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
             let mut work = Vec::new();
+            // The revision each document is exported at, and `f.waits` when it was read.
+            let mut revisions = std::collections::HashMap::new();
             for link in group {
                 let started = clock.now();
+                let waits = f.waits;
                 let found = (|| -> Result<_, String> {
-                    let mid = if link.kind == "m" {
-                        link.workspace_or_version_id.clone()
-                    } else {
-                        f.json(
-                            "GET",
-                            &format!(
-                                "/documents/d/{}/{}/{}/currentmicroversion",
-                                link.document_id, link.kind, link.workspace_or_version_id
-                            ),
-                            "",
-                            None,
-                        )?["microversion"]
-                            .as_str()
-                            .ok_or("Onshape did not provide a document revision. Open the document in Onshape to check access, then try again.")?
-                            .to_owned()
-                    };
+                    let mid = current_revision(&mut f, &link)?;
                     let name =
                         f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
                             ["name"]
@@ -432,6 +413,7 @@ pub fn export_with_free_space(
                 match found {
                     Ok((mid, name, tabs)) => {
                         refusal = None;
+                        revisions.insert(document_key(&link), (mid.clone(), waits));
                         for tab in tabs {
                             if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
                                 if !skipped_assemblies {
@@ -457,10 +439,7 @@ pub fn export_with_free_space(
                     }
                     Err(e) => {
                         f.check()?;
-                        if e.starts_with("The browser window was closed.") {
-                            return Err(e);
-                        }
-                        if e.starts_with(fetch::LIMIT_REACHED) {
+                        if fetch::ends_run(&e) {
                             return Err(e);
                         }
                         item_log(
@@ -498,15 +477,29 @@ pub fn export_with_free_space(
             let total = work.len();
             f.total_items = Some(total);
             if total > 200 {
-                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
+                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; {}", if opts.wait_for_allowance { "a run this size may wait for the next day and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
             }
-            for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
+            for (n, (link, mut mid, name, tab)) in work.into_iter().enumerate() {
                 f.total_items = Some(total.saturating_sub(summary.skipped));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let started = clock.now();
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
+                // Another item, or a wait, may have shown that the document changed since it was
+                // listed. A version or a microversion never changes.
+                if let Some((current, waits)) = revisions.get_mut(&document_key(&link)) {
+                    if *waits != f.waits && link.kind == "w" {
+                        let now = f.waits;
+                        match current_revision(&mut f, &link) {
+                            Ok(revision) => (*current, *waits) = (revision, now),
+                            Err(e) if fetch::ends_run(&e) => return Err(e),
+                            // The item itself gives the reason.
+                            Err(_) => f.check()?,
+                        }
+                    }
+                    mid.clone_from(current);
+                }
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
                     let stem = bundle::safe_name(&format!(
                         "{name} - {}",
@@ -569,7 +562,7 @@ pub fn export_with_free_space(
                         ),
                     });
                     // What Onshape was preparing before a long wait may be gone after it: an item that
-                    // fails across a wait gets one more try.
+                    // fails across a wait gets one more try. So does one whose document changed.
                     let mut tried_again = false;
                     let result = loop {
                         let waits = f.waits;
@@ -586,14 +579,35 @@ pub fn export_with_free_space(
                             bundle::save(&mut f, &link, &mid, &name, &tab, opts)
                         };
                         if let Err(e) = &result {
-                            if f.waits > waits
+                            // A translation reports a limit in its answer, not as a refusal.
+                            let limited = opts.wait_for_allowance
+                                && e.starts_with(fetch::LIMIT_REACHED)
+                                && !e.contains(fetch::TWO_EMPTY_WAITS);
+                            let changed = e.starts_with(bundle::CHANGED);
+                            let again = (f.waits > waits || changed)
                                 && !tried_again
-                                && !e.starts_with(fetch::LIMIT_REACHED)
-                                && !e.starts_with("The browser window was closed.")
-                                && disk::halt_reason(e).is_none()
-                            {
+                                && !fetch::ends_run(e)
+                                && disk::halt_reason(e).is_none();
+                            if limited {
+                                if let Err(e) = f.wait_for_limit() {
+                                    break Err(e);
+                                }
+                            }
+                            if limited || again {
                                 f.check()?;
-                                tried_again = true;
+                                tried_again |= again;
+                                if link.kind == "w" {
+                                    let now = f.waits;
+                                    match current_revision(&mut f, &link) {
+                                        Ok(revision) => {
+                                            mid.clone_from(&revision);
+                                            revisions.insert(document_key(&link), (revision, now));
+                                        }
+                                        Err(e) if fetch::ends_run(&e) => break Err(e),
+                                        Err(_) if changed => break result,
+                                        Err(_) => f.check()?,
+                                    }
+                                }
                                 continue;
                             }
                         }
@@ -643,9 +657,6 @@ pub fn export_with_free_space(
                         }
                         Err(e) => {
                             f.check()?;
-                            if e.starts_with("The browser window was closed.") {
-                                return Err(e);
-                            }
                             if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
                                 return Err(e);
                             }
@@ -657,7 +668,7 @@ pub fn export_with_free_space(
                                 None,
                                 started,
                             )?;
-                            if e.starts_with(fetch::LIMIT_REACHED) {
+                            if fetch::ends_run(&e) {
                                 return Err(e);
                             }
                             summary.failed += 1;
@@ -695,10 +706,6 @@ pub fn export_with_free_space(
     summary.stopped = cancel.load(Ordering::Relaxed);
     if let Err(e) = run {
         if !summary.stopped {
-            if e.starts_with("The browser window was closed.") {
-                events(Event::Error { plain: e.clone() });
-                return Err(e);
-            }
             let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
             if let Some(reason) = disk::halt_reason(&e).or(gone) {
                 summary.failed += 1;
@@ -729,6 +736,14 @@ pub fn export_with_free_space(
                 halt_code = HaltCode::Limit;
                 summary.halted = Some(message.clone());
                 events(Event::Error { plain: message });
+            } else if fetch::ends_run(&e) {
+                halt_code = if e.starts_with(fetch::WINDOW_CLOSED) {
+                    HaltCode::BrowserClosed
+                } else {
+                    HaltCode::Network
+                };
+                summary.halted = Some(e.clone());
+                events(Event::Error { plain: e });
             } else {
                 summary.failed += 1;
                 summary.record_failure(&e);
@@ -813,6 +828,30 @@ fn item_log(
     #[cfg(test)]
     fault::point();
     Ok(())
+}
+fn document_key(link: &Link) -> (String, String) {
+    (
+        link.document_id.clone(),
+        link.workspace_or_version_id.clone(),
+    )
+}
+fn current_revision(f: &mut Fetcher<'_>, link: &Link) -> Result<String, String> {
+    if link.kind == "m" {
+        return Ok(link.workspace_or_version_id.clone());
+    }
+    let answer = f.json(
+        "GET",
+        &format!(
+            "/documents/d/{}/{}/{}/currentmicroversion",
+            link.document_id, link.kind, link.workspace_or_version_id
+        ),
+        "",
+        None,
+    )?;
+    Ok(answer["microversion"]
+        .as_str()
+        .ok_or("Onshape did not provide a document revision. Open the document in Onshape to check access, then try again.")?
+        .to_owned())
 }
 /// Lists selected Part Studios at an immutable document revision.
 pub fn list_part_studios(

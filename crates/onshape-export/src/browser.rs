@@ -70,7 +70,9 @@ fn helper_output_timeout(
 // Status 0: the window is not on this Onshape site right now (a company's single sign-on
 // page, or between pages while the person signs in). Fetching from there would fail.
 const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
-  if (location.origin !== new URL(path).origin) return {status: 0, text: "", retry_after: null};
+  if (location.origin !== new URL(path).origin) {
+    return {status: 0, text: location.protocol === "chrome-error:" ? "page not loaded" : "", retry_after: null};
+  }
   const headers = {Accept: binary ? "*/*" : "application/json;charset=UTF-8; qs=0.09"};
   if (body !== null) {
     headers["Content-Type"] = "application/json";
@@ -1127,7 +1129,89 @@ impl Transport for Tab {
         self.request("https://cad.onshape.com", method, path, query, body, binary)
     }
 }
+/// The browser and its Onshape tab, which can both be opened again with the same profile.
+pub(crate) struct Session<'a> {
+    // Dropped in this order: the connection first, then the browser.
+    tab: Tab,
+    browser: Option<Browser>,
+    opts: &'a Options,
+}
+impl<'a> Session<'a> {
+    pub(crate) fn open(opts: &'a Options) -> Result<Self, String> {
+        let browser = launch_tracked(
+            &opts.profile_dir,
+            opts.headless,
+            opts.browser_cleanup.clone(),
+            opts.window_geometry,
+        )?;
+        Ok(Self {
+            tab: browser.tab()?,
+            browser: Some(browser),
+            opts,
+        })
+    }
+}
+impl Transport for Session<'_> {
+    fn alive(&mut self) -> bool {
+        self.tab.window_open()
+    }
+    fn restart(&mut self) -> Result<(), String> {
+        let cancel = self.tab.cancel.clone();
+        // The old one must be gone first: two cannot share a profile.
+        drop(self.browser.take());
+        *self = Self::open(self.opts)?;
+        self.tab.cancel = cancel;
+        Ok(())
+    }
+    fn set_cancel(&mut self, cancel: Arc<AtomicBool>) {
+        self.tab.set_cancel(cancel);
+    }
+    fn navigate(&mut self, origin: &str) -> Result<(), String> {
+        self.tab.navigate(origin)
+    }
+    fn download_origin(
+        &mut self,
+        origin: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        self.tab.download_origin(origin, path, output)
+    }
+    fn call_origin(
+        &mut self,
+        origin: &str,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        self.tab
+            .call_origin(origin, method, path, query, body, binary)
+    }
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        Transport::call(&mut self.tab, method, path, query, body, binary)
+    }
+}
 impl Tab {
+    /// Asks only the browser on this computer. A slow or odd answer counts as open.
+    pub(crate) fn window_open(&self) -> bool {
+        match http_timeout(self.port, "GET", "/json/list", Duration::from_secs(5)) {
+            Ok(body) => serde_json::from_str::<Value>(&body)
+                .ok()
+                .and_then(|list| Some(list.as_array()?.iter().any(|t| t["type"] == "page")))
+                .unwrap_or(true),
+            Err(e) => !e.starts_with(NO_CONNECTION),
+        }
+    }
+
     fn send_cleanup(&mut self, expression: &str) -> Result<(), String> {
         let id = self.next;
         self.next += 1;
@@ -1341,6 +1425,11 @@ mod launch_tests {
         )
         .is_err());
         assert!(cleanup.state.lock().unwrap().process.is_none());
+    }
+
+    #[test]
+    fn the_page_script_names_a_page_that_did_not_load() {
+        assert!(FETCH_JS.contains(&format!("\"{}\"", fetch::NOT_LOADED)));
     }
 
     #[test]

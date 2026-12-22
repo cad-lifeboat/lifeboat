@@ -57,6 +57,14 @@ pub trait Transport {
     }
 
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
+    /// Whether the browser window is still open. Must not send anything to Onshape.
+    fn alive(&mut self) -> bool {
+        true
+    }
+    /// Close what is left of the browser and start it again with the same profile.
+    fn restart(&mut self) -> Result<(), String> {
+        Err("The browser cannot be started again.".into())
+    }
     fn navigate(&mut self, _origin: &str) -> Result<(), String> {
         Ok(())
     }
@@ -108,6 +116,13 @@ pub struct Fetcher<'a> {
     pub(crate) total_items: Option<usize>,
     window_saved: usize,
     last_reset: Option<SystemTime>,
+    wait_ended: Option<SystemTime>,
+    /// The kinds of request with more than the reserve left since the last wait.
+    refreshed: std::collections::HashSet<String>,
+    /// Browser starts in a row without a sign that the new window works.
+    restarts: usize,
+    /// When Onshape stopped answering (monotonic), until a request works again.
+    outage_since: Option<Duration>,
     empty_waits: usize,
     /// When the first request since the start, or since the last wait, was sent.
     window_start: Option<SystemTime>,
@@ -142,6 +157,10 @@ impl<'a> Fetcher<'a> {
             total_items: None,
             window_saved: 0,
             last_reset: None,
+            wait_ended: None,
+            refreshed: Default::default(),
+            restarts: 0,
+            outage_since: None,
             empty_waits: 0,
             window_start: None,
             waits: 0,
@@ -162,16 +181,25 @@ impl<'a> Fetcher<'a> {
     }
     /// When to try again after stopping at the reserve: that answer carries no reset time. The
     /// allowance is a day's worth, so a day after the first request it counts again. When that
-    /// has passed and nothing could be saved since, an hour from now.
-    fn assumed_reset(&self) -> SystemTime {
+    /// has passed and nothing could be saved since, or the last wait just ended and this kind of
+    /// request (`group`) never had more than the reserve left, an hour from now.
+    fn assumed_reset(&self, group: &str) -> SystemTime {
         let now = self.clock.now();
-        let tried = self.last_reset.is_some() && self.saved_items == self.window_saved;
+        let still_low = !self.refreshed.contains(group)
+            && self.wait_ended.is_some_and(|ended| {
+                now.duration_since(ended).unwrap_or_default() < Duration::from_secs(3600)
+            });
+        let tried = still_low || self.last_reset.is_some() && self.saved_items == self.window_saved;
         self.window_start
             .filter(|_| !tried)
             .and_then(|start| start.checked_add(Duration::from_secs(24 * 3600)))
             .filter(|reset| *reset > now)
             .or_else(|| now.checked_add(Duration::from_secs(3600)))
             .unwrap_or(now)
+    }
+    /// Waits like at the reserve, for a translation that failed because of a limit.
+    pub(crate) fn wait_for_limit(&mut self) -> Result<(), String> {
+        self.wait_allowance(self.assumed_reset(""), false)
     }
     /// Waits until Onshape's allowance counts again. stated: Onshape gave the time itself.
     fn wait_allowance(&mut self, reset: SystemTime, stated: bool) -> Result<(), String> {
@@ -180,6 +208,12 @@ impl<'a> Fetcher<'a> {
             self.empty_waits += 1;
         } else {
             self.empty_waits = 0;
+        }
+        // Before the wait, not after it: nobody would use what a third one brings.
+        if self.empty_waits >= 3 {
+            return Err(format!(
+                "{LIMIT_REACHED}Stopped: {TWO_EMPTY_WAITS} for Onshape's request allowance."
+            ));
         }
         let until = reset
             .checked_add(Duration::from_secs(5))
@@ -202,12 +236,14 @@ impl<'a> Fetcher<'a> {
             }
             _ => String::new(),
         };
-        (self.events)(Event::Step { text: format!(
-            "{} of {} saved. Carries on at {}.{}{} The computer must be on and the app open. Closing the app is safe; Resume carries on.",
+        let text = format!(
+            "{} of {} saved. Carries on at {}.{}{} The computer must be on and the app open. Closing the app is safe. Start again with the same links and folder to carry on.",
             self.saved_items, self.total_items.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
             time::iso(until), estimate,
             if stated { "" } else { " Onshape gave no time, so this assumes its limit is per day." }
-        ) });
+        );
+        (self.events)(Event::Step { text: text.clone() });
+        let mut looked = self.clock.monotonic();
         // Re-read wall time after every short wait, including after computer sleep or clock changes.
         while let Ok(left) = until.duration_since(self.clock.now()) {
             if left.is_zero() {
@@ -215,14 +251,17 @@ impl<'a> Fetcher<'a> {
             }
             self.check()?;
             self.clock.sleep(left.min(Duration::from_millis(100)));
+            if self.clock.monotonic().saturating_sub(looked) >= MINUTE {
+                if self.look_after_browser()? {
+                    (self.events)(Event::Step { text: text.clone() });
+                }
+                looked = self.clock.monotonic();
+            }
         }
         self.check()?;
-        if self.empty_waits >= 3 {
-            return Err(format!(
-                "{LIMIT_REACHED}Stopped after three allowance waits without saving anything new."
-            ));
-        }
         self.last_reset = Some(reset);
+        self.wait_ended = Some(self.clock.now());
+        self.refreshed.clear();
         self.window_saved = self.saved_items;
         self.window_start = None;
         self.waits += 1;
@@ -233,6 +272,96 @@ impl<'a> Fetcher<'a> {
         }
         self.allowance_day = time::iso(self.clock.now())[..10].to_owned();
         Ok(())
+    }
+    /// True when the browser window was closed and is open again.
+    fn look_after_browser(&mut self) -> Result<bool, String> {
+        if self.transport.alive() {
+            self.restarts = 0;
+            return Ok(false);
+        }
+        self.reopen_browser()?;
+        Ok(true)
+    }
+    fn reopen_browser(&mut self) -> Result<(), String> {
+        (self.events)(Event::Step {
+            text: "The browser window was closed. Opening it again.".into(),
+        });
+        loop {
+            self.check()?;
+            if self.restarts >= 3 {
+                return Err(format!(
+                    "{WINDOW_CLOSED}, and opening it again failed three times. Click Resume to try again."
+                ));
+            }
+            self.restarts += 1;
+            if self.transport.restart().is_ok() && self.load_page().is_ok() {
+                (self.events)(Event::Step {
+                    text: "The browser window is open again.".into(),
+                });
+                return Ok(());
+            }
+            self.sleep(Duration::from_secs(5))?;
+        }
+    }
+    fn load_page(&mut self) -> Result<(), String> {
+        self.transport.navigate(&format!("https://{}/", self.host))
+    }
+    /// One cheap request that works whenever Onshape can be reached: who is signed in.
+    fn reachable(&mut self) -> Result<bool, String> {
+        if let Some(last) = self.last {
+            let elapsed = self.clock.monotonic().saturating_sub(last);
+            self.sleep(self.interval.saturating_sub(elapsed))?;
+        }
+        self.check()?;
+        self.last = Some(self.clock.monotonic());
+        self.requests += 1;
+        (self.events)(Event::Request {
+            count: self.requests,
+        });
+        let origin = format!("https://{}", self.host);
+        let result = self
+            .transport
+            .call_origin(&origin, "GET", SESSION, "", None, false);
+        self.check()?;
+        Ok(match result {
+            Ok(r) if not_loaded(&r) => {
+                // A failure shows as another page that did not load.
+                let _ = self.load_page();
+                false
+            }
+            Ok(r) => r.status < 500,
+            Err(e) => !network_error(&e, true),
+        })
+    }
+    /// After the quick tries failed. False: Onshape answers another request, so the fault lies in
+    /// this one. True: Onshape could not be reached, and now it can.
+    fn wait_out_outage(&mut self, path: &str, cause: &str) -> Result<bool, String> {
+        if path != SESSION && self.reachable()? {
+            return Ok(false);
+        }
+        let since = *self.outage_since.get_or_insert(self.clock.monotonic());
+        let mut announce = true;
+        loop {
+            if self.clock.monotonic().saturating_sub(since) >= Duration::from_secs(24 * 3600) {
+                return Err(format!(
+                    "{OUTAGE}. Check your connection, then run it again to carry on."
+                ));
+            }
+            if announce {
+                (self.events)(Event::Step {
+                    text: format!("{cause} Trying again every minute."),
+                });
+            }
+            self.sleep(MINUTE)?;
+            announce = self.look_after_browser()?;
+            if self.reachable()? {
+                self.waits += 1;
+                (self.events)(Event::Step {
+                    text: "Onshape can be reached again. Carrying on.".into(),
+                });
+                return Ok(true);
+            }
+        }
     }
     pub(crate) fn output_path(
         &mut self,
@@ -252,9 +381,10 @@ impl<'a> Fetcher<'a> {
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.check()?;
         self.host = links::valid_host(host).ok_or("The link does not name a supported Onshape website. Copy the document address from your Onshape browser window.")?;
-        self.transport
-            .navigate(&format!("https://{}/", self.host))
-            .map_err(|e| public_diagnostic(&e))
+        match self.load_page() {
+            Err(e) if self.wait_for_allowance && browser_gone(&e) => self.reopen_browser(),
+            result => result.map_err(|e| public_diagnostic(&e)),
+        }
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
@@ -278,6 +408,16 @@ impl<'a> Fetcher<'a> {
             left -= slice;
         }
         self.check()
+    }
+    /// A pause of up to an hour. When nobody may be there, look at the browser every minute.
+    fn pause(&mut self, d: Duration) -> Result<(), String> {
+        let mut left = d;
+        while self.wait_for_allowance && left > MINUTE {
+            self.sleep(MINUTE)?;
+            self.look_after_browser()?;
+            left -= MINUTE;
+        }
+        self.sleep(left)
     }
     pub fn call(
         &mut self,
@@ -310,8 +450,8 @@ impl<'a> Fetcher<'a> {
         let group = format!("{}{}", self.host, endpoint_group(path));
         loop {
             self.check()?;
-            if let Some(until) = self.holds.get(&group) {
-                self.sleep(until.duration_since(self.clock.now()).unwrap_or_default())?;
+            if let Some(until) = self.holds.get(&group).copied() {
+                self.pause(until.duration_since(self.clock.now()).unwrap_or_default())?;
             }
             let day = time::iso(self.clock.now())[..10].to_owned();
             if self.allowance_day != day {
@@ -336,7 +476,7 @@ impl<'a> Fetcher<'a> {
                 if !self.wait_for_allowance {
                     return Err(format!("{LIMIT_REACHED}{reason}"));
                 }
-                self.wait_allowance(self.assumed_reset(), false)?;
+                self.wait_allowance(self.assumed_reset(&group), false)?;
                 continue;
             }
             if let Some(last) = self.last {
@@ -369,10 +509,28 @@ impl<'a> Fetcher<'a> {
                 )
             };
             self.check()?;
+            let result = match result {
+                // The browser shows its own error page: load Onshape's again before the next try.
+                Ok(r) if self.wait_for_allowance && not_loaded(&r) => {
+                    let _ = self.load_page();
+                    Err("Failed to fetch".to_owned())
+                }
+                result => result,
+            };
             let r = match result {
                 Ok(r) => r,
-                Err(e) if e.contains("Failed to fetch") || e.contains("NetworkError") => {
+                Err(e) if self.wait_for_allowance && browser_gone(&e) => {
+                    self.reopen_browser()?;
+                    continue;
+                }
+                Err(e) if network_error(&e, self.wait_for_allowance) => {
                     if network >= 3 {
+                        if self.wait_for_allowance
+                            && self.wait_out_outage(path, "No connection.")?
+                        {
+                            (server, network) = (0, 0);
+                            continue;
+                        }
                         return Err("Could not reach Onshape after three retries. Check your connection and try again.".into());
                     }
                     (self.events)(Event::Step {
@@ -399,6 +557,9 @@ impl<'a> Fetcher<'a> {
                     return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
                 }
             }
+            if (1..500).contains(&r.status) {
+                self.outage_since = None;
+            }
             // Recorded here, checked before the next request to this endpoint group: the answer
             // just received is still used.
             if let Some(remaining) = r.remaining {
@@ -410,6 +571,9 @@ impl<'a> Fetcher<'a> {
                     allowance.0.saturating_sub(remaining) >= 100.min(allowance.1 / 10).max(1);
                 allowance.0 = remaining;
                 allowance.1 = allowance.1.max(remaining);
+                if remaining > 0 && remaining >= 100.min(allowance.1 / 10) {
+                    self.refreshed.insert(group.clone());
+                }
                 (self.events)(Event::Allowance {
                     day,
                     remaining,
@@ -450,7 +614,7 @@ impl<'a> Fetcher<'a> {
                 (self.events)(Event::Paused {
                     until: time::iso(self.clock.now() + delay),
                 });
-                self.sleep(delay)?;
+                self.pause(delay)?;
                 continue;
             }
             limited = 0;
@@ -469,12 +633,18 @@ impl<'a> Fetcher<'a> {
                             ),
                         });
                     }
-                    self.sleep(asked.max(backoff))?;
+                    self.pause(asked.max(backoff))?;
                     server += 1;
                     continue;
                 }
             }
             if (500..600).contains(&r.status) {
+                if self.wait_for_allowance
+                    && self.wait_out_outage(path, "Onshape is not available.")?
+                {
+                    (server, network) = (0, 0);
+                    continue;
+                }
                 return Err(format!(
                     "Onshape is unavailable{}. Try again later. (Onshape answered {})",
                     if server == 2 {
@@ -492,6 +662,10 @@ impl<'a> Fetcher<'a> {
             }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide the requested document or tab; try again later. (Onshape answered {})", r.status));
+            }
+            // An empty answer about the session means signed out: the window may be closed again.
+            if path != SESSION || !r.text.trim().is_empty() {
+                self.restarts = 0;
             }
             return Ok(Some(r.text));
         }
@@ -518,6 +692,40 @@ impl<'a> Fetcher<'a> {
             .map_err(|_| "Onshape sent an answer that could not be read. Try again later.".into())
     }
 }
+const MINUTE: Duration = Duration::from_secs(60);
+const SESSION: &str = "/users/sessioninfo";
+/// The text of a status 0 answer when the browser could not load Onshape's page at all.
+pub(crate) const NOT_LOADED: &str = "page not loaded";
+/// Starts of the messages that end a run: the item in progress is not at fault.
+pub(crate) const WINDOW_CLOSED: &str = "The browser window was closed";
+pub(crate) const OUTAGE: &str = "Onshape could not be reached for 24 hours";
+/// Part of the limit message after which waiting once more has no use.
+pub(crate) const TWO_EMPTY_WAITS: &str = "nothing new could be saved after two waits";
+
+/// Whether the error is about the whole run (a limit, the browser, or a long outage).
+pub(crate) fn ends_run(error: &str) -> bool {
+    [LIMIT_REACHED, WINDOW_CLOSED, OUTAGE]
+        .iter()
+        .any(|start| error.starts_with(start))
+}
+
+fn browser_gone(error: &str) -> bool {
+    error.starts_with(WINDOW_CLOSED) || error.starts_with("The Onshape tab was closed")
+}
+
+fn not_loaded(r: &Response) -> bool {
+    r.status == 0 && r.text == NOT_LOADED
+}
+
+/// waiting: also count a connection that went quiet or broke halfway through an answer.
+fn network_error(error: &str, waiting: bool) -> bool {
+    error.contains("Failed to fetch")
+        || error.contains("NetworkError")
+        || waiting
+            && (error.contains("TypeError: network error")
+                || error.contains("Onshape stopped sending data"))
+}
+
 /// Start of the message for a 404; also how [`Summary`] recognizes it.
 pub(crate) const NOT_FOUND: &str = "Onshape couldn't find this document";
 
@@ -856,7 +1064,7 @@ mod carry_on_tests {
     }
 
     #[test]
-    fn three_waits_without_a_saved_item_stop() {
+    fn a_third_wait_without_a_saved_item_stops_before_it_starts() {
         let clock = clock(None, None);
         let mut transport = Replies {
             clock: clock.clone(),
@@ -875,8 +1083,43 @@ mod carry_on_tests {
             .call("GET", "/documents", "", None, false, false)
             .unwrap_err();
         assert!(error.starts_with(LIMIT_REACHED));
-        assert!(error.contains("three allowance waits"));
-        assert!(clock.now() >= UNIX_EPOCH + Duration::from_secs(3015));
+        assert!(error.contains(TWO_EMPTY_WAITS));
+        assert!(clock.now() >= UNIX_EPOCH + Duration::from_secs(2010));
+        assert!(clock.now() < UNIX_EPOCH + Duration::from_secs(3000));
+    }
+
+    #[test]
+    fn still_at_the_reserve_after_a_wait_tries_again_in_an_hour_even_with_one_item_saved() {
+        let clock = clock(None, None);
+        let left = |n| Response {
+            remaining: Some(n),
+            ..reply(200, None)
+        };
+        let mut transport = Replies {
+            clock: clock.clone(),
+            times: vec![],
+            replies: [1000, 50, 50, 1000, 50, 1000].map(left).into(),
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.wait_for_allowance = true;
+        for saved in 0..6 {
+            f.saved_items = saved;
+            f.call("GET", "/documents", "", None, false, false).unwrap();
+        }
+        assert_eq!(f.waits, 3);
+        drop(f);
+        let day = Duration::from_secs(24 * 3600);
+        let times = &transport.times;
+        assert!(times[2] >= UNIX_EPOCH + day);
+        assert!(times[3] < times[2] + Duration::from_secs(3700));
+        // A full allowance that was used up within the hour counts from its first request again.
+        assert!(times[5] >= times[3] + day);
     }
 
     #[test]

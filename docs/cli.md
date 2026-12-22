@@ -10,7 +10,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--links-file FILE` | Reads the links from a file, one per line. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized, but assemblies are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
-| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Off by default; Ctrl-C still stops it. |
+| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also tries again every minute for up to 24 hours when there is no connection or Onshape is not available, and opens the browser window again when it is closed. Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
@@ -33,7 +33,10 @@ or opening a browser:
 
 - each `.onshape-bundle` has an intact end record and zip directory;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
-- no recorded file is missing, or a different size from when it was saved.
+- no recorded file is missing;
+- each bundle and each assembly STEP file has the same size as when it was saved.
+
+This finds cut-off STEP files. No size is recorded for a STEP file beside a bundle, so damage in the middle of one is not found.
 
 It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
@@ -72,7 +75,7 @@ finished summary (or the requested help or version).
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted) |
 
-`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `signed_out`, `network`, or `other`. It is absent when the run was not halted or was stopped by the person.
+`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 
@@ -84,7 +87,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Some exports failed, or the export stopped early (Onshape's daily allowance, repeated refusals, or a disk problem). |
+| 1 | Some exports failed, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
 | 2 | Wrong options or links, the output folder cannot be created, or the default profile path is unavailable. |
 | 3 | Sign-in did not complete. |
 | 4 | No Chrome or Edge found. |

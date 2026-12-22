@@ -633,6 +633,19 @@ fn detached_tab_with_live_window_is_reopened() {
 }
 
 #[test]
+fn a_closed_browser_is_noticed_without_a_request() {
+    let mut tab =
+        controlled_tab(json!({"result":{"result":{"value":{"status":200,"text":"ready"}}}}));
+    tab.call("GET", "/documents", "", None, false).unwrap();
+    // The test server closes its port after this answer.
+    let started = std::time::Instant::now();
+    while tab.window_open() {
+        assert!(started.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn closed_window_reports_window_closed() {
     let mut tab = controlled_tab(json!({"method":"Inspector.detached"}));
     let error = tab.call("GET", "/documents", "", None, false).unwrap_err();

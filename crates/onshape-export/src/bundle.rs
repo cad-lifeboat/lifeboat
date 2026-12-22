@@ -90,9 +90,11 @@ pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<Pat
     Ok(OutputNames::new(dir)?.output_path(stem, extension))
 }
 
+/// Start of the message when the document got a new revision during the export of an item.
+pub(crate) const CHANGED: &str = "The document changed while it was being exported";
 pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     let error = error.to_string();
-    if error.starts_with(fetch::LIMIT_REACHED) {
+    if fetch::ends_run(&error) {
         return error;
     }
     if disk::is_full(&error) {
@@ -448,10 +450,7 @@ pub(crate) fn save(
     )?["microversion"]
         .clone();
     if final_mid != mid {
-        return Err(
-            "The document changed while it was being exported. Click Resume to export it again."
-                .into(),
-        );
+        return Err(format!("{CHANGED}. Click Resume to export it again."));
     }
 
     let mut sources = serde_json::Map::new();

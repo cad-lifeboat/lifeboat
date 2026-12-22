@@ -1490,9 +1490,8 @@ test('a halt code in the finished event gives one plain sentence', async t => {
   const cases = {
     limit: /0 saved, 0 failed, 0 already saved\. Onshape's request allowance is used up; continue later\.$/,
     disk_full: /disk is full/,
-    signed_out: /Sign in to Onshape again/,
+    browser_closed: /browser window was closed\. Run it again/,
     network: /could not be reached/,
-    other: /stopped early/,
     unknown_code: /stopped early/,
   };
   for (const [halted, expected] of Object.entries(cases)) await t.test(halted, () => {
@@ -1504,6 +1503,36 @@ test('a halt code in the finished event gives one plain sentence', async t => {
     assert.match(text, expected);
     assert.doesNotMatch(text, /PRIVATE/);
   });
+});
+
+test('a halt with code other keeps the reason that came with it', () => {
+  const reason = 'The output folder is no longer available. Reconnect the disk or network folder, then run the export again.';
+  const a = app();
+  a.run('beginRun(null)');
+  a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 300, failed: 1, skipped: 0, halted: 'other' }) + ')');
+  a.run('handleEvent(' + JSON.stringify({ type: 'ended', state: 'failed', message: 'Saved 300 tabs. ' + reason }) + ')');
+  assert.equal(a.el('o-step-text').textContent, 'Error: 300 saved, 1 failed, 0 already saved. ' + reason);
+  a.run('beginRun(null)');
+  a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 0, failed: 0, skipped: 0, halted: 'other' }) + ')');
+  a.run("handleEvent({type:'ended', state:'failed'})");
+  assert.match(a.el('o-step-text').textContent, /stopped early/);
+});
+
+test('the line about a wait shows the local date and time, for a job too', () => {
+  const text = '3 of 9 saved. Carries on at ' + ISO + '.';
+  const shown = '3 of 9 saved. Carries on at ' + local + '.';
+  const a = app();
+  a.run('beginRun(null); handleEvent(' + JSON.stringify({ type: 'step', text }) + ')');
+  assert.equal(a.el('o-step-text').textContent, shown);
+  const b = app();
+  b.run('receiveEvent(' + JSON.stringify({ job: 'j', event: { type: 'job_status', status: { state: 'running', message: text } } }) + ')');
+  assert.equal(b.el('o-step-text').textContent, shown);
+});
+
+test('the wait hint says how to carry on after closing the app', () => {
+  assert.match(html, /Closing the app is safe\. Start again with the same links and folder to carry on\./);
+  assert.match(html, /If the browser window closes, CAD Lifeboat opens it again\./);
+  assert.doesNotMatch(html, /Resume carries on/);
 });
 
  test('damaged and future pace settings reset visibly without rewriting storage', () => {
@@ -1647,6 +1676,14 @@ test('a fast allowance drop suggests Slower and zero says try tomorrow', () => {
   assert.match(a.el('o-allowance').textContent, /pace Slower/);
   allowance(a, { remaining: 0 });
   assert.match(a.el('o-allowance').textContent, /Try tomorrow/);
+});
+
+test('zero allowance does not say try tomorrow when the run waits by itself', () => {
+  const a = app();
+  a.run('lastRequest = {waitForAllowance: true}');
+  allowance(a, { remaining: 0 });
+  assert.match(a.el('o-allowance').textContent, /used up\. CAD Lifeboat waits and carries on by itself\./);
+  assert.doesNotMatch(a.el('o-allowance').textContent, /Try tomorrow/);
 });
 
 test('allowance clears on a new day and stale history cannot restore it', () => {
