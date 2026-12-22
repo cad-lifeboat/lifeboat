@@ -5,7 +5,6 @@ const RUN_STEPS = [
   ['count', 'Find your documents'],
   ['save', 'Save the documents'],
   ['wait', 'Wait for Onshape when it needs a break'],
-  ['check', 'Check the saved files'],
   ['done', 'Done'],
 ];
 
@@ -13,6 +12,7 @@ function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
 // A range from the run's own speed. Never a number before there is enough to go on.
 function timeLeft(view) {
+  if (view.eta_after_break) return 'I’ll know after Onshape’s first break.';
   if (!view.eta) return 'I’ll know after the first ' + (view.eta_after || 25) + ' documents.';
   // One unit for both ends, chosen by the longer one.
   const { low_hours: from, high_hours: to } = view.eta;
@@ -33,7 +33,6 @@ function waitUntil(iso) {
 
 // The headline, and what is happening and why.
 function runWords(view) {
-  const until = view.wait && view.wait.until ? waitUntil(view.wait.until) : '';
   const total = view.document ? view.document.total : 0;
   switch (view.state) {
     case 'sign_in':
@@ -42,13 +41,15 @@ function runWords(view) {
       return ['Paused', 'Nothing is being saved now. Choose Resume when you want to go on. Your sign-in stays, and so does everything saved so far.'];
     case 'waiting':
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'There is no connection to Onshape right now. CAD Lifeboat tries again every minute and goes on by itself.'];
-      return ['Waiting for Onshape until about ' + until, 'Onshape allows about ' + plural(view.wait.per_round || 100, 'Part Studio') + ' at a time, then it needs a break. The export goes on by itself; you can leave.'];
+      return ['Waiting for Onshape', (view.wait.per_round ? 'Onshape allows about ' + view.wait.per_round + ' Part Studios at a time, then it needs a break.' : 'Onshape needs a break before it gives out more.') + ' The export goes on by itself; you can leave.'];
+    case 'stopped':
+      return ['Stopped: ' + (view.saved + view.skipped) + ' of ' + plural(total, 'document') + ' saved', (view.message || 'Everything saved so far is in the folder.') + ' Choose Resume to go on where it stopped.'];
     case 'finished':
       return view.failed
         ? [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are below; “Try again” tries only those.']
-        : ['All ' + plural(total, 'document') + ' saved', 'Every saved file was checked. You can open the folder now.'];
+        : ['All ' + plural(total, 'document') + ' saved', 'You can open the folder now.'];
     default:
-      if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat opens every file once to make sure that it is complete.'];
+      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       return ['Saving your documents', 'You can leave. CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
   }
@@ -61,9 +62,22 @@ function runNode(tag, className, text) {
   return node;
 }
 
+// "Next try: 3:40 PM, in 12 minutes", counting down, so that a wait looks alive.
+function renderNextTry(view, now = Date.now()) {
+  const row = $('r-next');
+  const until = view.state === 'waiting' && view.wait.until ? new Date(view.wait.until) : null;
+  row.hidden = !(view.state === 'waiting');
+  if (row.hidden) return;
+  if (!until || isNaN(until)) { row.textContent = 'Next try: within a minute'; return; }
+  const seconds = Math.max(0, Math.round((until - now) / 1000));
+  const left = seconds >= 5400 ? plural(Math.round(seconds / 3600), 'hour') : seconds >= 100 ? plural(Math.round(seconds / 60), 'minute') : plural(seconds, 'second');
+  row.textContent = 'Next try: ' + waitUntil(view.wait.until) + (seconds ? ', in ' + left : ', now');
+}
+
 function renderRun(view) {
   const [headline, why] = runWords(view);
   const finished = view.state === 'finished';
+  const ended = finished || view.state === 'stopped';
   const box = $('r-now');
   box.className = 'r-now is-' + view.state + (finished && view.failed ? ' some-failed' : '');
   $('r-headline').textContent = headline;
@@ -72,13 +86,17 @@ function renderRun(view) {
   const pause = $('r-pause');
   pause.hidden = finished || view.state === 'sign_in';
   pause.parentNode.hidden = pause.hidden;
-  pause.textContent = view.state === 'paused' ? 'Resume' : 'Pause';
+  pause.textContent = view.state === 'paused' || view.state === 'stopped' ? 'Resume' : 'Pause';
   $('r-pause-hint').hidden = pause.hidden;
-  $('r-pause-hint').textContent = view.state === 'paused' ? 'Goes on where it stopped.' : 'Pauses at once. The browser stays open.';
-  $('r-stop').hidden = finished;
-  $('r-stop').parentNode.hidden = finished;
-  $('r-stop-hint').hidden = finished;
-  $('r-open').className = finished ? 'primary' : '';
+  $('r-pause-hint').textContent = view.state === 'paused' || view.state === 'stopped' ? 'Goes on where it stopped.' : 'Pauses at once. The browser stays open.';
+  $('r-stop').hidden = ended;
+  $('r-stop').parentNode.hidden = ended;
+  $('r-stop-hint').hidden = ended;
+  $('r-open').className = finished ? 'big calm' : '';
+  $('r-more').hidden = !ended;
+  $('r-browser').hidden = view.state !== 'sign_in';
+  $('r-browser').parentNode.hidden = $('r-browser').hidden;
+  renderNextTry(view);
 
   const at = view.document;
   $('r-where').hidden = !at || !at.total;
@@ -91,10 +109,10 @@ function renderRun(view) {
     for (const [id, value] of [['r-saved', view.saved], ['r-left', at.total - done], ['r-skipped', view.skipped], ['r-failed', view.failed]]) $(id).textContent = String(value);
     $('r-failed').parentNode.className = view.failed ? 'bad' : '';
   }
-  $('r-time').hidden = finished;
+  $('r-time').hidden = ended;
   $('r-time-left').textContent = timeLeft(view);
 
-  const order = ['sign_in', 'count', 'save', 'check', 'done'];
+  const order = ['sign_in', 'count', 'save', 'done'];
   const now = finished ? order.length : order.indexOf(view.step);
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
@@ -103,9 +121,9 @@ function renderRun(view) {
     // Interrupted by a wait or a new sign-in: begun, but not what happens now.
     if (view.state === 'waiting' && place === now) state = 'begun';
     if (view.state === 'sign_in' && id !== 'wait') state = id === 'sign_in' ? 'now' : place < now ? 'done' : place === now ? 'begun' : 'later';
-    if (view.state === 'paused' && place === now) state = 'begun';
+    if ((view.state === 'paused' || view.state === 'stopped') && place === now) state = 'begun';
     const row = runNode('li', state);
-    row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', text + (id === 'wait' && view.waits ? ' (' + plural(view.waits, 'time') + (finished ? '' : ' so far') + ')' : '')), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' ? 'paused' : 'goes on after', later: 'later' }[state]));
+    row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', text + (id === 'wait' && view.waits ? ' (' + plural(view.waits, 'time') + (finished ? '' : ' so far') + ')' : '')), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' || view.state === 'stopped' ? view.state : 'goes on after', later: 'later' }[state]));
     return row;
   }));
 
@@ -127,7 +145,76 @@ function renderRun(view) {
     return row;
   }));
   $('r-folder').textContent = view.folder || '';
-  $('r-folder-row').hidden = !finished;
-  $('r-leave').hidden = finished;
-  $('r-speed').hidden = finished;
+  $('r-folder-row').hidden = !ended;
+  $('r-leave').hidden = ended;
+  $('r-speed').hidden = ended;
 }
+
+// The window's own export. The last snapshot, whether the person paused, and what the end was.
+let runView = null;
+let runPaused = false;
+
+function showRun() {
+  if (!runView) return;
+  const shown = { ...runView, folder: runFolder };
+  // A pause wins over a wait: that is what the person chose last.
+  if (runPaused && (shown.state === 'running' || shown.state === 'waiting')) shown.state = 'paused';
+  if ($('o-view').hidden) {
+    $('o-view').hidden = false;
+    $('o-run').hidden = true;
+    $('r-speed-slot').appendChild($('o-live'));
+    renderRun(shown);
+    // The button that had the focus is gone.
+    if (!$('onshape').hidden) $('r-headline').focus();
+    return;
+  }
+  renderRun(shown);
+}
+
+function endOfRun(state, message) {
+  if (!runView) return;
+  runPaused = false;
+  // Failed documents are part of a finished export; anything else that ended early can go on.
+  if (runView.state !== 'finished') runView = { ...runView, state: 'stopped', wait: null, message: state === 'canceled' ? '' : message };
+  showRun();
+  if (!$('onshape').hidden) $('r-headline').focus();
+}
+
+setInterval(() => { if (runView && !runPaused) renderNextTry(runView); }, 1000);
+
+$('r-pause').addEventListener('click', async () => {
+  if (runView && runView.state === 'stopped') { if (lastRequest) startOnshape(lastRequest); return; }
+  const paused = !runPaused;
+  runPaused = paused;
+  showRun();
+  try {
+    await invoke('onshape_pause', { paused });
+  } catch (e) {
+    runPaused = !paused;
+    showRun();
+    $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
+  }
+});
+$('r-stop').addEventListener('click', async () => {
+  $('r-stop').disabled = true;
+  try { await invoke('onshape_stop'); } catch (e) {
+    $('r-stop').disabled = false;
+    $('r-stop-hint').textContent = 'That did not work. ' + (e?.message || String(e));
+  }
+});
+$('r-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
+$('r-browser').addEventListener('click', async () => {
+  const hint = $('r-browser-hint');
+  let shown = false;
+  try { shown = await invoke('onshape_show_browser'); } catch (_) {}
+  hint.hidden = shown;
+  hint.textContent = shown ? '' : 'The window is not open yet. CAD Lifeboat opens it within a minute.';
+});
+$('r-again').addEventListener('click', () => { if (lastRequest) startOnshape(lastRequest); });
+$('r-more').addEventListener('click', () => {
+  $('o-view').hidden = true;
+  $('o-form').hidden = false;
+  $('o-links').value = '';
+  $('o-links').focus();
+  onshapeOpen();
+});

@@ -17,6 +17,7 @@ mod disk;
 mod fetch;
 mod links;
 mod name_key;
+pub mod overview;
 mod run_log;
 mod text;
 pub use text::join_list;
@@ -25,7 +26,7 @@ mod resume;
 mod test_support;
 mod time;
 mod verify;
-pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
+pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 use time::utc_now;
@@ -53,6 +54,18 @@ pub enum Event {
         dropping_fast: bool,
     },
     SignInNeeded,
+    /// Internal, never sent to the caller of an export; it ends up in the overview.
+    /// What the export waits for: `onshape`, `network`, `sign_in`, or empty when the wait is over.
+    Waiting {
+        cause: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<String>,
+    },
+    /// Internal, never sent to the caller of an export.
+    /// The short pauses did not help, so a longer break for Onshape's limit begins.
+    LongBreak,
+    /// Where the export is, for a window: see [`overview::Overview`]. The command line leaves it out.
+    Overview(Box<overview::Overview>),
     Paused {
         until: String,
     },
@@ -101,6 +114,11 @@ pub struct Options {
     /// browser window is closed, instead of stopping.
     pub wait_for_allowance: bool,
     pub headless: bool,
+    /// Leave the browser open, with its sign-in, when the export ends for whatever reason.
+    /// `browser_cleanup` closes it when the app quits.
+    pub keep_browser_open: bool,
+    /// While this is true, nothing is asked of Onshape. The browser stays as it is.
+    pub pause: Option<Arc<AtomicBool>>,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
@@ -115,6 +133,8 @@ impl Options {
             live_interval: None,
             wait_for_allowance: false,
             headless: false,
+            keep_browser_open: false,
+            pause: None,
             window_geometry: None,
             save_step: true,
             browser_cleanup: None,
@@ -256,7 +276,7 @@ pub fn export(
             .map_err(|_| "Could not open the sign-in folder.")?;
         {
             let mut ps = PROFILES.lock().unwrap();
-            if ps.contains(&p) || browser_running(&p) {
+            if ps.contains(&p) || !opts.keep_browser_open && browser_running(&p) {
                 return Err("Close the browser using this sign-in folder and try again.".into());
             }
             ps.push(p.clone());
@@ -326,6 +346,8 @@ pub fn export_with_free_space(
         live_interval: opts.live_interval.clone(),
         wait_for_allowance: opts.wait_for_allowance,
         headless: opts.headless,
+        keep_browser_open: opts.keep_browser_open,
+        pause: opts.pause.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
         browser_cleanup: opts.browser_cleanup.clone(),
@@ -336,7 +358,28 @@ pub fn export_with_free_space(
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
     let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
+    let report = std::cell::RefCell::new(overview::Report::default());
+    let show = |can_wait: bool| {
+        let event = report.borrow_mut().event(clock.monotonic(), can_wait);
+        if let Some(event) = event {
+            events(event);
+        }
+    };
     let forward = |event: Event| {
+        match &event {
+            Event::Waiting { cause, until } => {
+                report
+                    .borrow_mut()
+                    .wait(cause, until.clone(), clock.monotonic());
+                show(false);
+                return;
+            }
+            Event::LongBreak => {
+                report.borrow_mut().long_break();
+                return;
+            }
+            _ => {}
+        }
         if let Event::Step { text } = &event {
             if text.contains("Carries on at ") {
                 log.borrow_mut()
@@ -358,6 +401,7 @@ pub fn export_with_free_space(
     );
     f.wait_for_allowance = opts.wait_for_allowance;
     f.live_interval = opts.live_interval.clone();
+    f.pause_request = opts.pause.clone();
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -399,7 +443,11 @@ pub fn export_with_free_space(
         for (host, group) in groups {
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
+            report.borrow_mut().counting();
+            show(false);
             let mut work = Vec::new();
+            // The documents in order, each with its number of tabs to save.
+            let mut listed: Vec<(String, String, usize)> = Vec::new();
             // The revision each document is exported at, and `f.waits` when it was read.
             let mut revisions = std::collections::HashMap::new();
             for link in group {
@@ -420,6 +468,9 @@ pub fn export_with_free_space(
                     Ok((mid, name, tabs)) => {
                         refusal = None;
                         revisions.insert(document_key(&link), (mid.clone(), waits));
+                        if !listed.iter().any(|(id, ..)| *id == link.document_id) {
+                            listed.push((link.document_id.clone(), name.clone(), 0));
+                        }
                         for tab in tabs {
                             if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
                                 if !skipped_assemblies {
@@ -440,6 +491,11 @@ pub fn export_with_free_space(
                                 })
                             {
                                 work.push((link.clone(), mid.clone(), name.clone(), tab));
+                                if let Some(document) =
+                                    listed.iter_mut().find(|(id, ..)| *id == link.document_id)
+                                {
+                                    document.2 += 1;
+                                }
                             }
                         }
                     }
@@ -476,11 +532,16 @@ pub fn export_with_free_space(
                             events(Event::Error { plain });
                             return Ok(());
                         }
+                        report.borrow_mut().unreadable(&e);
                         events(Event::Error { plain: e });
                     }
                 }
             }
             let total = work.len();
+            let first_document = report
+                .borrow_mut()
+                .found(listed.iter().map(|(_, name, tabs)| (name.clone(), *tabs)));
+            show(false);
             f.total_items = Some(total);
             if total > 200 {
                 events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; {}", if opts.wait_for_allowance { "a run this size may wait for the next day and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
@@ -492,6 +553,16 @@ pub fn export_with_free_space(
                 let started = clock.now();
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
+                let place = listed
+                    .iter()
+                    .position(|(id, ..)| *id == link.document_id)
+                    .unwrap_or_default();
+                report.borrow_mut().item(
+                    first_document + place,
+                    tab["name"].as_str().unwrap_or("Part Studio"),
+                    clock.monotonic(),
+                );
+                show(true);
                 // Another item, or a wait, may have shown that the document changed since it was
                 // listed. A version or a microversion never changes.
                 if let Some((current, waits)) = revisions.get_mut(&document_key(&link)) {
@@ -531,6 +602,7 @@ pub fn export_with_free_space(
                                 None,
                                 started,
                             )?;
+                            report.borrow_mut().item_done(Err(&e), clock.monotonic());
                             events(Event::Error { plain: e });
                             continue;
                         }
@@ -559,6 +631,7 @@ pub fn export_with_free_space(
                     } else {
                         summary.skipped += 1;
                     }
+                    report.borrow_mut().item_done(Ok(false), clock.monotonic());
                     refusal = None;
                 } else {
                     events(Event::Step {
@@ -640,6 +713,7 @@ pub fn export_with_free_space(
                             );
                             summary.saved += 1;
                             f.saved_items = summary.saved;
+                            report.borrow_mut().item_done(Ok(true), clock.monotonic());
                             resume::store(opts.state_file.as_deref(), &state)?;
                             item_log(
                                 &mut log.borrow_mut(),
@@ -683,6 +757,7 @@ pub fn export_with_free_space(
                             }
                             summary.failed += 1;
                             summary.record_failure(&e);
+                            report.borrow_mut().item_done(Err(&e), clock.monotonic());
                             // The message names the assembly: compare the reasons without it.
                             let reason = match tab["name"].as_str() {
                                 Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
@@ -709,11 +784,16 @@ pub fn export_with_free_space(
                     }
                 }
                 events(Event::Progress { n: n + 1, total });
+                show(true);
             }
         }
         Ok(())
     })();
     summary.stopped = cancel.load(Ordering::Relaxed);
+    if run.is_ok() && summary.halted.is_none() && !summary.stopped {
+        report.borrow_mut().finish();
+    }
+    show(false);
     if let Err(e) = run {
         if !summary.stopped {
             let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);

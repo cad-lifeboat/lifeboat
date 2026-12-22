@@ -12,6 +12,7 @@ const commandLabels = {
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
   onshape_pace: 'Changing the export speed',
+  onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
 };
 const commandWaits = new Map();
@@ -605,6 +606,10 @@ async function startOnshape(request) {
 let countedProgress = false;
 function beginRun(job) {
   onshapeRunning = true;
+  runView = null;
+  runPaused = false;
+  $('o-view').hidden = true;
+  $('r-stop').disabled = false;
   countedProgress = false;
   onshapeSaved = 0;
   onshapeSummary = null;
@@ -775,8 +780,17 @@ function handleEvent(ev) {
     case 'finished':
       onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '' };
       break;
+    case 'overview':
+      runView = ev;
+      showRun();
+      break;
+    case 'pause':
+      runPaused = ev.paused;
+      showRun();
+      break;
     case 'ended':
       endRun(ev.state, ev.message);
+      endOfRun(ev.state, ev.message);
       break;
   }
 }

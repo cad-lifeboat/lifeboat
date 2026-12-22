@@ -26,6 +26,9 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       querySelector(s) { return el(id + s); },
       setAttribute(k, v) { this.attrs[k] = String(v); },
       removeAttribute(k) { delete this.attrs[k]; },
+      get parentNode() { return el(String(id) + '^'); },
+      append(...nodes) { this.children = [...(this.children || []), ...nodes]; },
+      replaceChildren(...nodes) { this.children = nodes; },
       prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
@@ -47,6 +50,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
     setInterval: () => 1, clearInterval, console,
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/run.js', 'utf8'), context);
   return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
 test('double submit starts one export', async () => {
@@ -1177,7 +1181,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
       const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-message'].includes(id) ? 'o-form'
-        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : null;
+        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
@@ -1248,7 +1252,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'open_folder', 'onshape_forget_sign_in',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1395,7 +1399,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-start', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-start', 'r-browser', 'r-pause', 'r-stop', 'r-open', 'r-more', 'r-again', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -1816,4 +1820,133 @@ test('a job from another program shows no speed, and going back is explained', (
   assert.equal(a.el('o-run-speed').hidden, true);
   assert.equal(a.el('o-live').hidden, false);
   assert.match(html, /Going back doesn’t stop the export/);
+});
+
+// ---- the page of a running export (run.js) ----
+const VIEW = {
+  type: 'overview', state: 'running', step: 'save', document: { n: 14, total: 312, name: 'Vise' }, part: { n: 3, total: 5, name: 'Jaw' },
+  saved: 11, skipped: 2, failed: 0, eta_after: 25, eta_after_break: false, waits: 0,
+  documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Clip', state: 'failed', reason: 'It has an error in Onshape.' }, { name: 'Vise', state: 'now' }],
+};
+async function running(invoke = async () => true, view = {}) {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return invoke(cmd, args); });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  a.run("show('onshape')");
+  await a.run("startOnshape({links: ['x'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true})");
+  const send = event => { a.context.sent = event; a.run('handleEvent(sent)'); };
+  send({ ...VIEW, ...view });
+  return { a, calls, send, text: id => a.el(id).textContent, shown: id => !a.el(id).hidden };
+}
+const planOf = a => a.el('r-plan').children.map(row => row.children.map(part => part.textContent).join('|'));
+
+test('a running export says where it is, how much is left, and what comes next', async () => {
+  const { a, text, shown } = await running();
+  assert.ok(shown('o-view') && !shown('o-run') && !shown('o-form'));
+  assert.equal(text('r-headline'), 'Saving your documents');
+  assert.equal(text('r-document'), 'Document 14 of 312: Vise');
+  assert.equal(text('r-part'), 'Part Studio 3 of 5: Jaw');
+  assert.deepEqual(['r-saved', 'r-left', 'r-skipped', 'r-failed'].map(text), ['11', '299', '2', '0']);
+  assert.equal(text('r-time-left'), 'I’ll know after the first 25 documents.');
+  assert.equal(text('r-pause'), 'Pause');
+  assert.ok(!shown('r-next') && !shown('r-more') && !shown('r-browser'));
+  assert.deepEqual(planOf(a), ['✓|Sign in to Onshape|done', '✓|Find your documents|done', '●|Save the documents|now', '○|Done|later']);
+  assert.equal(a.active(), 'r-headline');
+});
+
+test('the time left is a range in one unit, and never a number before it is known', () => {
+  const a = app();
+  const left = eta => { a.context.view = { eta }; return a.run('timeLeft(view)'); };
+  assert.equal(left({ low_hours: 44, high_hours: 70, mostly_waiting: true }), 'About 1 to 3 days, most of it waiting for Onshape');
+  assert.equal(left({ low_hours: 2.4, high_hours: 4.3, mostly_waiting: false }), 'About 2 to 5 hours');
+  assert.equal(left({ low_hours: 0.2, high_hours: 0.36, mostly_waiting: false }), 'About 10 to 25 minutes');
+  assert.equal(left({ low_hours: 0.001, high_hours: 0.002, mostly_waiting: false }), 'About 5 minutes');
+  a.context.view = { eta_after_break: true };
+  assert.equal(a.run('timeLeft(view)'), 'I’ll know after Onshape’s first break.');
+});
+
+test('a wait says why, counts down to the next try, and stands in the plan', async () => {
+  const { a, text, shown } = await running(undefined, { state: 'waiting', waits: 1, wait: { kind: 'onshape', until: '2026-12-22T15:40:00Z', per_round: 90 } });
+  assert.equal(text('r-headline'), 'Waiting for Onshape');
+  assert.match(text('r-why'), /about 90 Part Studios at a time.*goes on by itself; you can leave/);
+  const next = seconds => { a.run(`renderNextTry(runView, Date.parse('2026-12-22T15:40:00Z') - ${seconds * 1000})`); return text('r-next'); };
+  assert.match(next(720), /^Next try: .*, in 12 minutes$/);
+  assert.match(next(42), /, in 42 seconds$/);
+  assert.match(next(7200), /, in 2 hours$/);
+  assert.match(next(-5), /, now$/);
+  assert.ok(shown('r-next'));
+  assert.ok(planOf(a).includes('◐|Save the documents|goes on after'));
+  assert.ok(planOf(a).includes('●|Wait for Onshape when it needs a break (1 time so far)|now'));
+});
+
+test('no connection is its own reason', async () => {
+  const { text } = await running(undefined, { state: 'waiting', wait: { kind: 'network' } });
+  assert.equal(text('r-headline'), 'Waiting for the internet');
+  assert.equal(text('r-next'), 'Next try: within a minute');
+});
+
+test('Pause and Resume act at once and never stop the export', async () => {
+  const { a, calls, send, text } = await running();
+  await a.el('r-pause').click();
+  assert.equal(text('r-headline'), 'Paused');
+  assert.equal(text('r-pause'), 'Resume');
+  // The export still finishes what it was doing, and says so; the page stays paused.
+  send({ ...VIEW, part: { n: 4, total: 5, name: 'Screw' } });
+  assert.equal(text('r-headline'), 'Paused');
+  await a.el('r-pause').click();
+  assert.equal(text('r-headline'), 'Saving your documents');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([cmd]) => ['onshape_pause', 'onshape_stop'].includes(cmd)))), [['onshape_pause', { paused: true }], ['onshape_pause', { paused: false }]]);
+});
+
+test('a pause that did not work is not shown as one', async () => {
+  const { a, text } = await running(async cmd => { if (cmd === 'onshape_pause') throw Error('Unavailable'); return true; });
+  await a.el('r-pause').click();
+  assert.equal(text('r-headline'), 'Saving your documents');
+  assert.match(text('r-pause-hint'), /did not work/);
+});
+
+test('a needed sign-in offers the browser window', async () => {
+  const { a, calls, shown, text } = await running(async cmd => cmd !== 'onshape_show_browser', { state: 'sign_in' });
+  assert.equal(text('r-headline'), 'Please sign in to Onshape');
+  assert.ok(shown('r-browser') && !shown('r-pause'));
+  await a.el('r-browser').click();
+  assert.ok(calls.some(([cmd]) => cmd === 'onshape_show_browser'));
+  assert.match(text('r-browser-hint'), /not open yet/);
+});
+
+test('the end lists what is missing and why, and Try again starts the same export', async () => {
+  const { a, calls, send, shown, text } = await running();
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 309, failed: 1, waits: 2 });
+  send({ type: 'ended', state: 'failed', message: 'Saved 309 tabs; 1 could not be saved.' });
+  assert.equal(text('r-headline'), '311 of 312 documents saved');
+  assert.equal(text('r-failures-title'), '1 document not saved completely');
+  assert.deepEqual(a.el('r-failure-list').children[0].children.map(c => c.textContent), ['Clip', 'It has an error in Onshape.']);
+  assert.equal(text('r-folder'), '/exports');
+  assert.ok(shown('r-more') && !shown('r-pause') && !shown('r-stop') && !shown('r-leave'));
+  assert.ok(planOf(a).every(row => row.endsWith('done')));
+  const starts = () => calls.filter(([cmd]) => cmd === 'onshape_start').length;
+  assert.equal(starts(), 1);
+  await a.el('r-again').click();
+  await new Promise(setImmediate);
+  assert.equal(starts(), 2);
+});
+
+test('a stopped export says so, keeps its reason, and can go on', async () => {
+  for (const [ended, why] of [[{ state: 'canceled', message: 'Stopped.' }, /Everything saved so far/], [{ state: 'failed', message: 'The output disk is full.' }, /output disk is full/]]) {
+    const { a, calls, send, text } = await running();
+    send({ type: 'ended', ...ended });
+    assert.equal(text('r-headline'), 'Stopped: 13 of 312 documents saved');
+    assert.match(text('r-why'), why);
+    assert.equal(text('r-pause'), 'Resume');
+    await a.el('r-pause').click();
+    await new Promise(setImmediate);
+    assert.equal(calls.filter(([cmd]) => cmd === 'onshape_start').length, 2);
+    assert.ok(!calls.some(([cmd]) => cmd === 'onshape_pause'));
+  }
+});
+
+test('the page uses no words of a programmer', () => {
+  const page = html.split('id="o-view"')[1].split('id="o-run"')[0] + fs.readFileSync(__dirname + '/run.js', 'utf8').replace(/\/\/.*$/gm, '');
+  for (const word of [/\brequests?\b(?=[^(]*['’])/i, /\bbundle/i, /\bAPI\b/, /allowance/i]) assert.doesNotMatch(page.replace(/lastRequest/g, ''), word);
 });

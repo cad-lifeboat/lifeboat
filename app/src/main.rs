@@ -267,6 +267,8 @@ fn main() {
             onshape::onshape_start,
             onshape::onshape_stop,
             onshape::onshape_pace,
+            onshape::onshape_pause,
+            onshape::onshape_show_browser,
             onshape::onshape_forget_sign_in,
         ])
         .setup(|app| {

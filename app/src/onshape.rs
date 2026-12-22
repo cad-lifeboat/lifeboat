@@ -27,6 +27,8 @@ struct Running {
     cancel: Arc<AtomicBool>,
     /// Milliseconds between requests, for the window's own export only: a job brings its own pace.
     pace: Option<Arc<AtomicU64>>,
+    /// While true, the export asks Onshape for nothing. The browser stays open.
+    pause: Arc<AtomicBool>,
 }
 
 pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -40,9 +42,14 @@ pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// Where a folder's progress is kept, so a rerun into it skips the Part Studios already saved.
 pub const STATE_FILE: &str = ".onshape-export-state.json";
 
-fn exporter(app: &AppHandle, pace: Option<Arc<AtomicU64>>) -> Result<Box<dyn Exporter>, String> {
+fn exporter(
+    app: &AppHandle,
+    pace: Option<Arc<AtomicU64>>,
+    pause: Arc<AtomicBool>,
+) -> Result<Box<dyn Exporter>, String> {
     Ok(Box::new(Library {
         pace,
+        pause,
         profile_dir: profile_dir(app)?,
         app: app.clone(),
         browser: app.state::<OnshapeState>().browser.clone(),
@@ -55,6 +62,7 @@ pub fn available() -> bool {
 
 struct Library {
     pace: Option<Arc<AtomicU64>>,
+    pause: Arc<AtomicBool>,
     app: AppHandle,
     profile_dir: PathBuf,
     browser: Arc<onshape_export::BrowserCleanup>,
@@ -94,6 +102,9 @@ impl Exporter for Library {
             onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
         options.window_geometry = window_geometry(&self.app);
         options.browser_cleanup = Some(self.browser.clone());
+        // Closed only by the person, or when the app quits: closing it can end the sign-in.
+        options.keep_browser_open = true;
+        options.pause = Some(self.pause.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
         options.wait_for_allowance = request.wait_for_allowance;
@@ -239,9 +250,9 @@ impl History {
         } else {
             self.latest.insert(kind.clone(), event.clone());
         }
-        // A job status already contains its entire saved list. Retain only its
-        // latest snapshot instead of hundreds of copies of the growing list.
-        if kind != "job_status" {
+        // A job status already contains its entire saved list, and an overview all documents.
+        // Retain only the latest snapshot instead of hundreds of copies of the growing list.
+        if !matches!(kind.as_str(), "job_status" | "overview") {
             self.recent.push_back(event.clone());
             if self.recent.len() > 500 {
                 self.recent.pop_front();
@@ -297,7 +308,8 @@ pub fn onshape_start(
     }
     lifeboat_core::require_output_folder(&output_dir)?;
     let pace = Arc::new(AtomicU64::new(pace_millis(slow.unwrap_or(false))));
-    let exporter = exporter(&app, Some(pace.clone()))?;
+    let pause = Arc::new(AtomicBool::new(false));
+    let exporter = exporter(&app, Some(pace.clone()), pause.clone())?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut running = state.running.lock().unwrap();
@@ -307,6 +319,7 @@ pub fn onshape_start(
         *running = Some(Running {
             cancel: cancel.clone(),
             pace: Some(pace),
+            pause,
         });
     }
     let request = Request {
@@ -366,6 +379,36 @@ pub fn onshape_pace(state: State<'_, OnshapeState>, slow: bool) -> bool {
     true
 }
 
+/// Pause or resume the running export. It takes effect before the next request; the browser and
+/// the sign-in stay. False when nothing runs.
+#[tauri::command]
+pub fn onshape_pause(app: AppHandle, state: State<'_, OnshapeState>, paused: bool) -> bool {
+    match state.running.lock().unwrap().as_ref() {
+        Some(running) => running.pause.store(paused, Ordering::SeqCst),
+        None => return false,
+    }
+    publish(
+        &app,
+        WindowEvent {
+            sequence: 0,
+            job: None,
+            requester: None,
+            output_dir: None,
+            event: json!({"type": "pause", "paused": paused}),
+        },
+    );
+    true
+}
+
+/// Bring the browser window of the export to the front, for a sign-in. False when it is not open.
+#[tauri::command]
+pub async fn onshape_show_browser(app: AppHandle) -> Result<bool, String> {
+    let profile = profile_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || onshape_export::show_browser(&profile))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
 #[tauri::command]
 pub fn onshape_stop(state: State<'_, OnshapeState>) -> bool {
@@ -391,6 +434,7 @@ pub fn onshape_forget_sign_in(
     if !dir.exists() {
         return Ok(false);
     }
+    state.browser.close();
     onshape_export::delete_profile(&dir).map_err(|_| {
         "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again.".to_string()
     })?;
@@ -420,7 +464,8 @@ pub fn start_job_watcher(app: AppHandle) {
             .unwrap()
             .is_none();
         if idle && !jobs::pending(&home).is_empty() {
-            if let Ok(exporter) = exporter(&app, None) {
+            let pause = Arc::new(AtomicBool::new(false));
+            if let Ok(exporter) = exporter(&app, None, pause.clone()) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
                 let claimed = {
                     let state = app.state::<OnshapeState>();
@@ -431,6 +476,7 @@ pub fn start_job_watcher(app: AppHandle) {
                         *running = Some(Running {
                             cancel: cancel_bridge.clone(),
                             pace: None,
+                            pause,
                         });
                         state.history.lock().unwrap().start(None);
                         true

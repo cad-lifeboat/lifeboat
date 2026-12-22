@@ -78,7 +78,7 @@ jobs:
             *) exit 1 ;;
           esac
           test -f "$LIFEBOAT_TEST_BROWSER"
-          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart real_browser_stays_open browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
       - name: Real browser tests (Edge on Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -87,7 +87,7 @@ jobs:
           LIFEBOAT_TEST_BROWSER: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
         run: |
           test -f "$LIFEBOAT_TEST_BROWSER"
-          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart real_browser_stays_open browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
 
   build:
     uses: ./.github/workflows/installers.yml

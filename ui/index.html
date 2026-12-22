@@ -117,15 +117,18 @@
             <p id="r-why"></p>
           </div>
           <div class="r-controls">
-            <div><button id="r-pause" class="primary big" type="button">Pause</button><span id="r-pause-hint" class="hint"></span></div>
+            <div><button id="r-browser" class="big calm" type="button" hidden>Show the browser window</button><span id="r-browser-hint" class="hint" role="status" hidden></span></div>
+            <div><button id="r-pause" class="big calm" type="button">Pause</button><span id="r-pause-hint" class="hint"></span></div>
             <div><button id="r-stop" type="button">Stop and keep what’s saved</button><span id="r-stop-hint" class="hint">Ends this export. You can start it again later.</span></div>
             <div><button id="r-open" type="button">Open folder</button></div>
+            <div><button id="r-more" type="button" hidden>New export</button></div>
           </div>
+          <p id="r-next" class="r-next" hidden></p>
         </div>
         <div id="r-failures" class="panel r-failures" hidden>
           <h3 id="r-failures-title"></h3>
           <ul id="r-failure-list"></ul>
-          <div class="actions"><button id="r-again" type="button">Try again</button><span class="message">Tries only these. Everything saved stays.</span></div>
+          <div class="actions"><button id="r-again" type="button">Try again</button><span class="message">Saves what is missing. Everything saved stays.</span></div>
         </div>
         <div id="r-where" class="panel">
           <p id="r-document" class="r-document"></p>
@@ -148,9 +151,9 @@
           <h3>Can I leave?</h3>
           <ul>
             <li><b>Lock the screen:</b> yes, the export goes on.</li>
-            <li><b>Close the lid:</b> the export pauses while the computer sleeps, and goes on when you open it.</li>
             <li><b>Close the browser window:</b> CAD Lifeboat opens it again.</li>
             <li><b>Go back to another page of CAD Lifeboat:</b> this doesn’t stop anything.</li>
+            <li><b>Quit CAD Lifeboat:</b> the export stops. Start it again with the same links and folder, and it goes on where it stopped.</li>
           </ul>
         </div>
         <details id="r-all" class="panel"><summary id="r-all-title"></summary><ul id="r-list" class="r-list"></ul></details>
@@ -187,7 +190,7 @@
       <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg" role="status" aria-live="polite" aria-atomic="true"></span></p>
     </section>
   </main>
-  <script src="run.js"></script>
   <script src="app.js"></script>
+  <script src="run.js"></script>
 </body>
 </html>

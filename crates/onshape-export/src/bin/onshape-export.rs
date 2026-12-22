@@ -237,6 +237,8 @@ fn plain_event(e: &Event) -> String {
         }
         Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
         Event::Paused { until } => format!("Paused until {until}"),
+        // For a window, or inside the export only: never printed.
+        Event::Overview(_) | Event::Waiting { .. } | Event::LongBreak => String::new(),
         Event::Saved { path } => format!("Saved {}", path.display()),
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
         Event::Error { plain } => plain.clone(),
@@ -372,6 +374,10 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         &links,
         &opts,
         &|e| {
+            // One large snapshot for a window; the other events say the same line by line.
+            if matches!(&e, Event::Overview(_)) {
+                return;
+            }
             match &e {
                 Event::SignInNeeded => sign_in.set(true),
                 Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),

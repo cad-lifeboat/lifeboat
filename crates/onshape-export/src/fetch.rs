@@ -135,6 +135,7 @@ pub struct Fetcher<'a> {
     cancel: Arc<AtomicBool>,
     interval: Duration,
     pub live_interval: Option<Arc<std::sync::atomic::AtomicU64>>,
+    pub pause_request: Option<Arc<AtomicBool>>,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -175,6 +176,7 @@ impl<'a> Fetcher<'a> {
             cancel,
             interval,
             live_interval: None,
+            pause_request: None,
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -247,23 +249,8 @@ impl<'a> Fetcher<'a> {
             time::iso(until), estimate,
             if stated { "" } else { " Onshape gave no time, so this assumes its limit is per day." }
         );
-        (self.events)(Event::Step { text: text.clone() });
-        let mut looked = self.clock.monotonic();
-        // Re-read wall time after every short wait, including after computer sleep or clock changes.
-        while let Ok(left) = until.duration_since(self.clock.now()) {
-            if left.is_zero() {
-                break;
-            }
-            self.check()?;
-            self.clock.sleep(left.min(Duration::from_millis(100)));
-            if self.clock.monotonic().saturating_sub(looked) >= MINUTE {
-                if self.look_after_browser()? {
-                    (self.events)(Event::Step { text: text.clone() });
-                }
-                looked = self.clock.monotonic();
-            }
-        }
-        self.check()?;
+        (self.events)(Event::LongBreak);
+        self.wait_until(until, &text)?;
         self.last_reset = Some(reset);
         self.wait_ended = Some(self.clock.now());
         self.refreshed.clear();
@@ -277,6 +264,36 @@ impl<'a> Fetcher<'a> {
         }
         self.allowance_day = time::iso(self.clock.now())[..10].to_owned();
         Ok(())
+    }
+    /// Tells the window what the export waits for. An empty cause: the wait is over.
+    fn waiting(&self, cause: &'static str, until: Option<SystemTime>) {
+        (self.events)(Event::Waiting {
+            cause,
+            until: until.map(time::iso),
+        });
+    }
+    /// Sit out a long wait: the browser is looked after, and computer sleep counts as waiting.
+    fn wait_until(&mut self, until: SystemTime, text: &str) -> Result<(), String> {
+        (self.events)(Event::Step { text: text.into() });
+        self.waiting("onshape", Some(until));
+        let mut looked = self.clock.monotonic();
+        // Re-read wall time after every short wait, including after computer sleep or clock changes.
+        while let Ok(left) = until.duration_since(self.clock.now()) {
+            if left.is_zero() {
+                break;
+            }
+            self.check()?;
+            self.clock.sleep(left.min(Duration::from_millis(100)));
+            if self.clock.monotonic().saturating_sub(looked) >= MINUTE {
+                if self.look_after_browser()? {
+                    (self.events)(Event::Step { text: text.into() });
+                    self.waiting("onshape", Some(until));
+                }
+                looked = self.clock.monotonic();
+            }
+        }
+        self.waiting("", None);
+        self.check()
     }
     /// True when the browser window was closed and is open again.
     fn look_after_browser(&mut self) -> Result<bool, String> {
@@ -308,6 +325,18 @@ impl<'a> Fetcher<'a> {
             self.sleep(Duration::from_secs(5))?;
         }
     }
+    /// Wait here for as long as the person has paused the export.
+    fn while_paused(&self) -> Result<(), String> {
+        let paused = || {
+            self.pause_request
+                .as_ref()
+                .is_some_and(|pause| pause.load(Ordering::Relaxed))
+        };
+        while paused() {
+            self.sleep(Duration::from_millis(200))?;
+        }
+        Ok(())
+    }
     /// Time between two requests, as it is set now.
     fn interval(&self) -> Duration {
         self.live_interval.as_ref().map_or(self.interval, |live| {
@@ -323,6 +352,7 @@ impl<'a> Fetcher<'a> {
             let elapsed = self.clock.monotonic().saturating_sub(last);
             self.sleep(self.interval().saturating_sub(elapsed))?;
         }
+        self.while_paused()?;
         self.check()?;
         self.last = Some(self.clock.monotonic());
         self.requests += 1;
@@ -362,6 +392,7 @@ impl<'a> Fetcher<'a> {
                 (self.events)(Event::Step {
                     text: format!("{cause} Trying again every minute."),
                 });
+                self.waiting("network", None);
             }
             self.sleep(MINUTE)?;
             announce = self.look_after_browser()?;
@@ -370,6 +401,7 @@ impl<'a> Fetcher<'a> {
                 (self.events)(Event::Step {
                     text: "Onshape can be reached again. Carrying on.".into(),
                 });
+                self.waiting("", None);
                 return Ok(true);
             }
         }
@@ -399,6 +431,7 @@ impl<'a> Fetcher<'a> {
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
+        self.waiting("sign_in", None);
         (self.events)(Event::Step {
             text: format!("Sign in to {} in the browser window.", self.host),
         });
@@ -514,10 +547,13 @@ impl<'a> Fetcher<'a> {
                 if let Some(seconds) = SHORT_WAITS.get(*tried) {
                     *tried += 1;
                     let pause = Duration::from_secs(*seconds);
+                    let until = self.clock.now() + pause;
                     (self.events)(Event::Paused {
-                        until: time::iso(self.clock.now() + pause),
+                        until: time::iso(until),
                     });
+                    self.waiting("onshape", Some(until));
                     self.pause(pause)?;
+                    self.waiting("", None);
                     // Allow one request to see what is left now.
                     if let Some((remaining, highest)) = self.allowances.get_mut(&group) {
                         *remaining = (*highest).max(1);
@@ -527,13 +563,27 @@ impl<'a> Fetcher<'a> {
                 if !self.wait_for_allowance {
                     return Err(format!("{LIMIT_REACHED}{reason}"));
                 }
-                self.wait_allowance(self.assumed_reset(&group), false)?;
+                let first = *tried == SHORT_WAITS.len();
+                let until = self.clock.now() + next_look(*tried);
+                *tried += 1;
+                if first {
+                    (self.events)(Event::LongBreak);
+                }
+                self.wait_until(until, &format!(
+                    "Onshape needs a break. CAD Lifeboat looks again at {} and carries on by itself.",
+                    time::iso(until)
+                ))?;
+                self.waits += 1;
+                if let Some((remaining, highest)) = self.allowances.get_mut(&group) {
+                    *remaining = (*highest).max(1);
+                }
                 continue;
             }
             if let Some(last) = self.last {
                 let elapsed = self.clock.monotonic().saturating_sub(last);
                 self.sleep(self.interval().saturating_sub(elapsed))?;
             }
+            self.while_paused()?;
             self.check()?;
             if let Some(file) = output.as_deref_mut() {
                 file.restart()
@@ -671,7 +721,9 @@ impl<'a> Fetcher<'a> {
                 (self.events)(Event::Paused {
                     until: time::iso(self.clock.now() + delay),
                 });
+                self.waiting("onshape", Some(self.clock.now() + delay));
                 self.pause(delay)?;
+                self.waiting("", None);
                 continue;
             }
             limited = 0;
@@ -732,6 +784,9 @@ impl<'a> Fetcher<'a> {
             let body = self.text("GET", "/users/sessioninfo", "", None)?;
             if !body.trim().is_empty() {
                 self.account = account_label(&body);
+                if announced {
+                    self.waiting("", None);
+                }
                 return Ok(());
             }
             if !announced {
@@ -752,6 +807,16 @@ impl<'a> Fetcher<'a> {
 const MINUTE: Duration = Duration::from_secs(60);
 /// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
 const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+/// After those, look again every 20 minutes, and after 6 hours every hour: Onshape does not say
+/// when a number is full again. A look costs one request.
+fn next_look(tried: usize) -> Duration {
+    MINUTE
+        * if tried < SHORT_WAITS.len() + 18 {
+            20
+        } else {
+            60
+        }
+}
 /// What is left for the person's own work in Onshape: a tenth of the highest number seen, at most
 /// 100. Of a small number at least 2, so that the export slows down before Onshape refuses.
 fn reserve(highest: u64) -> u64 {
@@ -1248,6 +1313,65 @@ mod carry_on_tests {
     }
 
     #[test]
+    fn a_paused_export_asks_nothing_until_it_is_resumed_or_stopped() {
+        for stop in [false, true] {
+            let pause = Arc::new(AtomicBool::new(false));
+            let cancel = Arc::new(AtomicBool::new(false));
+            /// Resumes, or stops, after an hour of pause.
+            struct Person(Cell<Duration>, Arc<AtomicBool>, Arc<AtomicBool>, bool);
+            impl Clock for Person {
+                fn now(&self) -> SystemTime {
+                    UNIX_EPOCH + self.0.get()
+                }
+                fn monotonic(&self) -> Duration {
+                    self.0.get()
+                }
+                fn sleep(&self, d: Duration) {
+                    self.0.set(self.0.get() + d);
+                    if self.0.get() >= Duration::from_secs(3600) {
+                        if self.3 {
+                            self.2.store(true, Ordering::Relaxed);
+                        } else {
+                            self.1.store(false, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            let clock = Person(Cell::default(), pause.clone(), cancel.clone(), stop);
+            struct Count(usize);
+            impl Transport for Count {
+                fn call(
+                    &mut self,
+                    _: &str,
+                    _: &str,
+                    _: &str,
+                    _: Option<Value>,
+                    _: bool,
+                ) -> Result<Response, String> {
+                    self.0 += 1;
+                    Ok(reply(200, None))
+                }
+            }
+            let mut transport = Count(0);
+            let mut f = Fetcher::new(
+                &mut transport,
+                &clock,
+                &|_| {},
+                cancel.clone(),
+                Duration::ZERO,
+            );
+            f.pause_request = Some(pause.clone());
+            f.call("GET", "/documents", "", None, false, false).unwrap();
+            pause.store(true, Ordering::Relaxed);
+            let result = f.call("GET", "/documents", "", None, false, false);
+            drop(f);
+            assert!(clock.monotonic() >= Duration::from_secs(3600));
+            assert_eq!(result.is_err(), stop);
+            assert_eq!(transport.0, if stop { 1 } else { 2 });
+        }
+    }
+
+    #[test]
     fn a_new_pace_applies_from_the_next_request() {
         let clock = clock(None, None);
         let mut transport = Replies {
@@ -1303,7 +1427,7 @@ mod carry_on_tests {
     }
 
     #[test]
-    fn still_at_the_reserve_after_a_wait_tries_again_in_an_hour_even_with_one_item_saved() {
+    fn a_limit_that_lasts_is_looked_at_every_20_minutes_until_it_is_back() {
         let clock = clock(None, None);
         let left = |n| Response {
             remaining: Some(n),
@@ -1329,16 +1453,64 @@ mod carry_on_tests {
         }
         assert_eq!(f.waits, 2);
         drop(f);
-        let day = Duration::from_secs(24 * 3600);
         let times = &transport.times;
-        assert_eq!(times[4], UNIX_EPOCH + Duration::from_secs(65 + 65 + 300));
-        assert!(times[5] >= UNIX_EPOCH + day);
-        assert!(times[6] < times[5] + Duration::from_secs(3700));
+        let short = Duration::from_secs(65 + 65 + 300);
+        assert_eq!(times[4], UNIX_EPOCH + short);
+        assert_eq!(times[5], UNIX_EPOCH + short + MINUTE * 20);
+        assert_eq!(times[6], UNIX_EPOCH + short + MINUTE * 40);
         assert_eq!(times[8], times[7] + Duration::from_secs(65));
     }
 
     #[test]
-    fn stopping_at_the_reserve_waits_a_day_then_an_hour_and_keeps_the_reserve() {
+    fn a_limit_that_stays_low_for_days_never_ends_the_export() {
+        let clock = clock(None, None);
+        // Full again after three days.
+        struct Days(Rc<TestClock>, usize, usize);
+        impl Transport for Days {
+            fn call(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<Value>,
+                _: bool,
+            ) -> Result<Response, String> {
+                self.1 += 1;
+                let full = self.1 == 1 || self.0.monotonic() >= Duration::from_secs(3 * 24 * 3600);
+                self.2 += usize::from(full);
+                Ok(Response {
+                    remaining: Some(if full { 100 } else { 3 }),
+                    ..reply(200, None)
+                })
+            }
+        }
+        let mut transport = Days(clock.clone(), 0, 0);
+        let observed = RefCell::new((0, 0));
+        let events = |e| match e {
+            Event::LongBreak => observed.borrow_mut().0 += 1,
+            Event::Error { .. } => observed.borrow_mut().1 += 1,
+            _ => {}
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &events,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.wait_for_allowance = true;
+        while clock.monotonic() < Duration::from_secs(3 * 24 * 3600) {
+            f.call("GET", "/documents", "", None, false, false).unwrap();
+        }
+        f.call("GET", "/documents", "", None, false, false).unwrap();
+        drop(f);
+        assert_eq!(*observed.borrow(), (1, 0));
+        // 4 quick ones, 18 in the next 6 hours, then one an hour.
+        assert!((85..95).contains(&transport.1), "{}", transport.1);
+    }
+
+    #[test]
+    fn stopping_at_the_reserve_keeps_the_reserve() {
         let left = |n| Response {
             remaining: Some(n),
             ..reply(200, None)
@@ -1385,12 +1557,9 @@ mod carry_on_tests {
             }
             assert_eq!(f.waits, 2);
             drop(f);
-            let day = Duration::from_secs(24 * 3600);
-            let hour = Duration::from_secs(3600);
             assert_eq!(transport.times.len(), 8);
-            assert!(transport.times[5] >= UNIX_EPOCH + day);
-            assert!(transport.times[6] >= transport.times[5] + hour);
-            assert!(transport.times[6] < transport.times[5] + hour + hour);
+            assert_eq!(transport.times[5], UNIX_EPOCH + short + MINUTE * 20);
+            assert_eq!(transport.times[6], transport.times[5] + MINUTE * 20);
             assert_eq!(transport.times[7], transport.times[6]);
             let texts: Vec<_> = observed
                 .into_inner()
@@ -1400,14 +1569,10 @@ mod carry_on_tests {
                     _ => None,
                 })
                 .collect();
-            // 2 of 6 in the first day: two more days, the last one starting a day after the reset.
-            assert!(
-                texts[0].contains("Done around 1970-01-03T00:00:05Z"),
-                "{}",
-                texts[0]
+            assert_eq!(
+                texts[0],
+                "Onshape needs a break. CAD Lifeboat looks again at 1970-01-01T00:27:10Z and carries on by itself."
             );
-            assert!(texts[0].contains("assumes its limit is per day"));
-            assert!(!texts[1].contains("Done around"));
         }
     }
 
