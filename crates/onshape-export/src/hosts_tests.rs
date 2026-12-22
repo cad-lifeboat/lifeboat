@@ -1083,7 +1083,7 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
                 parse_link(&format!("https://cad.onshape.com/documents/{ID}/w/{ID}")).unwrap();
             let tab = json!({"id":ID,"name":"Shape"});
             let result = if assembly {
-                assembly::save(&mut f, &link, "Document", &tab, &opts, &NoWait)
+                assembly::save(&mut f, &link, "Document", &tab, &opts)
             } else {
                 bundle::save(&mut f, &link, "mid", "Document", &tab, &opts).map(|r| {
                     assert_eq!(r.3, std::fs::metadata(&r.0).unwrap().len());
