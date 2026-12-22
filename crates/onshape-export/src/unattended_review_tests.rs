@@ -14,9 +14,15 @@ fn a_running_browser_without_a_window_gets_one() {
     std::thread::spawn(move || {
         for stream in server.incoming() {
             let Ok(mut stream) = stream else { break };
-            let mut bytes = [0; 4096];
-            let n = stream.read(&mut bytes).unwrap_or(0);
-            let text = String::from_utf8_lossy(&bytes[..n]);
+            // A request can arrive in pieces.
+            let (mut bytes, mut piece) = (Vec::new(), [0; 4096]);
+            while !bytes.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut piece) {
+                    Ok(n) if n > 0 => bytes.extend_from_slice(&piece[..n]),
+                    _ => break,
+                }
+            }
+            let text = String::from_utf8_lossy(&bytes);
             let line = text.lines().next().unwrap_or_default().to_owned();
             let body = if line.contains("/json/version") {
                 format!(r#"{{"webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/browser/x"}}"#)

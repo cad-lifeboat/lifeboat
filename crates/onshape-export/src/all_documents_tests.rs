@@ -660,7 +660,7 @@ fn the_request_allowance_can_run_out_while_folders_are_read() {
 }
 
 #[test]
-fn folders_that_always_fail_are_waited_for_one_hour_in_all() {
+fn folders_that_always_fail_are_tried_for_a_while_and_then_named() {
     let dir = tests::dir();
     let fault = || vec![Reply::new(500, String::new())];
     let mut account = Account::new(vec![page(
@@ -685,9 +685,9 @@ fn folders_that_always_fail_are_waited_for_one_hour_in_all() {
     assert_eq!((summary.saved, summary.failed), (1, 0));
     assert_eq!(summary.halted, None);
     assert_eq!(summary.folders_not_opened, 2);
-    let hour = Duration::from_secs(3600);
-    assert!(clock.monotonic() >= hour && clock.monotonic() < hour + hour / 4);
-    // The waits get longer, so an hour does not cost hundreds of requests.
+    let minute = Duration::from_secs(60);
+    assert!(clock.monotonic() >= 10 * minute, "{:?}", clock.monotonic());
+    assert!(clock.monotonic() < 75 * minute, "{:?}", clock.monotonic());
     assert!(account.calls.len() < 100, "{}", account.calls.len());
     std::fs::remove_dir_all(dir).unwrap();
 }

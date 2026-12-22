@@ -131,6 +131,8 @@ pub struct Fetcher<'a> {
     outage_since: Option<Duration>,
     /// When the first request since the start, or since the last wait, was sent.
     window_start: Option<SystemTime>,
+    /// Minutes waited for folders that Onshape does not open.
+    pub(crate) folder_waits: u32,
     pub(crate) waits: usize,
     /// Pauses of a minute or more that Onshape asked for. They are not in `waits`.
     pub(crate) pauses: usize,
@@ -179,6 +181,7 @@ impl<'a> Fetcher<'a> {
             outage_since: None,
             window_start: None,
             waits: 0,
+            folder_waits: 0,
             pauses: 0,
             output_names: None,
             transport,

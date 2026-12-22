@@ -76,6 +76,8 @@ const MAX_DEPTH: usize = 32;
 
 /// Faults of the first page of a folder before it counts as one that cannot be opened.
 const FOLDER_TRIES: u32 = 5;
+/// Waits of a minute for all such folders together: many broken folders must not cost days.
+const FOLDER_WAITS: u32 = 60;
 
 struct Folder {
     id: String,
@@ -218,13 +220,16 @@ fn read_listing(
                     && (refused
                         || e.ends_with("(Onshape answered 400)")
                         || (fault
-                            && (!f.wait_for_allowance || tries >= FOLDER_TRIES)
+                            && (!f.wait_for_allowance
+                                || tries >= FOLDER_TRIES
+                                || f.folder_waits >= FOLDER_WAITS)
                             && f.session_works()?))
                 {
                     return Ok(Listing::Refused);
                 }
                 if f.wait_for_allowance {
                     let later = refused || fetch::payment_or_permission(&e);
+                    f.folder_waits += u32::from(folder.is_some());
                     f.wait_for_page(fault_wait(&mut tries, later))?;
                     pages.remove(&query);
                     continue;
