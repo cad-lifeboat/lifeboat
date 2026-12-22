@@ -2147,6 +2147,7 @@ test('the line has names, live text, and room for long folder names', async () =
   const folder = '/' + 'long'.repeat(100);
   const a = await reopened(new Map([[UNFINISHED, record(linkRequest({ outputDir: folder }))]]));
   assert.ok(a.el('unfinished-text').textContent.includes(folder));
+});
 
 test('every failed item stays listed with document, tab, and reason after days of failures', async () => {
   const failed = Array.from({ length: 700 }, (_, i) => ({ sequence: i + 2, output_dir: '/exports',
