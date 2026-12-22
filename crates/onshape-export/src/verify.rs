@@ -206,7 +206,7 @@ pub(crate) fn check_tab(
                             tab.restored.push(path);
                         }
                         _ => {
-                            missing = true;
+                            tab.missing = true;
                             tab.take_out.push(record.path.clone());
                             continue;
                         }
