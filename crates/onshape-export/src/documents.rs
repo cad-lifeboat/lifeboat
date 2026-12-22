@@ -73,7 +73,7 @@ enum Listing {
     NotTheFolder,
 }
 
-/// Reads the list, and once more after a wait or a pause: pages are counted from the start of the list, so a
+/// Reads the list. After a pause or a longer wait, reads it once more: pages are counted from the start of the list, so a
 /// document deleted during the wait moves another one to a page that was read before.
 pub(crate) fn list_owned(
     f: &mut Fetcher<'_>,
