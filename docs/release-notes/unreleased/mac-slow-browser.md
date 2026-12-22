@@ -1,0 +1,1 @@
+- **Mac: slow browser starts**: when Chrome or Edge takes over 10 seconds to open for an Onshape export, as it can the first time, the app now waits for it. Before, it said it could not start the browser.
