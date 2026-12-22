@@ -1739,6 +1739,6 @@ fn browser_immediate_exit_and_control_port_deadline() {
     let error = browser::launch_executable(&profile, &script, true, Duration::from_millis(20))
         .err()
         .expect("deadline should expire");
-    assert!(error.contains("within 30 seconds"), "{error}");
+    assert!(error.contains("within 2 minutes"), "{error}");
     std::fs::remove_dir_all(profile).unwrap();
 }

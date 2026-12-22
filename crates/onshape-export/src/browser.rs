@@ -832,7 +832,8 @@ pub(crate) fn launch_tracked(
         profile,
         &exe,
         headless,
-        Duration::from_secs(30),
+        // The first start of a browser, or one right after the computer started, can take a while.
+        Duration::from_secs(120),
         cleanup,
         geometry,
     )
@@ -962,7 +963,7 @@ fn launch_executable_tracked(
             if let Some(cleanup) = &cleanup {
                 cleanup.state.lock().unwrap().process = None;
             }
-            return Err("The browser was not ready within 30 seconds. Close the browser window CAD Lifeboat opened, then try again.".into());
+            return Err("The browser was not ready within 2 minutes. Close the browser window CAD Lifeboat opened, then try again.".into());
         }
         thread::sleep(Duration::from_millis(200));
     }
