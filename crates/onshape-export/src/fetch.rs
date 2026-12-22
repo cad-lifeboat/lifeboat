@@ -833,36 +833,52 @@ mod carry_on_tests {
     }
 
     #[test]
-    fn missing_reset_stops_and_three_empty_waits_stop() {
-        for missing in [true, false] {
-            let clock = clock(None, None);
-            let mut transport = Replies {
-                clock: clock.clone(),
-                times: vec![],
-                replies: (0..3)
-                    .map(|_| reply(429, if missing { None } else { Some("1000") }))
-                    .collect(),
-            };
-            let mut f = Fetcher::new(
-                &mut transport,
-                clock.as_ref(),
-                &|_| {},
-                Arc::new(AtomicBool::new(false)),
-                Duration::ZERO,
-            );
-            f.wait_for_allowance = true;
-            let error = f
-                .call("GET", "/documents", "", None, false, false)
-                .unwrap_err();
-            assert!(error.starts_with(LIMIT_REACHED));
-            if missing {
-                assert_eq!(clock.now(), UNIX_EPOCH);
-            } else {
-                assert!(error.contains("three allowance waits"));
-                assert!(clock.now() >= UNIX_EPOCH + Duration::from_secs(3015));
-            }
-        }
+    fn a_refusal_without_a_time_is_retried_after_a_minute_as_before() {
+        let clock = clock(None, None);
+        let mut transport = Replies {
+            clock: clock.clone(),
+            times: vec![],
+            replies: vec![reply(429, None), reply(200, None)].into(),
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.wait_for_allowance = true;
+        f.call("GET", "/documents", "", None, false, false).unwrap();
+        assert_eq!(f.waits, 0);
+        drop(f);
+        assert!(transport.times[1] >= UNIX_EPOCH + Duration::from_secs(60));
+        assert!(transport.times[1] < UNIX_EPOCH + Duration::from_secs(120));
     }
+
+    #[test]
+    fn three_waits_without_a_saved_item_stop() {
+        let clock = clock(None, None);
+        let mut transport = Replies {
+            clock: clock.clone(),
+            times: vec![],
+            replies: (0..3).map(|_| reply(429, Some("1000"))).collect(),
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.wait_for_allowance = true;
+        let error = f
+            .call("GET", "/documents", "", None, false, false)
+            .unwrap_err();
+        assert!(error.starts_with(LIMIT_REACHED));
+        assert!(error.contains("three allowance waits"));
+        assert!(clock.now() >= UNIX_EPOCH + Duration::from_secs(3015));
+    }
+
     #[test]
     fn stopping_at_the_reserve_waits_a_day_then_an_hour_and_keeps_the_reserve() {
         let left = |n| Response {
