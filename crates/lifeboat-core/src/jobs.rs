@@ -616,7 +616,12 @@ impl Status {
                     .or_else(|| event.get("done"))
                     .cloned()
                     .unwrap_or(json!(0));
-                let total = event.get("total").cloned().unwrap_or(Value::Null);
+                // The exporter sends 0 while it does not know the number of items.
+                let total = event
+                    .get("total")
+                    .filter(|total| **total != 0)
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 self.set("progress", json!({"done": done, "total": total}));
                 if self.state() == State::Paused {
                     self.set("state", json!(State::Running));
@@ -1157,6 +1162,12 @@ mod regression_tests {
             assert!(value[key].is_null(), "{key}");
         }
         assert_eq!(value["progress"], json!({"done": 0, "total": null}));
+        // The exporter does not know the number of items yet.
+        status.apply(&json!({"type":"progress", "n":3, "total":0}));
+        assert_eq!(
+            status.value()["progress"],
+            json!({"done": 3, "total": null})
+        );
         assert_eq!(value["saved"], json!([]));
         assert!(value["message"].is_string());
         assert!(crate::fusion::parse_utc(value["updated"].as_str().unwrap()).is_some());

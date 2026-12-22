@@ -99,7 +99,7 @@
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
         <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
-        <p id="o-all-hint" class="hint" hidden>Exports every document your account owns on cad.onshape.com; no links needed. A large account can take several days of Onshape's daily allowance. You see the number of documents before the export starts. Documents a company owns are left out: paste their links instead.</p>
+        <p id="o-all-hint" class="hint" hidden>Exports every document your account owns on cad.onshape.com; no links needed. A large account can take several days of Onshape's daily allowance. You see the number of documents before the export starts. One workspace of each document is saved, the one Onshape opens by default; other workspaces (branches) and tabs of other types are not. Documents a company owns are left out: paste their links instead.</p>
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
@@ -129,6 +129,10 @@
         <p id="o-allowance" role="status" aria-live="polite" hidden></p>
         <p id="o-step-text" role="status" aria-live="polite" aria-atomic="true" class="step-text"></p>
         <ul id="o-saved" class="saved"></ul>
+        <div id="o-failed" hidden>
+          <p class="hint">These could not be saved. The same list is in <b>lifeboat-onshape-failed.txt</b> in the folder.</p>
+          <ul id="o-failed-list" class="saved failed"></ul>
+        </div>
         <div class="actions">
           <button id="o-confirm" class="primary" type="button" hidden>Export these documents</button>
           <button id="o-stop" type="button">Stop</button>

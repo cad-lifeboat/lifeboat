@@ -432,6 +432,7 @@ fn event_json_contract() {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                folders_not_opened: 0,
                 not_saved: Default::default(),
             },
             "finished",
@@ -1433,6 +1434,95 @@ fn assembly_regression_multiple() {
 #[test]
 fn assembly_regression_failed() {
     assembly_scenario("failed");
+}
+
+/// Part Studios whose STEP Onshape translates slowly: the first `slow` of them never finish, the
+/// others after `polls` polls.
+struct SlowParts {
+    fake: Fake,
+    slow: usize,
+    polls: usize,
+    started: usize,
+    asked: usize,
+}
+impl Transport for SlowParts {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        let done = json!({"requestState":"DONE", "resultExternalDataIds":["step"]});
+        let value = if path.ends_with("/export/step") {
+            self.started += 1;
+            self.asked = 0;
+            json!({"id":"job", "requestState":"ACTIVE"})
+        } else if path == "/translations/job" {
+            self.asked += 1;
+            if self.started <= self.slow || self.asked < self.polls {
+                json!({"id":"job", "requestState":"ACTIVE"})
+            } else {
+                done
+            }
+        } else {
+            return self.fake.call(method, path, query, body, binary);
+        };
+        Ok(Response {
+            status: 200,
+            text: value.to_string(),
+            retry_after: None,
+            remaining: None,
+        })
+    }
+}
+fn slow_parts(documents: usize, slow: usize, polls: usize) -> (Summary, SlowParts, Duration) {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let links: Vec<_> = (0..documents)
+        .map(|n| link().replacen(ID, &format!("{n:024x}"), 1))
+        .collect();
+    let mut server = SlowParts {
+        fake: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        slow,
+        polls,
+        started: 0,
+        asked: 0,
+    };
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let summary = export_with_transport(
+        &links,
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut server,
+        &clock,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(p).unwrap();
+    let took = clock.now().duration_since(UNIX_EPOCH).unwrap();
+    (summary, server, took)
+}
+#[test]
+fn a_part_studio_that_translates_for_minutes_is_saved() {
+    let (summary, server, took) = slow_parts(1, 0, 45);
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert_eq!(server.asked, 45);
+    assert_eq!(took, Duration::from_secs(20 * 2 + 25 * 10));
+}
+#[test]
+fn part_studios_that_never_finish_do_not_block_the_next_one() {
+    let (summary, server, took) = slow_parts(7, 6, 1);
+    assert!(summary.halted.is_none());
+    assert_eq!((summary.saved, summary.failed, server.started), (1, 6, 7));
+    assert_eq!(took, Duration::from_secs(6 * 600 + 2));
 }
 
 #[test]
@@ -2528,13 +2618,15 @@ fn long_limit_halts_export_without_counting_untried_items() {
     std::fs::remove_dir_all(out).unwrap();
 }
 
-/// Entries in an output folder other than the run log (`lifeboat-onshape.log`, written by every
-/// run): what an export saved.
+/// Entries in an output folder other than the run log and the list of failed items: what an export
+/// saved.
 fn saved_entries(folder: &std::path::Path) -> usize {
     std::fs::read_dir(folder)
         .unwrap()
         .flatten()
-        .filter(|entry| entry.file_name() != "lifeboat-onshape.log")
+        .filter(|entry| {
+            entry.file_name() != "lifeboat-onshape.log" && entry.file_name() != FAILED_LIST
+        })
         .count()
 }
 
@@ -3913,7 +4005,8 @@ fn missing_or_inaccessible_documents_keep_later_good_links() {
         .unwrap();
         assert_eq!(summary.failed, 5);
         assert!(requests.get() < 150);
-        if matches!(status, 403 | 404) {
+        // For 503, Onshape still answers who is signed in, so the other documents get their turn.
+        if status != 400 {
             assert_eq!(summary.saved, 3);
             assert!(summary.halted.is_none());
         } else {
@@ -4594,6 +4687,10 @@ impl Transport for Later {
             response.text =
                 json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
                     .to_string();
+        } else if !self.1 && path == "/users/sessioninfo" && self.2 == 1 {
+            // The limit is the account's: other requests are refused too.
+            self.2 = 2;
+            response.status = 429;
         }
         Ok(response)
     }
@@ -4959,9 +5056,8 @@ mod unattended {
         let clock = clock();
         let mut asked = 0;
         let mut transport = shaky(&clock, |path, _| {
-            // The first studio, and its second try after the wait.
             asked += usize::from(path.ends_with("/export/step"));
-            if asked > 2 || !path.ends_with("/export/step") {
+            if asked > 1 || !path.ends_with("/export/step") {
                 return None;
             }
             let job = json!({"requestState": "FAILED", "failureReason": "Size limit reached"});
@@ -4970,18 +5066,28 @@ mod unattended {
         let run = run(&mut transport, &clock, true, None);
         assert_eq!((run.summary.saved, run.summary.failed), (2, 1));
         assert_eq!(run.summary.halted, None);
-        assert_eq!(count(&run, "Carries on at"), 1);
-        assert_eq!(count(&run, "after a wait. Size limit reached"), 1);
+        // Onshape answers another request, so nothing is waited for.
+        assert_eq!(count(&run, "Carries on at"), 0);
+        assert_eq!(
+            count(&run, "but answers other requests. Size limit reached"),
+            1
+        );
+        assert!(clock.monotonic() < Duration::from_secs(60));
         assert!(!run.log.contains("Size limit reached"));
     }
 
     #[test]
     fn a_translation_limit_that_stays_ends_the_run_after_two_waits() {
         let clock = clock();
+        let mut limited = false;
         let mut transport = shaky(&clock, |path, _| {
+            if limited && path == "/users/sessioninfo" {
+                return answer(429, String::new(), None);
+            }
             if !path.ends_with("/export/step") {
                 return None;
             }
+            limited = true;
             let job = json!({"requestState": "FAILED", "failureReason": "Daily limit reached"});
             answer(200, job.to_string(), None)
         });

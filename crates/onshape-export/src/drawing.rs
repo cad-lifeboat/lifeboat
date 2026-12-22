@@ -35,7 +35,6 @@ fn translate(
     link: &Link,
     eid: &str,
     file: &mut std::fs::File,
-    clock: &dyn Clock,
 ) -> Result<(), String> {
     translation::run(
         f,
@@ -50,7 +49,6 @@ fn translate(
         }),
         "PDF",
         file,
-        clock,
     )?;
     if !valid_pdf(file) {
         return Err(" Onshape sent a damaged PDF file, so it was not saved.".into());
@@ -64,14 +62,13 @@ pub(crate) fn save(
     name: &str,
     tab: &Value,
     opts: &Options,
-    clock: &dyn Clock,
 ) -> Result<PathBuf, String> {
     let tab_name = tab["name"].as_str().unwrap_or("Drawing");
     let stem = bundle::safe_name(&format!("{name} - {tab_name}"));
     let path = f.output_path(&opts.out_dir, &stem, "pdf")?;
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the PDF file: {e}"))?;
-    translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file(), clock).map_err(|e| {
+    translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file()).map_err(|e| {
         if fetch::ends_run(&e) {
             e
         } else {

@@ -1,0 +1,1 @@
+- **Slow Onshape Part Studios**: a Part Studio that Onshape needs minutes to convert to STEP is now saved. Before, the app gave up after about 40 seconds, on every run. Tabs that take over 10 minutes no longer stop the export after five in a row: they count as failed, and the rest is saved.

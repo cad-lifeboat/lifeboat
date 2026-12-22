@@ -10,26 +10,9 @@ pub(crate) fn run(
     body: Value,
     format: &str,
     file: &mut std::fs::File,
-    clock: &dyn Clock,
 ) -> Result<(), String> {
-    let mut job = f.json("POST", path, "", Some(body))?;
-    let mut worked = Duration::ZERO;
-    while job["requestState"] == "ACTIVE" {
-        if worked >= Duration::from_secs(600) {
-            return Err(" Translation timed out after 10 minutes. Try again.".into());
-        }
-        let id = job["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or(" Onshape did not provide a translation job id.")?
-            .to_owned();
-        let asked = clock.now();
-        f.sleep(Duration::from_secs(2))?;
-        job = f.json("GET", &format!("/translations/{id}"), "", None)?;
-        // A long wait before the answer (a limit, a sign-in, no connection) is not Onshape's time.
-        let answered = clock.now().duration_since(asked).unwrap_or_default();
-        worked += answered.min(Duration::from_secs(60));
-    }
+    let job = f.json("POST", path, "", Some(body))?;
+    let job = f.translated(job)?;
     let ids = job["resultExternalDataIds"].as_array();
     if job["requestState"] != "DONE" {
         return Err(fetch::translation_failure(&job));

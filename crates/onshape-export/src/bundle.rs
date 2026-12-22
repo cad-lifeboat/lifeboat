@@ -389,15 +389,17 @@ pub(crate) fn save(
     let out = f.output_path(&opts.out_dir, &stem, "onshape-bundle")?;
     let mut step = None;
     if !sketch_only {
-        let mut job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
+        let job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
             "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
             "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"})))?;
-        let mut polls = 0;
-        while job["requestState"] == "ACTIVE" && polls < 20 {
-            polls += 1;
-            let id = job["id"].as_str().unwrap_or("").to_owned();
-            job = f.json("GET", &format!("/translations/{id}"), "", None)?;
-        }
+        let job = f.translated(job).map_err(|e| {
+            // The messages of the wait itself begin with a space, to follow this sentence.
+            if e.starts_with(' ') {
+                format!("Onshape could not export the shape to STEP.{e}")
+            } else {
+                e
+            }
+        })?;
         let ids = job["resultExternalDataIds"]
             .as_array()
             .cloned()
