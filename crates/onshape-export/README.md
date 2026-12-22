@@ -44,3 +44,5 @@ refusal). Only fixed codes are logged, never the halt message.
 Existing lines from older versions are retained until normal log rotation.
 
 The state (progress) file guide covers the file, its rename journal, safe deletions, and moving a folder: [docs/onshape-state.md](../../docs/onshape-state.md).
+
+Waiting for Onshape's request allowance: set `Options::wait_for_allowance` (off by default; `--wait-for-allowance` in the command, a checkbox in the app that is on at first). When the allowance runs out, or only the person's own reserve is left, the export waits and then carries on. It uses the time Onshape gives in Retry-After. Stopping at the reserve comes with no time, so then it waits until 24 hours after the first request since the last wait, and tries again every hour if nothing could be saved. Three waits in a row without a saved item stop the run. Each wait is a `step` event and a line in the run log, with the number saved, when it carries on, and around when it will be done (from the items saved in the last window). Waiting reads the wall clock, so sleep and clock changes are fine; it does not keep the computer awake.

@@ -94,6 +94,8 @@ pub struct Options {
     pub state_file: Option<PathBuf>,
     /// Minimum time between transport attempt starts, including retries and downloads.
     pub min_interval: Duration,
+    /// Wait and carry on when Onshape's request allowance runs out, instead of stopping.
+    pub wait_for_allowance: bool,
     pub headless: bool,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
@@ -106,6 +108,7 @@ impl Options {
             out_dir,
             state_file: None,
             min_interval: Duration::from_secs(2),
+            wait_for_allowance: false,
             headless: false,
             window_geometry: None,
             save_step: true,
@@ -323,6 +326,7 @@ pub fn export_with_free_space(
         out_dir: output_folder(&opts.out_dir)?,
         state_file: opts.state_file.as_deref().map(output_folder).transpose()?,
         min_interval: opts.min_interval,
+        wait_for_allowance: opts.wait_for_allowance,
         headless: opts.headless,
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
@@ -333,12 +337,28 @@ pub fn export_with_free_space(
         .map_err(|_| "Could not open the chosen output folder.")?;
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
-    let mut log = run_log::RunLog::open(&opts.out_dir, events);
+    let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
+    let forward = |event: Event| {
+        if let Event::Step { text } = &event {
+            if text.contains("Carries on at ") {
+                log.borrow_mut()
+                    .append(&format!("{}\twait\t{text}\n", time::iso(clock.now())));
+            }
+        }
+        events(event);
+    };
     let run_started = clock.now();
     let mut summary = Summary::default();
     let mut halt_code = HaltCode::Other;
     let mut refusal: Option<(String, usize)> = None;
-    let mut f = Fetcher::new(transport, clock, events, cancel.clone(), opts.min_interval);
+    let mut f = Fetcher::new(
+        transport,
+        clock,
+        &forward,
+        cancel.clone(),
+        opts.min_interval,
+    );
+    f.wait_for_allowance = opts.wait_for_allowance;
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -444,7 +464,7 @@ pub fn export_with_free_space(
                             return Err(e);
                         }
                         item_log(
-                            &mut log,
+                            &mut log.borrow_mut(),
                             clock,
                             (
                                 &link.host,
@@ -476,10 +496,12 @@ pub fn export_with_free_space(
                 }
             }
             let total = work.len();
+            f.total_items = Some(total);
             if total > 200 {
                 events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
             }
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
+                f.total_items = Some(total.saturating_sub(summary.skipped));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let started = clock.now();
@@ -502,7 +524,14 @@ pub fn export_with_free_space(
                         Ok(renamed) => renamed,
                         Err(e) => {
                             summary.failed += 1;
-                            item_log(&mut log, clock, identity, "failed", None, started)?;
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                identity,
+                                "failed",
+                                None,
+                                started,
+                            )?;
                             events(Event::Error { plain: e });
                             continue;
                         }
@@ -519,7 +548,7 @@ pub fn export_with_free_space(
                         resume::store(opts.state_file.as_deref(), &state)?;
                     }
                     item_log(
-                        &mut log,
+                        &mut log.borrow_mut(),
                         clock,
                         identity,
                         if renamed { "renamed" } else { "skipped" },
@@ -539,15 +568,36 @@ pub fn export_with_free_space(
                             tab["name"].as_str().unwrap_or("the Part Studio")
                         ),
                     });
-                    let result = if tab["elementType"] == "ASSEMBLY" {
-                        assembly::save(&mut f, &link, &name, &tab, opts, clock).and_then(|path| {
-                            let size = std::fs::metadata(&path)
-                                .map_err(|_| "Could not check the saved STEP file.")?
-                                .len();
-                            Ok((path, None, false, size))
-                        })
-                    } else {
-                        bundle::save(&mut f, &link, &mid, &name, &tab, opts)
+                    // What Onshape was preparing before a long wait may be gone after it: an item that
+                    // fails across a wait gets one more try.
+                    let mut tried_again = false;
+                    let result = loop {
+                        let waits = f.waits;
+                        let result = if tab["elementType"] == "ASSEMBLY" {
+                            assembly::save(&mut f, &link, &name, &tab, opts, clock).and_then(
+                                |path| {
+                                    let size = std::fs::metadata(&path)
+                                        .map_err(|_| "Could not check the saved STEP file.")?
+                                        .len();
+                                    Ok((path, None, false, size))
+                                },
+                            )
+                        } else {
+                            bundle::save(&mut f, &link, &mid, &name, &tab, opts)
+                        };
+                        if let Err(e) = &result {
+                            if f.waits > waits
+                                && !tried_again
+                                && !e.starts_with(fetch::LIMIT_REACHED)
+                                && !e.starts_with("The browser window was closed.")
+                                && disk::halt_reason(e).is_none()
+                            {
+                                f.check()?;
+                                tried_again = true;
+                                continue;
+                            }
+                        }
+                        break result;
                     };
                     match result {
                         Ok((path, step_path, sketch_only, file_size)) => {
@@ -565,8 +615,16 @@ pub fn export_with_free_space(
                                 file_size,
                             );
                             summary.saved += 1;
+                            f.saved_items = summary.saved;
                             resume::store(opts.state_file.as_deref(), &state)?;
-                            item_log(&mut log, clock, identity, "saved", Some(file_size), started)?;
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                identity,
+                                "saved",
+                                Some(file_size),
+                                started,
+                            )?;
                             refusal = None;
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
@@ -591,7 +649,14 @@ pub fn export_with_free_space(
                             if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
                                 return Err(e);
                             }
-                            item_log(&mut log, clock, identity, "failed", None, started)?;
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                identity,
+                                "failed",
+                                None,
+                                started,
+                            )?;
                             if e.starts_with(fetch::LIMIT_REACHED) {
                                 return Err(e);
                             }
@@ -672,7 +737,7 @@ pub fn export_with_free_space(
         }
     }
     let log_result = item_log(
-        &mut log,
+        &mut log.borrow_mut(),
         clock,
         ("", "", ""),
         &summary_outcome(&summary, halt_code),

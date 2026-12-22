@@ -77,6 +77,7 @@ Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
 3 sign-in did not complete, 4 browser not found, 5 other export error,
 130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
+--wait-for-allowance waits for a known allowance reset and continues automatically.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -94,6 +95,7 @@ enum Command {
         state: Option<PathBuf>,
         json: bool,
         save_step: bool,
+        wait_for_allowance: bool,
         links: Vec<String>,
     },
 }
@@ -136,6 +138,7 @@ fn full_path(value: String, option: &str) -> Result<PathBuf, String> {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let mut verify = None;
+    let mut wait_for_allowance = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
@@ -168,6 +171,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     return Err(format!("Pass {a} only once."));
                 }
             }
+            "--wait-for-allowance" => wait_for_allowance = true,
             "--json" if json => return Err("Pass --json only once.".into()),
             "--json" => json = true,
             "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
@@ -177,7 +181,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         }
     }
     if let Some(dir) = verify {
-        if out.is_some() || profile.is_some() || file.is_some() || !links.is_empty() || !save_step {
+        if out.is_some()
+            || profile.is_some()
+            || file.is_some()
+            || !links.is_empty()
+            || !save_step
+            || wait_for_allowance
+        {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
         return Ok(Command::Verify {
@@ -208,6 +218,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         state,
         json,
         save_step,
+        wait_for_allowance,
         links,
     })
 }
@@ -317,6 +328,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         state,
         json,
         save_step,
+        wait_for_allowance,
         links,
     } = command
     else {
@@ -337,6 +349,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     );
     opts.state_file = state;
     opts.save_step = save_step;
+    opts.wait_for_allowance = wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
     install();
     let flag = cancel.clone();
@@ -696,6 +709,24 @@ mod tests {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
     }
+    #[test]
+    fn allowance_waiting_is_opt_in() {
+        assert!(matches!(
+            args(&["--out", "out", LINK]).unwrap(),
+            Command::Export {
+                wait_for_allowance: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            args(&["--out", "out", "--wait-for-allowance", LINK]).unwrap(),
+            Command::Export {
+                wait_for_allowance: true,
+                ..
+            }
+        ));
+    }
+
     #[test]
     fn relative_paths_become_full_paths_and_full_ones_stay() {
         let cwd = std::env::current_dir().unwrap();

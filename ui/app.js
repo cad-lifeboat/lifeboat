@@ -505,6 +505,11 @@ let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
 $('o-pace').value = 'normal';
+$('o-wait').checked = true;
+try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
+$('o-wait').addEventListener('change', () => {
+  try { localStorage.setItem('onshape-wait', String($('o-wait').checked)); } catch (_) {}
+});
 let paceNoticeShown = false;
 function paceNotice(text) {
   if (paceNoticeShown) return;
@@ -557,6 +562,7 @@ $('o-form').addEventListener('submit', (e) => {
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
     slow: $('o-pace').value === 'slow',
+    waitForAllowance: $('o-wait').checked,
   });
 });
 
@@ -797,6 +803,7 @@ const eventsReady = listen('onshape-event', payload => {
     const history = await invoke('onshape_history');
     if (history.request) lastRequest = {
       links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+      slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
