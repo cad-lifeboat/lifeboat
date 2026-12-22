@@ -1,1 +1,0 @@
-- Release-note fragments are checked in CI: one bullet line, serial commas, and no local paths, email addresses, or Onshape document links.

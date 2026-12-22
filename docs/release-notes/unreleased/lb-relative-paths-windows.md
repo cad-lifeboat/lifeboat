@@ -1,1 +1,0 @@
-- `onshape-export --out out` (a relative folder) now works on Windows too; `--out`, `--state`, `--profile`, and `--links-file` are turned into full paths once the arguments are read.

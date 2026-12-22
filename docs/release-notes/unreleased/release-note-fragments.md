@@ -1,1 +1,0 @@
-- Collect pending change notes into release notes with `python3 scripts/release.py notes --tag vX.Y.Z`.

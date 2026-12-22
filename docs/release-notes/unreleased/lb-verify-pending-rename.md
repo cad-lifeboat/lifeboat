@@ -1,1 +1,0 @@
-- `onshape-export --verify` no longer reports files as missing while an interrupted rename is waiting to finish: it checks their old and new names, says so, and sets `rename_pending` in the JSON output.
