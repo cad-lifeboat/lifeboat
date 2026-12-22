@@ -567,6 +567,8 @@ fn export_source(
             }
             Source::Owned(confirm) => {
                 f.use_host(documents::LIST_HOST)?;
+                // Before the first request: a paused export has a page with Resume too.
+                show(false);
                 f.wait_for_sign_in(false)?;
                 report.borrow_mut().counting();
                 show(false);
@@ -682,6 +684,7 @@ fn export_source(
         for (n, (host, mut to_look)) in groups.into_iter().enumerate() {
             let last_host = n + 1 == hosts;
             f.use_host(&host)?;
+            show(false);
             f.wait_for_sign_in(false)?;
             report.borrow_mut().counting();
             show(false);

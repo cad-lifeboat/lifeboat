@@ -268,6 +268,7 @@ fn main() {
             onshape::onshape_available,
             onshape::onshape_start,
             onshape::onshape_unfinished,
+            onshape::onshape_forget_unfinished,
             onshape::onshape_confirm,
             onshape::onshape_stop,
             onshape::onshape_pace,

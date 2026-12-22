@@ -394,6 +394,17 @@ pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Opt
     unattended::unfinished(&app.path().app_data_dir().ok()?)
 }
 
+/// The person does not want the unfinished export to go on: not now, and not at the next login.
+#[tauri::command]
+pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>) {
+    if state.running.lock().unwrap().is_some() {
+        return;
+    }
+    if let Ok(dir) = app.path().app_data_dir() {
+        unattended::forget(&dir);
+    }
+}
+
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links; confirmed skips the
 /// question after the count, for a run the person already agreed to. all_workspaces counts only

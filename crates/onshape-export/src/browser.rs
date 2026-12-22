@@ -1299,6 +1299,19 @@ impl<'a> Session<'a> {
                 }
             }
         }
+        // On a Mac, a browser goes on running after its last window was closed.
+        if !started {
+            if let Some(port) = existing_port(&opts.profile_dir) {
+                let list = http(port, "GET", "/json/list").unwrap_or_default();
+                let list: Value = serde_json::from_str(&list).unwrap_or_default();
+                let has_page = list
+                    .as_array()
+                    .is_some_and(|tabs| tabs.iter().any(|t| t["type"] == "page"));
+                if !has_page {
+                    let _ = http(port, "PUT", "/json/new?about:blank");
+                }
+            }
+        }
         let tab = browser.tab()?;
         if started {
             tab.close_other_pages();

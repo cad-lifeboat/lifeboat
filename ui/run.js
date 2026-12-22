@@ -40,6 +40,7 @@ function runWords(view) {
     case 'confirm':
       return [plural(view.confirm, 'document') + ' found', (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. Choose Export to start; after that, nobody needs to be there.'];
     case 'sign_in':
+      if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
       return ['Please sign in to Onshape', 'Onshape has ended your sign-in. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
     case 'paused':
       return ['Paused', 'Nothing is being saved now. Choose Resume when you want to go on. Your sign-in stays, and so does everything saved so far.'];
@@ -236,7 +237,8 @@ $('r-more').addEventListener('click', () => {
 });
 
 // An export that was running when the app or the computer went down goes on by itself.
-eventsReady.then(async () => {
+// Right after a login, the drive with the folder may not be there yet: then again every minute.
+async function resumeUnfinished(tries = 60) {
   if (onshapeRunning) return;
   const { paused, ...request } = await invoke('onshape_unfinished') || {};
   if (!Array.isArray(request.links) || onshapeRunning) return;
@@ -251,4 +253,6 @@ eventsReady.then(async () => {
     runPaused = true;
     await invoke('onshape_pause', { paused: true });
   }
-}).catch(() => {});
+  if (!onshapeRunning && !runView && tries > 1) setTimeout(() => resumeUnfinished(tries - 1).catch(() => {}), 60000);
+}
+eventsReady.then(() => resumeUnfinished()).catch(() => {});
