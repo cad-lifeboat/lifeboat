@@ -11,6 +11,9 @@ pub(crate) struct Record {
     /// bundle or STEP file, whatever its name says.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub uploaded: bool,
+    /// The id of the workspace the file is named after, when that is not the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -504,6 +507,11 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
         ) else {
             continue;
         };
+        // Only a bundle of a workspace beside the default one has this name.
+        let workspace = m["document"]["workspace_name"]
+            .as_str()
+            .and_then(|_| m["document"]["wvid"].as_str())
+            .map(str::to_owned);
         let host = m["document"]["host"].as_str().unwrap_or("cad.onshape.com");
         if !saved_host(state, host, document, element, mid) {
             state.push(HostedRecord {
@@ -515,6 +523,7 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
                     path,
                     step_path: None,
                     uploaded: false,
+                    workspace,
                 },
             });
         }
@@ -545,6 +554,7 @@ mod unit_tests {
                 path: path.to_path_buf(),
                 step_path: None,
                 uploaded: false,
+                workspace: None,
             },
         }
     }
@@ -956,6 +966,7 @@ mod rename_tests {
                 path: old.clone(),
                 step_path: None,
                 uploaded: false,
+                workspace: None,
             },
         });
         store(Some(&progress), &state).unwrap();

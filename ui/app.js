@@ -549,6 +549,7 @@ function checkedRequest(r) {
     links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...(all ? { allDocuments: true } : {}),
+    ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && r.confirmed === true ? { confirmed: true } : {}),
   };
 }
@@ -598,8 +599,8 @@ function renderUnfinished() {
   $('unfinished').hidden = !saved;
   message($('unfinished-message'), '');
   if (!saved) return;
-  const { links, outputDir, allDocuments } = saved.request;
-  const what = allDocuments ? 'all documents you own' : links.length + ' link' + (links.length === 1 ? '' : 's');
+  const { links, outputDir, allDocuments, allWorkspaces } = saved.request;
+  const what = allDocuments ? 'all documents you own' + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
   $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
     + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
 }
@@ -632,10 +633,13 @@ $('unfinished-dismiss').addEventListener('click', () => {
 });
 
 // The account's own documents need no links, so the link box makes room for the note.
+// Only they can have their other workspaces saved: a link names its workspace.
 $('o-all').checked = false;
+$('o-workspaces').checked = false;
 function updateScope() {
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
+  $('o-workspaces-field').hidden = !$('o-all').checked;
 }
 $('o-all').addEventListener('change', () => {
   message($('o-message'), '');
@@ -679,6 +683,7 @@ $('o-form').addEventListener('submit', (e) => {
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
+    ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
   });
 });
 
@@ -887,7 +892,8 @@ function handleEvent(ev) {
     case 'confirm_needed': {
       const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
       $('o-run').querySelector('.progress').hidden = true;
-      message($('o-step-text'), (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. A large account can take several days of Onshape’s daily allowance.');
+      message($('o-step-text'), (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. A large account can take several days of Onshape’s daily allowance.'
+        + (lastRequest?.allWorkspaces ? ' Looking for other workspaces adds at least ' + ev.documents + ' request' + (ev.documents === 1 ? '' : 's') + '.' : ''));
       $('o-confirm').textContent = 'Export ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's');
       $('o-confirm').disabled = false;
       $('o-confirm').hidden = false;
@@ -1013,6 +1019,7 @@ const eventsReady = listen('onshape-event', payload => {
       drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...(history.request.all_documents ? { allDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -1054,6 +1061,7 @@ $('o-again').addEventListener('click', () => {
   $('o-form').hidden = false;
   $('o-links').value = '';
   $('o-all').checked = false;
+  $('o-workspaces').checked = false;
   updateScope();
   runPanelShown = false;
   renderUnfinished();

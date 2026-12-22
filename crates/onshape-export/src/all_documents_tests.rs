@@ -69,6 +69,12 @@ struct Account {
     /// Pages by folder id, the same way. A folder that is not here is empty.
     folders: std::collections::HashMap<String, Vec<Reply>>,
     refused: Option<String>,
+    /// The answer about the workspaces of a document, by its id.
+    workspaces: std::collections::HashMap<String, Reply>,
+    /// The revision of a workspace that is not at "mid".
+    revisions: std::collections::HashMap<String, String>,
+    /// More tabs of every document.
+    tabs: Vec<Value>,
     calls: Vec<(String, String)>,
 }
 impl Account {
@@ -78,6 +84,9 @@ impl Account {
             pages,
             folders: Default::default(),
             refused: None,
+            workspaces: Default::default(),
+            revisions: Default::default(),
+            tabs: vec![],
             calls: vec![],
         }
     }
@@ -117,13 +126,26 @@ impl Transport for Account {
             }
         } else if self.refused.as_ref().is_some_and(|id| path.contains(id)) {
             Reply::new(403, String::new())
+        } else if let Some(document) = path.strip_suffix("/workspaces") {
+            let document = document.rsplit('/').next().unwrap();
+            self.workspaces[document].clone()
+        } else if path.contains("/externaldata/") {
+            Reply::new(200, "%PDF-1.7\n%%EOF".into())
         } else {
             let text = if path == "/users/sessioninfo" {
                 self.session.clone()
             } else if path.ends_with("currentmicroversion") {
-                json!({"microversion": "mid"})
+                let workspace = path.split('/').nth(5).unwrap();
+                let revision = self.revisions.get(workspace);
+                json!({"microversion": revision.map_or("mid", String::as_str)})
             } else if path.ends_with("/elements") {
-                json!([{"id": id(1), "name": "Part Studio", "elementType": "PARTSTUDIO"}])
+                let mut tabs = self.tabs.clone();
+                let part_studio =
+                    json!({"id": id(1), "name": "Part Studio", "elementType": "PARTSTUDIO"});
+                tabs.insert(0, part_studio);
+                Value::Array(tabs)
+            } else if path.starts_with("/drawings/") {
+                json!({"requestState": "DONE", "resultExternalDataIds": ["pdf"]})
             } else if path.ends_with("features") {
                 json!({"features": [{"featureType": "newSketch", "featureId": "s"}]})
             } else {
@@ -174,13 +196,30 @@ fn run_with(
     cancel: Arc<AtomicBool>,
     answer: &dyn Fn() -> bool,
 ) -> Run {
+    run_options(&options(folder), account, cancel, answer)
+}
+/// With the other workspaces of each document.
+fn run_all(folder: &Path, account: &mut Account) -> Run {
+    let mut opts = options(folder);
+    opts.all_workspaces = true;
+    run_options(&opts, account, Arc::new(AtomicBool::new(false)), &|| true)
+}
+fn options(folder: &Path) -> Options {
     let mut opts = Options::new(folder.join("profile"), folder.into());
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(folder.join("state"));
+    opts
+}
+fn run_options(
+    opts: &Options,
+    account: &mut Account,
+    cancel: Arc<AtomicBool>,
+    answer: &dyn Fn() -> bool,
+) -> Run {
     let events = RefCell::new(vec![]);
     let asked = Cell::new(None);
     let summary = export_all_with_transport(
-        &opts,
+        opts,
         &|e| events.borrow_mut().push(e),
         cancel,
         account,
@@ -679,5 +718,305 @@ fn the_last_list_of_failed_items_stays_until_this_run_exports() {
     assert!(read().contains("Doc 1") && !read().contains("earlier"));
     assert_eq!(run(&dir, &mut account()).outcome(), (1, 0, 0));
     assert!(!list.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Onshape's answer about workspaces, with more in each row than the export reads.
+fn workspaces(rows: &[(usize, &str)]) -> Reply {
+    let rows: Vec<Value> = rows
+        .iter()
+        .map(|(n, name)| json!({"id": id(*n), "name": name, "type": "workspace", "isReadOnly": false}))
+        .collect();
+    Reply::new(200, Value::Array(rows).to_string())
+}
+/// Documents 1 and 2, each with a drawing. Document 1 also has a workspace with changes, 2001,
+/// and one without, 2002.
+fn branched() -> Account {
+    let mut account = Account::new(vec![page(vec![document(1), document(2)], None)]);
+    account.tabs = vec![json!({"id": id(9), "name": "Sheet", "elementType": "DRAWING"})];
+    account.workspaces.insert(
+        id(1),
+        workspaces(&[(2001, "New lid?"), (1001, "Main"), (2002, "Same")]),
+    );
+    account
+        .workspaces
+        .insert(id(2), workspaces(&[(1002, "Main")]));
+    account.revisions.insert(id(2001), "changed".into());
+    account
+}
+fn files(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("Doc"))
+        .collect();
+    names.sort();
+    names
+}
+const DEFAULT_FILES: [&str; 4] = [
+    "Doc 1 - Part Studio.onshape-bundle",
+    "Doc 1 - Sheet.pdf",
+    "Doc 2 - Part Studio.onshape-bundle",
+    "Doc 2 - Sheet.pdf",
+];
+const OTHER_FILES: [&str; 2] = [
+    "Doc 1 - workspace New lid_ - Part Studio.onshape-bundle",
+    "Doc 1 - workspace New lid_ - Sheet.pdf",
+];
+fn all_files() -> Vec<&'static str> {
+    let mut names = [&DEFAULT_FILES[..], &OTHER_FILES[..]].concat();
+    names.sort_unstable();
+    names
+}
+
+#[test]
+fn other_workspaces_are_not_asked_about_unless_wanted() {
+    let dir = tests::dir();
+    let mut account = branched();
+    assert_eq!(run(&dir, &mut account).outcome(), (4, 0, 0));
+    assert_eq!(files(&dir), DEFAULT_FILES);
+    assert_eq!(account.count(|p| p.ends_with("/workspaces")), 0);
+    for n in [2001, 2002] {
+        assert_eq!(account.count(|p| p.contains(&id(n))), 0);
+    }
+    assert!(!std::fs::read_to_string(dir.join("state"))
+        .unwrap()
+        .contains("\"workspace\""));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn other_workspaces_come_after_every_default_one_and_their_drawings_last() {
+    let dir = tests::dir();
+    let mut account = branched();
+    let run = run_all(&dir, &mut account);
+    assert_eq!(run.asked, Some(2));
+    assert_eq!(run.outcome(), (6, 0, 0));
+    assert_eq!(files(&dir), all_files());
+    // The order of what is saved and asked for.
+    let order: Vec<String> = account
+        .calls
+        .iter()
+        .filter_map(|(path, _)| {
+            let parts: Vec<&str> = path.split('/').collect();
+            let what = match parts.last().copied() {
+                Some("translations") => "drawing",
+                Some("variables") => "model",
+                Some("workspaces") => return Some(format!("workspaces of {}", parts[3])),
+                _ => return None,
+            };
+            Some(format!("{what} in {}", parts[5]))
+        })
+        .collect();
+    let wanted = [
+        ("model in", 1001),
+        ("model in", 1002),
+        ("workspaces of", 1),
+        ("model in", 2001),
+        ("workspaces of", 2),
+        ("drawing in", 1001),
+        ("drawing in", 1002),
+        ("drawing in", 2001),
+    ];
+    assert_eq!(order, wanted.map(|(what, n)| format!("{what} {}", id(n))));
+    // No total is claimed before the last workspace was looked at.
+    let progress: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Progress { n, total } => Some((*n, *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress,
+        [(1, 0), (2, 0), (3, 0), (4, 6), (5, 6), (6, 6), (6, 6)]
+    );
+    // The records tell the workspaces apart, and --verify knows their files.
+    let rows: Vec<Value> =
+        serde_json::from_slice(&std::fs::read(dir.join("state")).unwrap()).unwrap();
+    for row in &rows {
+        let other = row["path"].as_str().unwrap().contains("workspace New lid");
+        assert_eq!(other, row["workspace"] == id(2001), "{row}");
+        assert_eq!(other, row.get("workspace").is_some(), "{row}");
+    }
+    let report = verify(&dir.join("state")).unwrap();
+    assert!(report.ok() && report.checked == 6, "{report:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn saved_workspaces_are_not_downloaded_or_renamed_again() {
+    let dir = tests::dir();
+    let mut account = branched();
+    // The default workspaces were saved by an earlier run without the option.
+    assert_eq!(run(&dir, &mut account).outcome(), (4, 0, 0));
+    assert_eq!(run_all(&dir, &mut account).outcome(), (2, 4, 0));
+    // The default workspace moved on, and the one without changes is still at the saved revision.
+    account.revisions.insert(id(1001), "edited".into());
+    assert_eq!(run_all(&dir, &mut account).outcome(), (2, 6, 0));
+    let mut wanted = all_files();
+    wanted.extend([
+        "Doc 1 - Part Studio (2).onshape-bundle",
+        "Doc 1 - Sheet (2).pdf",
+    ]);
+    wanted.sort_unstable();
+    assert_eq!(files(&dir), wanted);
+    account.calls.clear();
+    let again = run_all(&dir, &mut account);
+    assert_eq!((again.outcome(), again.summary.renamed), ((0, 8, 0), 0));
+    assert_eq!(files(&dir), wanted);
+    assert_eq!(
+        account.count(|p| p.contains("/e/") || p.contains("/externaldata/")),
+        0
+    );
+    // The default workspace is changed to the other one: its files keep their names.
+    account.pages = vec![page(
+        vec![
+            with(document(1), "defaultWorkspace", json!({"id": id(2001)})),
+            document(2),
+        ],
+        None,
+    )];
+    let changed = run(&dir, &mut account);
+    assert_eq!((changed.outcome(), changed.summary.renamed), ((0, 4, 0), 0));
+    assert_eq!(files(&dir), wanted);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_renamed_document_renames_the_bundles_of_all_its_workspaces() {
+    let dir = tests::dir();
+    let mut account = branched();
+    account.tabs.clear();
+    assert_eq!(run_all(&dir, &mut account).outcome(), (3, 0, 0));
+    // Without the state file, a bundle still says which workspace it is named after.
+    std::fs::remove_file(dir.join("state")).unwrap();
+    let renamed = with(document(1), "name", json!("Doc one"));
+    account.pages = vec![page(vec![renamed, document(2)], None)];
+    let run = run_all(&dir, &mut account);
+    assert_eq!((run.outcome(), run.summary.renamed), ((0, 1, 0), 2));
+    assert_eq!(
+        files(&dir),
+        [
+            "Doc 2 - Part Studio.onshape-bundle",
+            "Doc one - Part Studio.onshape-bundle",
+            "Doc one - workspace New lid_ - Part Studio.onshape-bundle",
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unusable_answer_about_workspaces_fails_only_the_other_ones() {
+    let row = |value: Value| Reply::new(200, value.to_string());
+    let long = format!("{}/e/{}", id(2001), id(3));
+    for (reply, reason) in [
+        (Reply::new(400, String::new()), "answered 400"),
+        (Reply::new(403, String::new()), "refused access"),
+        (Reply::new(404, String::new()), "couldn't find"),
+        (Reply::new(500, String::new()), "is unavailable"),
+        (Reply::new(200, "not json".into()), "could not be read"),
+        (row(json!({"items": []})), "cannot read"),
+        (row(json!([])), "cannot read"),
+        (row(json!([{"id": id(2001)}])), "cannot read"),
+        (row(json!([{"name": "x"}])), "cannot read"),
+        (row(json!([{"id": "a/b", "name": "x"}])), "cannot read"),
+        (row(json!([{"id": long, "name": "x"}])), "cannot read"),
+    ] {
+        let dir = tests::dir();
+        let mut account = branched();
+        account.workspaces.insert(id(1), reply);
+        let run = run_all(&dir, &mut account);
+        assert_eq!(run.outcome(), (4, 0, 1), "{reason}");
+        assert_eq!(run.halted(), None);
+        assert_eq!(files(&dir), DEFAULT_FILES);
+        assert!(run
+            .summary
+            .failure_guidance()
+            .starts_with("1 failed: the other workspaces"));
+        let list = std::fs::read_to_string(dir.join(FAILED_LIST)).unwrap();
+        let line = list.lines().last().unwrap();
+        assert!(
+            line.starts_with("Doc 1 (other workspaces)\t\tThe other workspaces of this document"),
+            "{line}"
+        );
+        assert!(line.contains(reason), "{line}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_same_bad_answer_five_times_ends_the_questions_but_not_the_run() {
+    let dir = tests::dir();
+    let mut account = branched();
+    account.pages = vec![page((1..=8).map(document).collect(), None)];
+    for n in 1..=8 {
+        account
+            .workspaces
+            .insert(id(n), Reply::new(200, "{}".into()));
+    }
+    let run = run_all(&dir, &mut account);
+    // Every document is counted, and all default drawings are saved.
+    assert_eq!(run.outcome(), (16, 0, 8));
+    assert_eq!(run.halted(), None);
+    assert_eq!(account.count(|p| p.ends_with("/workspaces")), 5);
+    let list = std::fs::read_to_string(dir.join(FAILED_LIST)).unwrap();
+    assert_eq!(list.matches("were not asked for").count(), 3, "{list}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_workspace_that_does_not_open_is_named_and_the_rest_is_saved() {
+    let dir = tests::dir();
+    let mut account = branched();
+    account.refused = Some(id(2001));
+    let run = run_all(&dir, &mut account);
+    assert_eq!(run.outcome(), (4, 0, 1));
+    assert_eq!(files(&dir), DEFAULT_FILES);
+    let list = std::fs::read_to_string(dir.join(FAILED_LIST)).unwrap();
+    let line = list.lines().last().unwrap();
+    assert!(line.starts_with("Doc 1 (workspace New lid?)\t\t"), "{line}");
+    assert!(line.ends_with(&format!("/documents/{}/w/{}", id(1), id(2001))));
+    let log = std::fs::read_to_string(dir.join("lifeboat-onshape.log")).unwrap();
+    assert!(!log.contains("Doc ") && !log.contains("New lid"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_document_without_a_default_workspace_still_has_its_workspaces_saved() {
+    let dir = tests::dir();
+    let mut account = branched();
+    account.pages = vec![page(
+        vec![with(document(1), "defaultWorkspace", Value::Null)],
+        None,
+    )];
+    account
+        .workspaces
+        .insert(id(1), workspaces(&[(2001, "New lid?")]));
+    let run = run_all(&dir, &mut account);
+    assert_eq!(run.outcome(), (2, 0, 1));
+    assert_eq!(files(&dir), OTHER_FILES);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_export_of_links_never_asks_about_other_workspaces() {
+    let dir = tests::dir();
+    let mut account = branched();
+    let mut opts = options(&dir);
+    opts.all_workspaces = true;
+    let link = format!("https://cad.onshape.com/documents/{}/w/{}", id(1), id(1001));
+    let summary = export_with_transport(
+        &[link],
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut account,
+        &TestClock(RefCell::new(UNIX_EPOCH)),
+    )
+    .unwrap();
+    assert_eq!((summary.saved, summary.failed), (2, 0));
+    assert_eq!(account.count(|p| p.ends_with("/workspaces")), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }

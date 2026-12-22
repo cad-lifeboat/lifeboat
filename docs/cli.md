@@ -10,6 +10,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--out DIR` | The folder to save into. |
 | `--links-file FILE` | Reads the links from a file, one per line. |
 | `--all` | Exports every document the signed-in account owns, instead of links. |
+| `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also tries again every minute for up to 24 hours when there is no connection or Onshape is not available, and opens the browser window again when it is closed. Off by default; Ctrl-C still stops it. |
@@ -35,8 +36,8 @@ exports them. It cannot be combined with links or `--links-file`.
 
 - It covers your own documents on `cad.onshape.com`. Documents in the trash are left out. So are
   documents owned by another account or by a company: paste their links to export them. All are counted.
-- One workspace of each document is saved, the one Onshape opens by default. Other workspaces (branches) are neither saved
-  nor counted: paste a link to one to export it. Tabs of types this command does not save are counted in `not_saved`.
+- The workspace Onshape opens by default is saved of each document. Its other workspaces (branches) are neither saved
+  nor counted without `--all-workspaces`. Tabs of types this command does not save are counted in `not_saved`.
 - All files go into `DIR` itself, without the names of your Onshape folders. The name of an uploaded file does not include its
   document, so files with the same name get a number. The state file records which document each one came from.
 - Documents inside folders are included, and so are folders inside folders. Each document is exported once. Reading a
@@ -62,6 +63,26 @@ exports them. It cannot be combined with links or `--links-file`.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
   The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
+
+### Other workspaces
+
+`onshape-export --all --all-workspaces --out DIR` also saves the other workspaces (branches) of each document.
+
+- The default workspace of every document comes first. Then the command asks about the other workspaces of one document
+  after the other, and saves their Part Studios, assemblies, and uploaded files. The drawings of the default workspaces
+  follow, and the drawings of the other workspaces come last.
+- It costs one more request for each document, two for each other workspace, and what its tabs need. A workspace at a revision
+  that is already saved is not downloaded again and costs only those two. A workspace with changes of its own is at another
+  revision, so all its tabs are saved, also when only one was edited.
+- The file names say which workspace they are from: `<document> - workspace <workspace> - <tab>`, and
+  `<file> - workspace <workspace>.<type>` for an uploaded file. In a name that is too long, the longest parts are
+  shortened. Files with the same name get a number. The files of default workspaces keep the names they have without the option.
+- A file that several workspaces share is saved once, under the name of the first one that was saved. It keeps that name when
+  only another workspace is still at that revision.
+- When the other workspaces of a document cannot be listed, that counts as one failure, and `lifeboat-onshape-failed.txt` names
+  the document. Its default workspace is still saved. After five such failures in a row for the same reason, the command does
+  not ask about the rest. Each of those counts as a failure too.
+- The option can be switched on or off between runs into the same folder.
 
 ## Items that failed
 

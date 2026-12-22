@@ -361,6 +361,7 @@ impl Job {
             slow: self.slow,
             wait_for_allowance: false,
             all_documents: false,
+            all_workspaces: false,
         }
     }
 }
@@ -851,6 +852,9 @@ pub struct Request {
     /// Every document the signed-in account owns, instead of `documents`. Only the window asks
     /// for this: a job always names its documents.
     pub all_documents: bool,
+    /// Also the workspaces beside the default one of each document. Only with `all_documents`: a
+    /// link names its workspace.
+    pub all_workspaces: bool,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

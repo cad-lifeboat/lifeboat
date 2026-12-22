@@ -239,6 +239,18 @@ pub(super) fn run(
     let links = if own_list { None } else { Some(&links[..]) };
     run_links(dir, transport, clock, wait, links)
 }
+/// All documents of the account, with or without their other workspaces.
+pub(super) fn run_all(
+    dir: &Path,
+    transport: &mut dyn Transport,
+    clock: &TestClock,
+    wait: bool,
+    all_workspaces: bool,
+) -> Run {
+    let mut opts = options(dir, wait);
+    opts.all_workspaces = all_workspaces;
+    run_options(transport, clock, &opts, None)
+}
 /// A link to document 0.
 fn link(host: &str, kind: char, workspace_or_version: usize) -> String {
     format!(
@@ -255,10 +267,21 @@ fn run_links(
     wait: bool,
     links: Option<&[String]>,
 ) -> Run {
+    run_options(transport, clock, &options(dir, wait), links)
+}
+fn options(dir: &Path, wait: bool) -> Options {
     let mut opts = Options::new(dir.join("profile"), dir.to_path_buf());
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(dir.join("state.json"));
     opts.wait_for_allowance = wait;
+    opts
+}
+fn run_options(
+    transport: &mut dyn Transport,
+    clock: &TestClock,
+    opts: &Options,
+    links: Option<&[String]>,
+) -> Run {
     let texts = RefCell::new(Vec::new());
     let progress = RefCell::new(Vec::new());
     let halted = RefCell::new(Value::Null);
@@ -270,8 +293,8 @@ fn run_links(
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let summary = match links {
-        None => export_all_with_transport(&opts, &events, cancel, transport, clock, &|_| true),
-        Some(links) => export_with_transport(links, &opts, &events, cancel, transport, clock),
+        None => export_all_with_transport(opts, &events, cancel, transport, clock, &|_| true),
+        Some(links) => export_with_transport(links, opts, &events, cancel, transport, clock),
     }
     .unwrap();
     Run {

@@ -15,6 +15,17 @@ fn file_name(name: &str) -> (String, Option<String>) {
         None => (safe, None),
     }
 }
+/// The same for a file of a workspace beside the default one: the name of the workspace is added.
+fn file_name_in(workspace: &str, name: &str) -> (String, Option<String>) {
+    let (stem, extension) = file_name(name);
+    let label = bundle::workspace_label(workspace);
+    let stem = bundle::joined_name([stem.as_str(), label.as_str()]);
+    if extension.is_some() {
+        return (stem, extension);
+    }
+    // The end of the name is now that of the workspace, so look at it as at a file name.
+    file_name(&stem)
+}
 fn split_extension(name: &str) -> Option<(&str, &str)> {
     name.rsplit_once('.').filter(|(stem, extension)| {
         !stem.trim_matches(['.', ' ']).is_empty()
@@ -44,13 +55,18 @@ pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
     mid: &str,
+    workspace: Option<&str>,
     tab: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, u64), String> {
     let eid = tab["id"].as_str().filter(|id| !id.is_empty()).ok_or(
         "Onshape did not identify the uploaded file. Open it in Onshape to check that it loads, then try again.",
     )?;
-    let (stem, extension) = file_name(tab["name"].as_str().unwrap_or("file"));
+    let name = tab["name"].as_str().unwrap_or("file");
+    let (stem, extension) = match workspace {
+        Some(workspace) => file_name_in(workspace, name),
+        None => file_name(name),
+    };
     let own = own_names(opts);
     let path = loop {
         let path = f.output_file(&opts.out_dir, &stem, extension.as_deref())?;
@@ -127,4 +143,33 @@ pub fn not_saved_text(counts: &std::collections::BTreeMap<String, usize>) -> Str
         .collect();
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     join_list(&parts, "and")
+}
+
+#[cfg(test)]
+mod workspace_name_tests {
+    use super::*;
+
+    #[test]
+    fn the_workspace_is_in_the_name_and_never_changes_the_file_type() {
+        for (workspace, name, stem, extension) in [
+            ("B", "notes.txt", "notes - workspace B", Some("txt")),
+            ("v1.2", "notes.txt", "notes - workspace v1.2", Some("txt")),
+            ("a/b", "LICENSE", "LICENSE - workspace a_b", None),
+            // Without a type of its own, the end of the name counts as one, as in file_name.
+            ("x.step", "LICENSE", "LICENSE - workspace x", Some("step")),
+            (
+                "x.tmp-1-2",
+                "LICENSE",
+                "LICENSE - workspace x_tmp-1-2",
+                None,
+            ),
+        ] {
+            let wanted = (stem.to_owned(), extension.map(str::to_owned));
+            assert_eq!(file_name_in(workspace, name), wanted);
+        }
+        let long = "x".repeat(200);
+        let (stem, extension) = file_name_in(&long, &format!("{long}.txt"));
+        assert!(stem.contains("x - workspace x") && stem.len() <= 80);
+        assert_eq!(extension.as_deref(), Some("txt"));
+    }
 }

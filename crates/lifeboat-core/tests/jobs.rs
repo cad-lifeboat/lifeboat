@@ -1386,6 +1386,13 @@ fn documented_job_rejections_have_the_documented_reason() {
             "invalid_job",
             "Unknown field \"extra\".",
         ),
+        // A job names its documents, and each link names its workspace.
+        (
+            "all_workspaces",
+            json!(true),
+            "invalid_job",
+            "Unknown field \"all_workspaces\".",
+        ),
         (
             "documents",
             json!(["https://example.org"]),

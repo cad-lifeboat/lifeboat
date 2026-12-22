@@ -47,6 +47,7 @@ The file is a JSON array, pretty printed, with one object per saved Part Studio,
 - `host` names the Onshape address. It is left out for `cad.onshape.com`, and a record without it is read as `cad.onshape.com`.
 - `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file, and a drawing record at its PDF.
 - `uploaded` is `true` for a file tab saved as it is, and left out otherwise. Such a file may be empty. It is never read as a bundle, STEP file, or drawing PDF, and it keeps its name when the tab is renamed in Onshape.
+- `workspace` is the id of the workspace the file is named after, when that is not the default one of its document. It is left out for every other record. A record without it, also one of an older version, is read as one of the default workspace or of a link.
 - `file_size` is the size in bytes when the file was saved. It may be missing.
 - Paths are stored as the run was given them. A relative `--out` gives relative paths, which then depend on the folder you run from.
 
@@ -63,7 +64,7 @@ The file is rewritten whole by writing a temporary file and renaming it over the
 
 <!-- Code: `rename_saved`, `finish_rename`, `Rename`, `journal`, `load` (resume.rs); the call in `export_with_free_space` (lib.rs) -->
 
-When a tab is already saved but its document or tab was renamed in Onshape, the next run renames the saved files instead of downloading again. That run reports the item as renamed. Only a saved bundle is renamed, with its STEP file beside it. A name that differs only by a collision suffix such as ` (2)` is left alone. A clash with an existing file is an error for that item and is retried next run.
+When a tab is already saved but its document or tab was renamed in Onshape, the next run renames the saved files instead of downloading again. That run reports the item as renamed. Only a saved bundle is renamed, with its STEP file beside it. A name that differs only by a collision suffix such as ` (2)` is left alone. A file is renamed only for the workspace it is named after: another workspace at the same revision leaves its name alone. A clash with an existing file is an error for that item and is retried next run.
 
 The steps:
 

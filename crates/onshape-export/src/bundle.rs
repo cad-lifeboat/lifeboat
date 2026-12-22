@@ -235,11 +235,42 @@ pub(crate) fn safe_name(name: &str) -> String {
     }
 }
 
+/// The name, without its extension, of the file of a tab. `workspace` is the name of a workspace
+/// beside the default one, and is then a part of it.
+pub(crate) fn tab_file_stem(document: &str, workspace: Option<&str>, tab: &str) -> String {
+    match workspace {
+        None => safe_name(&format!("{document} - {tab}")),
+        Some(workspace) => joined_name([document, workspace_label(workspace).as_str(), tab]),
+    }
+}
+/// The part of a file name that says which workspace the file is from.
+pub(crate) fn workspace_label(workspace: &str) -> String {
+    match workspace.trim() {
+        "" => "workspace without a name".into(),
+        name => format!("workspace {name}"),
+    }
+}
+/// The parts as one safe name. When that is too long, the longest parts lose their ends, so that
+/// all of them can still be read.
+pub(crate) fn joined_name<const N: usize>(parts: [&str; N]) -> String {
+    let mut parts = parts.map(|part| part.chars().take(80).collect::<String>());
+    loop {
+        let name = parts.join(" - ");
+        if name.len() <= 160 && name.chars().count() <= 80 {
+            return safe_name(&name);
+        }
+        if let Some(longest) = parts.iter_mut().max_by_key(|part| part.len()) {
+            longest.pop();
+        }
+    }
+}
+
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
     mid: &str,
     name: &str,
+    workspace: Option<&str>,
     tab_row: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
@@ -393,10 +424,11 @@ pub(crate) fn save(
                         Some("newSketch" | "assignVariable")
                     )
             });
-    let stem = safe_name(&format!(
-        "{name} - {}",
-        tab_row["name"].as_str().unwrap_or("Part Studio")
-    ));
+    let stem = tab_file_stem(
+        name,
+        workspace,
+        tab_row["name"].as_str().unwrap_or("Part Studio"),
+    );
     let out = f.output_path(&opts.out_dir, &stem, "onshape-bundle")?;
     let mut step = None;
     if !sketch_only {
@@ -548,13 +580,17 @@ pub(crate) fn save(
         "manifest.json".into(),
         json!({"microversion": mid, "path_kind": "m", "source": "generated"}),
     );
-    let manifest = json!({
+    let mut manifest = json!({
         "schema": BUNDLE_SCHEMA, "fetched_at": utc_now(), "fetcher": format!("onshape-export {}", env!("CARGO_PKG_VERSION")),
         "api_version": "v10",
         "document": {"host": link.host, "id": did, "name": name, "workspace_or_version": link.kind, "wvid": wid, "microversion": mid},
         "root_element": eid,
         "elements": [{"id": eid, "name": tab_row["name"], "type": "PARTSTUDIO", "files": paths}],
         "external": [], "omitted": omitted, "calls": f.requests, "consistent": true, "file_sources": sources});
+    // Tells a later run which workspace the file is named after.
+    if let Some(workspace) = workspace {
+        manifest["document"]["workspace_name"] = json!(workspace);
+    }
     let mut members: Vec<(String, Vec<u8>)> = vec![(
         "manifest.json".into(),
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -1078,6 +1114,17 @@ mod unit_tests {
             assert_eq!(safe_name(input), want);
         }
         assert_eq!(safe_name(&"x".repeat(200)).len(), 80);
+        assert_eq!(tab_file_stem("Doc", None, "Part"), "Doc - Part");
+        let in_workspace = |workspace| tab_file_stem("Doc", Some(workspace), "Part");
+        assert_eq!(in_workspace("a/b "), "Doc - workspace a_b - Part");
+        assert_eq!(in_workspace(" "), "Doc - workspace without a name - Part");
+        // All three parts of a long name can still be read.
+        for long in ["x".repeat(200), "界".repeat(80)] {
+            let stem = tab_file_stem(&long, Some(&long), "Part");
+            assert!(stem.chars().count() <= 80 && stem.len() <= 160, "{stem}");
+            assert!(stem.contains(" - workspace "), "{stem}");
+            assert!(stem.ends_with(" - Part"), "{stem}");
+        }
         // Truncation never leaves a trailing dot or space.
         let name = format!("{}. . .tail", "x".repeat(78));
         assert_eq!(safe_name(&name), "x".repeat(78));

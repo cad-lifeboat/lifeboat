@@ -66,13 +66,16 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
 FILE contains one Onshape document link per line; blank lines are ignored.
 --all exports every document you own on cad.onshape.com, instead of links. It prints
-their number first. One workspace of each document is saved, the one Onshape opens by default.
+their number first. The workspace Onshape opens by default is saved of each document.
+--all-workspaces, with --all, also saves the other workspaces (branches) of each document,
+after the default ones. It costs one more request for each document, two for each other
+workspace, and what all tabs of a workspace with changes of its own need.
 A large account can take several days of Onshape's daily allowance: add --wait-for-allowance
 to carry on by itself. The state file defaults to the app's in DIR.
 Missing output folders are created. -- ends options before links.
@@ -107,6 +110,8 @@ enum Command {
         wait_for_allowance: bool,
         /// Every document the account owns; `links` is then empty.
         all: bool,
+        /// With `all`: also the workspaces beside the default one of each document.
+        all_workspaces: bool,
         links: Vec<String>,
     },
 }
@@ -151,6 +156,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut verify = None;
     let mut wait_for_allowance = false;
     let mut all = false;
+    let mut all_workspaces = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
     let args: Vec<_> = args.collect();
@@ -187,6 +193,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--wait-for-allowance" => wait_for_allowance = true,
             "--all" if all => return Err("Pass --all only once.".into()),
             "--all" => all = true,
+            "--all-workspaces" if all_workspaces => {
+                return Err("Pass --all-workspaces only once.".into())
+            }
+            "--all-workspaces" => all_workspaces = true,
             "--json" if json => return Err("Pass --json only once.".into()),
             "--json" => json = true,
             "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
@@ -206,6 +216,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || !save_drawings
             || wait_for_allowance
             || all
+            || all_workspaces
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -218,6 +229,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
     if all && (file.is_some() || !links.is_empty()) {
         return Err("Use either --all or document links.".into());
+    }
+    if all_workspaces && !all {
+        return Err("Use --all-workspaces only with --all. A link names its workspace.".into());
     }
     if let Some(file) = file {
         if !links.is_empty() {
@@ -248,6 +262,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         save_drawings,
         wait_for_allowance,
         all,
+        all_workspaces,
         links,
     })
 }
@@ -410,6 +425,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         save_drawings,
         wait_for_allowance,
         all,
+        all_workspaces,
         links,
     } = command
     else {
@@ -431,6 +447,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.state_file = state;
     opts.save_step = save_step;
     opts.save_drawings = save_drawings;
+    opts.all_workspaces = all_workspaces;
     opts.wait_for_allowance = wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
     install();
@@ -893,6 +910,41 @@ mod tests {
         }
         let error = args(&["--all", "--out", "out", LINK]).unwrap_err();
         assert!(error.contains("--all"));
+    }
+
+    #[test]
+    fn other_workspaces_are_opt_in_and_need_all() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                all,
+                all_workspaces,
+                ..
+            } => (all, all_workspaces),
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--all", "--out", "out"]), (true, false));
+        assert_eq!(export(&["--out", "out", LINK]), (false, false));
+        for order in [["--all", "--all-workspaces"], ["--all-workspaces", "--all"]] {
+            let values = [&order[..], &["--out", "out"][..]].concat();
+            assert_eq!(export(&values), (true, true));
+        }
+        for bad in [
+            vec!["--all-workspaces", "--out", "out"],
+            vec!["--all-workspaces", "--out", "out", LINK],
+            vec![
+                "--all",
+                "--all-workspaces",
+                "--all-workspaces",
+                "--out",
+                "out",
+            ],
+            vec!["--verify", "out", "--all-workspaces"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        let error = args(&["--all-workspaces", "--out", "out", LINK]).unwrap_err();
+        assert!(error.contains("only with --all"), "{error}");
+        assert!(HELP.contains("--all-workspaces"));
     }
 
     #[test]

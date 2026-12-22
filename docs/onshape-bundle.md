@@ -67,6 +67,7 @@ be null (or another JSON value); `any` deliberately makes no stronger promise.
 | document.name | string | required | Document name or the exporter's fallback. |
 | document.workspace_or_version | string | required | `w` for workspace, `v` for version, or `m` for microversion. |
 | document.wvid | string | required | Workspace, version, or microversion identifier. |
+| document.workspace_name | string | optional | Name of the workspace. Present only when an export of all documents saved it as a workspace beside the default one. |
 | document.microversion | string | required | Microversion captured for this export. |
 | root_element | string | required | Exported Part Studio identifier. |
 | elements | array | required | One exported element. |

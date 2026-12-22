@@ -99,7 +99,11 @@
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
         <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
-        <p id="o-all-hint" class="hint" hidden>Exports every document your account owns on cad.onshape.com; no links needed. A large account can take several days of Onshape's daily allowance. You see the number of documents before the export starts. One workspace of each document is saved, the one Onshape opens by default; other workspaces (branches) and tabs of other types are not. Documents a company owns are left out: paste their links instead.</p>
+        <p id="o-all-hint" class="hint" hidden>Exports every document your account owns on cad.onshape.com; no links needed. A large account can take several days of Onshape's daily allowance. You see the number of documents before the export starts. The workspace Onshape opens by default is saved of each document; its other workspaces (branches) are saved only when you check the box below. Tabs of other types are not saved. Documents a company owns are left out: paste their links instead.</p>
+        <div id="o-workspaces-field" hidden>
+          <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
+          <p id="o-workspaces-hint" class="hint">Costs one more request to Onshape for each document, two for each other workspace (branch), and what all tabs of a workspace with changes of its own need. They come after the default workspace of every document, and their names are in the file names. A workspace at a version that is already saved is not downloaded again.</p>
+        </div>
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>

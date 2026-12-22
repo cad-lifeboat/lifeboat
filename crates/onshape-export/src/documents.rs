@@ -18,6 +18,57 @@ pub(crate) struct OwnedDocument {
     pub(crate) link: Option<Link>,
 }
 
+/// Start of the message when the other workspaces of a document could not be listed; also how
+/// [`Summary`] counts it.
+pub(crate) const NOT_LISTED: &str = "The other workspaces of this document could not be listed";
+const BAD_WORKSPACES: &str =
+    "Onshape sent a list of workspaces this app cannot read. Update CAD Lifeboat and try again.";
+
+/// The workspaces of a document but its default one, each with its name.
+///
+/// GET /documents/d/{did}/workspaces. This answer is verified against Onshape only during a real
+/// export, so only the id and the name of each row are read. A row without them makes the whole
+/// answer unreadable: a workspace must not be left out without a word.
+pub(crate) fn other_workspaces(
+    f: &mut Fetcher<'_>,
+    document: &str,
+    default: Option<&str>,
+) -> Result<Vec<(Link, String)>, String> {
+    // The link parser checks the shape of both ids.
+    let link = |workspace: &str| {
+        parse_link(&format!(
+            "https://{LIST_HOST}/documents/{document}/w/{workspace}"
+        ))
+        .filter(|link| link.document_id == document && link.element_id.is_none())
+    };
+    // An id of another shape cannot be put in an address as it is.
+    if link(&"0".repeat(24)).is_none() {
+        return Err(BAD_WORKSPACES.into());
+    }
+    let answer = f.json(
+        "GET",
+        &format!("/documents/d/{document}/workspaces"),
+        "",
+        None,
+    )?;
+    // Every document has a workspace, so an empty list is not one.
+    let rows = answer
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+        .ok_or(BAD_WORKSPACES)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut others = Vec::new();
+    for row in rows {
+        let link = row["id"].as_str().and_then(link).ok_or(BAD_WORKSPACES)?;
+        let name = row["name"].as_str().ok_or(BAD_WORKSPACES)?;
+        let id = &link.workspace_or_version_id;
+        if Some(id.as_str()) != default && seen.insert(id.clone()) {
+            others.push((link, name.to_owned()));
+        }
+    }
+    Ok(others)
+}
+
 /// Folders cost at least one request each, so a list that needs more than this ends with a message.
 const MAX_FOLDERS: usize = 2000;
 /// Folders inside folders, counted from a folder in the account's own list.

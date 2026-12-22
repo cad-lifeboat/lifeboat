@@ -7,7 +7,7 @@
 //! repeat sends a request each time around or has a fixed end, so that bound also shows that the
 //! run ends.
 use super::waiting_tests::{
-    answer, closed_window, id, limit, run, write_download, Answer, TestClock,
+    answer, closed_window, id, limit, run_all, write_download, Answer, TestClock,
 };
 use super::*;
 use crate::test_support::tmp_dir;
@@ -149,13 +149,27 @@ impl Tab {
         }
     }
 }
+struct Workspace {
+    id: String,
+    name: &'static str,
+    /// The document's versions it has been at, the current one last.
+    versions: Vec<usize>,
+}
+impl Workspace {
+    fn version(&self) -> usize {
+        *self.versions.last().unwrap()
+    }
+}
 struct AccountDocument {
     id: String,
-    workspace: String,
+    /// The default one first. Several can be at the same version.
+    workspaces: Vec<Workspace>,
     name: &'static str,
     own: bool,
     folder: Option<String>,
-    version: usize,
+    /// The version that each version was made from, by an edit in one workspace. Version 1 has
+    /// none, and version 0 does not exist.
+    made_from: Vec<usize>,
     /// Deleted, and still listed when it is in the trash.
     gone: bool,
     in_trash: bool,
@@ -164,6 +178,23 @@ struct AccountDocument {
 impl AccountDocument {
     fn is_exported(&self) -> bool {
         self.own && !self.gone
+    }
+    /// The workspaces to save.
+    fn looked_at(&self, all_workspaces: bool) -> &[Workspace] {
+        let end = if all_workspaces {
+            self.workspaces.len()
+        } else {
+            1
+        };
+        &self.workspaces[..end]
+    }
+    /// A tab added in one workspace is only in the versions made from that one.
+    fn has(&self, tab: &Tab, version: usize) -> bool {
+        let mut version = version;
+        while version > tab.since {
+            version = self.made_from[version];
+        }
+        version == tab.since
     }
 }
 struct AccountFolder {
@@ -263,8 +294,11 @@ struct Account<'a> {
     failed_starts: usize,
     translation: Option<Translation>,
     all_slow: bool,
-    /// The version of each document when the run began.
-    versions: Vec<usize>,
+    /// Whether the run saves all workspaces, or only the default ones.
+    all_workspaces: bool,
+    workspaces_made: usize,
+    /// For each workspace of each document: the place in its versions when the run began.
+    versions: Vec<Vec<usize>>,
     jobs: Vec<Job>,
     /// Requests that were answered.
     answered: Vec<String>,
@@ -294,6 +328,8 @@ impl<'a> Account<'a> {
             failed_starts: 0,
             translation: None,
             all_slow: false,
+            all_workspaces: false,
+            workspaces_made: 0,
             versions: Vec::new(),
             jobs: Vec::new(),
             answered: Vec::new(),
@@ -315,17 +351,20 @@ impl<'a> Account<'a> {
             let folder = account.any_folder();
             let mut document = AccountDocument {
                 id: id(n),
-                workspace: id(1000 + n),
+                workspaces: vec![account.new_workspace(1)],
                 name: account.random.pick(&NAMES),
                 own: !account.random.one_in(5),
                 folder,
-                version: 1,
+                made_from: vec![0, 0],
                 gone: false,
                 in_trash: false,
                 tabs: Vec::new(),
             };
             for _ in 0..account.random.below(5) {
                 document.tabs.push(account.new_tab(1));
+            }
+            for _ in 0..account.random.pick(&[0, 0, 1, 1, 3]) {
+                account.branch(&mut document, true);
             }
             account.documents.push(document);
         }
@@ -335,6 +374,46 @@ impl<'a> Account<'a> {
     fn any_folder(&mut self) -> Option<String> {
         let n = self.random.below(self.folders.len() + 1);
         self.folders.get(n).map(|folder| folder.id.clone())
+    }
+    fn new_workspace(&mut self, version: usize) -> Workspace {
+        self.workspaces_made += 1;
+        Workspace {
+            id: id(1000 + self.workspaces_made),
+            name: self.random.pick(&NAMES),
+            versions: vec![version],
+        }
+    }
+    /// Now and then adds a workspace to a document, as it may be between two runs.
+    fn maybe_branch(&mut self, may_edit: bool) {
+        if self.random.one_in(3) {
+            let n = self.random.below(self.documents.len());
+            let mut document = self.documents.remove(n);
+            self.branch(&mut document, may_edit);
+            self.documents.insert(n, document);
+        }
+    }
+    /// Adds a workspace at the version of another one, and mostly edits it.
+    fn branch(&mut self, document: &mut AccountDocument, may_edit: bool) {
+        let from = self.random.below(document.workspaces.len());
+        let version = document.workspaces[from].version();
+        let workspace = self.new_workspace(version);
+        document.workspaces.push(workspace);
+        if may_edit && !self.random.one_in(3) {
+            let new_tab = self.random.one_in(2);
+            let last = document.workspaces.len() - 1;
+            self.edit(document, last, new_tab);
+        }
+    }
+    /// Edits one workspace, which gives it a version of its own.
+    fn edit(&mut self, document: &mut AccountDocument, workspace: usize, new_tab: bool) -> usize {
+        let version = document.made_from.len();
+        let workspace = &mut document.workspaces[workspace];
+        document.made_from.push(workspace.version());
+        workspace.versions.push(version);
+        if new_tab {
+            document.tabs.push(self.new_tab(version));
+        }
+        version
     }
     fn new_tab(&mut self, since: usize) -> Tab {
         self.tabs_made += 1;
@@ -383,7 +462,11 @@ impl<'a> Account<'a> {
         self.failed_starts = 0;
         self.translation = None;
         self.all_slow = false;
-        self.versions = self.documents.iter().map(|d| d.version).collect();
+        self.versions = self
+            .documents
+            .iter()
+            .map(|d| d.workspaces.iter().map(|w| w.versions.len() - 1).collect())
+            .collect();
         self.jobs.clear();
         self.answered.clear();
         self.stop_at_file = None;
@@ -398,8 +481,10 @@ impl<'a> Account<'a> {
         };
         let deletes = matches!(alone, Some((_, Fault::DeleteDuringLimit)));
         let wait = faults && (deletes || self.random.one_in(2));
-        self.events
-            .push(format!("run {}, faults: {faults}, waits: {wait}", self.run));
+        self.events.push(format!(
+            "run {}, faults: {faults}, waits: {wait}, all workspaces: {}",
+            self.run, self.all_workspaces
+        ));
         if !faults {
             return wait;
         }
@@ -517,13 +602,14 @@ impl<'a> Account<'a> {
             Fault::Translation(translation) => self.translation = Some(translation),
             Fault::Edit { new_tab } => {
                 if let Some(n) = self.any_document() {
-                    let version = self.documents[n].version + 1;
-                    if new_tab {
-                        let tab = self.new_tab(version);
-                        self.documents[n].tabs.push(tab);
-                    }
-                    self.documents[n].version = version;
-                    target = format!(" of document {n}, now {}", revision(version));
+                    let mut document = self.documents.remove(n);
+                    let workspace = self.random.below(document.workspaces.len());
+                    let version = self.edit(&mut document, workspace, new_tab);
+                    self.documents.insert(n, document);
+                    target = format!(
+                        " of document {n}, workspace {workspace}, now {}",
+                        revision(version)
+                    );
                 }
             }
             Fault::Delete { to_trash } => {
@@ -551,13 +637,36 @@ impl<'a> Account<'a> {
         self.started.push(fault);
     }
 
-    /// Tabs to save, also those of documents that are deleted or not the account's.
+    /// Tabs to save, also those of documents that are deleted or not the account's. A tab counts
+    /// once for each workspace that has it.
     fn items(&self) -> usize {
+        let mut items = 0;
+        for document in &self.documents {
+            for workspace in document.looked_at(self.all_workspaces) {
+                let version = workspace.version();
+                items += document
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.is_saved() && document.has(tab, version))
+                    .count();
+            }
+        }
+        items
+    }
+    /// Workspaces to save, also those of documents that are deleted or not the account's.
+    fn workspaces(&self) -> usize {
         self.documents
             .iter()
-            .flat_map(|document| &document.tabs)
-            .filter(|tab| tab.is_saved())
-            .count()
+            .map(|document| document.looked_at(self.all_workspaces).len())
+            .sum()
+    }
+    /// Requests for the workspaces of a document: one for each, or none.
+    fn searches(&self) -> usize {
+        if self.all_workspaces {
+            self.documents.len()
+        } else {
+            0
+        }
     }
     /// Pages of the account's own list and of each folder: one for each, and one more for every
     /// full page. An entry is in at most two of these lists.
@@ -566,9 +675,10 @@ impl<'a> Account<'a> {
         folders + 1 + 2 * (self.documents.len() + folders) / self.page_size
     }
     /// The most requests before any item, without a fault: who is signed in (twice), the pages,
-    /// and the revision and the tabs of each document, both once more before its first drawing.
+    /// the workspaces of each document, and the revision and the tabs of each workspace, both once
+    /// more before its first drawing.
     fn lists(&self) -> usize {
-        2 + self.pages() + 4 * self.documents.len()
+        2 + self.pages() + self.searches() + 4 * self.workspaces()
     }
     /// The most requests of a run without a fault.
     fn work(&self) -> usize {
@@ -580,16 +690,16 @@ impl<'a> Account<'a> {
     ///
     /// 1. Repeated work. A fault makes the export wait at most once, and pause once more when its
     ///    end falls between two tries. After each of these the export may read again: the pages, the
-    ///    revision of each document (for each item when that is refused), one list of tabs, and one
+    ///    revision of each workspace (for each item when that is refused), one list of tabs, and one
     ///    item from its start.
     /// 2. Refused requests. A limit without a time is asked about after 1, 2, 4, 8, 16, 32, and 60
     ///    minutes, so 10 are enough for 2 hours. While nothing works, an export that does not wait
-    ///    may try each page, and two calls for each document and each item. One that waits asks once
+    ///    may try each page, and two calls for each workspace and each item. One that waits asks once
     ///    a minute. A translation is asked about 20 times in 40 seconds, and then every 10 seconds
     ///    up to 10 minutes: under 80 times.
     fn budget(&self) -> usize {
-        let listed = self.pages() + self.documents.len() + self.items();
-        let repeated = 2 * (listed + 2 * self.documents.len() + ITEM + 2);
+        let listed = self.pages() + self.searches() + self.workspaces() + self.items();
+        let repeated = 2 * (listed + 2 * self.workspaces() + ITEM + 2);
         let refused = |fault: &Fault| match *fault {
             Fault::Limit { .. }
             | Fault::DeleteDuringLimit
@@ -662,6 +772,20 @@ impl<'a> Account<'a> {
             ["documents", "d", _, "externaldata", job] => {
                 answer(200, self.jobs[job_number(job)].content.clone(), None)
             }
+            ["documents", "d", document_id, "workspaces"] => {
+                assert!(self.all_workspaces, "not asked for: {path}");
+                let document = self.documents.iter().find(|d| d.id == *document_id);
+                let document = document.unwrap();
+                assert!(document.own, "asked for someone else's document: {path}");
+                if document.gone {
+                    return not_found();
+                }
+                let rows = document.workspaces.iter().rev();
+                json(
+                    rows.map(|w| json!({"id": w.id, "name": w.name, "type": "workspace"}))
+                        .collect(),
+                )
+            }
             [kind, "d", document_id, at, state, rest @ ..] => {
                 let document = self
                     .documents
@@ -675,10 +799,14 @@ impl<'a> Account<'a> {
                 let version: usize = if *at == "m" {
                     state[1..].parse().unwrap()
                 } else {
-                    assert_eq!(*state, document.workspace);
-                    document.version
+                    let mut looked_at = document.looked_at(self.all_workspaces).iter();
+                    let workspace = looked_at.find(|workspace| workspace.id == *state);
+                    workspace.expect("a workspace to save").version()
                 };
-                let mut tabs = document.tabs.iter().filter(|tab| tab.since <= version);
+                let mut tabs = document
+                    .tabs
+                    .iter()
+                    .filter(|tab| document.has(tab, version));
                 let (tab, rest) = match rest {
                     ["currentmicroversion"] => {
                         return json(json!({"microversion": revision(version)}))
@@ -737,7 +865,7 @@ impl<'a> Account<'a> {
             .map(|document| {
                 json!({"id": document.id, "name": document.name, "trash": document.gone,
                     "owner": {"id": if document.own { ME } else { "someone else" }},
-                    "defaultWorkspace": {"id": document.workspace}})
+                    "defaultWorkspace": {"id": document.workspaces[0].id}})
             });
         let entries: Vec<Value> = folders.chain(documents).collect();
         let end = entries.len().min(start + self.page_size);
@@ -839,7 +967,24 @@ impl<'a> Account<'a> {
                 .flat_map(|document| &document.tabs)
                 .find(|tab| tab.id == record.element)
                 .unwrap();
-            after.check_content(record, tab, version_of(&record.microversion));
+            let version = version_of(&record.microversion);
+            after.check_content(record, tab, version);
+            // Named after the workspace it is from: none for the default one.
+            let document = self.documents.iter().find(|d| d.id == record.document);
+            let n = record.workspace.as_ref().map_or(0, |id| {
+                let mut workspaces = document.unwrap().workspaces.iter();
+                workspaces.position(|w| w.id == *id).unwrap()
+            });
+            assert!(
+                n == 0 || self.all_workspaces,
+                "not asked for: {}",
+                record.element
+            );
+            assert!(record.workspace.is_none() || n > 0, "the default workspace");
+            let workspace = &document.unwrap().workspaces[n];
+            assert!(workspace.versions.contains(&version), "r{version}");
+            let name = record.path.file_name().unwrap().to_string_lossy();
+            assert_eq!(name.contains("workspace "), n > 0, "{name}");
         }
     }
     /// Trouble with single tabs or documents, however many, never ends the run.
@@ -869,19 +1014,26 @@ impl<'a> Account<'a> {
         if moved || trouble || summary.stopped || summary.halted.is_some() {
             return;
         }
-        for (document, version) in self.documents.iter().zip(&self.versions) {
+        for (document, began) in self.documents.iter().zip(&self.versions) {
             if !document.is_exported() {
                 continue;
             }
-            for tab in &document.tabs {
-                let saved = folder.state.iter().any(|record| {
-                    record.element == tab.id && version_of(&record.microversion) >= *version
-                });
-                assert!(
-                    saved || !tab.is_saved() || tab.since > *version,
-                    "not saved, and not reported: {tab:?} of document {}",
-                    document.id
-                );
+            let workspaces = document.looked_at(self.all_workspaces);
+            for (workspace, began) in workspaces.iter().zip(began) {
+                // The versions that this workspace was at during the run.
+                let versions = &workspace.versions[*began..];
+                for tab in &document.tabs {
+                    let saved = folder.state.iter().any(|record| {
+                        record.element == tab.id
+                            && versions.contains(&version_of(&record.microversion))
+                    });
+                    assert!(
+                        saved || !tab.is_saved() || !document.has(tab, versions[0]),
+                        "not saved, and not reported: {tab:?} of document {}, workspace {}",
+                        document.id,
+                        workspace.id
+                    );
+                }
             }
         }
     }
@@ -890,24 +1042,39 @@ impl<'a> Account<'a> {
         let mut items = 0;
         let mut not_saved: BTreeMap<String, usize> = BTreeMap::new();
         for document in self.documents.iter().filter(|d| d.is_exported()) {
-            let current = revision(document.version);
+            // Workspaces at the same version share its files.
+            let versions: BTreeSet<usize> = document
+                .looked_at(self.all_workspaces)
+                .iter()
+                .map(Workspace::version)
+                .collect();
             for tab in &document.tabs {
+                let mut versions = versions
+                    .iter()
+                    .filter(|v| document.has(tab, **v))
+                    .peekable();
                 if let Kind::Other(_, word) = tab.kind {
-                    *not_saved.entry(word.to_owned()).or_default() += 1;
+                    // Once for the document, however many of its workspaces have it.
+                    if versions.peek().is_some() {
+                        *not_saved.entry(word.to_owned()).or_default() += 1;
+                    }
                     continue;
                 }
-                items += 1;
-                let records: Vec<_> = folder
-                    .state
-                    .iter()
-                    .filter(|record| {
-                        record.document == document.id
-                            && record.element == tab.id
-                            && record.microversion == current
-                    })
-                    .collect();
-                assert_eq!(records.len(), 1, "records at {current} of {tab:?}");
-                folder.check_content(records[0], tab, document.version);
+                for version in versions {
+                    items += 1;
+                    let current = revision(*version);
+                    let records: Vec<_> = folder
+                        .state
+                        .iter()
+                        .filter(|record| {
+                            record.document == document.id
+                                && record.element == tab.id
+                                && record.microversion == current
+                        })
+                        .collect();
+                    assert_eq!(records.len(), 1, "records at {current} of {tab:?}");
+                    folder.check_content(records[0], tab, *version);
+                }
             }
         }
         assert_eq!(summary.halted, None);
@@ -1048,20 +1215,28 @@ fn check_account(seed: u64) {
     let clock = TestClock::new();
     let mut account = Account::new(seed, &clock);
     let mut folder = Folder::read(&dir);
+    // The same number of seeds ends with each choice. The runs with faults switch between them.
+    let all_workspaces = seed % 2 == 0;
     for _ in 0..=account.random.below(3) {
+        let choice = account.random.one_in(2);
+        account.all_workspaces = choice;
+        account.maybe_branch(true);
         let wait = account.begin(true);
-        let result = run(&dir, &mut account, &clock, wait, true);
+        let result = run_all(&dir, &mut account, &clock, wait, choice);
         folder = account.check_run(&dir, &result.summary, &folder);
         clock.sleep(Duration::from_secs(24 * 3600));
     }
 
+    account.all_workspaces = all_workspaces;
     let wait = account.begin(false);
-    let result = run(&dir, &mut account, &clock, wait, true);
+    let result = run_all(&dir, &mut account, &clock, wait, all_workspaces);
     folder = account.check_run(&dir, &result.summary, &folder);
     account.check_all_saved(&dir, &result.summary, &folder);
 
+    // A new workspace at a saved version downloads nothing.
+    account.maybe_branch(false);
     let wait = account.begin(false);
-    let result = run(&dir, &mut account, &clock, wait, true);
+    let result = run_all(&dir, &mut account, &clock, wait, all_workspaces);
     let again = account.check_run(&dir, &result.summary, &folder);
     account.check_all_saved(&dir, &result.summary, &again);
     assert_eq!(result.summary.saved, 0);
@@ -1069,6 +1244,7 @@ fn check_account(seed: u64) {
     for path in &account.answered {
         let is_list = path == "/users/sessioninfo"
             || path == "/documents"
+            || (all_workspaces && path.ends_with("/workspaces"))
             || path.ends_with("/currentmicroversion")
             || path.ends_with("/elements");
         assert!(is_list, "asked again for {path}");

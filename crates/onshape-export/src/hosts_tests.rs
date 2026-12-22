@@ -138,6 +138,7 @@ fn enterprise_transport_and_hosted_resume() {
             path: output.clone(),
             step_path: None,
             uploaded: false,
+            workspace: None,
         },
     });
     resume::store(Some(&state_path), &state).unwrap();
@@ -270,6 +271,7 @@ fn enterprise_single_sign_on_page_waits() {
             path: output,
             step_path: None,
             uploaded: false,
+            workspace: None,
         },
     }];
     resume::store(Some(&state_path), &state).unwrap();
@@ -1085,9 +1087,9 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
                 parse_link(&format!("https://cad.onshape.com/documents/{ID}/w/{ID}")).unwrap();
             let tab = json!({"id":ID,"name":"Shape"});
             let result = if assembly {
-                assembly::save(&mut f, &link, "mid", "Document", &tab, &opts)
+                assembly::save(&mut f, &link, "mid", "Document", None, &tab, &opts)
             } else {
-                bundle::save(&mut f, &link, "mid", "Document", &tab, &opts).map(|r| {
+                bundle::save(&mut f, &link, "mid", "Document", None, &tab, &opts).map(|r| {
                     assert_eq!(r.3, std::fs::metadata(&r.0).unwrap().len());
                     r.0
                 })

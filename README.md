@@ -57,9 +57,10 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
 assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
-Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. One
-workspace of each document is saved, the one Onshape opens by default; other workspaces (branches) are neither saved nor
-counted. To save one, open it in Onshape and export it with its link. CAD Lifeboat
+Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
+workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
+save its other workspaces (branches) too. That costs one more request for each document, two for each other workspace, and
+what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted. CAD Lifeboat
 shows the number of documents first and starts when you confirm. A large account can take several days of
 Onshape's daily allowance.
 
@@ -142,7 +143,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports every document you own, one workspace each. `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building

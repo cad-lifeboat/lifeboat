@@ -97,6 +97,7 @@ impl Exporter for Library {
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
         options.save_drawings = request.drawings;
+        options.all_workspaces = request.all_workspaces;
         options.wait_for_allowance = request.wait_for_allowance;
         options.min_interval = min_interval(self.slow || request.slow);
         let forward = |event: onshape_export::Event| {
@@ -325,7 +326,8 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
 
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links; confirmed skips the
-/// question after the count, for a run the person already agreed to.
+/// question after the count, for a run the person already agreed to. all_workspaces counts only
+/// with all_documents.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
@@ -338,6 +340,7 @@ pub fn onshape_start(
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
+    all_workspaces: Option<bool>,
     confirmed: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
@@ -380,6 +383,7 @@ pub fn onshape_start(
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
+        all_workspaces: all_documents && all_workspaces.unwrap_or(false),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     std::thread::spawn(move || {
@@ -718,6 +722,7 @@ mod tests {
             slow: false,
             wait_for_allowance: true,
             all_documents: false,
+            all_workspaces: false,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -897,6 +902,7 @@ mod tests {
             slow: false,
             wait_for_allowance: true,
             all_documents: false,
+            all_workspaces: false,
         };
         assert_eq!(
             started_event(&request),

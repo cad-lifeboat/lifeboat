@@ -128,6 +128,7 @@ fn resume_and_atomic() {
             path: output.clone(),
             step_path: None,
             uploaded: false,
+            workspace: None,
         }],
     )
     .unwrap();
@@ -1697,6 +1698,7 @@ fn bundle_records_missing_optional_members_and_payload_integrity() {
         &parse_link(&link()).unwrap(),
         "mid",
         "Document",
+        None,
         &json!({"id":ID,"name":"Part Studio"}),
         &opts,
     )
@@ -1807,6 +1809,7 @@ fn bundle_empty_configured_studio_and_required_failures() {
             &parse_link(&link()).unwrap(),
             "mid",
             "Document",
+            None,
             &json!({"id":ID}),
             &opts,
         );
@@ -1889,6 +1892,7 @@ fn bundle_preserves_sketch_variable_surface_and_derived_features() {
             &parse_link(&link()).unwrap(),
             "mid",
             "Document",
+            None,
             &json!({"id":ID}),
             &opts,
         )
@@ -2101,6 +2105,7 @@ fn bundle_manifest_matches_documented_contract() {
                 &link,
                 "mid",
                 "Document",
+                None,
                 &json!({"id": ID, "name": "Part Studio"}),
                 &opts,
             )

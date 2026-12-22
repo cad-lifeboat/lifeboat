@@ -745,6 +745,72 @@ test('All documents I own replaces the links, shows its note, and leaves link re
   assert.equal(a.el('o-all-hint').hidden, true);
 });
 
+test('other workspaces are off at first, offered only with all documents, and sent only then', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  assert.match(html, /<div id="o-workspaces-field" hidden>\s*<label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document<\/label>/);
+  assert.match(html, /id="o-workspaces-hint" class="hint">Costs one more request to Onshape for each document/);
+  assert.doesNotMatch(html, /id="o-workspaces"[^>]*checked/);
+  assert.equal(a.el('o-workspaces').checked, false);
+  a.el('o-folder').value = '/out';
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-workspaces-field').hidden, false);
+  await submit();
+  assert.equal('allWorkspaces' in requests[0], false);
+  a.el('o-workspaces').checked = true;
+  await submit();
+  assert.equal(requests[1].allDocuments, true);
+  assert.equal(requests[1].allWorkspaces, true);
+  // Checked, and then links after all: the hidden box no longer counts.
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-workspaces-field').hidden, true);
+  a.el('o-links').value = 'https://a';
+  await submit();
+  assert.equal('allWorkspaces' in requests[2], false);
+  a.el('o-again').click();
+  assert.equal(a.el('o-workspaces').checked, false);
+  assert.equal(a.el('o-workspaces-field').hidden, true);
+});
+
+test('the question before the export says what other workspaces cost', async () => {
+  for (const [over, documents, expected] of [
+    [{}, 12, /daily allowance\.$/],
+    [{ allWorkspaces: true }, 12, /daily allowance\. Looking for other workspaces adds at least 12 requests\.$/],
+    [{ allWorkspaces: true }, 1, /adds at least 1 request\.$/],
+  ]) {
+    const a = app();
+    await a.run('startOnshape(' + JSON.stringify({ links: [], outputDir: '/out', allDocuments: true, ...over }) + ')');
+    a.run('handleEvent(' + JSON.stringify({ type: 'confirm_needed', documents }) + ')');
+    assert.match(a.el('o-step-text').textContent, expected);
+  }
+});
+
+test('Resume and a reload keep the choice of other workspaces', async () => {
+  for (const all_workspaces of [true, false, undefined]) {
+    const history = {
+      request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, all_workspaces },
+      events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+    };
+    const calls = [];
+    const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_history' ? history : {}; }, undefined, history);
+    await a.run('eventsReady');
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    a.el('o-resume').click();
+    await new Promise(setImmediate);
+    const start = calls.find(c => c[0] === 'onshape_start')[1];
+    assert.equal(start.allDocuments, true);
+    assert.equal(start.allWorkspaces, all_workspaces ? true : undefined);
+  }
+});
+
 test('the document count waits for a confirm, and Resume does not ask again', async () => {
   const calls = [];
   const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return {}; });
@@ -1967,12 +2033,13 @@ test('an unfinished export shows one line with its time, and never starts by its
 
 test('Resume after a restart sends the same request, for links and for all documents', async () => {
   const requests = [linkRequest(), linkRequest({ links: [], allDocuments: true, confirmed: true, step: true, slow: false }),
-    linkRequest({ links: [], allDocuments: true, drawings: false, waitForAllowance: true })];
+    linkRequest({ links: [], allDocuments: true, drawings: false, waitForAllowance: true }),
+    linkRequest({ links: [], allDocuments: true, allWorkspaces: true })];
   for (const request of requests) {
     const storage = new Map();
     await running(storage, request);
     const a = await reopened(storage);
-    if (request.allDocuments) assert.match(a.el('unfinished-text').textContent, /\(all documents you own\)/);
+    if (request.allDocuments) assert.match(a.el('unfinished-text').textContent, request.allWorkspaces ? /\(all documents you own, with their other workspaces\)/ : /\(all documents you own\)/);
     await a.el('unfinished-resume').click();
     assert.deepEqual(a.starts(), [request]);
     assert.equal(a.el('unfinished').hidden, true);
@@ -1989,6 +2056,14 @@ test('the request is stored when the export starts, with checked links instead o
   send(a, { type: 'started', documents: [LINK] });
   assert.deepEqual(stored(storage).request, linkRequest());
   assert.doesNotMatch(storage.get(UNFINISHED), /hunter2|token|cookie|abc"/);
+});
+
+test('a stored request without the choice of other workspaces, or for links, leaves them out', async () => {
+  for (const request of [linkRequest({ links: [], allDocuments: true }), linkRequest({ allWorkspaces: true }), linkRequest({ links: [], allDocuments: true, allWorkspaces: 'yes' })]) {
+    const a = await reopened(new Map([[UNFINISHED, record(request)]]));
+    await a.el('unfinished-resume').click();
+    assert.equal('allWorkspaces' in a.starts()[0], false);
+  }
 });
 
 test('an agreed document count is remembered, so Resume does not ask again', async () => {
@@ -2210,6 +2285,6 @@ test('progress without a known total says how many items are done and claims no 
   assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], '50');
 });
 
-test('the note beside the checkbox says that one workspace of each document is saved', () => {
-  assert.match(html, /id="o-all-hint"[^>]*>[^<]*One workspace of each document is saved/);
+test('the note beside the checkbox says which workspaces of each document are saved', () => {
+  assert.match(html, /id="o-all-hint"[^>]*>[^<]*The workspace Onshape opens by default is saved of each document; its other workspaces \(branches\) are saved only when you check the box below/);
 });
