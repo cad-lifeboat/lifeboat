@@ -693,11 +693,16 @@ function handleEvent(ev) {
       clearOldAllowance();
       if (ev.day !== allowanceDay) break;
       const warning = $('o-allowance');
-      if (ev.remaining === 0) {
-        warning.textContent = "Onshape's daily allowance is used up." + (lastRequest?.waitForAllowance ? ' CAD Lifeboat waits and carries on by itself.' : ' Try tomorrow.');
+      // Some of Onshape's numbers are full again within a minute; low means that this one was not.
+      if (!ev.low) {
+        warning.hidden = true;
+        warning.textContent = '';
+        allowanceWarned = false;
+      } else if (ev.remaining === 0) {
+        warning.textContent = "Onshape's request allowance is used up." + (lastRequest?.waitForAllowance ? ' CAD Lifeboat waits and carries on by itself.' : ' Try tomorrow.');
         warning.hidden = false;
-      } else if ((ev.low || ev.dropping_fast) && !allowanceWarned) {
-        warning.textContent = (ev.low ? 'Onshape’s daily allowance is running low.' : 'Onshape’s daily allowance is dropping quickly.') + ' Choose pace Slower for the next run.';
+      } else if (!allowanceWarned) {
+        warning.textContent = 'Onshape’s request allowance is running low.';
         warning.hidden = false;
         allowanceWarned = true;
       }

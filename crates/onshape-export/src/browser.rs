@@ -710,6 +710,19 @@ pub(crate) fn launch_tracked(
     )
 }
 
+/// Whether macOS accepted the request to open the browser. The first start of a browser, or one on
+/// a busy Mac, can take longer than a helper may: the browser still opens then, so go on and wait
+/// for it like after any other start.
+fn app_opened(result: std::io::Result<std::process::Output>, app: &Path) -> Result<(), String> {
+    let detail = match result {
+        Ok(output) if output.status.success() => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::TimedOut => return Ok(()),
+        Ok(_) => String::new(),
+        Err(e) => format!(": {e}"),
+    };
+    Err(format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}{detail})", app.display()))
+}
+
 #[cfg(test)]
 pub(crate) fn launch_executable(
     profile: &Path,
@@ -740,18 +753,17 @@ fn launch_executable_tracked(
         Some(app) => {
             // -n: a new instance even when the person's own Chrome is open (ours has its own
             // profile); -a: this app.
-            let status = helper_output(Command::new("/usr/bin/open")
-                .arg("-n")
-                .arg("-a")
-                .arg(&app)
-                .arg("--args")
-                .args(&args)
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null()))
-                .map_err(|e| format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}: {e})", app.display()))?;
-            if !status.status.success() {
-                return Err(format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({})", app.display()));
-            }
+            let result = helper_output(
+                Command::new("/usr/bin/open")
+                    .arg("-n")
+                    .arg("-a")
+                    .arg(&app)
+                    .arg("--args")
+                    .args(&args)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            );
+            app_opened(result, &app)?;
             Process::Opened {
                 profile: profile.to_path_buf(),
                 pid: None,
@@ -2187,6 +2199,29 @@ mod hang_limits {
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         assert!(error.to_string().contains("restart CAD Lifeboat"));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_browser_that_opens_slowly_is_waited_for() {
+        let app = Path::new("Browser.app");
+        let error = |kind| Err(std::io::Error::new(kind, "reason"));
+        assert_eq!(app_opened(error(std::io::ErrorKind::TimedOut), app), Ok(()));
+        let missing = app_opened(error(std::io::ErrorKind::NotFound), app).unwrap_err();
+        assert!(missing.ends_with("(Browser.app: reason)"), "{missing}");
+        let exit = |code: &str| {
+            #[cfg(unix)]
+            let mut command = Command::new("sh");
+            #[cfg(unix)]
+            command.args(["-c", &format!("exit {code}")]);
+            #[cfg(windows)]
+            let mut command = Command::new("cmd");
+            #[cfg(windows)]
+            command.args(["/C", &format!("exit {code}")]);
+            helper_output(&mut command)
+        };
+        assert_eq!(app_opened(exit("0"), app), Ok(()));
+        let refused = app_opened(exit("1"), app).unwrap_err();
+        assert!(refused.ends_with("(Browser.app)"), "{refused}");
     }
 
     #[test]

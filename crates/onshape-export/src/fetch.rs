@@ -139,6 +139,8 @@ pub struct Fetcher<'a> {
     allowance_day: String,
     allowances: std::collections::HashMap<String, (u64, u64)>,
     holds: std::collections::HashMap<String, SystemTime>,
+    /// How many short pauses in a row did not bring this kind of request above the reserve.
+    short_waits: std::collections::HashMap<String, usize>,
     /// " (Name)" of the signed-in account, from the sign-in check, or empty when unknown.
     account: String,
 }
@@ -176,6 +178,7 @@ impl<'a> Fetcher<'a> {
             allowance_day: String::new(),
             allowances: Default::default(),
             holds: Default::default(),
+            short_waits: Default::default(),
             account: String::new(),
         }
     }
@@ -268,7 +271,7 @@ impl<'a> Fetcher<'a> {
         // Allow one request to see what is left, and keep the highest allowance seen: the reserve
         // is a share of it.
         for (remaining, highest) in self.allowances.values_mut() {
-            *remaining = *highest;
+            *remaining = (*highest).max(1);
         }
         self.allowance_day = time::iso(self.clock.now())[..10].to_owned();
         Ok(())
@@ -482,21 +485,37 @@ impl<'a> Fetcher<'a> {
                 self.allowances.clear();
                 self.allowance_day = day.clone();
             }
-            // Keep a reserve of the account's allowance for the person's own work in Onshape:
-            // below min(100, a tenth of the highest seen) nothing more is asked of this endpoint.
+            // Onshape counts each kind of request by itself. In a real export some numbers were
+            // full again within a minute (10 STEP exports) and others only fell for 17 minutes
+            // (100 feature lists). The answer does not say which, so below the reserve first pause
+            // and look again. Only when that does not help is it a long-term allowance.
             let low = self
                 .allowances
                 .get(&group)
                 .and_then(|(remaining, highest)| {
                     if *remaining == 0 {
                         Some("Onshape's request allowance is used up. Try tomorrow to carry on where it stopped.")
-                    } else if *remaining < 100.min(highest / 10) {
+                    } else if *remaining < reserve(*highest) {
                         Some("Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape.")
                     } else {
                         None
                     }
                 });
             if let Some(reason) = low {
+                let tried = self.short_waits.entry(group.clone()).or_insert(0);
+                if let Some(seconds) = SHORT_WAITS.get(*tried) {
+                    *tried += 1;
+                    let pause = Duration::from_secs(*seconds);
+                    (self.events)(Event::Paused {
+                        until: time::iso(self.clock.now() + pause),
+                    });
+                    self.pause(pause)?;
+                    // Allow one request to see what is left now.
+                    if let Some((remaining, highest)) = self.allowances.get_mut(&group) {
+                        *remaining = (*highest).max(1);
+                    }
+                    continue;
+                }
                 if !self.wait_for_allowance {
                     return Err(format!("{LIMIT_REACHED}{reason}"));
                 }
@@ -595,14 +614,20 @@ impl<'a> Fetcher<'a> {
                     allowance.0.saturating_sub(remaining) >= 100.min(allowance.1 / 10).max(1);
                 allowance.0 = remaining;
                 allowance.1 = allowance.1.max(remaining);
-                if remaining > 0 && remaining >= 100.min(allowance.1 / 10) {
+                if remaining > 0 && remaining >= reserve(allowance.1) {
                     self.refreshed.insert(group.clone());
+                    self.short_waits.remove(&group);
                 }
+                // A number that is low for a minute is no news for the person.
+                let low = self
+                    .short_waits
+                    .get(&group)
+                    .is_some_and(|tried| *tried >= SHORT_WAITS.len());
                 (self.events)(Event::Allowance {
                     day,
                     remaining,
-                    low: remaining <= 100,
-                    dropping_fast,
+                    low,
+                    dropping_fast: dropping_fast && low,
                 });
             }
             if r.status == 0 {
@@ -717,6 +742,13 @@ impl<'a> Fetcher<'a> {
     }
 }
 const MINUTE: Duration = Duration::from_secs(60);
+/// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
+const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+/// What is left for the person's own work in Onshape: a tenth of the highest number seen, at most
+/// 100. Of a small number at least 2, so that the export slows down before Onshape refuses.
+fn reserve(highest: u64) -> u64 {
+    (highest / 10).min(100).max((highest / 2).min(2))
+}
 const SESSION: &str = "/users/sessioninfo";
 /// The text of a status 0 answer when the browser could not load Onshape's page at all.
 pub(crate) const NOT_LOADED: &str = "page not loaded";
@@ -1100,6 +1132,113 @@ mod carry_on_tests {
         assert!(transport.times[1] < UNIX_EPOCH + Duration::from_secs(120));
     }
 
+    /// Numbers from a real export that were full again within about a minute.
+    struct PerMinute {
+        clock: std::rc::Rc<TestClock>,
+        used: std::collections::HashMap<&'static str, (Duration, u64)>,
+        fewest: u64,
+        /// Requests the person sends beside each one of the export.
+        others: u64,
+    }
+    impl Transport for PerMinute {
+        fn call(
+            &mut self,
+            _: &str,
+            path: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            let (kind, limit) = [
+                ("/export/step", 10),
+                ("/assemblies/", 10),
+                ("/currentmicroversion", 400),
+                ("/translations/", 240),
+            ]
+            .into_iter()
+            .find(|(kind, _)| path.contains(kind))
+            .unwrap_or(("other", 3000));
+            let now = self.clock.monotonic();
+            let (start, used) = self.used.entry(kind).or_insert((now, 0));
+            if now - *start >= MINUTE {
+                (*start, *used) = (now, 0);
+            }
+            *used += 1 + self.others;
+            assert!(*used <= limit, "{used} of {limit} requests for {path}");
+            self.fewest = self.fewest.min(limit - *used);
+            Ok(Response {
+                remaining: Some(limit - *used),
+                ..reply(200, None)
+            })
+        }
+    }
+
+    #[test]
+    fn numbers_that_are_full_again_after_a_minute_never_cost_a_day() {
+        for (wait, others, interval) in [
+            (true, 0, 0),
+            (false, 0, 0),
+            (true, 0, 2),
+            (true, 1, 2),
+            (false, 1, 2),
+        ] {
+            let clock = clock(None, None);
+            let mut transport = PerMinute {
+                clock: clock.clone(),
+                used: Default::default(),
+                fewest: u64::MAX,
+                others,
+            };
+            let observed = RefCell::new(Vec::new());
+            let events = |e| observed.borrow_mut().push(e);
+            let mut f = Fetcher::new(
+                &mut transport,
+                clock.as_ref(),
+                &events,
+                Arc::new(AtomicBool::new(false)),
+                Duration::from_secs(interval),
+            );
+            f.wait_for_allowance = wait;
+            // 60 assemblies and 60 small Part Studios.
+            for path in [
+                "/assemblies/d/a/w/b/e/c/translations",
+                "/partstudios/d/a/w/b/e/c/export/step",
+            ] {
+                for _ in 0..60 {
+                    f.call("POST", path, "", None, false, false).unwrap();
+                    for _ in 0..3 {
+                        f.call("GET", "/translations/t", "", None, false, false)
+                            .unwrap();
+                    }
+                    f.call(
+                        "GET",
+                        "/documents/d/a/w/b/currentmicroversion",
+                        "",
+                        None,
+                        false,
+                        false,
+                    )
+                    .unwrap();
+                }
+            }
+            assert_eq!(f.waits, 0);
+            drop(f);
+            // At most 9 of 10 in a minute, and 5 when the person uses as many.
+            let most = Duration::from_secs(if others == 0 { 20 * 66 } else { 50 * 66 });
+            assert!(clock.monotonic() <= most, "{:?}", clock.monotonic());
+            // Only a run at full speed, or one beside the person, comes near a limit.
+            assert_eq!(transport.fewest <= 2, interval == 0 || others > 0);
+            assert!(!observed.borrow().iter().any(|event| matches!(
+                event,
+                Event::Allowance { low: true, .. }
+                    | Event::Allowance {
+                        dropping_fast: true,
+                        ..
+                    }
+            )));
+        }
+    }
+
     #[test]
     fn a_third_wait_without_a_saved_item_stops_before_it_starts() {
         let clock = clock(None, None);
@@ -1135,7 +1274,8 @@ mod carry_on_tests {
         let mut transport = Replies {
             clock: clock.clone(),
             times: vec![],
-            replies: [1000, 50, 50, 1000, 50, 1000].map(left).into(),
+            // The short pauses come first, and again after each time there was enough.
+            replies: [1000, 50, 50, 50, 50, 50, 1000, 50, 1000].map(left).into(),
         };
         let mut f = Fetcher::new(
             &mut transport,
@@ -1145,18 +1285,18 @@ mod carry_on_tests {
             Duration::ZERO,
         );
         f.wait_for_allowance = true;
-        for saved in 0..6 {
+        for saved in 0..9 {
             f.saved_items = saved;
             f.call("GET", "/documents", "", None, false, false).unwrap();
         }
-        assert_eq!(f.waits, 3);
+        assert_eq!(f.waits, 2);
         drop(f);
         let day = Duration::from_secs(24 * 3600);
         let times = &transport.times;
-        assert!(times[2] >= UNIX_EPOCH + day);
-        assert!(times[3] < times[2] + Duration::from_secs(3700));
-        // A full allowance that was used up within the hour counts from its first request again.
-        assert!(times[5] >= times[3] + day);
+        assert_eq!(times[4], UNIX_EPOCH + Duration::from_secs(65 + 65 + 300));
+        assert!(times[5] >= UNIX_EPOCH + day);
+        assert!(times[6] < times[5] + Duration::from_secs(3700));
+        assert_eq!(times[8], times[7] + Duration::from_secs(65));
     }
 
     #[test]
@@ -1170,7 +1310,7 @@ mod carry_on_tests {
             let mut transport = Replies {
                 clock: clock.clone(),
                 times: vec![],
-                replies: vec![left(1000), left(50), left(50), left(1000), left(999)].into(),
+                replies: [1000, 50, 50, 50, 50, 50, 1000, 999].map(left).into(),
             };
             let observed = RefCell::new(Vec::new());
             let events = |e| observed.borrow_mut().push(e);
@@ -1188,12 +1328,18 @@ mod carry_on_tests {
                 f.call("GET", "/documents", "", None, false, false).unwrap();
             }
             f.saved_items = 2;
+            // The short pauses.
+            for _ in 0..3 {
+                f.call("GET", "/documents", "", None, false, false).unwrap();
+            }
+            let short = Duration::from_secs(65 + 65 + 300);
+            assert_eq!(clock.now(), UNIX_EPOCH + short);
             if !wait {
                 let error = f
                     .call("GET", "/documents", "", None, false, false)
                     .unwrap_err();
                 assert!(error.contains("nearly used up"));
-                assert_eq!(clock.now(), UNIX_EPOCH);
+                assert_eq!(clock.now(), UNIX_EPOCH + short);
                 continue;
             }
             for _ in 0..3 {
@@ -1203,11 +1349,11 @@ mod carry_on_tests {
             drop(f);
             let day = Duration::from_secs(24 * 3600);
             let hour = Duration::from_secs(3600);
-            assert_eq!(transport.times.len(), 5);
-            assert!(transport.times[2] >= UNIX_EPOCH + day);
-            assert!(transport.times[3] >= transport.times[2] + hour);
-            assert!(transport.times[3] < transport.times[2] + hour + hour);
-            assert_eq!(transport.times[4], transport.times[3]);
+            assert_eq!(transport.times.len(), 8);
+            assert!(transport.times[5] >= UNIX_EPOCH + day);
+            assert!(transport.times[6] >= transport.times[5] + hour);
+            assert!(transport.times[6] < transport.times[5] + hour + hour);
+            assert_eq!(transport.times[7], transport.times[6]);
             let texts: Vec<_> = observed
                 .into_inner()
                 .into_iter()

@@ -1670,12 +1670,24 @@ test('daily allowance warns once and progress preserves the warning', () => {
   assert.equal(warning.textContent, 'already announced');
 });
 
-test('a fast allowance drop suggests Slower and zero says try tomorrow', () => {
+test('a small number that is full again within a minute says nothing', () => {
   const a = app();
-  allowance(a, { remaining: 800, low: false, dropping_fast: true });
-  assert.match(a.el('o-allowance').textContent, /pace Slower/);
+  for (const remaining of [10, 1, 0, 800]) {
+    allowance(a, { remaining, low: false, dropping_fast: remaining === 800 });
+    assert.equal(a.el('o-allowance').hidden, true);
+    assert.equal(a.el('o-allowance').textContent, '');
+  }
+});
+
+test('zero that stays says try tomorrow, and the line goes when there is enough again', () => {
+  const a = app();
   allowance(a, { remaining: 0 });
   assert.match(a.el('o-allowance').textContent, /Try tomorrow/);
+  assert.equal(a.el('o-allowance').hidden, false);
+  allowance(a, { remaining: 9, low: false });
+  assert.equal(a.el('o-allowance').hidden, true);
+  allowance(a);
+  assert.match(a.el('o-allowance').textContent, /running low/);
 });
 
 test('zero allowance does not say try tomorrow when the run waits by itself', () => {
