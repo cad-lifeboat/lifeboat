@@ -179,6 +179,10 @@ fn the_window_always_knows_what_is_done_right_now() {
     // The list grows on the page as it is read.
     let found: Vec<_> = nows.iter().filter_map(|(_, now)| now.found).collect();
     assert!(found.contains(&20) && found.contains(&(PAGES * 20)));
+    let listing: Vec<_> = nows.iter().filter(|(_, now)| now.doing == "list").collect();
+    assert!(listing
+        .iter()
+        .all(|(_, now)| now.since == listing[0].1.since));
     // Making one file is one piece of work over all its polls.
     let making: Vec<_> = nows
         .iter()

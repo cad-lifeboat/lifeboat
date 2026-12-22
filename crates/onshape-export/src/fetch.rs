@@ -495,8 +495,9 @@ impl<'a> Fetcher<'a> {
     /// Tells the window about a request that is sent now.
     fn asking(&mut self, doing: &'static str, attempt: u32) {
         let at = overview::millis(self.clock.now());
-        // Asking whether a file is made yet belongs to making it.
-        let goes_on = doing == self.now.doing && (attempt > 1 || doing.starts_with("make_"));
+        // Asking whether a file is made yet belongs to making it, and each page to the list.
+        let goes_on = doing == self.now.doing
+            && (attempt > 1 || doing == "list" || doing.starts_with("make_"));
         self.now = overview::Now {
             doing,
             since: if goes_on { self.now.since } else { at },
