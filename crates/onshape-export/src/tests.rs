@@ -2105,7 +2105,7 @@ fn bundle_manifest_matches_documented_contract() {
                 &link,
                 "mid",
                 "Document",
-                None,
+                step.then_some("Branch"),
                 &json!({"id": ID, "name": "Part Studio"}),
                 &opts,
             )
@@ -2200,6 +2200,10 @@ fn bundle_manifest_matches_documented_contract() {
             );
             assert_eq!(sidecar.is_some(), step && !no_parts);
             assert_eq!(manifest["document"]["host"], link.host);
+            assert_eq!(
+                manifest["document"]["workspace_name"].as_str(),
+                step.then_some("Branch")
+            );
             assert_eq!(
                 manifest["omitted"].as_array().unwrap().len(),
                 if missing_configuration { 3 } else { 0 }
