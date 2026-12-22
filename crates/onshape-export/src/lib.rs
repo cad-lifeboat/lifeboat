@@ -586,6 +586,7 @@ fn export_source(
             events(Event::Step { text: text.into() });
         }
         resume::recover(&opts.out_dir, &mut state);
+        let mut empties = resume::Empties::load(opts.state_file.as_deref());
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1136,6 +1137,19 @@ fn export_source(
                     }
                     refused_items.clear();
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
+                } else if empties.contains(&link.host, &link.document_id, eid, &mid) {
+                    found.settle(&link, eid, &listed_mid, Some(&mid));
+                    item_log(
+                        &mut log.borrow_mut(),
+                        clock,
+                        identity,
+                        "skipped",
+                        None,
+                        started,
+                    )?;
+                    summary.skipped += 1;
+                    refused_items.clear();
+                    report.borrow_mut().item_done(Ok(false), clock.monotonic());
                 } else {
                     events(Event::Step {
                         text: format!(
@@ -1154,24 +1168,30 @@ fn export_source(
                                 &mut f, &link, &mid, &name, workspace, &tab, opts,
                             ))
                         } else if drawing::is_drawing(&tab) {
-                            Some(drawing::save(
-                                &mut f, &link, &mid, &name, workspace, &tab, opts,
-                            ))
+                            Some(
+                                drawing::save(&mut f, &link, &mid, &name, workspace, &tab, opts)
+                                    .map(Some),
+                            )
                         } else {
                             None
                         };
                         let result = if let Some(saved) = single {
+                            // No file: an assembly with nothing in it.
                             saved.and_then(|path| {
+                                let Some(path) = path else {
+                                    return Ok(None);
+                                };
                                 let size = std::fs::metadata(&path)
                                     .map_err(|_| "Could not check the saved file.")?
                                     .len();
-                                Ok((path, None, false, size))
+                                Ok(Some((path, None, false, size)))
                             })
                         } else if uploaded {
                             files::save(&mut f, &link, &mid, workspace, &tab, opts)
-                                .map(|(path, size)| (path, None, false, size))
+                                .map(|(path, size)| Some((path, None, false, size)))
                         } else {
                             bundle::save(&mut f, &link, &mid, &name, workspace, &tab, opts)
+                                .map(Some)
                         };
                         if let Err(e) = &result {
                             // A translation reports a limit in its answer, not as a refusal. It can
@@ -1235,7 +1255,31 @@ fn export_source(
                         break result;
                     };
                     match result {
-                        Ok((path, step_path, sketch_only, file_size)) => {
+                        Ok(None) => {
+                            empties.add(&link.host, &link.document_id, eid, &mid)?;
+                            found.settle(&link, eid, &listed_mid, Some(&mid));
+                            own_limits = 0;
+                            // Done, with nothing to write.
+                            summary.saved += 1;
+                            f.saved_items = summary.saved;
+                            report.borrow_mut().item_done(Ok(true), clock.monotonic());
+                            item_log(
+                                &mut log.borrow_mut(),
+                                clock,
+                                identity,
+                                "empty",
+                                None,
+                                started,
+                            )?;
+                            refused_items.clear();
+                            events(Event::Step {
+                                text: format!(
+                                    "{}: empty assembly, so there is no STEP file for it.",
+                                    tab["name"].as_str().unwrap_or("Assembly")
+                                ),
+                            });
+                        }
+                        Ok(Some((path, step_path, sketch_only, file_size))) => {
                             state.push_written(
                                 resume::HostedRecord {
                                     host: link.host.clone(),
@@ -1746,12 +1790,13 @@ fn item_log(
     // Error text can quote Onshape's reply, so callers pass fixed outcomes only;
     // the window and the list of failed items give the full reason. Summary text contains counts
     // and fixed states.
-    let result =
-        if result.starts_with("summary ") || matches!(result, "saved" | "skipped" | "renamed") {
-            result
-        } else {
-            "failed"
-        };
+    let result = if result.starts_with("summary ")
+        || matches!(result, "saved" | "empty" | "skipped" | "renamed")
+    {
+        result
+    } else {
+        "failed"
+    };
     let mut hash = Sha256::new();
     hash.update(identity.0.as_bytes());
     hash.update([0]);
@@ -2069,6 +2114,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosts_tests;
+
+#[cfg(test)]
+mod empty_assembly_tests;
 
 #[cfg(test)]
 mod all_documents_tests;
