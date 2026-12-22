@@ -231,10 +231,9 @@ fn five_days_without_anybody() {
     assert_eq!((runs.len(), onshape.crashes, sign_ins.get()), (2, 1, 1));
     assert!(!world.asleep.get().is_zero());
     assert!((96.0..144.0).contains(&hours), "{hours}");
-    // Onshape never had to refuse, and a sign-in that takes hours is not asked for all the time.
-    // After a restart the app does not know how high a limit was, so a few refusals can follow.
-    assert_eq!(onshape.refused_before_restart, 0);
-    assert!(onshape.refused < 40, "{}", onshape.refused);
+    // Onshape never had to refuse, also after the restart, and a sign-in that takes hours is not
+    // asked for all the time.
+    assert_eq!((onshape.refused_before_restart, onshape.refused), (0, 0));
     assert!(onshape.asked_while_signed_out < 800);
     // The window told what was going on, and what it told about the time was right.
     let views = views.into_inner();

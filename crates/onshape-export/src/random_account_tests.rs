@@ -27,8 +27,9 @@ const ITEM: usize = 13;
 /// errors, three more after lost connections, and one to see whether anything else works.
 const TRIES: usize = 7;
 /// The export's own files, which change with every run.
-const OWN_FILES: [&str; 5] = [
+const OWN_FILES: [&str; 6] = [
     "state.json",
+    "state.json.limits",
     "state.json.lock",
     "lifeboat-onshape.log",
     "lifeboat-onshape.log.lock",

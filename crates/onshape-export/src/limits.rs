@@ -1,0 +1,615 @@
+//! How fast each kind of request comes back, as far as this computer has seen it, and when to look
+//! again. Onshape does not say either. Kept beside the saved progress, so that a restart knows how
+//! high a limit was, when the next look is due, and how long earlier waits took.
+//!
+//! The file holds numbers and request paths with their ids left out; a website is only a hash.
+use super::*;
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+const MINUTE: u64 = 60;
+const HOUR: u64 = 60 * MINUTE;
+/// The longest step between two looks while little is left.
+const LONGEST_STEP: u64 = 4 * HOUR;
+/// With this many left or fewer, each look counts: they are spaced further apart.
+const SCARCE: u64 = 20;
+/// Waits of one kind that differ by no more than this are the same length.
+const SLACK: u64 = 10 * MINUTE;
+/// Numbers older than this say nothing about the account anymore. Learned waits are kept.
+const STALE: u64 = 7 * 24 * HOUR;
+const VERSION: u64 = 1;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Kind {
+    remaining: u64,
+    highest: u64,
+    /// Short pauses and looks since it ran low.
+    tried: usize,
+    /// When the numbers were last written, in seconds since 1970, as all times here.
+    seen: u64,
+    low_since: Option<u64>,
+    /// The last time it was still seen low.
+    last_low: u64,
+    /// When the next look is planned.
+    due: Option<u64>,
+    /// Long waits: it took more than the first and at most the second number of seconds.
+    waits: Vec<(u64, u64)>,
+    /// Less than half was left once: from then on it is worth remembering.
+    used: bool,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Saved {
+    version: u64,
+    kinds: BTreeMap<String, Kind>,
+}
+
+#[derive(Default)]
+pub(crate) struct Limits {
+    path: Option<PathBuf>,
+    kinds: BTreeMap<String, Kind>,
+    /// Kinds read from the file that this run has not asked for yet.
+    unread: HashSet<String>,
+    /// The planned look of a kind that was low when the last run ended.
+    due: HashMap<String, SystemTime>,
+}
+
+/// Where the numbers are kept for this progress file.
+pub(crate) fn file(state: &Path) -> PathBuf {
+    let mut name = state.as_os_str().to_os_string();
+    name.push(".limits");
+    PathBuf::from(name)
+}
+
+fn seconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// A kind of request without any name or id: a company's website is one, so it is hashed.
+fn key(group: &str) -> String {
+    let (host, path) = group.split_at(group.find('/').unwrap_or(group.len()));
+    // FNV-1a: the same in every version of the app.
+    let hash = host.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let path: Vec<_> = path
+        .split('/')
+        .map(|part| {
+            if part.len() >= 16 && part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                "*"
+            } else {
+                part
+            }
+        })
+        .collect();
+    format!("{hash:016x}{}", path.join("/"))
+}
+
+/// The length of a wait from the newest waits that agree. One alone is not enough.
+fn length(waits: &[(u64, u64)]) -> Option<u64> {
+    let (mut after, mut by, mut agreeing) = (0, u64::MAX, 0);
+    for &(longer_than, at_most) in waits.iter().rev() {
+        let (low, high) = (after.max(longer_than), by.min(at_most));
+        if low > high.saturating_add(SLACK) {
+            break;
+        }
+        (after, by, agreeing) = (low, high, agreeing + 1);
+    }
+    (agreeing >= 2).then_some(by)
+}
+
+impl Kind {
+    /// Keeps a wait when its two ends are close enough to tell something.
+    fn observe(&mut self, after: u64, by: u64) {
+        if by >= after && by - after <= LONGEST_STEP + SLACK {
+            self.waits.push((after, by));
+            if self.waits.len() > 4 {
+                self.waits.remove(0);
+            }
+        }
+    }
+}
+
+impl Limits {
+    /// A missing or damaged file is the same as none.
+    pub(crate) fn load(state: Option<&Path>) -> Self {
+        let path = state.map(file);
+        let kinds = path
+            .as_deref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
+            .filter(|saved| saved.version == VERSION)
+            .map(|saved| saved.kinds)
+            .unwrap_or_default();
+        Self {
+            path,
+            unread: kinds.keys().cloned().collect(),
+            kinds,
+            due: HashMap::new(),
+        }
+    }
+
+    /// Written at changes only. A failure costs what was learned, never the export.
+    fn save(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let saved = Saved {
+            version: VERSION,
+            kinds: self
+                .kinds
+                .iter()
+                .filter(|(_, kind)| kind.used)
+                .map(|(key, kind)| (key.clone(), kind.clone()))
+                .collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&saved) {
+            let _ = atomic_write(path, &bytes);
+        }
+    }
+
+    /// What an earlier run knew: left, highest, and looks so far. Given once for each kind.
+    pub(crate) fn restore(&mut self, group: &str, now: SystemTime) -> Option<(u64, u64, usize)> {
+        let key = key(group);
+        if !self.unread.remove(&key) {
+            return None;
+        }
+        let kind = self.kinds.get_mut(&key)?;
+        let now = seconds(now);
+        if now.saturating_sub(kind.seen) >= STALE {
+            (kind.low_since, kind.due, kind.tried) = (None, None, 0);
+            return None;
+        }
+        if kind.low_since.is_some() {
+            // A clock that was set back must not turn the plan into days of waiting.
+            let due = kind
+                .due
+                .unwrap_or(kind.last_low + MINUTE)
+                .min(now + LONGEST_STEP + 20 * MINUTE);
+            self.due
+                .insert(group.to_owned(), UNIX_EPOCH + Duration::from_secs(due));
+        }
+        Some((kind.remaining, kind.highest, kind.tried))
+    }
+
+    /// The look that an earlier run had planned. Given once.
+    pub(crate) fn due(&mut self, group: &str) -> Option<SystemTime> {
+        self.due.remove(group)
+    }
+
+    /// Onshape told how many are left. `tried`: short pauses and looks before this answer.
+    pub(crate) fn answered(
+        &mut self,
+        group: &str,
+        now: SystemTime,
+        (remaining, highest): (u64, u64),
+        low: bool,
+        tried: usize,
+    ) {
+        let now = seconds(now);
+        let kind = self.kinds.entry(key(group)).or_default();
+        let mut changed = false;
+        if !kind.used && (low || remaining < highest / 2) {
+            (kind.used, changed) = (true, true);
+        }
+        changed |= kind.used && highest > kind.highest;
+        (kind.remaining, kind.highest) = (remaining, highest);
+        // The clock was set back: how long it has been is not known.
+        if kind.low_since.is_some_and(|since| now < since) {
+            (kind.low_since, kind.last_low) = (Some(now), now);
+        }
+        if low {
+            changed |= kind.low_since.is_none();
+            kind.low_since.get_or_insert(now);
+            kind.last_low = now;
+            (kind.tried, kind.due) = (tried, None);
+        } else if let Some(since) = kind.low_since.take() {
+            // Back within the short pauses is no long wait.
+            if tried > fetch::SHORT_WAITS.len() {
+                kind.observe(kind.last_low.saturating_sub(since), now - since);
+            }
+            (kind.tried, kind.due) = (0, None);
+            changed = true;
+        }
+        if changed {
+            kind.seen = now;
+            self.save();
+        }
+    }
+
+    /// The next look of a kind that is low.
+    pub(crate) fn planned(
+        &mut self,
+        group: &str,
+        now: SystemTime,
+        until: SystemTime,
+        tried: usize,
+    ) {
+        let kind = self.kinds.entry(key(group)).or_default();
+        kind.used = true;
+        (kind.due, kind.tried, kind.seen) = (Some(seconds(until)), tried, seconds(now));
+        self.save();
+    }
+
+    /// Onshape said itself when this kind is back: that is a length too.
+    pub(crate) fn told(&mut self, group: &str, now: SystemTime, delay: Duration) {
+        let now = seconds(now);
+        let kind = self.kinds.entry(key(group)).or_default();
+        let since = *kind.low_since.get_or_insert(now);
+        let whole = now.saturating_sub(since).saturating_add(delay.as_secs());
+        kind.observe(whole, whole);
+        (kind.used, kind.last_low, kind.seen) = (true, now, now);
+        self.save();
+    }
+
+    /// How long this kind takes to come back, once two waits agree.
+    pub(crate) fn learned(&self, group: &str) -> Option<Duration> {
+        let kind = self.kinds.get(&key(group))?;
+        length(&kind.waits).map(Duration::from_secs)
+    }
+
+    /// How long to wait before the next look. `usual`: the step when much is left and nothing is
+    /// known (today's step). Each look takes one of what is `left`.
+    pub(crate) fn step(
+        &self,
+        group: &str,
+        now: SystemTime,
+        left: u64,
+        usual: Duration,
+    ) -> Duration {
+        let kind = self.kinds.get(&key(group));
+        let elapsed = kind
+            .and_then(|kind| kind.low_since)
+            .map_or(0, |since| seconds(now).saturating_sub(since));
+        let scarce = left <= SCARCE;
+        let ahead = kind
+            .and_then(|kind| length(&kind.waits))
+            .filter(|&length| elapsed < length);
+        if let Some(length) = ahead {
+            let to_go = length - elapsed + MINUTE;
+            let step = if scarce { LONGEST_STEP } else { HOUR };
+            return Duration::from_secs(if to_go <= step + 20 * MINUTE {
+                to_go
+            } else {
+                step
+            });
+        }
+        Duration::from_secs(if !scarce {
+            if elapsed >= 6 * HOUR {
+                HOUR
+            } else {
+                usual.as_secs()
+            }
+        } else if left <= 3 {
+            LONGEST_STEP
+        } else {
+            (elapsed / 2).clamp(20 * MINUTE, LONGEST_STEP)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::tmp_dir;
+    use std::cell::Cell;
+    use std::collections::VecDeque;
+
+    const FEATURES: &str = "/partstudios/d/a/m/b/e/c/features";
+    /// Wall time at the start: 30 days after 1970, so that it can be set back.
+    const START: u64 = 30 * 24 * HOUR;
+
+    fn hours(n: u64) -> Duration {
+        Duration::from_secs(n * HOUR)
+    }
+
+    /// Running time and wall time, which the person can change.
+    #[derive(Default)]
+    struct Time {
+        run: Cell<Duration>,
+        set_back: Cell<Duration>,
+        /// Stop the export, or set the clock back, at this running time.
+        stop_at: Cell<Option<Duration>>,
+        set_back_at: Cell<Option<Duration>>,
+        stop: Arc<AtomicBool>,
+    }
+    impl Clock for Time {
+        fn now(&self) -> SystemTime {
+            UNIX_EPOCH + Duration::from_secs(START) + self.run.get() - self.set_back.get()
+        }
+        fn monotonic(&self) -> Duration {
+            self.run.get()
+        }
+        fn sleep(&self, d: Duration) {
+            self.run.set(self.run.get() + d);
+            if self.stop_at.get().is_some_and(|at| self.run.get() >= at) {
+                self.stop_at.set(None);
+                self.stop.store(true, Ordering::Relaxed);
+            }
+            if self
+                .set_back_at
+                .get()
+                .is_some_and(|at| self.run.get() >= at)
+            {
+                self.set_back_at.set(None);
+                self.set_back.set(hours(72));
+            }
+        }
+    }
+
+    /// One kind of request with a limit: a period from the first request in it, or each request
+    /// coming back a period after it was made.
+    struct Onshape<'a> {
+        time: &'a Time,
+        limit: u64,
+        period: Duration,
+        /// Running time at which the period becomes another one.
+        change: Option<(Duration, Duration)>,
+        sliding: bool,
+        made: VecDeque<Duration>,
+        refused: usize,
+        asked: Vec<Duration>,
+    }
+    impl<'a> Onshape<'a> {
+        fn new(time: &'a Time, limit: u64, period: Duration) -> Self {
+            Self {
+                time,
+                limit,
+                period,
+                change: None,
+                sliding: false,
+                made: VecDeque::new(),
+                refused: 0,
+                asked: Vec::new(),
+            }
+        }
+    }
+    impl Transport for Onshape<'_> {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            let now = self.time.run.get();
+            self.asked.push(now);
+            if let Some((at, period)) = self.change {
+                if now >= at {
+                    self.period = period;
+                }
+            }
+            if self.sliding {
+                while self.made.front().is_some_and(|&t| now - t >= self.period) {
+                    self.made.pop_front();
+                }
+            } else if self.made.front().is_some_and(|&t| now - t >= self.period) {
+                self.made.clear();
+            }
+            let full = self.made.len() as u64 >= self.limit;
+            if full {
+                self.refused += 1;
+            } else {
+                self.made.push_back(now);
+            }
+            Ok(Response {
+                status: if full { 429 } else { 200 },
+                text: "{}".into(),
+                retry_after: None,
+                remaining: Some(self.limit - self.made.len() as u64),
+            })
+        }
+    }
+
+    /// Asks until the running time `end`, or until the export is stopped. Returns what was
+    /// learned by then.
+    fn export(
+        onshape: &mut Onshape<'_>,
+        time: &Time,
+        state: Option<&Path>,
+        end: Duration,
+    ) -> Option<Duration> {
+        let mut f = Fetcher::new(
+            onshape,
+            time,
+            &|_| {},
+            time.stop.clone(),
+            Duration::from_secs(2),
+        );
+        f.wait_for_allowance = true;
+        f.limits = Limits::load(state);
+        while time.run.get() < end {
+            if let Err(e) = f.call("GET", FEATURES, "", None, false, false) {
+                assert_eq!(e, "Export stopped.");
+                break;
+            }
+        }
+        f.limits.learned(&format!(
+            "cad.onshape.com{}",
+            fetch::endpoint_group(FEATURES)
+        ))
+    }
+
+    #[test]
+    fn a_minute_is_not_something_to_learn() {
+        let time = Time::default();
+        let mut onshape = Onshape::new(&time, 10, Duration::from_secs(MINUTE));
+        assert_eq!(export(&mut onshape, &time, None, hours(1)), None);
+        assert_eq!(onshape.refused, 0);
+    }
+
+    #[test]
+    fn periods_of_hours_are_learned_without_a_refusal() {
+        for period in [1, 5, 12, 24] {
+            let time = Time::default();
+            let mut onshape = Onshape::new(&time, 500, hours(period));
+            let learned = export(&mut onshape, &time, None, hours(4 * period + 6)).unwrap();
+            // Measured from when it ran low, which was 15 minutes after the period began.
+            let most = if period < 24 {
+                70 * MINUTE
+            } else {
+                4 * HOUR + 10 * MINUTE
+            };
+            assert!(
+                learned >= hours(period) - Duration::from_secs(20 * MINUTE),
+                "{learned:?}"
+            );
+            assert!(
+                learned <= hours(period) + Duration::from_secs(most),
+                "{learned:?}"
+            );
+            assert_eq!(onshape.refused, 0, "{period} h");
+        }
+    }
+
+    #[test]
+    fn a_small_limit_of_12_hours_is_never_refused() {
+        let time = Time::default();
+        let mut onshape = Onshape::new(&time, 100, hours(12));
+        assert!(export(&mut onshape, &time, None, hours(60)).is_some());
+        assert_eq!(onshape.refused, 0);
+    }
+
+    #[test]
+    fn a_refill_that_slides_is_never_refused() {
+        let time = Time::default();
+        let mut onshape = Onshape::new(&time, 500, hours(2));
+        onshape.sliding = true;
+        export(&mut onshape, &time, None, hours(24));
+        assert_eq!(onshape.refused, 0);
+        assert!(onshape.asked.len() > 2000, "{}", onshape.asked.len());
+    }
+
+    #[test]
+    fn a_period_that_changes_is_learned_again() {
+        let time = Time::default();
+        let mut onshape = Onshape::new(&time, 500, hours(1));
+        onshape.change = Some((hours(6), hours(5)));
+        let learned = export(&mut onshape, &time, None, hours(36)).unwrap();
+        assert!(
+            learned >= hours(5) - Duration::from_secs(20 * MINUTE),
+            "{learned:?}"
+        );
+        assert!(
+            learned <= hours(6) + Duration::from_secs(10 * MINUTE),
+            "{learned:?}"
+        );
+        assert_eq!(onshape.refused, 0);
+    }
+
+    #[test]
+    fn a_restart_in_a_wait_sends_only_the_look_that_was_due() {
+        let dir = tmp_dir("limits-restart");
+        let state = dir.join("state.json");
+        let time = Time::default();
+        time.stop_at.set(Some(hours(2)));
+        let mut onshape = Onshape::new(&time, 500, hours(5));
+        export(&mut onshape, &time, Some(&state), hours(12));
+        let before = onshape.asked.len();
+        let last = onshape.asked[before - 1];
+        time.stop.store(false, Ordering::Relaxed);
+        export(&mut onshape, &time, Some(&state), hours(7));
+        let step = onshape.asked[before] - last;
+        assert!(step >= Duration::from_secs(19 * MINUTE), "{step:?}");
+        assert!(step <= Duration::from_secs(21 * MINUTE), "{step:?}");
+        assert_eq!(onshape.refused, 0);
+        let text = std::fs::read_to_string(file(&state)).unwrap();
+        assert!(!text.contains("onshape.com"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_file_is_the_same_as_none() {
+        let dir = tmp_dir("limits-damaged");
+        let state = dir.join("state.json");
+        std::fs::write(file(&state), b"{\"version\":1,\"kinds\":[").unwrap();
+        let time = Time::default();
+        let mut onshape = Onshape::new(&time, 500, hours(1));
+        export(&mut onshape, &time, Some(&state), hours(2));
+        assert_eq!(onshape.refused, 0);
+        let bytes = std::fs::read(file(&state)).unwrap();
+        assert!(serde_json::from_slice::<Saved>(&bytes).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_clock_set_back_does_not_stall_a_wait() {
+        let time = Time::default();
+        time.set_back_at.set(Some(hours(2)));
+        let mut onshape = Onshape::new(&time, 500, hours(5));
+        export(&mut onshape, &time, None, hours(12));
+        assert_eq!(onshape.refused, 0);
+        // The second window was used too, not three days later.
+        assert!(onshape.asked.len() > 800, "{}", onshape.asked.len());
+    }
+
+    #[test]
+    fn waits_that_agree_give_a_length() {
+        assert_eq!(length(&[(100, 200)]), None);
+        assert_eq!(length(&[(100, 200), (150, 300)]), Some(200));
+        // One surprise: nothing is known until two agree again.
+        assert_eq!(length(&[(100, 200), (150, 300), (5000, 6000)]), None);
+        let waits = [(100, 200), (5000, 6000), (5500, 6200)];
+        assert_eq!(length(&waits), Some(6000));
+    }
+
+    #[test]
+    fn looks_are_spaced_by_what_is_left() {
+        let start = UNIX_EPOCH + Duration::from_secs(START);
+        let usual = Duration::from_secs(20 * MINUTE);
+        let mut limits = Limits::default();
+        limits.answered("h/a", start, (8, 100), true, 0);
+        let step = |limits: &Limits, after: u64, left| {
+            limits
+                .step("h/a", start + Duration::from_secs(after), left, usual)
+                .as_secs()
+        };
+        assert_eq!(step(&limits, 0, 48), 20 * MINUTE);
+        assert_eq!(step(&limits, 7 * HOUR, 48), HOUR);
+        assert_eq!(step(&limits, 10 * MINUTE, 8), 20 * MINUTE);
+        assert_eq!(step(&limits, 2 * HOUR, 8), HOUR);
+        assert_eq!(step(&limits, 20 * HOUR, 8), 4 * HOUR);
+        assert_eq!(step(&limits, 10 * MINUTE, 3), 4 * HOUR);
+        // Onshape told the length twice.
+        limits.told("h/a", start, hours(12));
+        limits.told("h/a", start, hours(12));
+        assert_eq!(limits.learned("h/a"), Some(hours(12)));
+        assert_eq!(step(&limits, 0, 48), HOUR);
+        assert_eq!(step(&limits, 11 * HOUR, 48), HOUR + MINUTE);
+        assert_eq!(step(&limits, HOUR, 8), 4 * HOUR);
+        assert_eq!(step(&limits, 8 * HOUR, 8), 4 * HOUR + MINUTE);
+        // Longer than learned: back to the usual steps.
+        assert_eq!(step(&limits, 13 * HOUR, 48), HOUR);
+    }
+
+    #[test]
+    fn a_restored_plan_is_near_even_when_the_clock_was_set_back() {
+        let dir = tmp_dir("limits-clock");
+        let state = dir.join("state.json");
+        let now = UNIX_EPOCH + Duration::from_secs(START);
+        let mut limits = Limits::load(Some(&state));
+        limits.answered("h/a", now, (8, 100), true, 0);
+        limits.planned("h/a", now, now + hours(1), 4);
+        let earlier = now - hours(72);
+        let mut limits = Limits::load(Some(&state));
+        assert_eq!(limits.restore("h/a", earlier), Some((8, 100, 4)));
+        assert_eq!(limits.restore("h/a", earlier), None);
+        let due = limits.due("h/a").unwrap();
+        assert!(due <= earlier + hours(5), "{due:?}");
+        // Numbers of last month say nothing anymore.
+        let mut limits = Limits::load(Some(&state));
+        assert_eq!(limits.restore("h/a", now + hours(30 * 24)), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn kinds_hold_no_names_or_ids() {
+        let a = key("acme.onshape.com/globaltreenodes/folder/0123456789abcdef01234567");
+        assert!(a.ends_with("/globaltreenodes/folder/*"), "{a}");
+        assert!(!a.contains("acme"));
+        assert_ne!(a, key("cad.onshape.com/globaltreenodes/folder/*"));
+    }
+}

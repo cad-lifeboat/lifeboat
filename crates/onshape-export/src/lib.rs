@@ -19,6 +19,7 @@ mod documents;
 mod drawing;
 mod fetch;
 mod files;
+mod limits;
 mod links;
 mod name_key;
 pub mod overview;
@@ -536,6 +537,7 @@ fn export_source(
             events(event);
         }
     };
+    let break_length = std::cell::Cell::new(None);
     let forward = |event: Event| {
         match &event {
             Event::Waiting { cause, until } => {
@@ -546,7 +548,7 @@ fn export_source(
                 return;
             }
             Event::LongBreak => {
-                report.borrow_mut().long_break();
+                report.borrow_mut().long_break(break_length.get());
                 return;
             }
             _ => {}
@@ -570,6 +572,8 @@ fn export_source(
         opts.min_interval,
     );
     f.wait_for_allowance = opts.wait_for_allowance;
+    f.limits = limits::Limits::load(opts.state_file.as_deref());
+    f.break_length = Some(&break_length);
     f.live_interval = opts.live_interval.clone();
     f.pause_request = opts.pause.clone();
     f.own_list = matches!(source, Source::Owned(_));

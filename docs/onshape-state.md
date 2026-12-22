@@ -19,6 +19,7 @@ Beside the state file, at the same path plus a suffix:
 | --- | --- |
 | `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The app window checks it first and refuses at once. The file stays after the run and is reused. |
 | `<state>.rename` | The rename journal. It exists only while a rename is in progress or was interrupted. See below. |
+| `<state>.limits` | What was seen of Onshape's limits: for each kind of request the numbers left, the planned next look, and how long waits took. It holds no names. Written only once a kind falls below half. Safe to delete: the next run learns again. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 
 Without a state file the exporter stores nothing and renames nothing. It still finds bundles already in the output folder (see "What is safe to delete").
