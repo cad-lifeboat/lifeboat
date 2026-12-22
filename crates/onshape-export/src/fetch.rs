@@ -866,6 +866,14 @@ pub(crate) fn translation_failure(job: &Value) -> String {
     }
 }
 
+/// The message of [`translation_failure`] for a limit that is still reported after a wait.
+pub(crate) fn item_limit(error: &str) -> String {
+    let reason = error.rsplit_once("within a day. ").map_or("", |(_, r)| r);
+    format!("Onshape still reported a limit for this item after a wait. {reason}")
+        .trim_end()
+        .to_owned()
+}
+
 /// Remote diagnostics can contain echoed headers and signed URLs. Suppress the entire
 /// diagnostic when it contains credential material: partial masking risks leaving a
 /// second cookie or a URL signature behind. Keep ordinary geometry errors useful.
@@ -905,6 +913,7 @@ pub(crate) fn only_this_item(error: &str) -> bool {
             "sent a feature list this app cannot read",
             "sent an empty STEP file",
             "The document changed while it was being exported",
+            "still reported a limit for this item",
         ]
         .iter()
         .any(|text| error.contains(text))

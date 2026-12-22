@@ -1159,6 +1159,10 @@ impl Transport for Session<'_> {
         let cancel = self.tab.cancel.clone();
         // The old one must be gone first: two cannot share a profile.
         drop(self.browser.take());
+        // A browser this run did not start stays open, and may have no window left.
+        if let Some(port) = existing_port(&self.opts.profile_dir) {
+            let _ = http(port, "PUT", "/json/new?about:blank");
+        }
         *self = Self::open(self.opts)?;
         self.tab.cancel = cancel;
         Ok(())
@@ -1430,6 +1434,44 @@ mod launch_tests {
     #[test]
     fn the_page_script_names_a_page_that_did_not_load() {
         assert!(FETCH_JS.contains(&format!("\"{}\"", fetch::NOT_LOADED)));
+    }
+
+    /// The first session starts the browser, the second finds it running.
+    #[test]
+    #[ignore = "starts the installed browser"]
+    fn real_browser_restart() {
+        let root = crate::test_support::tmp_dir("restart");
+        let mut opts = Options::new(root.join("profile"), root.join("out"));
+        opts.headless = true;
+        let close_window = |session: &mut Session<'_>| {
+            let port = session.tab.port;
+            assert!(session.alive());
+            let list: Value =
+                serde_json::from_str(&http(port, "GET", "/json/list").unwrap()).unwrap();
+            for page in list.as_array().unwrap() {
+                // The browser may be gone before it answers for the last one.
+                let id = page["id"].as_str().unwrap();
+                let _ = http(port, "GET", &format!("/json/close/{id}"));
+            }
+            let started = Instant::now();
+            while session.alive() {
+                assert!(started.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let works = |session: &mut Session<'_>| {
+            assert!(session.alive());
+            session.navigate("data:text/html,open").unwrap();
+        };
+        let mut first = Session::open(&opts).unwrap();
+        works(&mut first);
+        close_window(&mut first);
+        first.restart().unwrap();
+        works(&mut first);
+        let mut second = Session::open(&opts).unwrap();
+        close_window(&mut second);
+        second.restart().unwrap();
+        works(&mut second);
     }
 
     #[test]

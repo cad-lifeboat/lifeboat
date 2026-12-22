@@ -564,6 +564,7 @@ pub fn export_with_free_space(
                     // What Onshape was preparing before a long wait may be gone after it: an item that
                     // fails across a wait gets one more try. So does one whose document changed.
                     let mut tried_again = false;
+                    let mut waited_for_limit = false;
                     let result = loop {
                         let waits = f.waits;
                         let result = if tab["elementType"] == "ASSEMBLY" {
@@ -588,7 +589,12 @@ pub fn export_with_free_space(
                                 && !tried_again
                                 && !fetch::ends_run(e)
                                 && disk::halt_reason(e).is_none();
+                            if limited && waited_for_limit {
+                                // Another limit, such as a size: a fault of this item only.
+                                break Err(fetch::item_limit(e));
+                            }
                             if limited {
+                                waited_for_limit = true;
                                 if let Err(e) = f.wait_for_limit() {
                                     break Err(e);
                                 }
@@ -1158,9 +1164,9 @@ mod listing_tests {
             &["https://cad.onshape.com/documents/0123456789abcdef01234567/m/0123456789abcdef01234568".into()],
             &opts, &|_| {}, Arc::new(AtomicBool::new(false)), &mut Closed, &SystemClock,
         );
-        let error = result.unwrap_err();
-        assert!(error.contains("The browser window was closed"));
-        assert!(error.contains("Resume"));
+        let halted = result.unwrap().halted.unwrap();
+        assert!(halted.contains("The browser window was closed"));
+        assert!(halted.contains("Resume"));
         let _ = std::fs::remove_dir_all(out);
     }
 

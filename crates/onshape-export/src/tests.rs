@@ -4940,6 +4940,26 @@ mod unattended {
     }
 
     #[test]
+    fn a_translation_limit_of_one_item_does_not_stop_the_others() {
+        let clock = clock();
+        let mut asked = 0;
+        let mut transport = shaky(&clock, |path, _| {
+            // The first studio, and its second try after the wait.
+            asked += usize::from(path.ends_with("/export/step"));
+            if asked > 2 || !path.ends_with("/export/step") {
+                return None;
+            }
+            let job = json!({"requestState": "FAILED", "failureReason": "Size limit reached"});
+            answer(200, job.to_string(), None)
+        });
+        let run = run(&mut transport, &clock, true, None);
+        assert_eq!((run.summary.saved, run.summary.failed), (2, 1));
+        assert_eq!(run.summary.halted, None);
+        assert_eq!(count(&run, "Carries on at"), 1);
+        assert!(run.log.contains("Size limit reached"));
+    }
+
+    #[test]
     fn a_translation_limit_that_stays_ends_the_run_after_two_waits() {
         let clock = clock();
         let mut transport = shaky(&clock, |path, _| {
@@ -4950,10 +4970,11 @@ mod unattended {
             answer(200, job.to_string(), None)
         });
         let run = run(&mut transport, &clock, true, None);
-        assert_eq!((run.summary.saved, run.summary.failed), (0, 0));
+        assert_eq!((run.summary.saved, run.summary.failed), (0, 2));
         assert_eq!(run.finished["halted"], "limit");
         assert_eq!(count(&run, "Carries on at"), 2);
-        assert_eq!(features(&transport.inner).len(), 3);
+        // Two tries each for the first two, and one for the third.
+        assert_eq!(features(&transport.inner).len(), 5);
         assert!(clock.monotonic() < 26 * HOUR);
     }
 
