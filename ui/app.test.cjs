@@ -1486,6 +1486,21 @@ test('Onshape final summaries use exporter counts once and replace transient pro
   });
 });
 
+test('tabs of types that are not saved are counted in the end message', () => {
+  for (const [not_saved, expected] of [
+    [{ drawing: 1 }, ' Not saved: 1 drawing tab.'],
+    [{ drawing: 2, feature_studio: 1 }, ' Not saved: 2 drawing tabs and 1 feature studio tab.'],
+    [{ assembly: 1, drawing: 2, variable_studio: 3 }, ' Not saved: 1 assembly tab, 2 drawing tabs, and 3 variable studio tabs.'],
+    [undefined, ''],
+  ]) {
+    const a = app();
+    a.run('beginRun(null)');
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 0, failed: 0, skipped: 0, not_saved }) + ')');
+    a.run("handleEvent({type:'ended',state:'done'})");
+    assert.equal(a.el('o-step-text').textContent, '0 saved, 0 failed, 0 already saved.' + expected + ' Open the folder to see your files or choose Export more.');
+  }
+});
+
 test('a halt code in the finished event gives one plain sentence', async t => {
   const cases = {
     limit: /0 saved, 0 failed, 0 already saved\. Onshape's request allowance is used up; continue later\.$/,

@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ mod browser;
 mod bundle;
 mod disk;
 mod fetch;
+mod files;
 mod links;
 mod name_key;
 mod run_log;
@@ -27,6 +29,7 @@ mod time;
 mod verify;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
+pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 use time::utc_now;
 pub use verify::{verify, VerifyReport};
@@ -74,6 +77,9 @@ pub enum Event {
         /// Why the run halted: a fixed code, never the message. Absent otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         halted: Option<&'static str>,
+        /// Tabs left out because this app does not save their type, per type. Absent when none.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        not_saved: BTreeMap<String, usize>,
     },
 }
 /// Prepare a selected output folder for filesystem operations.
@@ -125,6 +131,8 @@ pub struct Summary {
     pub skipped: usize,
     pub renamed: usize,
     pub stopped: bool,
+    /// Tabs left out because this app does not save their type, per type.
+    pub not_saved: BTreeMap<String, usize>,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -167,8 +175,18 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
     } else {
         "finished".to_owned()
     };
+    let not_saved = if summary.not_saved.is_empty() {
+        String::new()
+    } else {
+        let counts: Vec<_> = summary
+            .not_saved
+            .iter()
+            .map(|(kind, count)| format!("{kind}:{count}"))
+            .collect();
+        format!("not_saved={};", counts.join(","))
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -286,6 +304,7 @@ pub fn export(
             failed: 1,
             stopped: false,
             halted: None,
+            not_saved: BTreeMap::new(),
         });
     }
     result
@@ -397,6 +416,8 @@ pub fn export_with_free_space(
             }
         }
         let mut skipped_assemblies = false;
+        // Links to the same document count its tabs once.
+        let mut left_out = std::collections::HashSet::new();
         for (host, group) in groups {
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
@@ -426,12 +447,19 @@ pub fn export_with_free_space(
                             .as_str()
                             .unwrap_or("onshape")
                             .to_owned();
-                    let tabs = list_elements(&mut f, &link, &mid)?;
-                    Ok((mid, name, tabs))
+                    let (tabs, others) = list_elements(&mut f, &link, &mid)?;
+                    Ok((mid, name, tabs, others))
                 })();
                 match found {
-                    Ok((mid, name, tabs)) => {
+                    Ok((mid, name, tabs, others)) => {
                         refusal = None;
+                        let mut leave_out = |tab: &Value| {
+                            let id = tab["id"].as_str().unwrap_or("").to_owned();
+                            if left_out.insert((host.clone(), link.document_id.clone(), id)) {
+                                *summary.not_saved.entry(files::tab_type(tab)).or_default() += 1;
+                            }
+                        };
+                        others.iter().for_each(&mut leave_out);
                         for tab in tabs {
                             if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
                                 if !skipped_assemblies {
@@ -441,6 +469,7 @@ pub fn export_with_free_space(
                                     });
                                     skipped_assemblies = true;
                                 }
+                                leave_out(&tab);
                                 continue;
                             }
                             if !work
@@ -498,13 +527,14 @@ pub fn export_with_free_space(
             let total = work.len();
             f.total_items = Some(total);
             if total > 200 {
-                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
+                events(Event::Step { text: format!("Found {total} Part Studios, assemblies, and uploaded files. Onshape limits how many requests an account can make per day; a run this size may stop partway and carry on in a later run.") });
             }
             for (n, (link, mid, name, tab)) in work.into_iter().enumerate() {
                 f.total_items = Some(total.saturating_sub(summary.skipped));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let started = clock.now();
+                let uploaded = tab["elementType"] == "BLOB";
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
@@ -582,6 +612,9 @@ pub fn export_with_free_space(
                                     Ok((path, None, false, size))
                                 },
                             )
+                        } else if uploaded {
+                            files::save(&mut f, &link, &tab, opts)
+                                .map(|(path, size)| (path, None, false, size))
                         } else {
                             bundle::save(&mut f, &link, &mid, &name, &tab, opts)
                         };
@@ -610,6 +643,7 @@ pub fn export_with_free_space(
                                         microversion: mid.clone(),
                                         path: path.clone(),
                                         step_path: step_path.clone(),
+                                        uploaded,
                                     },
                                 },
                                 file_size,
@@ -632,6 +666,14 @@ pub fn export_with_free_space(
                             if let Some(path) = step_path {
                                 events(Event::Saved {
                                     path: bundle::display_path(&path),
+                                });
+                            }
+                            if uploaded && file_size == 0 {
+                                events(Event::Step {
+                                    text: format!(
+                                        "{} is an empty file in Onshape, so an empty file was saved.",
+                                        tab["name"].as_str().unwrap_or("The uploaded file")
+                                    ),
                                 });
                             }
                             if sketch_only {
@@ -721,9 +763,9 @@ pub fn export_with_free_space(
                     "run it again later"
                 };
                 let saved = if summary.saved == 1 {
-                    "1 Part Studio".to_owned()
+                    "1 tab".to_owned()
                 } else {
-                    format!("{} Part Studios", summary.saved)
+                    format!("{} tabs", summary.saved)
                 };
                 let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
                 halt_code = HaltCode::Limit;
@@ -770,6 +812,7 @@ pub fn export_with_free_space(
         failed: summary.failed,
         stopped: summary.stopped,
         halted: (summary.halted.is_some() && !summary.stopped).then(|| halt_code.as_str()),
+        not_saved: summary.not_saved.clone(),
     });
     Ok(summary)
 }
@@ -822,24 +865,33 @@ pub fn list_part_studios(
 ) -> Result<Vec<Value>, String> {
     f.use_host(&link.host)?;
     Ok(list_elements(f, link, mid)?
+        .0
         .into_iter()
         .filter(|t| t["elementType"] == "PARTSTUDIO")
         .collect())
 }
-fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Value>, String> {
+/// The tabs to save, and the tabs of types this app does not save. A link to one tab gives only it.
+fn list_elements(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let rows = f.json(
         "GET",
         &format!("/documents/d/{}/m/{mid}/elements", link.document_id),
         "",
         None,
     )?;
-    let all: Vec<Value> = rows
+    let (all, others): (Vec<Value>, Vec<Value>) = rows
         .as_array()
         .ok_or("Onshape did not provide the document tabs. Open the document in Onshape to check access, then try again.")?
         .iter()
-        .filter(|t| t["elementType"] == "PARTSTUDIO" || t["elementType"] == "ASSEMBLY")
         .cloned()
-        .collect();
+        .partition(|t| {
+            ["PARTSTUDIO", "ASSEMBLY", "BLOB"]
+                .iter()
+                .any(|kind| t["elementType"] == *kind)
+        });
     if let Some(e) = &link.element_id {
         if !rows
             .as_array()
@@ -851,11 +903,11 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         }
         let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
         if selected.is_empty() {
-            return Err("The selected tab cannot be exported. Copy a link to a Part Studio or assembly tab instead.".into());
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, or uploaded file tab instead.".into());
         }
-        return Ok(selected);
+        return Ok((selected, Vec::new()));
     }
-    Ok(all)
+    Ok((all, others))
 }
 fn live_processes() -> Option<std::collections::HashSet<u32>> {
     #[cfg(windows)]
@@ -1072,6 +1124,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosts_tests;
+
+#[cfg(test)]
+mod files_tests;
 
 #[cfg(test)]
 mod listing_tests {

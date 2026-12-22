@@ -7,6 +7,10 @@ pub(crate) struct Record {
     pub path: PathBuf,
     #[serde(default)]
     pub step_path: Option<PathBuf>,
+    /// An uploaded file saved as it is: it may be empty, and its contents are never read as a
+    /// bundle or STEP file, whatever its name says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uploaded: bool,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -99,7 +103,7 @@ impl State {
             .get(&[host.into(), d.into(), e.into(), m.into()])?
             .iter()
             .copied()
-            .find(|&i| valid_file(&self.records[i].path, self.size(&self.records[i].path)))?;
+            .find(|&i| valid_record(&self.records[i], self.size(&self.records[i].path)))?;
         Some(&mut self.records[index].record)
     }
     pub(crate) fn push(&mut self, record: HostedRecord) {
@@ -203,7 +207,8 @@ pub(crate) fn rename_saved(
         return Ok(false);
     };
     // Only a saved bundle (with its STEP beside it) is renamed; other records keep their name.
-    if record.path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle") {
+    if record.uploaded || record.path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle")
+    {
         return Ok(false);
     }
     let old_stem = record
@@ -318,7 +323,7 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                         .get("file_size")
                         .and_then(Value::as_u64)
                         .unwrap_or(meta.len());
-                    if meta.len() != size || !valid_file(&record.path, Some(size)) {
+                    if meta.len() != size || !valid_record(&record, Some(size)) {
                         continue;
                     }
                     state.push_written(record, size);
@@ -389,7 +394,7 @@ pub(crate) fn saved_host<S: SavedRecords + ?Sized>(
 ) -> bool {
     s.matching(host, d, e, m)
         .iter()
-        .any(|r| valid_file(&r.path, s.size(&r.path)))
+        .any(|r| valid_record(r, s.size(&r.path)))
 }
 fn record_matches(r: &HostedRecord, host: &str, d: &str, e: &str, m: &str) -> bool {
     #[cfg(test)]
@@ -414,7 +419,7 @@ pub(crate) fn store<T: Serialize + ?Sized>(p: Option<&Path>, s: &T) -> Result<()
 
 /// Local repair only: no transport or request is needed.
 pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, String> {
-    if record.path.extension().and_then(|s| s.to_str()) == Some("step") {
+    if record.uploaded || record.path.extension().and_then(|s| s.to_str()) == Some("step") {
         return Ok(None);
     }
     let path = record
@@ -436,6 +441,14 @@ pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, Strin
     } else {
         Ok(None)
     }
+}
+
+fn valid_record(record: &Record, size: Option<u64>) -> bool {
+    if record.uploaded {
+        return std::fs::metadata(&record.path)
+            .is_ok_and(|meta| meta.is_file() && size.is_none_or(|size| meta.len() == size));
+    }
+    valid_file(&record.path, size)
 }
 
 fn valid_file(path: &Path, size: Option<u64>) -> bool {
@@ -487,6 +500,7 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
                     microversion: mid.into(),
                     path,
                     step_path: None,
+                    uploaded: false,
                 },
             });
         }
@@ -516,6 +530,7 @@ mod unit_tests {
                 microversion: "m".into(),
                 path: path.to_path_buf(),
                 step_path: None,
+                uploaded: false,
             },
         }
     }
@@ -926,6 +941,7 @@ mod rename_tests {
                 microversion: "m".into(),
                 path: old.clone(),
                 step_path: None,
+                uploaded: false,
             },
         });
         store(Some(&progress), &state).unwrap();

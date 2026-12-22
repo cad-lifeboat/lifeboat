@@ -1,0 +1,120 @@
+//! Uploaded files ("blob" tabs), saved as they are, and the tab types this app does not save.
+use super::*;
+
+/// The file's own name as a safe stem and extension. The extension is kept apart so that
+/// shortening a long name or numbering a duplicate never changes the file type.
+fn file_name(name: &str) -> (String, Option<String>) {
+    let split = name.trim().rsplit_once('.').filter(|(stem, extension)| {
+        !stem.trim_matches(['.', ' ']).is_empty()
+            && (1..=16).contains(&extension.len())
+            && extension.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
+    match split {
+        Some((stem, extension)) => (bundle::safe_name(stem), Some(extension.to_owned())),
+        // Our own unfinished files end like this, and a later run removes those.
+        None => (bundle::safe_name(&name.replace(".tmp-", "_tmp-")), None),
+    }
+}
+
+/// Keys of the names this export writes itself in the output folder, maybe only later.
+fn own_names(opts: &Options) -> Vec<String> {
+    let state = opts.state_file.as_deref();
+    let journal = state.map(resume::journal);
+    [
+        Some(Path::new("lifeboat-onshape.log")),
+        state,
+        journal.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Path::file_name)
+    .map(|name| name_key::key(&name.to_string_lossy()))
+    .collect()
+}
+
+pub(crate) fn save(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    tab: &Value,
+    opts: &Options,
+) -> Result<(PathBuf, u64), String> {
+    let eid = tab["id"].as_str().filter(|id| !id.is_empty()).ok_or(
+        "Onshape did not identify the uploaded file. Open it in Onshape to check that it loads, then try again.",
+    )?;
+    let (stem, extension) = file_name(tab["name"].as_str().unwrap_or("file"));
+    let own = own_names(opts);
+    let path = loop {
+        let path = f.output_file(&opts.out_dir, &stem, extension.as_deref())?;
+        let key = name_key::key(&path.file_name().unwrap_or_default().to_string_lossy());
+        if !own.contains(&key) {
+            break path;
+        }
+    };
+    let mut pending = PendingFile::new(&path).map_err(bundle::save_error)?;
+    f.download(
+        &format!(
+            "/blobelements/d/{}/{}/{}/e/{eid}",
+            link.document_id, link.kind, link.workspace_or_version_id
+        ),
+        pending.file(),
+    )
+    .map_err(|e| {
+        // Keep Onshape's own refusals as they are: the caller tells them apart by their text.
+        if e.starts_with("Could not save the download") {
+            bundle::save_error(e)
+        } else {
+            e
+        }
+    })?;
+    let size = pending.file().metadata().map_err(bundle::save_error)?.len();
+    f.check()?;
+    pending.commit_new(&path).map_err(bundle::save_error)?;
+    Ok((path, size))
+}
+
+/// A short fixed-form word for a tab's type, safe for the log.
+pub(crate) fn tab_type(tab: &Value) -> String {
+    let kind = tab["elementType"].as_str().unwrap_or("");
+    let known = match kind {
+        "FEATURESTUDIO" => "feature_studio",
+        "VARIABLESTUDIO" => "variable_studio",
+        "BILLOFMATERIALS" => "bill_of_materials",
+        "APPLICATION"
+            if tab["dataType"]
+                .as_str()
+                .is_some_and(|data| data.ends_with("/drawing")) =>
+        {
+            "drawing"
+        }
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.into();
+    }
+    let word: String = kind
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
+    if word.is_empty() {
+        "unknown".into()
+    } else {
+        word.to_ascii_lowercase()
+    }
+}
+
+/// "2 drawing tabs and 1 feature studio tab", or empty when everything was saved.
+pub fn not_saved_text(counts: &std::collections::BTreeMap<String, usize>) -> String {
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|(kind, count)| {
+            format!(
+                "{count} {} tab{}",
+                kind.replace('_', " "),
+                if *count == 1 { "" } else { "s" }
+            )
+        })
+        .collect();
+    let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
+    join_list(&parts, "and")
+}

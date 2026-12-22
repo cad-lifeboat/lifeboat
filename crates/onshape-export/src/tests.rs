@@ -127,6 +127,7 @@ fn resume_and_atomic() {
             microversion: "old".into(),
             path: output.clone(),
             step_path: None,
+            uploaded: false,
         }],
     )
     .unwrap();
@@ -421,6 +422,7 @@ fn event_json_contract() {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                not_saved: Default::default(),
             },
             "finished",
         ),

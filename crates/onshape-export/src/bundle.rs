@@ -83,6 +83,30 @@ impl OutputNames {
             n += 1;
         }
     }
+
+    /// A free name for one file saved as it is.
+    pub(crate) fn output_file(&mut self, stem: &str, extension: Option<&str>) -> PathBuf {
+        // These share a stem with a bundle or its STEP file, so they keep the pair's rule.
+        if let Some(extension) = extension.filter(|e| {
+            ["onshape-bundle", "step"]
+                .iter()
+                .any(|own| e.eq_ignore_ascii_case(own))
+        }) {
+            return self.output_path(stem, extension);
+        }
+        let suffix = extension.map(|e| format!(".{e}")).unwrap_or_default();
+        let mut name = format!("{stem}{suffix}");
+        let mut n = 2;
+        loop {
+            // A file that another program added after the listing counts as taken too.
+            let added = std::fs::symlink_metadata(self.dir.join(&name)).is_ok();
+            if !added && self.keys.insert(name_key::key(&name)) {
+                return self.dir.join(name);
+            }
+            name = format!("{stem} ({n}){suffix}");
+            n += 1;
+        }
+    }
 }
 
 #[cfg(test)]

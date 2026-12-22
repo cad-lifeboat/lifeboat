@@ -195,6 +195,9 @@
         },
         "halted": {
           "type": "string"
+        },
+        "not_saved": {
+          "type": "object"
         }
       },
       "required": [

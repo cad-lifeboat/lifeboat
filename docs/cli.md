@@ -8,7 +8,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 |---|---|
 | `--out DIR` | The folder to save into. |
 | `--links-file FILE` | Reads the links from a file, one per line. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized, but assemblies are exported again. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies and uploaded files are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
@@ -33,7 +33,8 @@ or opening a browser:
 
 - each `.onshape-bundle` has an intact end record and zip directory;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
-- no recorded file is missing, or a different size from when it was saved.
+- no recorded file is missing, or a different size from when it was saved. This is the only check for
+  uploaded files (PDFs, images, and so on), whatever their name says.
 
 It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
@@ -70,9 +71,13 @@ finished summary (or the requested help or version).
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
-| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `signed_out`, `network`, or `other`. It is absent when the run was not halted or was stopped by the person.
+
+`not_saved` counts the tabs left out because the exporter does not save their type, per type, for example
+`{"drawing": 2, "feature_studio": 1}`. With `--no-step`, assemblies are counted here too. They are not failures.
+Plain mode adds them to the last line.
 
 `renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 
@@ -92,7 +97,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
-Use `--state FILE` to skip unchanged assemblies too.
+Use `--state FILE` to skip unchanged assemblies and uploaded files too.
 
 ## Error reasons
 

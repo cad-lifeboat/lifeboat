@@ -8,7 +8,7 @@ CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two bu
   add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
   one step you do in Fusion yourself, and tells you when the add-in is on. The export itself runs
   inside Fusion.
-- **Onshape**: saves your Onshape Part Studios and assemblies through Chrome or Edge, with no API key.
+- **Onshape**: saves your Onshape Part Studios, assemblies, and uploaded files. It works through Chrome or Edge and needs no API key.
   Sign in in the browser window CAD Lifeboat opens, including through your company’s single sign-on
   if needed.
   If you close its Onshape tab, it opens a new one and carries on; closing the whole window stops the export.
@@ -55,8 +55,8 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
-Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio
-or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
+assembly, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
@@ -75,8 +75,10 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume** starts the same export again and skips unchanged items already saved.
 - A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
-- `lifeboat-onshape.log` in the output folder lists every Part Studio and assembly with its result,
+- `lifeboat-onshape.log` in the output folder lists every Part Studio, assembly, and uploaded file with its result,
   and the reason when it failed.
+- Uploaded files (PDFs, images, spreadsheets, CAD files) are saved unchanged under their own names. Tabs of
+  other types, such as drawings, feature studios, and variable studios, are not saved: the end message and the log count them per type.
 - An assembly's STEP is waited for up to ten minutes. If one fails, check that you can open every document it uses.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.

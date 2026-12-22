@@ -229,7 +229,7 @@ fn prepare_output(out: &std::path::Path) -> Result<(), String> {
 fn plain_event(e: &Event) -> String {
     match e {
         Event::Step { text } => text.clone(),
-        Event::Progress { n, total } => format!("{n}/{total} Part Studios done"),
+        Event::Progress { n, total } => format!("{n}/{total} tabs done"),
         Event::Request { count } => format!("Request {count}"),
         Event::Allowance { remaining, .. } => {
             format!("Onshape daily allowance remaining: {remaining}")
@@ -243,8 +243,15 @@ fn plain_event(e: &Event) -> String {
             saved,
             failed,
             stopped,
+            not_saved,
             ..
-        } => format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}"),
+        } => {
+            let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
+            if !not_saved.is_empty() {
+                line += &format!(", not saved: {}", onshape_export::not_saved_text(not_saved));
+            }
+            line
+        }
     }
 }
 fn exit_code(
@@ -536,6 +543,7 @@ fn main() {
             renamed: 0,
             stopped: false,
             halted: None,
+            not_saved: Default::default(),
         });
         let line = if json {
             finished_line(&event, code)
@@ -578,6 +586,7 @@ mod tests {
             renamed: 0,
             stopped: false,
             halted: None,
+            not_saved: Default::default(),
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -612,6 +621,7 @@ mod tests {
                 renamed: 0,
                 stopped: true,
                 halted: Some("limit"),
+                not_saved: [("drawing".to_owned(), 2)].into(),
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -644,6 +654,8 @@ mod tests {
             if kind == "finished" {
                 assert_eq!(value["exit_code"], 130);
                 assert_eq!(value["halted"], "limit");
+                assert_eq!(value["not_saved"]["drawing"], 2);
+                assert!(plain_event(&event).ends_with(", not saved: 2 drawing tabs"));
             }
         }
     }
@@ -935,6 +947,7 @@ mod tests {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                not_saved: Default::default(),
             },
         ];
         let types = [

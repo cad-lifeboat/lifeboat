@@ -111,6 +111,7 @@ fn every_event_matches_the_documented_schema() {
             failed: 3,
             stopped: false,
             halted: Some("limit"),
+            not_saved: [("drawing".to_owned(), 2)].into(),
         },
         Event::Finished {
             renamed: 0,
@@ -119,6 +120,7 @@ fn every_event_matches_the_documented_schema() {
             failed: 0,
             stopped: true,
             halted: None,
+            not_saved: Default::default(),
         },
     ];
     for event in events {

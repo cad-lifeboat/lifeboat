@@ -155,6 +155,7 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
             .ok_or_else(|| UNREADABLE.to_owned())?;
         let step = row.get("step_path").and_then(Value::as_str);
         let size = row.get("file_size").and_then(Value::as_u64);
+        let uploaded = row.get("uploaded").and_then(Value::as_bool) == Some(true);
         for (path, size) in [(Some(path), size), (step, None)] {
             let Some(path) = path.map(PathBuf::from) else {
                 continue;
@@ -170,6 +171,9 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
             };
             if !meta.is_file() || size.is_some_and(|size| size != meta.len()) {
                 report.changed += 1;
+            } else if uploaded {
+                // The person's own file: only its presence and size can be checked.
+                continue;
             } else if has_extension(&path, "onshape-bundle") {
                 if !bundle::valid_tail(&path) || !valid_directory(&path) {
                     report.bad_bundles += 1;

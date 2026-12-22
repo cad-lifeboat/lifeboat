@@ -830,6 +830,51 @@ pub struct Request {
     pub wait_for_allowance: bool,
 }
 
+/// What a finished job wrote: Part Studios, then assemblies and uploaded files. A STEP file beside
+/// its bundle is the same Part Studio.
+fn saved_sentence(saved: Option<&Value>) -> String {
+    let paths: Vec<&Path> = saved
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(Path::new)
+        .collect();
+    let is = |path: &Path, wanted: &str| path.extension().is_some_and(|e| e == wanted);
+    let bundles: std::collections::HashSet<&Path> = paths
+        .iter()
+        .copied()
+        .filter(|path| is(path, "onshape-bundle"))
+        .collect();
+    let others = paths
+        .iter()
+        .filter(|path| {
+            !is(path, "onshape-bundle")
+                && !(is(path, "step")
+                    && bundles.contains(path.with_extension("onshape-bundle").as_path()))
+        })
+        .count();
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let n = bundles.len();
+    let studios = format!("Saved {n} Part Studio{}", plural(n));
+    if others == 0 {
+        format!("{studios}.")
+    } else {
+        format!("{studios} and {others} other file{}.", plural(others))
+    }
+}
+
+/// " Not saved: 2 drawing tabs." from a `finished` event, or empty when nothing was left out.
+fn not_saved_sentence(event: &Value) -> String {
+    let counts: std::collections::BTreeMap<String, usize> =
+        serde_json::from_value(event["not_saved"].clone()).unwrap_or_default();
+    if counts.is_empty() {
+        String::new()
+    } else {
+        format!(" Not saved: {}.", onshape_export::not_saved_text(&counts))
+    }
+}
+
 /// Claim the oldest pending job and run it. Returns the finished status, or None when there was
 /// nothing to do (or someone else claimed it first).
 pub fn run_next(
@@ -929,10 +974,14 @@ pub fn run_next(
     // Notification can let the requester cancel before the exporter starts.
     let cancel = Arc::new(AtomicBool::new(cancel_file.exists()));
     let status = Mutex::new(status);
+    let not_saved = Mutex::new(String::new());
     let result = {
         let events = |event: Value| {
             if cancel_file.exists() {
                 cancel.store(true, Ordering::SeqCst);
+            }
+            if event["type"] == "finished" {
+                *not_saved.lock().unwrap() = not_saved_sentence(&event);
             }
             let mut status = status.lock().unwrap();
             status.apply(&event);
@@ -962,6 +1011,7 @@ pub fn run_next(
         })
     };
     let mut status = status.into_inner().unwrap();
+    let not_saved = not_saved.into_inner().unwrap();
     let canceled = cancel.load(Ordering::SeqCst) || cancel_file.exists();
     match result {
         _ if canceled => status.finish(
@@ -970,26 +1020,16 @@ pub fn run_next(
             "Canceled. The documents saved so far are kept.",
         ),
         Ok(()) => {
-            let n = status
-                .value
-                .get("saved")
-                .and_then(Value::as_array)
-                .map(|saved| {
-                    saved
-                        .iter()
-                        .filter(|p| p.as_str().is_some_and(|p| p.ends_with(".onshape-bundle")))
-                        .count()
-                })
-                .unwrap_or(0);
-            status.finish(
-                State::Done,
-                None,
-                &format!("Saved {n} Part Studio{}.", if n == 1 { "" } else { "s" }),
-            );
+            let saved = saved_sentence(status.value.get("saved"));
+            status.finish(State::Done, None, &format!("{saved}{not_saved}"));
         }
         Err(message) => match message.strip_prefix(onshape_export::LIMIT_REACHED) {
             Some(plain) => status.finish_limit(plain),
-            None => status.finish(State::Failed, Some("error"), &message),
+            None => status.finish(
+                State::Failed,
+                Some("error"),
+                &format!("{message}{not_saved}"),
+            ),
         },
     }
     *agent.busy.lock().unwrap() = None;
@@ -1001,6 +1041,39 @@ pub fn run_next(
 #[cfg(test)]
 mod regression_tests {
     use super::*;
+
+    #[test]
+    fn end_message_counts_other_files_and_tabs_left_out() {
+        for (paths, expected) in [
+            (json!([]), "Saved 0 Part Studios."),
+            (
+                json!(["/o/A.onshape-bundle", "/o/A.step"]),
+                "Saved 1 Part Studio.",
+            ),
+            (
+                json!([
+                    "/o/A.onshape-bundle",
+                    "/o/A.step",
+                    "/o/B.step",
+                    "/o/manual.pdf"
+                ]),
+                "Saved 1 Part Studio and 2 other files.",
+            ),
+            (
+                json!(["/o/manual.pdf"]),
+                "Saved 0 Part Studios and 1 other file.",
+            ),
+        ] {
+            assert_eq!(saved_sentence(Some(&paths)), expected);
+        }
+        assert_eq!(not_saved_sentence(&json!({"type":"finished"})), "");
+        assert_eq!(
+            not_saved_sentence(
+                &json!({"type":"finished", "not_saved":{"drawing":2,"feature_studio":1}})
+            ),
+            " Not saved: 2 drawing tabs and 1 feature studio tab."
+        );
+    }
     #[test]
     fn exclusive_claim_has_one_winner_under_race() {
         let temp = tempfile::tempdir().unwrap();

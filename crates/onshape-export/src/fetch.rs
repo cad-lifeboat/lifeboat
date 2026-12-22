@@ -240,14 +240,21 @@ impl<'a> Fetcher<'a> {
         stem: &str,
         extension: &str,
     ) -> Result<PathBuf, String> {
+        Ok(self.names(dir)?.output_path(stem, extension))
+    }
+    pub(crate) fn output_file(
+        &mut self,
+        dir: &Path,
+        stem: &str,
+        extension: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Ok(self.names(dir)?.output_file(stem, extension))
+    }
+    fn names(&mut self, dir: &Path) -> Result<&mut bundle::OutputNames, String> {
         if self.output_names.is_none() {
             self.output_names = Some(bundle::OutputNames::new(dir)?);
         }
-        Ok(self
-            .output_names
-            .as_mut()
-            .unwrap()
-            .output_path(stem, extension))
+        Ok(self.output_names.as_mut().unwrap())
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.check()?;
