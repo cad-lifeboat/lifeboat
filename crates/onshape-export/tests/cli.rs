@@ -162,7 +162,7 @@ fn help_documents_exit_codes() {
     let help = String::from_utf8(out.stdout).unwrap();
     for code in [
         "0 done",
-        "1 some",
+        "1 not everything",
         "2 invalid",
         "3 sign",
         "4 browser",
