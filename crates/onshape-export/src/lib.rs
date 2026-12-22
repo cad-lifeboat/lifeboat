@@ -14,6 +14,7 @@ mod assembly;
 mod browser;
 mod bundle;
 mod disk;
+mod documents;
 mod fetch;
 mod links;
 mod name_key;
@@ -53,6 +54,17 @@ pub enum Event {
         dropping_fast: bool,
     },
     SignInNeeded,
+    /// The account's document list was read to its end: counts only, before anything is exported.
+    Listed {
+        /// Documents to export.
+        documents: usize,
+        /// Left out because another account owns them.
+        not_owned: usize,
+        /// Left out because they are in the trash.
+        trashed: usize,
+        /// Entries that are not documents themselves.
+        folders: usize,
+    },
     Paused {
         until: String,
     },
@@ -133,6 +145,7 @@ enum HaltCode {
     DiskFull,
     SignedOut,
     Network,
+    ListIncomplete,
     Other,
 }
 impl HaltCode {
@@ -154,6 +167,7 @@ impl HaltCode {
             Self::DiskFull => "disk_full",
             Self::SignedOut => "signed_out",
             Self::Network => "network",
+            Self::ListIncomplete => "list_incomplete",
             Self::Other => "other",
         }
     }
@@ -183,6 +197,8 @@ impl Summary {
             "the output disk is full. Free some space or choose another folder."
         } else if error == disk::UNAVAILABLE {
             "the output folder was no longer available. Reconnect the disk or network folder."
+        } else if error.starts_with(documents::NO_WORKSPACE) {
+            "Onshape's list gave no workspace for the document. Open it in Onshape and export it with its link."
         } else if error.starts_with(fetch::NOT_FOUND) {
             "Onshape couldn't find the document. The link may be wrong, the document may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check."
         } else if error.contains("refused access") {
@@ -240,8 +256,35 @@ fn browser_running(p: &Path) -> bool {
             .is_ok()
         })
 }
+/// What to export.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Links(&'a [String]),
+    /// Every document the signed-in account owns. Called with their number before the export
+    /// starts; false ends the run without exporting.
+    Owned(&'a dyn Fn(usize) -> bool),
+}
 pub fn export(
     links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+) -> Result<Summary, String> {
+    export_in_browser(Source::Links(links), opts, events, cancel)
+}
+/// Export every document the signed-in account owns. `confirm` gets the number of documents once
+/// the whole list is read; nothing is exported when it returns false. It may block, and should
+/// then return when `cancel` is set. It is not called for an empty list.
+pub fn export_all(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    confirm: &dyn Fn(usize) -> bool,
+) -> Result<Summary, String> {
+    export_in_browser(Source::Owned(confirm), opts, events, cancel)
+}
+fn export_in_browser(
+    source: Source<'_>,
     opts: &Options,
     events: &dyn Fn(Event),
     cancel: Arc<AtomicBool>,
@@ -275,7 +318,15 @@ pub fn export(
             opts.window_geometry,
         )?;
         let mut tab = browser.tab()?;
-        export_with_transport(links, opts, events, cancel, &mut tab, &SystemClock)
+        export_source(
+            source,
+            opts,
+            events,
+            cancel,
+            &mut tab,
+            &SystemClock,
+            &disk::available,
+        )
     })();
     if let Err(e) = &result {
         events(Event::Error { plain: e.clone() });
@@ -310,10 +361,50 @@ pub fn export_with_transport(
     )
 }
 
+/// [`export_all`] with an injectable browser request and time interface.
+pub fn export_all_with_transport(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    confirm: &dyn Fn(usize) -> bool,
+) -> Result<Summary, String> {
+    export_source(
+        Source::Owned(confirm),
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        &disk::available,
+    )
+}
+
 /// Export with an injectable free-space probe, in bytes available to this user.
 #[allow(clippy::too_many_arguments)]
 pub fn export_with_free_space(
     links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    free_space: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<Summary, String> {
+    export_source(
+        Source::Links(links),
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        free_space,
+    )
+}
+
+fn export_source(
+    source: Source<'_>,
     opts: &Options,
     events: &dyn Fn(Event),
     cancel: Arc<AtomicBool>,
@@ -371,7 +462,63 @@ pub fn export_with_free_space(
             events(Event::Step { text: text.into() });
         }
         resume::recover(&opts.out_dir, &mut state);
-        let mut groups: Vec<(String, Vec<Link>)> = Vec::new();
+        // A document's name is known when it comes from the account's list, which saves a request.
+        let mut groups: Vec<(String, Vec<(Link, Option<String>)>)> = Vec::new();
+        let links = match source {
+            Source::Links(links) => links,
+            Source::Owned(confirm) => {
+                f.use_host(documents::LIST_HOST)?;
+                f.wait_for_sign_in(false)?;
+                events(Event::Step {
+                    text: "Reading the list of your documents…".into(),
+                });
+                let list = match documents::list_owned(&mut f) {
+                    Ok(list) => list,
+                    Err(e) if e.starts_with(documents::LIST_CUT_OFF) => {
+                        halt_code = HaltCode::ListIncomplete;
+                        summary.halted = Some(e.clone());
+                        events(Event::Error { plain: e });
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                };
+                events(Event::Listed {
+                    documents: list.documents.len(),
+                    not_owned: list.not_owned,
+                    trashed: list.trashed,
+                    folders: list.folders,
+                });
+                if list.documents.is_empty() || !confirm(list.documents.len()) {
+                    return Ok(());
+                }
+                f.check()?;
+                let mut group = Vec::new();
+                for document in list.documents {
+                    if let Some(link) = document.link {
+                        group.push((link, Some(document.name)));
+                        continue;
+                    }
+                    let e = format!(
+                        "{} {}. Open it in Onshape and export it with its link.",
+                        documents::NO_WORKSPACE,
+                        document.name
+                    );
+                    item_log(
+                        &mut log.borrow_mut(),
+                        clock,
+                        (documents::LIST_HOST, &document.id, ""),
+                        "failed",
+                        None,
+                        clock.now(),
+                    )?;
+                    summary.failed += 1;
+                    summary.record_failure(&e);
+                    events(Event::Error { plain: e });
+                }
+                groups.push((documents::LIST_HOST.into(), group));
+                &[]
+            }
+        };
         for raw in links {
             let Some(link) = parse_link(raw) else {
                 summary.failed += 1;
@@ -391,9 +538,9 @@ pub fn export_with_free_space(
                 continue;
             };
             if let Some((_, group)) = groups.iter_mut().find(|(host, _)| host == &link.host) {
-                group.push(link);
+                group.push((link, None));
             } else {
-                groups.push((link.host.clone(), vec![link]));
+                groups.push((link.host.clone(), vec![(link, None)]));
             }
         }
         let mut skipped_assemblies = false;
@@ -401,8 +548,14 @@ pub fn export_with_free_space(
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
             let mut work = Vec::new();
-            for link in group {
+            let documents = group.len();
+            for (n, (link, known_name)) in group.into_iter().enumerate() {
                 let started = clock.now();
+                if matches!(source, Source::Owned(_)) {
+                    events(Event::Step {
+                        text: format!("Looking at document {} of {documents}…", n + 1),
+                    });
+                }
                 let found = (|| -> Result<_, String> {
                     let mid = if link.kind == "m" {
                         link.workspace_or_version_id.clone()
@@ -420,12 +573,16 @@ pub fn export_with_free_space(
                             .ok_or("Onshape did not provide a document revision. Open the document in Onshape to check access, then try again.")?
                             .to_owned()
                     };
-                    let name =
-                        f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
-                            ["name"]
-                            .as_str()
-                            .unwrap_or("onshape")
-                            .to_owned();
+                    let name = match known_name {
+                        Some(name) => name,
+                        None => {
+                            f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
+                                ["name"]
+                                .as_str()
+                                .unwrap_or("onshape")
+                                .to_owned()
+                        }
+                    };
                     let tabs = list_elements(&mut f, &link, &mid)?;
                     Ok((mid, name, tabs))
                 })();
@@ -1072,6 +1229,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosts_tests;
+
+#[cfg(test)]
+mod all_documents_tests;
 
 #[cfg(test)]
 mod listing_tests {

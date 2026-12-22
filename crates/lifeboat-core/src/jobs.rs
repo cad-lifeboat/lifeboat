@@ -355,6 +355,7 @@ impl Job {
             step: self.step,
             slow: self.slow,
             wait_for_allowance: false,
+            all_documents: false,
         }
     }
 }
@@ -828,6 +829,9 @@ pub struct Request {
     /// Wait longer between requests to Onshape (6 s instead of 2 s).
     pub slow: bool,
     pub wait_for_allowance: bool,
+    /// Every document the signed-in account owns, instead of `documents`. Only the window asks
+    /// for this: a job always names its documents.
+    pub all_documents: bool,
 }
 
 /// Claim the oldest pending job and run it. Returns the finished status, or None when there was

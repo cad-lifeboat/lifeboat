@@ -11,7 +11,7 @@ Placeholders in angle brackets stand for real values. No real names appear here.
 | Caller | State file |
 | --- | --- |
 | Lifeboat app | `<output folder>/.onshape-export-state.json` |
-| `onshape-export` command | None unless you pass `--state FILE`. The command has no default path. |
+| `onshape-export` command | None unless you pass `--state FILE`. The command has no default path for links. With `--all` it uses `<output folder>/.onshape-export-state.json`, like the app. |
 
 Beside the state file, at the same path plus a suffix:
 

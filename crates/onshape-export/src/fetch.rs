@@ -126,6 +126,8 @@ pub struct Fetcher<'a> {
     holds: std::collections::HashMap<String, SystemTime>,
     /// " (Name)" of the signed-in account, from the sign-in check, or empty when unknown.
     account: String,
+    /// The signed-in account's id, from the same check, or None when unknown.
+    pub(crate) user_id: Option<String>,
 }
 impl<'a> Fetcher<'a> {
     pub fn new(
@@ -158,6 +160,7 @@ impl<'a> Fetcher<'a> {
             allowances: Default::default(),
             holds: Default::default(),
             account: String::new(),
+            user_id: None,
         }
     }
     /// When to try again after stopping at the reserve: that answer carries no reset time. The
@@ -501,6 +504,7 @@ impl<'a> Fetcher<'a> {
             let body = self.text("GET", "/users/sessioninfo", "", None)?;
             if !body.trim().is_empty() {
                 self.account = account_label(&body);
+                self.user_id = account_id(&body);
                 return Ok(());
             }
             if !announced {
@@ -531,6 +535,14 @@ fn account_label(body: &str) -> String {
         })
         .map(|name| format!(" ({name})"))
         .unwrap_or_default()
+}
+
+/// The account's id from a sessioninfo answer, when it has one.
+fn account_id(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["id"].as_str().map(|id| id.trim().to_owned()))
+        .filter(|id| !id.is_empty())
 }
 
 pub(crate) fn not_found_message(path: &str, account: &str) -> String {

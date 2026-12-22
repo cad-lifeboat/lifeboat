@@ -3,11 +3,13 @@
 `onshape-export --out DIR LINK...` or `onshape-export --out DIR --links-file FILE` (one link per line; blank lines are ignored)
 exports Onshape documents from a terminal. Each link stands alone, without other text around it. The
 command has its own browser profile, so sign in once here too, even if you already did in the app.
+`onshape-export --all --out DIR` exports every document you own instead: see [All documents you own](#all-documents-you-own).
 
 | Option | What it does |
 |---|---|
 | `--out DIR` | The folder to save into. |
 | `--links-file FILE` | Reads the links from a file, one per line. |
+| `--all` | Exports every document the signed-in account owns, instead of links. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized, but assemblies are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Off by default; Ctrl-C still stops it. |
@@ -24,6 +26,23 @@ present, the first one wins. Links files must be readable text files containing
 at least one link. `--out` must name a folder, not a file.
 
 The state file is for `onshape-export` itself; its contents may change between versions. See [the state file guide](onshape-state.md) for where it lives, what is safe to delete, and moving an output folder.
+
+## All documents you own
+
+`onshape-export --all --out DIR` reads your account's document list, prints the number of documents, and
+exports them. It cannot be combined with links or `--links-file`.
+
+- It covers your own documents on `cad.onshape.com`. Documents in the trash are left out. So are
+  documents owned by another account or by a company: paste their links to export them. All are counted. Folder entries are
+  counted too. A document inside a folder is exported when Onshape lists it by itself.
+- If the list cannot be read to its end, the command says so and exports nothing (`halted` is
+  `list_incomplete`).
+- One document that fails does not stop the rest. The usual stops still apply.
+- Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
+  what is saved and pick up new documents.
+- Each run first asks about every document, two requests each, before it saves anything. A large account can
+  take several days of Onshape's daily allowance. Use `--wait-for-allowance` for one: without it, a run that
+  uses up the allowance on those first requests starts them over next time.
 
 ## Checking a folder
 
@@ -66,13 +85,14 @@ finished summary (or the requested help or version).
 | `allowance` | `day` (UTC date), `remaining` (integer), `low`, `dropping_fast` (booleans); only when the header is present |
 | `request` | `count` (integer: requests sent, retries included) |
 | `sign_in_needed` | none |
+| `listed` | `documents`, `not_owned`, `trashed`, `folders` (integers); once, only with `--all`, before the export starts |
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted) |
 
-`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `signed_out`, `network`, or `other`. It is absent when the run was not halted or was stopped by the person.
+`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `signed_out`, `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 

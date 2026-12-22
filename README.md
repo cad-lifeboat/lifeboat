@@ -57,6 +57,9 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio
 or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+Or check **All documents I own** to export everything your account owns on `cad.onshape.com`. CAD Lifeboat
+shows the number of documents first and starts when you confirm. A large account can take several days of
+Onshape's daily allowance.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
@@ -108,7 +111,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports every document you own. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building

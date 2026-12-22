@@ -66,11 +66,14 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--all | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
 FILE contains one Onshape document link per line; blank lines are ignored.
+--all exports every document you own on cad.onshape.com, instead of links. It prints
+their number first. A large account can take several days of Onshape's daily allowance:
+add --wait-for-allowance to carry on by itself. The state file defaults to the app's in DIR.
 Missing output folders are created. -- ends options before links.
 --help (-h) and --version (-V) exit successfully anywhere before --.
 Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
@@ -96,6 +99,8 @@ enum Command {
         json: bool,
         save_step: bool,
         wait_for_allowance: bool,
+        /// Every document the account owns; `links` is then empty.
+        all: bool,
         links: Vec<String>,
     },
 }
@@ -139,6 +144,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let mut verify = None;
     let mut wait_for_allowance = false;
+    let mut all = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
@@ -172,6 +178,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 }
             }
             "--wait-for-allowance" => wait_for_allowance = true,
+            "--all" if all => return Err("Pass --all only once.".into()),
+            "--all" => all = true,
             "--json" if json => return Err("Pass --json only once.".into()),
             "--json" => json = true,
             "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
@@ -187,6 +195,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || !links.is_empty()
             || !save_step
             || wait_for_allowance
+            || all
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -197,6 +206,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         });
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
+    if all && (file.is_some() || !links.is_empty()) {
+        return Err("Use either --all or document links.".into());
+    }
     if let Some(file) = file {
         if !links.is_empty() {
             return Err("Use either --links-file or command-line links.".into());
@@ -209,8 +221,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         validate_lines(&links.join("\n"), &mut validated)?;
         links = validated;
     }
-    if links.is_empty() {
+    if links.is_empty() && !all {
         return Err("Provide at least one Onshape document link.".into());
+    }
+    // A run this long is meant to be repeated, and without a state file every repeat would
+    // export all assemblies again. Links keep having no default.
+    if all && state.is_none() {
+        state = Some(out.join(STATE_FILE));
     }
     Ok(Command::Export {
         out,
@@ -219,6 +236,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         json,
         save_step,
         wait_for_allowance,
+        all,
         links,
     })
 }
@@ -235,6 +253,24 @@ fn plain_event(e: &Event) -> String {
             format!("Onshape daily allowance remaining: {remaining}")
         }
         Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
+        Event::Listed {
+            documents,
+            not_owned,
+            trashed,
+            folders,
+        } => {
+            let mut text = format!("Documents you own: {documents}.");
+            for (count, what) in [
+                (not_owned, "owned by another account"),
+                (trashed, "in the trash"),
+                (folders, "folders"),
+            ] {
+                if *count > 0 {
+                    text.push_str(&format!(" Left out, {what}: {count}."));
+                }
+            }
+            text
+        }
         Event::Paused { until } => format!("Paused until {until}"),
         Event::Saved { path } => format!("Saved {}", path.display()),
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
@@ -329,6 +365,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         json,
         save_step,
         wait_for_allowance,
+        all,
         links,
     } = command
     else {
@@ -367,38 +404,40 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let sign_in = std::cell::Cell::new(false);
     let output_error = std::cell::Cell::new(None);
     let output_cancel = cancel.clone();
-    let result = onshape_export::export(
-        &links,
-        &opts,
-        &|e| {
-            match &e {
-                Event::SignInNeeded => sign_in.set(true),
-                Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),
-                _ => {}
+    let on_event = |e: Event| {
+        match &e {
+            Event::SignInNeeded => sign_in.set(true),
+            Event::Progress { .. } | Event::Saved { .. } | Event::Listed { .. } => {
+                sign_in.set(false)
             }
-            if matches!(&e, Event::Finished { .. }) {
-                *terminal.borrow_mut() = Some(e);
-                return;
+            _ => {}
+        }
+        if matches!(&e, Event::Finished { .. }) {
+            *terminal.borrow_mut() = Some(e);
+            return;
+        }
+        if output_error.get().is_none() {
+            let line = if json {
+                json_event(&e)
+            } else {
+                plain_event(&e)
+            };
+            let written = if json {
+                write_line(&mut io::stdout().lock(), &line)
+            } else {
+                write_line(&mut io::stderr().lock(), &line)
+            };
+            if let Err(error) = written {
+                output_error.set(Some(error.kind()));
+                output_cancel.store(true, Ordering::Relaxed);
             }
-            if output_error.get().is_none() {
-                let line = if json {
-                    json_event(&e)
-                } else {
-                    plain_event(&e)
-                };
-                let written = if json {
-                    write_line(&mut io::stdout().lock(), &line)
-                } else {
-                    write_line(&mut io::stderr().lock(), &line)
-                };
-                if let Err(error) = written {
-                    output_error.set(Some(error.kind()));
-                    output_cancel.store(true, Ordering::Relaxed);
-                }
-            }
-        },
-        cancel,
-    );
+        }
+    };
+    let result = if all {
+        onshape_export::export_all(&opts, &on_event, cancel, &|_| true)
+    } else {
+        onshape_export::export(&links, &opts, &on_event, cancel)
+    };
     finished.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     if let Some(kind) = output_error.get() {
@@ -595,6 +634,12 @@ mod tests {
             Event::Progress { n: 1, total: 2 },
             Event::Request { count: 3 },
             Event::SignInNeeded,
+            Event::Listed {
+                documents: 4,
+                not_owned: 3,
+                trashed: 2,
+                folders: 1,
+            },
             Event::Paused {
                 until: "2026-12-16T12:00:00Z".into(),
             },
@@ -725,6 +770,55 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn all_documents_takes_no_links_and_keeps_progress_in_the_folder() {
+        let cwd = std::env::current_dir().unwrap();
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                all, links, state, ..
+            } => (all, links.len(), state),
+            _ => panic!("export"),
+        };
+        assert_eq!(
+            export(&["--all", "--out", "out"]),
+            (true, 0, Some(cwd.join("out").join(STATE_FILE)))
+        );
+        assert_eq!(
+            export(&["--out", "out", "--state", "s", "--all"]),
+            (true, 0, Some(cwd.join("s")))
+        );
+        assert_eq!(export(&["--out", "out", LINK]), (false, 1, None));
+        for bad in [
+            vec!["--all"],
+            vec!["--all", "--all", "--out", "out"],
+            vec!["--all", "--out", "out", LINK],
+            vec!["--all", "--out", "out", "--", LINK],
+            vec!["--all", "--out", "out", "--links-file", "absent"],
+            vec!["--verify", "out", "--all"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        let error = args(&["--all", "--out", "out", LINK]).unwrap_err();
+        assert!(error.contains("--all"));
+    }
+
+    #[test]
+    fn listed_text_names_only_what_was_left_out() {
+        let text = |not_owned, trashed, folders| {
+            plain_event(&Event::Listed {
+                documents: 7,
+                not_owned,
+                trashed,
+                folders,
+            })
+        };
+        assert_eq!(text(0, 0, 0), "Documents you own: 7.");
+        assert_eq!(
+            text(2, 0, 1),
+            "Documents you own: 7. Left out, owned by another account: 2. Left out, folders: 1."
+        );
     }
 
     #[test]
@@ -916,6 +1010,12 @@ mod tests {
             Event::Progress { n: 1, total: 2 },
             Event::Request { count: 3 },
             Event::SignInNeeded,
+            Event::Listed {
+                documents: 4,
+                not_owned: 3,
+                trashed: 2,
+                folders: 1,
+            },
             Event::Paused {
                 until: "later".into(),
             },
@@ -942,6 +1042,7 @@ mod tests {
             "progress",
             "request",
             "sign_in_needed",
+            "listed",
             "paused",
             "saved",
             "no_step",

@@ -98,6 +98,34 @@
       ]
     },
     {
+      "title": "listed",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "listed"
+        },
+        "documents": {
+          "type": "integer"
+        },
+        "not_owned": {
+          "type": "integer"
+        },
+        "trashed": {
+          "type": "integer"
+        },
+        "folders": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "documents",
+        "not_owned",
+        "trashed",
+        "folders"
+      ]
+    },
+    {
       "title": "paused",
       "type": "object",
       "properties": {

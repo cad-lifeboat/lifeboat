@@ -265,6 +265,7 @@ fn main() {
             onshape::onshape_history,
             onshape::onshape_available,
             onshape::onshape_start,
+            onshape::onshape_confirm,
             onshape::onshape_stop,
             onshape::onshape_forget_sign_in,
         ])

@@ -713,6 +713,104 @@ test('submit sends links split by line, the folder and the STEP choice', async (
   assert.equal(requests[0].slow, false);
 });
 
+test('All documents I own replaces the links, shows its note, and leaves link requests unchanged', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  assert.match(html, /id="o-all" type="checkbox"[^>]*> All documents I own/);
+  assert.match(html, /id="o-all-hint" class="hint" hidden>[^<]*several days/);
+  a.el('o-links').value = 'https://a';
+  a.el('o-folder').value = '/out';
+  await submit();
+  assert.equal('allDocuments' in requests[0], false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-links-field').hidden, true);
+  assert.equal(a.el('o-all-hint').hidden, false);
+  await submit();
+  assert.deepEqual(requests[1].links, []);
+  assert.equal(requests[1].allDocuments, true);
+  assert.equal('confirmed' in requests[1], false);
+  a.el('o-again').click();
+  assert.equal(a.el('o-all').checked, false);
+  assert.equal(a.el('o-links-field').hidden, false);
+  assert.equal(a.el('o-all-hint').hidden, true);
+});
+
+test('the document count waits for a confirm, and Resume does not ask again', async () => {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return {}; });
+  a.run("show('onshape')");
+  await a.run("startOnshape({links:[], outputDir:'/out', allDocuments:true})");
+  a.run("handleEvent({type:'listed', documents:12, not_owned:2, trashed:0, folders:1})");
+  a.run("handleEvent({type:'confirm_needed', documents:12})");
+  assert.match(a.el('o-step-text').textContent, /You own 12 documents on cad\.onshape\.com\. Left out: 2 owned by another account; 1 folder\. Nothing is exported yet\./);
+  assert.equal(a.el('o-confirm').textContent, 'Export 12 documents');
+  assert.equal(a.el('o-confirm').hidden, false);
+  assert.equal(a.el('o-stop').hidden, false);
+  assert.equal(a.active(), 'o-confirm');
+  assert.equal(calls.some(c => c[0] === 'onshape_confirm'), false);
+  await a.el('o-confirm').click();
+  assert.equal(calls.filter(c => c[0] === 'onshape_confirm').length, 1);
+  assert.equal(a.el('o-confirm').disabled, true);
+  a.run("handleEvent({type:'confirmed'})");
+  assert.equal(a.el('o-confirm').hidden, true);
+  assert.equal(a.active(), 'o-stop');
+  a.run("handleEvent({type:'ended', state:'canceled'})");
+  a.el('o-resume').click();
+  await new Promise(setImmediate);
+  const starts = calls.filter(c => c[0] === 'onshape_start').map(c => c[1]);
+  assert.equal(starts.length, 2);
+  assert.equal(starts[0].confirmed, undefined);
+  assert.equal(starts[1].allDocuments, true);
+  assert.equal(starts[1].confirmed, true);
+});
+
+test('a failed confirm can be tried again, and Stop removes the question', async () => {
+  const a = app(async cmd => { if (cmd === 'onshape_confirm') throw Error('Try again'); return {}; });
+  a.run("beginRun(null); handleEvent({type:'confirm_needed', documents:1})");
+  assert.equal(a.el('o-confirm').textContent, 'Export 1 document');
+  await a.el('o-confirm').click();
+  assert.equal(a.el('o-confirm').disabled, false);
+  assert.equal(a.el('o-step-text').textContent, 'Error: Try again');
+  a.run("handleEvent({type:'ended', state:'canceled'})");
+  assert.equal(a.el('o-confirm').hidden, true);
+});
+
+test('a reload restores the open question and the kind of request', async () => {
+  const history = {
+    request: { documents: [], output_dir: '/out', step: true, slow: false, wait_for_allowance: true, all_documents: true },
+    events: [
+      { sequence: 1, output_dir: '/out', event: { type: 'started' } },
+      { sequence: 2, event: { type: 'listed', documents: 3, not_owned: 0, trashed: 0, folders: 0 } },
+      { sequence: 3, event: { type: 'confirm_needed', documents: 3 } },
+    ],
+  };
+  const open = app(undefined, undefined, history);
+  await open.run('eventsReady');
+  assert.equal(open.run('lastRequest.allDocuments'), true);
+  assert.equal(open.el('o-confirm').hidden, false);
+  history.events.push({ sequence: 4, event: { type: 'confirmed' } });
+  const going = app(undefined, undefined, history);
+  await going.run('eventsReady');
+  assert.equal(going.el('o-confirm').hidden, true);
+});
+
+test('an empty account and a list cut off say so at the end', () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'listed', documents:0, not_owned:4, trashed:0, folders:0})");
+  a.run("handleEvent({type:'finished', saved:0, failed:0, skipped:0, renamed:0}); handleEvent({type:'ended', state:'done'})");
+  assert.match(a.el('o-step-text').textContent, /This account owns no documents on cad\.onshape\.com\. Left out: 4 owned by another account\./);
+  a.run("beginRun(null); handleEvent({type:'finished', saved:0, failed:0, skipped:0, renamed:0, halted:'list_incomplete'})");
+  a.run("handleEvent({type:'ended', state:'failed', message:'x'})");
+  assert.match(a.el('o-step-text').textContent, /could not be read to the end, so nothing was exported/);
+});
+
 test('links box preserves blank lines and spaces for backend line numbers', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
@@ -1248,7 +1346,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_confirm', 'onshape_stop', 'open_folder', 'onshape_forget_sign_in',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1395,7 +1493,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-start', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-start', 'o-confirm', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));

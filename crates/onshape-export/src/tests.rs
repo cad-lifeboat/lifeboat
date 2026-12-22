@@ -390,6 +390,15 @@ fn event_json_contract() {
         (Event::Request { count: 1 }, "request"),
         (Event::SignInNeeded, "sign_in_needed"),
         (
+            Event::Listed {
+                documents: 1,
+                not_owned: 0,
+                trashed: 0,
+                folders: 0,
+            },
+            "listed",
+        ),
+        (
             Event::NoStep {
                 part_studio: "Sketches".into(),
             },
