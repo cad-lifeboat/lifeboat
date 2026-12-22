@@ -144,7 +144,7 @@ pub struct Fetcher<'a> {
     cancel: Arc<AtomicBool>,
     interval: Duration,
     pub live_interval: Option<Arc<std::sync::atomic::AtomicU64>>,
-    /// During long waits, look now and then whether Onshape has ended the sign-in: the person
+    /// Now and then during a long wait: look whether Onshape has ended the sign-in: the person
     /// then hears of it at once, not after the wait.
     pub(crate) watch_sign_in: bool,
     pub pause_request: Option<Arc<AtomicBool>>,
