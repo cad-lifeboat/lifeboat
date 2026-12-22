@@ -146,6 +146,7 @@ textarea { resize: vertical; }
 .saved li { padding: 2px 0; overflow-wrap: anywhere; }
 .saved li::before { content: "✓\a0"; color: var(--ok); }
 .saved li.skip::before { content: "–\a0"; color: var(--muted); }
+.saved.failed li::before { content: "✗\a0"; color: var(--accent); }
 
 /* Let enlarged text and narrow windows grow vertically. */
 .folder-row { flex-wrap: wrap; }

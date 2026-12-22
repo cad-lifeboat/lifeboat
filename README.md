@@ -57,7 +57,9 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
 assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
-Or check **All documents I own** to export everything your account owns on `cad.onshape.com`, folders included. CAD Lifeboat
+Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. One
+workspace of each document is saved, the one Onshape opens by default; other workspaces (branches) are neither saved nor
+counted. To save one, open it in Onshape and export it with its link. CAD Lifeboat
 shows the number of documents first and starts when you confirm. A large account can take several days of
 Onshape's daily allowance.
 
@@ -70,19 +72,32 @@ Onshape's daily allowance.
   are signed in.
 - When there is no connection, CAD Lifeboat says so and tries again every minute for up to 24 hours.
   It does the same when Onshape is not available. If only one item fails, the export goes on with the rest.
-- Choose **Slower** for very large exports to space requests six seconds apart instead of two. Groups of more than 200 items on one Onshape host show a notice before those items export.
+  While it reads the list of **All documents I own**, it waits up to one hour in all for a page that Onshape does not send.
+  A folder that still does not open is counted, and the rest is exported. Another page that is still missing ends the
+  export before anything is saved.
+- Choose **Slower** for very large exports to space requests six seconds apart instead of two. A notice says so when more than 200 items on one Onshape host are left after CAD Lifeboat looked at every document.
 - Onshape gives each account a daily allowance of requests, shared with your own work. Before it runs
   out, CAD Lifeboat waits, keeps a reserve for you, says when it carries on, and then carries on by itself.
   Leave the computer on and the app open. If nothing new could be saved after two waits, the export stops.
 - Closing the app is safe. Start again with the same links and folder to carry on; saved items are skipped.
+  The list of **All documents I own** is read again each time.
 - With **Carry on by itself when Onshape allows it again** switched off, the export stops instead of waiting
   for the allowance, and an item fails after a few tries without a connection.
-- After five identical refusals in a row the export stops.
+- After five identical refusals in a row the export stops. When Onshape only fails to answer for these five but answers
+  another request, the export goes on.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume**, shown until you close the app, starts the same export again and skips unchanged items already saved.
 - A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
-- `lifeboat-onshape.log` in the output folder lists every Part Studio, assembly, drawing, and uploaded file with its result,
-  and the reason when it failed.
+- `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, and uploaded file, with a
+  short code instead of its name, and with its result. It has no names and no reasons, so you can share it.
+- Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in
+  `lifeboat-onshape-failed.txt` in the output folder. It contains the names of your documents and tabs. The next export replaces it.
+- All files go into the one folder you chose, without the names of your Onshape folders. The name of an uploaded file does not
+  include its document, so several documents with a `manual.pdf` give `manual.pdf`, `manual (2).pdf`, and so on.
+- When a document changed, the next export saves all its tabs again, uploaded files too, also when only one tab was edited.
+  The earlier files are kept, and the new ones get a number, so a document with large files takes more room each time.
+- Each document's Part Studios, assemblies, and uploaded files are saved before the next document is looked at.
+  Until all documents were looked at, the number of items is not known, and CAD Lifeboat shows only how many are done.
 - Drawings are exported last. Each one costs several requests of the daily allowance.
 - Uploaded files (PDFs, images, spreadsheets, and CAD files) are saved unchanged under their own names. Tabs of
   other types (a feature studio or a variable studio, for example) are not saved: the end message and the log count them
@@ -118,7 +133,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports every document you own. `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports every document you own, one workspace each. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building

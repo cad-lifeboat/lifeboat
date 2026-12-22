@@ -35,12 +35,20 @@ exports them. It cannot be combined with links or `--links-file`.
 
 - It covers your own documents on `cad.onshape.com`. Documents in the trash are left out. So are
   documents owned by another account or by a company: paste their links to export them. All are counted.
+- One workspace of each document is saved, the one Onshape opens by default. Other workspaces (branches) are neither saved
+  nor counted: paste a link to one to export it. Tabs of types this command does not save are counted in `not_saved`.
+- All files go into `DIR` itself, without the names of your Onshape folders. The name of an uploaded file does not include its
+  document, so files with the same name get a number. The state file records which document each one came from.
 - Documents inside folders are included, and so are folders inside folders. Each document is exported once. Reading a
   folder costs one request, and one more for each further page (Onshape sends at most 20 entries a page).
   An account without folders costs no extra requests.
-- If Onshape does not let your account open a folder (it answers 400, 403, or 404), the export goes on without that
+- If Onshape does not let your account open a folder (it answers 400, 403, or 404, or fails each time while it
+  answers another request), the export goes on without that
   folder. If Onshape sends your whole list instead, the export goes on without that folder and the ones not read yet. The command and `lifeboat-onshape.log` say how many folders could not
-  be opened, because documents in them may be missing.
+  be opened, because documents in them may be missing. The exit code is then 1.
+- With `--wait-for-allowance`, a page that Onshape does not send is asked for again, for up to one hour in all.
+- If the export had to wait while it read the list, it reads the list once more, because a document deleted in the meantime
+  moves the others and one could be missed. A document made or moved during the run is saved by the next one.
 - The list ends with a message, and nothing is exported, when there are more than 2000 folders or more than 32 levels of
   them. Export with links then.
 - If the list, or a folder that did open, cannot be read to its end, the command says so and exports nothing (`halted` is
@@ -48,9 +56,18 @@ exports them. It cannot be combined with links or `--links-file`.
 - One document that fails does not stop the rest. The usual stops still apply.
 - Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
   what is saved and pick up new documents.
-- Each run first asks about every document, two requests each, before it saves anything. A large account can
-  take several days of Onshape's daily allowance. The list and the folders are read again each run too. Use `--wait-for-allowance` for one: without it, a run that
-  uses up the allowance on those first requests starts them over next time.
+- Each run reads the list and the folders first. Then it asks about one document, two requests, saves its Part Studios,
+  assemblies, and uploaded files, and goes on with the next document. Drawings come last. What is saved stays saved when a
+  run ends early. A large account can take several days of Onshape's daily allowance: use `--wait-for-allowance` for one.
+  Without it, a run that uses up the allowance while it reads the list starts the list over next time.
+- When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
+  The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
+
+## Items that failed
+
+`lifeboat-onshape-failed.txt` in the output folder lists each document and tab that could not be saved, with the reason and
+a link, separated by tabs. It exists only when something failed, and the next run replaces it. **It contains the names of your
+documents and tabs**, as its first line says: keep it on the computer. `lifeboat-onshape.log` has no names and no reasons.
 
 ## Checking a folder
 
@@ -94,7 +111,7 @@ finished summary (or the requested help or version).
 | Type | Fields |
 |---|---|
 | `step` | `text` (string) |
-| `progress` | `n`, `total` (integers) |
+| `progress` | `n`, `total` (integers); the total is 0 until every document was looked at, because the number of items is unknown |
 | `allowance` | `day` (UTC date), `remaining` (integer), `low`, `dropping_fast` (booleans); only when the header is present |
 | `request` | `count` (integer: requests sent, retries included) |
 | `sign_in_needed` | none |
@@ -103,7 +120,8 @@ finished summary (or the requested help or version).
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
-| `finished` | `saved`, `failed`, `skipped`, `renamed` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out) |
+| `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
+| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
@@ -113,6 +131,8 @@ Plain mode adds them to the last line.
 
 `renamed` counts existing saved items whose filenames were updated without downloading again. It is included even when zero.
 
+`folders_not_opened` counts the folders of `--all` that could not be opened, so documents in them may be missing. It is
+included even when zero.
 
 Texts, paths, and names can hold document names: keep them on the computer.
 
@@ -121,7 +141,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | Code | Meaning |
 |---|---|
 | 0 | Done. |
-| 1 | Some exports failed, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
+| 1 | Some exports failed, some folders of `--all` could not be opened, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
 | 2 | Wrong options or links, the output folder cannot be created, or the default profile path is unavailable. |
 | 3 | Sign-in did not complete. |
 | 4 | No Chrome or Edge found. |

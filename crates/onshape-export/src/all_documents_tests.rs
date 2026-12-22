@@ -231,11 +231,16 @@ fn every_page_is_read_and_only_own_documents_are_exported() {
             first_page_of(4).as_str(),
         ]
     );
-    // The full number of items is known before the first one is saved.
-    assert!(run
+    // No total is claimed before the last document was looked at.
+    let progress: Vec<_> = run
         .events
         .iter()
-        .all(|e| !matches!(e, Event::Progress { total, .. } if *total != 3)));
+        .filter_map(|e| match e {
+            Event::Progress { n, total } => Some((*n, *total)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(progress, [(1, 0), (2, 0), (3, 3)]);
     for n in [1, 2, 6] {
         assert!(folder
             .join(format!("Doc {n} - Part Studio.onshape-bundle"))
@@ -305,6 +310,11 @@ fn the_request_allowance_can_run_out_while_listing() {
     assert!(run.listed().is_none());
     assert_eq!(run.outcome(), (0, 0, 0));
     assert_eq!(run.halted(), Some("limit"));
+    // Nothing of the list is kept, so the message must not say that the next run carries on.
+    let message = run.summary.halted.as_deref().unwrap();
+    assert!(message.contains("nothing was exported"), "{message}");
+    assert!(message.contains("read from the start"), "{message}");
+    assert!(!message.contains("where it stopped"), "{message}");
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -330,6 +340,15 @@ fn a_document_without_access_or_workspace_does_not_stop_the_rest() {
     assert!(guidance.contains("refused access"));
     assert!(guidance.contains("no workspace"));
     assert!(!guidance.contains("Doc 3"));
+    // The names are in the local list only.
+    let list = std::fs::read_to_string(folder.join(FAILED_LIST)).unwrap();
+    let lines: Vec<_> = list.lines().collect();
+    assert_eq!(lines.len(), 4, "{list}");
+    assert!(lines[2].starts_with("Doc 3\t\tOnshape's list gave no workspace"));
+    assert!(lines[3].starts_with("Doc 2\t\tOnshape refused access"));
+    assert!(lines[3].ends_with(&format!("/documents/{}/w/{}", id(2), id(1002))));
+    let log = std::fs::read_to_string(folder.join("lifeboat-onshape.log")).unwrap();
+    assert!(!log.contains("Doc "));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -463,7 +482,6 @@ fn a_folder_read_only_in_part_exports_nothing() {
             vec![first(), Reply::new(403, String::new())],
             "one of its folders",
         ),
-        (vec![Reply::new(500, String::new())], "is unavailable"),
         (vec![Reply::new(200, "{}".into())], "could not be read"),
         (
             vec![first(), Reply::new(500, String::new())],
@@ -502,13 +520,15 @@ fn assert_not_opened(run: &Run, dir: &Path, count: usize, sentence: &str) {
         .events
         .iter()
         .any(|e| matches!(e, Event::Step { text } if text.starts_with(sentence))));
+    let finished = serde_json::to_value(run.events.last().unwrap()).unwrap();
+    assert_eq!(finished["folders_not_opened"], count);
     let log = std::fs::read_to_string(dir.join("lifeboat-onshape.log")).unwrap();
     assert_eq!(log.matches(sentence).count(), 1, "{log}");
 }
 
 #[test]
 fn a_folder_onshape_will_not_open_is_counted_and_the_rest_is_exported() {
-    for status in [400, 403, 404] {
+    for status in [400, 403, 404, 500] {
         refused_folder(status);
     }
 }
@@ -531,8 +551,13 @@ fn refused_folder(status: u16) {
         "2 folders could not be opened, so documents in them may be missing.",
     );
     // The id that does not fit in an address is never sent.
-    // After a 403 the sign-in is checked and the folder is asked for once more.
-    let again = usize::from(status == 403);
+    // After a 403 the sign-in is checked and the folder is asked for once more. After a 500 it is
+    // asked for twice more.
+    let again = match status {
+        403 => 1,
+        500 => 2,
+        _ => 0,
+    };
     assert_eq!(account.list_queries().len(), 3 + again, "{status}");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -592,5 +617,38 @@ fn the_request_allowance_can_run_out_while_folders_are_read() {
     assert_eq!(run.outcome(), (0, 0, 0));
     assert_eq!(run.halted(), Some("limit"));
     assert_eq!(account.count(|p| p.starts_with("/documents/")), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folders_that_always_fail_are_waited_for_one_hour_in_all() {
+    let dir = tests::dir();
+    let fault = || vec![Reply::new(500, String::new())];
+    let mut account = Account::new(vec![page(
+        vec![document(1), folder(100), folder(101)],
+        None,
+    )])
+    .folder(100, fault())
+    .folder(101, fault());
+    let mut opts = Options::new(dir.join("profile"), dir.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.wait_for_allowance = true;
+    let clock = TestClock(RefCell::new(UNIX_EPOCH));
+    let summary = export_all_with_transport(
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut account,
+        &clock,
+        &|_| true,
+    )
+    .unwrap();
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert_eq!(summary.halted, None);
+    assert_eq!(summary.folders_not_opened, 2);
+    let hour = Duration::from_secs(3600);
+    assert!(clock.monotonic() >= hour && clock.monotonic() < hour + hour / 4);
+    // The waits get longer, so an hour does not cost hundreds of requests.
+    assert!(account.calls.len() < 100, "{}", account.calls.len());
     std::fs::remove_dir_all(dir).unwrap();
 }

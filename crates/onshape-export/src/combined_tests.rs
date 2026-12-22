@@ -178,7 +178,8 @@ fn the_allowance_can_run_out_before_any_item_and_the_next_run_repeats_none() {
                 _ => None,
             })
             .collect();
-        assert_eq!(totals, vec![3; saved], "{limit_at}");
+        // The first item is saved before the second document is looked at: no total is known.
+        assert_eq!(totals, [0, 3][..saved], "{limit_at}");
         assert_eq!(summary.not_saved, not_saved(&["feature_studio"]));
         assert!(matches!(
             events.last(),

@@ -32,7 +32,8 @@
           "type": "integer"
         },
         "total": {
-          "type": "integer"
+          "type": "integer",
+          "description": "0 until every document was looked at, because the number of items is unknown."
         }
       },
       "required": [
@@ -201,6 +202,35 @@
       ]
     },
     {
+      "title": "failed_item",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "failed_item"
+        },
+        "document": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "string",
+          "description": "Empty when the whole document failed."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "document",
+        "tab",
+        "reason",
+        "link"
+      ]
+    },
+    {
       "title": "finished",
       "type": "object",
       "properties": {
@@ -217,6 +247,9 @@
           "type": "integer"
         },
         "renamed": {
+          "type": "integer"
+        },
+        "folders_not_opened": {
           "type": "integer"
         },
         "stopped": {
@@ -239,6 +272,7 @@
         "failed",
         "skipped",
         "renamed",
+        "folders_not_opened",
         "stopped",
         "exit_code"
       ]

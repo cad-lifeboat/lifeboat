@@ -1930,3 +1930,53 @@ test('carry on is on by default and remembers the checkbox', () => {
   const b = app(undefined, undefined, undefined, storage);
   assert.equal(b.el('o-wait').checked, false);
 });
+
+test('every failed item stays listed with document, tab, and reason after days of failures', async () => {
+  const failed = Array.from({ length: 700 }, (_, i) => ({ sequence: i + 2, output_dir: '/exports',
+    event: { type: 'failed_item', document: 'Document ' + i, tab: i % 2 ? 'Tab ' + i : '', reason: 'Reason ' + i + '.', link: 'link-' + i } }));
+  const history = { request: null, events: [
+    { sequence: 1, output_dir: '/exports', event: { type: 'started' } }, ...failed,
+    { sequence: 5000, output_dir: '/exports', event: { type: 'error', plain: 'Only the newest error.' } },
+    { sequence: 5001, output_dir: '/exports', event: { type: 'ended', state: 'failed', message: 'Some failed. Run it again.' } },
+  ] };
+  const a = app(undefined, undefined, history);
+  const rows = [];
+  a.el('o-failed-list').appendChild = row => rows.push(row);
+  await a.run('eventsReady');
+  assert.equal(rows.length, 700);
+  assert.equal(rows[0].textContent, 'Document 0: Reason 0.');
+  assert.equal(rows[699].textContent, 'Document 699, Tab 699: Reason 699.');
+  assert.equal(rows[699].title, 'link-699');
+  assert.equal(a.el('o-failed').hidden, false);
+  assert.equal(a.run('onshapeRunning'), false);
+});
+
+test('a new run starts with an empty list of failed items', () => {
+  const a = app();
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-failed').hidden, true);
+  a.run("handleEvent({type:'failed_item', document:'<b>D</b>', tab:'T', reason:'No.', link:''})");
+  assert.equal(a.el('o-failed').hidden, false);
+  a.el('o-failed-list').textContent = 'old rows';
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-failed').hidden, true);
+  assert.equal(a.el('o-failed-list').textContent, '');
+  assert.match(html, /id="o-failed" hidden/);
+  assert.match(html, /lifeboat-onshape-failed\.txt/);
+});
+
+test('progress without a known total says how many items are done and claims no share', () => {
+  const a = app();
+  a.run('beginRun(null)');
+  a.run("handleEvent({type:'progress', n:3, total:0})");
+  assert.equal(a.el('o-run.progress-text').textContent, '3 items so far');
+  assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], undefined);
+  assert.equal(a.el('o-run.bar').classList.contains('indeterminate'), true);
+  a.run("handleEvent({type:'progress', n:4, total:8})");
+  assert.equal(a.el('o-run.progress-text').textContent, '4 of 8 items');
+  assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], '50');
+});
+
+test('the note beside the checkbox says that one workspace of each document is saved', () => {
+  assert.match(html, /id="o-all-hint"[^>]*>[^<]*One workspace of each document is saved/);
+});
