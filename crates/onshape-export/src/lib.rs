@@ -575,6 +575,7 @@ fn export_source(
     f.limits = limits::Limits::load(opts.state_file.as_deref());
     f.break_length = Some(&break_length);
     f.live_interval = opts.live_interval.clone();
+    f.watch_sign_in = opts.keep_browser_open && opts.wait_for_allowance;
     f.pause_request = opts.pause.clone();
     f.own_list = matches!(source, Source::Owned(_));
     f.listing = f.own_list;

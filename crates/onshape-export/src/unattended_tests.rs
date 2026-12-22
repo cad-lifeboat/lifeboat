@@ -175,6 +175,7 @@ fn five_days_without_anybody() {
     let mut options = Options::new(out.join("profile"), out.join("saved"));
     options.state_file = Some(out.join("saved/state.json"));
     options.wait_for_allowance = true;
+    options.keep_browser_open = true; // As the window does.
     let sign_ins = Cell::new(0);
     let errors = RefCell::new(Vec::new());
     let saved = RefCell::new(Vec::new());

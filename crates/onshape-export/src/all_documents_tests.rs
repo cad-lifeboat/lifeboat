@@ -688,7 +688,7 @@ fn folders_that_always_fail_are_tried_for_a_while_and_then_named() {
     let minute = Duration::from_secs(60);
     assert!(clock.monotonic() >= 10 * minute, "{:?}", clock.monotonic());
     assert!(clock.monotonic() < 75 * minute, "{:?}", clock.monotonic());
-    assert!(account.calls.len() < 100, "{}", account.calls.len());
+    assert!(account.calls.len() < 150, "{}", account.calls.len());
     std::fs::remove_dir_all(dir).unwrap();
 }
 

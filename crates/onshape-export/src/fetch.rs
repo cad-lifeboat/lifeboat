@@ -144,6 +144,9 @@ pub struct Fetcher<'a> {
     cancel: Arc<AtomicBool>,
     interval: Duration,
     pub live_interval: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// During long waits, look now and then whether Onshape has ended the sign-in: the person
+    /// then hears of it at once, not after the wait.
+    pub(crate) watch_sign_in: bool,
     pub pause_request: Option<Arc<AtomicBool>>,
     last: Option<Duration>,
     pub(crate) requests: u32,
@@ -191,6 +194,7 @@ impl<'a> Fetcher<'a> {
             cancel,
             interval,
             live_interval: None,
+            watch_sign_in: false,
             pause_request: None,
             last: None,
             requests: 0,
@@ -347,6 +351,7 @@ impl<'a> Fetcher<'a> {
         (self.events)(Event::Step { text: text.into() });
         self.waiting("onshape", Some(until));
         let mut looked = self.clock.monotonic();
+        let mut asked = looked;
         let (began, planned) = (
             looked,
             until.duration_since(self.clock.now()).unwrap_or_default(),
@@ -363,6 +368,15 @@ impl<'a> Fetcher<'a> {
                 if self.look_after_browser()? {
                     (self.events)(Event::Step { text: text.into() });
                     self.waiting("onshape", Some(until));
+                }
+                if self.watch_sign_in && self.clock.monotonic().saturating_sub(asked) >= 30 * MINUTE
+                {
+                    if self.signed_out()? {
+                        self.wait_for_sign_in(false)?;
+                        (self.events)(Event::Step { text: text.into() });
+                        self.waiting("onshape", Some(until));
+                    }
+                    asked = self.clock.monotonic();
                 }
                 looked = self.clock.monotonic();
             }
@@ -464,6 +478,13 @@ impl<'a> Fetcher<'a> {
         Ok(self
             .ask_session()?
             .is_ok_and(|r| (200..300).contains(&r.status) && r.remaining != Some(0)))
+    }
+    /// Whether Onshape says that nobody is signed in. No answer at all does not mean that.
+    fn signed_out(&mut self) -> Result<bool, String> {
+        Ok(self.ask_session()?.is_ok_and(|r| {
+            matches!(r.status, 401 | 403)
+                || matches!(r.status, 200 | 204) && r.text.trim().is_empty()
+        }))
     }
     /// Waits before the same page of the account's list is asked for again.
     pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
