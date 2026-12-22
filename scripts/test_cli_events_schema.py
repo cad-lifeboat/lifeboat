@@ -19,7 +19,7 @@ def table_events():
         required, optional = set(), set()
         for field in re.findall(r'`(\w+)`', cell):
             # A field is optional when the cell says it appears only sometimes.
-            if re.search(r'`%s`( appears|\s*\(string; only)' % field, cell):
+            if re.search(r'`%s`( appears|\s*\((?:string|object); only)' % field, cell):
                 optional.add(field)
             else:
                 required.add(field)

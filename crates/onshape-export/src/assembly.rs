@@ -9,61 +9,22 @@ fn translate(
     file: &mut std::fs::File,
     clock: &dyn Clock,
 ) -> Result<(), String> {
-    let mut job = f.json(
-        "POST",
+    translation::run(
+        f,
+        &link.document_id,
         &format!(
             "/assemblies/d/{}/{}/{}/e/{eid}/translations",
             link.document_id, link.kind, link.workspace_or_version_id
         ),
-        "",
-        Some(json!({
+        json!({
             "formatName": "STEP", "storeInDocument": false, "notifyUser": false,
             "triggerAutoDownload": false, "includeExportIds": false,
             "stepVersionString": "AP242", "stepUnit": "METER"
-        })),
-    )?;
-    let mut worked = Duration::ZERO;
-    while job["requestState"] == "ACTIVE" {
-        if worked >= Duration::from_secs(600) {
-            return Err(" Translation timed out after 10 minutes. Try again.".into());
-        }
-        let id = job["id"]
-            .as_str()
-            .filter(|id| !id.is_empty())
-            .ok_or(" Onshape did not provide a translation job id.")?
-            .to_owned();
-        let asked = clock.now();
-        f.sleep(Duration::from_secs(2))?;
-        job = f.json("GET", &format!("/translations/{id}"), "", None)?;
-        // A long wait before the answer (a limit, a sign-in, no connection) is not Onshape's time.
-        let answered = clock.now().duration_since(asked).unwrap_or_default();
-        worked += answered.min(Duration::from_secs(60));
-    }
-    let ids = job["resultExternalDataIds"].as_array();
-    if job["requestState"] != "DONE" {
-        return Err(fetch::translation_failure(&job));
-    }
-    if ids.is_none_or(|ids| ids.len() != 1) {
-        return Err(" Onshape did not provide one STEP result.".into());
-    }
-    let id = ids.unwrap()[0]
-        .as_str()
-        .filter(|id| !id.is_empty())
-        .ok_or(" Onshape did not provide one STEP result.")?;
-    f.download(
-        &format!("/documents/d/{}/externaldata/{}", link.document_id, id),
+        }),
+        "STEP",
         file,
+        clock,
     )
-    .map_err(bundle::save_error)?;
-    if file
-        .metadata()
-        .map_err(|_| " Could not check the STEP file.")?
-        .len()
-        == 0
-    {
-        return Err(" Onshape returned an empty STEP file.".into());
-    }
-    Ok(())
 }
 
 pub(crate) fn save(

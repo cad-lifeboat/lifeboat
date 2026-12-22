@@ -127,6 +127,7 @@ fn resume_and_atomic() {
             microversion: "old".into(),
             path: output.clone(),
             step_path: None,
+            uploaded: false,
         }],
     )
     .unwrap();
@@ -390,6 +391,16 @@ fn event_json_contract() {
         (Event::Request { count: 1 }, "request"),
         (Event::SignInNeeded, "sign_in_needed"),
         (
+            Event::Listed {
+                documents: 1,
+                not_owned: 0,
+                trashed: 0,
+                folders: 0,
+                folders_not_opened: 0,
+            },
+            "listed",
+        ),
+        (
             Event::NoStep {
                 part_studio: "Sketches".into(),
             },
@@ -421,6 +432,7 @@ fn event_json_contract() {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                not_saved: Default::default(),
             },
             "finished",
         ),

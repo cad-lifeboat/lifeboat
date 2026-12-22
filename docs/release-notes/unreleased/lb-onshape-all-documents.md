@@ -1,0 +1,1 @@
+- **Export everything you own in Onshape.** Check **All documents I own** instead of pasting links. CAD Lifeboat shows how many documents there are and starts when you confirm. Run it again to skip what is saved and pick up new documents. In the command: `onshape-export --all --out DIR`.

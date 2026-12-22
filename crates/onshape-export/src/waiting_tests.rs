@@ -1,0 +1,548 @@
+//! Exports that wait by themselves: drawings, uploaded files, and the account's own list, with a
+//! request allowance that runs out, a closed browser window, a lost connection, and edits.
+use super::*;
+use crate::test_support::tmp_dir;
+use std::cell::{Cell, RefCell};
+
+const PDF: &str = "%PDF-1.7\nsheet\n%%EOF\n";
+const UPLOADED: &str = "uploaded";
+const HOUR: Duration = Duration::from_secs(3600);
+
+struct TestClock(Cell<SystemTime>);
+impl TestClock {
+    fn new() -> Self {
+        Self(Cell::new(UNIX_EPOCH))
+    }
+}
+impl Clock for TestClock {
+    fn now(&self) -> SystemTime {
+        self.0.get()
+    }
+    fn sleep(&self, d: Duration) {
+        self.0.set(self.0.get() + d);
+    }
+}
+
+type Answer = Option<Result<Response, String>>;
+
+fn answer(status: u16, text: String, retry_after: Option<u64>) -> Answer {
+    Some(Ok(Response {
+        status,
+        text,
+        retry_after: retry_after.map(|seconds| seconds.to_string()),
+        remaining: None,
+    }))
+}
+fn limit(seconds: u64) -> Answer {
+    answer(429, String::new(), Some(seconds))
+}
+fn closed_window() -> Answer {
+    Some(Err(
+        "The browser window was closed. Click Resume to open it again.".into(),
+    ))
+}
+fn revision(text: &str) -> Answer {
+    answer(200, json!({"microversion": text}).to_string(), None)
+}
+fn failed_translation() -> Answer {
+    let job = json!({"requestState": "FAILED", "failureReason": "Daily limit reached"});
+    answer(200, job.to_string(), None)
+}
+
+/// A number of requests for each stretch of time, which starts with the first request in it.
+struct Allowance {
+    requests: u64,
+    window: Duration,
+    /// Tell how many requests are left, as Onshape does in a header.
+    header: bool,
+    used: u64,
+    since: Duration,
+}
+
+/// An account whose documents all have the same tabs. `fail` sees each path and the time since
+/// the start, and answers instead of Onshape when it returns Some.
+struct Account<'a, F> {
+    clock: &'a TestClock,
+    documents: usize,
+    tabs: Vec<Value>,
+    fail: F,
+    allowance: Option<Allowance>,
+    /// Paths answered by the account itself.
+    answered: Vec<String>,
+    polls: usize,
+    restarts: usize,
+}
+impl<'a, F: FnMut(&str, Duration) -> Answer> Account<'a, F> {
+    fn new(clock: &'a TestClock, tabs: Vec<Value>, fail: F) -> Self {
+        Self {
+            clock,
+            documents: 1,
+            tabs,
+            fail,
+            allowance: None,
+            answered: Vec::new(),
+            polls: 0,
+            restarts: 0,
+        }
+    }
+    fn count(&self, part: &str) -> usize {
+        self.answered.iter().filter(|p| p.contains(part)).count()
+    }
+}
+fn file() -> Value {
+    json!({"id": "file", "name": "notes.txt", "elementType": "BLOB"})
+}
+fn drawing(id: &str) -> Value {
+    json!({"id": id, "name": id, "elementType": "APPLICATION", "dataType": "onshape-app/drawing"})
+}
+fn id(n: usize) -> String {
+    format!("{n:024x}")
+}
+impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
+    fn restart(&mut self) -> Result<(), String> {
+        self.restarts += 1;
+        Ok(())
+    }
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let result = self.call("GET", path, "", None, true);
+        // A download that breaks off has already written its first bytes.
+        let bytes = match &result {
+            Ok(response) if response.status == 200 => response.text.as_bytes(),
+            Ok(_) => b"",
+            Err(_) => b"first bytes of a download that broke off",
+        };
+        std::io::Write::write_all(output, bytes).unwrap();
+        result
+    }
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        query: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        let now = self.clock.monotonic();
+        let mut remaining = None;
+        if let Some(allowance) = &mut self.allowance {
+            if allowance.used == 0 || now >= allowance.since + allowance.window {
+                (allowance.used, allowance.since) = (0, now);
+            }
+            if allowance.used == allowance.requests {
+                let left = allowance.since + allowance.window - now;
+                return limit(left.as_secs()).unwrap();
+            }
+            allowance.used += 1;
+            if allowance.header {
+                remaining = Some(allowance.requests - allowance.used);
+            }
+        }
+        if let Some(answer) = (self.fail)(path, now) {
+            return answer;
+        }
+        self.answered.push(path.to_owned());
+        let value = if path == "/users/sessioninfo" {
+            json!({"id": "me", "name": "Test"})
+        } else if path == "/documents" {
+            let offset = query
+                .split('&')
+                .find_map(|part| part.strip_prefix("offset="))
+                .unwrap();
+            let start: usize = offset.parse().unwrap();
+            let end = self.documents.min(start + 20);
+            let items: Vec<Value> = (start..end)
+                .map(|n| {
+                    json!({"id": id(n), "name": format!("Doc {n}"),
+                        "defaultWorkspace": {"id": id(1000 + n)}})
+                })
+                .collect();
+            let next = (end < self.documents).then(|| {
+                format!("https://cad.onshape.com/api/documents?filter=0&offset={end}&limit=20")
+            });
+            json!({"items": items, "next": next})
+        } else if path.ends_with("/currentmicroversion") {
+            json!({"microversion": "mid"})
+        } else if path.ends_with("/elements") {
+            Value::Array(self.tabs.clone())
+        } else if path.starts_with("/drawings/") {
+            self.polls = 0;
+            json!({"id": "job", "requestState": "ACTIVE"})
+        } else if path == "/translations/job" {
+            self.polls += 1;
+            if self.polls == 1 {
+                json!({"id": "job", "requestState": "ACTIVE"})
+            } else {
+                json!({"requestState": "DONE", "resultExternalDataIds": ["pdf"]})
+            }
+        } else if path.ends_with("/features") {
+            json!({"features": [{"featureType": "newSketch", "featureId": "s"}]})
+        } else if path == format!("/documents/{}", id(0)) {
+            json!({"name": "Doc"})
+        } else {
+            json!({})
+        };
+        let text = if path.starts_with("/blobelements/") {
+            UPLOADED.to_owned()
+        } else if path.contains("/externaldata/") {
+            PDF.to_owned()
+        } else {
+            value.to_string()
+        };
+        Ok(Response {
+            status: 200,
+            text,
+            retry_after: None,
+            remaining,
+        })
+    }
+}
+
+struct Run {
+    summary: Summary,
+    texts: Vec<String>,
+    halted: Value,
+}
+impl Run {
+    fn outcome(&self) -> (usize, usize, usize) {
+        let s = &self.summary;
+        (s.saved, s.skipped, s.failed)
+    }
+    fn count(&self, text: &str) -> usize {
+        self.texts.iter().filter(|t| t.contains(text)).count()
+    }
+    fn waits(&self) -> usize {
+        self.count("Carries on at")
+    }
+}
+/// own_list: export all documents of the account instead of a link to the first one.
+fn run(
+    dir: &Path,
+    transport: &mut dyn Transport,
+    clock: &TestClock,
+    wait: bool,
+    own_list: bool,
+) -> Run {
+    let mut opts = Options::new(dir.join("profile"), dir.to_path_buf());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("state.json"));
+    opts.wait_for_allowance = wait;
+    let texts = RefCell::new(Vec::new());
+    let halted = RefCell::new(Value::Null);
+    let events = |event: Event| match event {
+        Event::Step { text } | Event::Error { plain: text } => texts.borrow_mut().push(text),
+        Event::Finished { halted: code, .. } => *halted.borrow_mut() = json!(code),
+        _ => {}
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let link = format!("https://cad.onshape.com/documents/{}/w/{}", id(0), id(1000));
+    let summary = if own_list {
+        export_all_with_transport(&opts, &events, cancel, transport, clock, &|_| true)
+    } else {
+        export_with_transport(&[link], &opts, &events, cancel, transport, clock)
+    }
+    .unwrap();
+    Run {
+        summary,
+        texts: texts.into_inner(),
+        halted: halted.into_inner(),
+    }
+}
+fn assert_saved_whole(dir: &Path) {
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read("notes.txt"), UPLOADED);
+    assert_eq!(read("Doc - sheet.pdf"), PDF);
+}
+/// The requests for an uploaded file and for a drawing, in order.
+const ITEM_REQUESTS: [&str; 4] = [
+    "/blobelements/",
+    "/drawings/",
+    "/translations/",
+    "/externaldata/",
+];
+
+#[test]
+fn a_wait_during_a_drawing_or_a_file_repeats_nothing() {
+    for part in ITEM_REQUESTS {
+        let dir = tmp_dir("waiting-limit");
+        let clock = TestClock::new();
+        let mut limited = false;
+        let mut account = Account::new(&clock, vec![file(), drawing("sheet")], |path, _| {
+            if limited || !path.contains(part) {
+                return None;
+            }
+            limited = true;
+            limit(7200)
+        });
+        let run = run(&dir, &mut account, &clock, true, false);
+        assert_eq!(run.outcome(), (2, 0, 0), "{part}");
+        assert_eq!((run.waits(), &run.halted), (1, &Value::Null), "{part}");
+        // The two hours are not Onshape's time for the translation: it is started once.
+        assert_eq!(account.count("/drawings/"), 1, "{part}");
+        assert_eq!(account.count("/blobelements/"), 1, "{part}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_window_closed_during_a_drawing_or_a_file_is_opened_again_or_ends_the_run() {
+    for (n, part) in ITEM_REQUESTS.into_iter().enumerate() {
+        for wait in [true, false] {
+            let dir = tmp_dir("waiting-window");
+            let clock = TestClock::new();
+            let mut closed = false;
+            let mut account = Account::new(&clock, vec![file(), drawing("sheet")], |path, _| {
+                if closed || !path.contains(part) {
+                    return None;
+                }
+                closed = true;
+                closed_window()
+            });
+            let run = run(&dir, &mut account, &clock, wait, false);
+            assert_eq!(account.restarts, usize::from(wait), "{part}");
+            if wait {
+                assert_eq!(run.outcome(), (2, 0, 0), "{part}");
+                assert_eq!(run.halted, Value::Null);
+                assert_saved_whole(&dir);
+            } else {
+                // The item is not at fault, so it is not counted as failed.
+                assert_eq!(run.outcome(), (usize::from(n > 0), 0, 0), "{part}");
+                assert_eq!(run.halted, "browser_closed");
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn an_outage_during_a_drawing_or_a_file_is_waited_out() {
+    for part in ITEM_REQUESTS {
+        let dir = tmp_dir("waiting-outage");
+        let clock = TestClock::new();
+        let mut started = false;
+        let mut account = Account::new(
+            &clock,
+            vec![file(), drawing("sheet")],
+            |path: &str, now: Duration| {
+                started |= path.contains(part);
+                (started && now < 5 * HOUR)
+                    .then(|| Err("page script failed: TypeError: Failed to fetch".into()))
+            },
+        );
+        let run = run(&dir, &mut account, &clock, true, false);
+        assert_eq!(run.outcome(), (2, 0, 0), "{part}");
+        assert_eq!(run.halted, Value::Null);
+        assert_eq!(run.count("can be reached again"), 1, "{part}");
+        assert_eq!(account.count("/drawings/"), 1, "{part}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_limit_reported_for_a_drawing_waits_once_and_then_fails_only_that_drawing() {
+    for (refusals, outcome) in [(1, (3, 0, 0)), (2, (2, 0, 1))] {
+        let dir = tmp_dir("waiting-translation");
+        let clock = TestClock::new();
+        let mut starts = 0;
+        let tabs = vec![file(), drawing("one"), drawing("two")];
+        let mut account = Account::new(&clock, tabs, |path, _| {
+            starts += usize::from(path.starts_with("/drawings/"));
+            if path.starts_with("/drawings/") && starts <= refusals {
+                failed_translation()
+            } else {
+                None
+            }
+        });
+        let run = run(&dir, &mut account, &clock, true, false);
+        assert_eq!(run.outcome(), outcome);
+        assert_eq!((run.waits(), &run.halted), (1, &Value::Null));
+        assert_eq!(
+            run.count("still reported a limit for this item after a wait. Daily limit reached"),
+            outcome.2
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn after_a_wait_a_drawing_uses_the_new_revision() {
+    let dir = tmp_dir("waiting-revision");
+    let clock = TestClock::new();
+    let mut edited = false;
+    let mut account = Account::new(&clock, vec![file(), drawing("sheet")], |path, _| {
+        if path.contains("/blobelements/") && !edited {
+            edited = true;
+            return limit(7200);
+        }
+        if edited && path.ends_with("/currentmicroversion") {
+            return revision("edited");
+        }
+        None
+    });
+    let first = run(&dir, &mut account, &clock, true, false);
+    assert_eq!(first.outcome(), (2, 0, 0));
+    // The file was started before the edit, so it is saved again; the drawing is up to date.
+    let second = run(&dir, &mut account, &clock, true, false);
+    assert_eq!(second.outcome(), (1, 1, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_edit_noticed_by_a_part_studio_counts_for_the_drawing_and_the_file() {
+    let dir = tmp_dir("waiting-edit");
+    let clock = TestClock::new();
+    let studio = json!({"id": "studio", "name": "Part", "elementType": "PARTSTUDIO"});
+    let mut reads = 0;
+    let tabs = vec![studio, file(), drawing("sheet")];
+    let mut account = Account::new(&clock, tabs, |path, _| {
+        if !path.ends_with("/currentmicroversion") {
+            return None;
+        }
+        // 1: the list of tabs. Then the person edits, before the end of the Part Studio.
+        reads += 1;
+        revision(if reads > 1 { "edited" } else { "mid" })
+    });
+    let first = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(first.outcome(), (3, 0, 0));
+    let second = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(second.outcome(), (0, 3, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_window_closed_while_the_list_is_read_is_opened_again_or_ends_the_run() {
+    for wait in [true, false] {
+        let dir = tmp_dir("waiting-list-window");
+        let clock = TestClock::new();
+        let mut closed = false;
+        let mut account = Account::new(&clock, vec![file()], |path, _| {
+            if closed || path != "/documents" {
+                return None;
+            }
+            closed = true;
+            closed_window()
+        });
+        account.documents = 3;
+        let run = run(&dir, &mut account, &clock, wait, true);
+        assert_eq!(account.restarts, usize::from(wait));
+        assert_eq!(run.outcome(), (if wait { 3 } else { 0 }, 0, 0));
+        if wait {
+            assert_eq!(run.halted, Value::Null);
+        } else {
+            // Not "list_incomplete": the reason is the window.
+            assert_eq!(run.halted, "browser_closed");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_list_longer_than_three_allowances_is_read_and_exported() {
+    let dir = tmp_dir("waiting-long-list");
+    let clock = TestClock::new();
+    // The first run saves all files. The second only finds them saved, and asks for the revision
+    // again after each wait: more than three allowances without a saved item.
+    for outcome in [(35, 0, 0), (0, 35, 0)] {
+        let mut account = Account::new(&clock, vec![file()], |_, _| None);
+        account.documents = 35;
+        account.allowance = Some(Allowance {
+            requests: 8,
+            window: HOUR,
+            header: false,
+            used: 0,
+            since: Duration::ZERO,
+        });
+        let run = run(&dir, &mut account, &clock, true, true);
+        assert_eq!(run.outcome(), outcome, "{:?}", run.summary.halted);
+        assert_eq!(run.halted, Value::Null);
+        assert!(run.waits() > 9, "{}", run.waits());
+        assert_eq!(
+            run.count("Start again for all your documents with the same folder"),
+            run.waits()
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_long_list_that_stops_at_the_reserve_waits_a_day_each_time() {
+    let dir = tmp_dir("waiting-reserve");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock, vec![file()], |_, _| None);
+    account.documents = 45;
+    account.allowance = Some(Allowance {
+        requests: 30,
+        window: 24 * HOUR,
+        header: true,
+        used: 0,
+        since: Duration::ZERO,
+    });
+    let run = run(&dir, &mut account, &clock, true, true);
+    assert_eq!(run.outcome(), (45, 0, 0), "{:?}", run.summary.halted);
+    assert_eq!(run.halted, Value::Null);
+    // The list alone needs four allowances. No wait is one of the hourly tries.
+    let waits = run.waits();
+    assert!((5..9).contains(&waits), "{waits}");
+    assert!(clock.monotonic() >= 24 * HOUR * waits as u32);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_list_that_does_not_move_ends_after_two_waits() {
+    // How many documents are looked at before Onshape refuses everything, and the waits: the
+    // first one follows progress when there was any.
+    for (looked_at, waits) in [(None, 2), (Some(10), 3)] {
+        let dir = tmp_dir("waiting-stalled");
+        let clock = TestClock::new();
+        let mut lists = 0;
+        let mut account = Account::new(&clock, vec![file()], |path, _| {
+            lists += usize::from(path.ends_with("/elements"));
+            let refused = match looked_at {
+                None => path == "/documents",
+                Some(documents) => lists > documents,
+            };
+            if refused {
+                limit(3600)
+            } else {
+                None
+            }
+        });
+        account.documents = 15;
+        let run = run(&dir, &mut account, &clock, true, true);
+        assert_eq!(run.outcome(), (0, 0, 0));
+        assert_eq!(run.halted, "limit");
+        assert!(run
+            .summary
+            .halted
+            .as_deref()
+            .unwrap()
+            .contains(fetch::TWO_EMPTY_WAITS));
+        assert_eq!(run.waits(), waits);
+        assert!(clock.monotonic() < 4 * HOUR);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_translation_limit_that_stays_ends_a_run_over_the_whole_account() {
+    let dir = tmp_dir("waiting-list-translations");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock, vec![drawing("sheet")], |path, _| {
+        if path.starts_with("/drawings/") {
+            failed_translation()
+        } else {
+            None
+        }
+    });
+    account.documents = 5;
+    let run = run(&dir, &mut account, &clock, true, true);
+    // Reading the list is no sign that translations work again.
+    assert_eq!(run.outcome(), (0, 0, 2));
+    assert_eq!(run.halted, "limit");
+    assert_eq!(run.waits(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
+}

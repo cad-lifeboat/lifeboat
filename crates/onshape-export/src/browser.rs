@@ -105,6 +105,9 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
     downloads.delete(request_id);
     throw error;
   }
+  // The announced size counts only when the body arrives as sent: not decompressed, and from Onshape itself.
+  const announced = r.headers.get("Content-Length");
+  const length = r.type === "basic" && !r.headers.get("Content-Encoding") && /^\d+$/.test(announced ?? "") ? Number(announced) : null;
   if (r.body) {
     const reader = r.body.getReader();
     let lastByte = performance.now();
@@ -118,7 +121,7 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
       }
     };
     downloads.set(request_id, {controller, reader, read, pending: null, offset: 0});
-    return {status: r.status, stream: request_id, remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
+    return {status: r.status, stream: request_id, length, remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
   }
   downloads.delete(request_id);
   return {status: r.status, text: "", remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
@@ -203,6 +206,31 @@ fn decode_chunk(encoded: &str) -> Result<Vec<u8>, String> {
         return Err("Download chunk is too large.".into());
     }
     Ok(out)
+}
+
+/// Counts what is written, to compare it with the size Onshape announced.
+struct Counted<'a> {
+    inner: &'a mut dyn Write,
+    written: u64,
+}
+impl Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn check_length(written: u64, announced: Option<u64>) -> Result<(), String> {
+    match announced {
+        Some(size) if size != written => Err(format!(
+            "Onshape sent {written} of {size} bytes, so the file was not saved. Try again later."
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn read_download(
@@ -1352,6 +1380,10 @@ impl Tab {
             let mut bytes = Vec::new();
             let streaming = output.is_some();
             let output = output.unwrap_or(&mut bytes);
+            let mut counted = Counted {
+                inner: output,
+                written: 0,
+            };
             read_download(
                 id,
                 &mut |expression, cleanup| {
@@ -1362,9 +1394,11 @@ impl Tab {
                     }
                     self.eval(expression)
                 },
-                output,
+                &mut counted,
             )?;
+            let written = counted.written;
             if streaming {
+                check_length(written, r["length"].as_u64())?;
                 return Ok(Response {
                     status: r["status"].as_u64().unwrap_or(0) as u16,
                     text: String::new(),
@@ -1867,6 +1901,23 @@ mod helper_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_download_must_have_the_announced_length() {
+        let mut out = Vec::new();
+        let mut counted = Counted {
+            inner: &mut out,
+            written: 0,
+        };
+        counted.write_all(b"12345").unwrap();
+        assert_eq!(counted.written, 5);
+        assert!(check_length(5, Some(5)).is_ok());
+        assert!(check_length(0, Some(0)).is_ok());
+        assert!(check_length(5, None).is_ok());
+        let error = check_length(5, Some(9)).unwrap_err();
+        assert!(error.contains("5 of 9 bytes"), "{error}");
+        assert!(check_length(5, Some(4)).is_err());
     }
 
     #[test]

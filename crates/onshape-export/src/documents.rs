@@ -1,0 +1,313 @@
+//! The documents the signed-in account owns, read page by page, folders included.
+use super::*;
+
+/// The account's own list is read here. A company's Onshape address is not covered.
+pub(crate) const LIST_HOST: &str = "cad.onshape.com";
+/// "My Documents", at most 20 a page (Onshape's limit). Oldest first: a document made while the
+/// list is read lands at the end and does not move the pages before it.
+const FIRST_PAGE: &str = "filter=0&sortColumn=createdAt&sortOrder=asc&offset=0&limit=20";
+/// Start of the message for a listed document that cannot be opened; also how [`Summary`] counts it.
+pub(crate) const NO_WORKSPACE: &str = "Onshape's list gave no workspace for the document";
+/// Start of the message for a list that ended early; also how the export recognizes it.
+pub(crate) const LIST_CUT_OFF: &str = "The list of your documents could not be read to the end";
+
+pub(crate) struct OwnedDocument {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    /// The document's main workspace, or None when the list named none that can be used.
+    pub(crate) link: Option<Link>,
+}
+
+/// Folders cost at least one request each, so a list that needs more than this ends with a message.
+const MAX_FOLDERS: usize = 2000;
+/// Folders inside folders, counted from a folder in the account's own list.
+const MAX_DEPTH: usize = 32;
+
+struct Folder {
+    id: String,
+    depth: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct DocumentList {
+    pub(crate) documents: Vec<OwnedDocument>,
+    pub(crate) not_owned: usize,
+    pub(crate) trashed: usize,
+    /// Every folder found, each once, in the order they are read.
+    folders: Vec<Folder>,
+    /// Folders Onshape would not list; documents in them may be missing.
+    pub(crate) folders_not_opened: usize,
+}
+impl DocumentList {
+    pub(crate) fn folder_count(&self) -> usize {
+        self.folders.len()
+    }
+}
+
+/// How reading one listing ended, when it did not fail.
+enum Listing {
+    Read,
+    /// Onshape refused to open this folder, or the request for it as invalid.
+    Refused,
+    /// Onshape answered with the account's own list instead of the folder's.
+    NotTheFolder,
+}
+
+/// Reads every page, or fails: a list that ends early is never returned as if it were whole.
+/// Onshape does not say whether documents inside folders are in the account's list, so each folder
+/// found is read too. Without folders this sends no extra request.
+pub(crate) fn list_owned(
+    f: &mut Fetcher<'_>,
+    events: &dyn Fn(Event),
+) -> Result<DocumentList, String> {
+    let mut list = DocumentList::default();
+    let mut seen = std::collections::HashSet::new();
+    read_listing(f, None, &mut seen, &mut list)?;
+    let mut n = 0;
+    while let Some(Folder { id, depth }) = list.folders.get(n) {
+        let (id, depth) = (id.clone(), *depth);
+        events(Event::Step {
+            text: format!("Reading folder {} of {}…", n + 1, list.folders.len()),
+        });
+        match read_listing(f, Some((&id, depth)), &mut seen, &mut list)? {
+            Listing::Read => {}
+            Listing::Refused => list.folders_not_opened += 1,
+            Listing::NotTheFolder => {
+                // The other folders would get the same answer, for a whole list of requests each.
+                list.folders_not_opened += list.folders.len() - n;
+                break;
+            }
+        }
+        n += 1;
+        f.advanced();
+    }
+    Ok(list)
+}
+
+/// Reads all pages of the account's own list, or of one folder (its id and depth).
+fn read_listing(
+    f: &mut Fetcher<'_>,
+    folder: Option<(&str, usize)>,
+    seen: &mut std::collections::HashSet<String>,
+    list: &mut DocumentList,
+) -> Result<Listing, String> {
+    let mut query = FIRST_PAGE.to_owned();
+    if let Some((id, _)) = folder {
+        // An id of another shape cannot be put in an address as it is.
+        let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+        if id.is_empty() || !id.bytes().all(plain) {
+            return Ok(Listing::Refused);
+        }
+        query.push_str(&format!("&parentId={id}"));
+    }
+    let mut pages = std::collections::HashSet::new();
+    loop {
+        if !pages.insert(query.clone()) {
+            return Err(cut_off(seen.len(), "Onshape sent the same page twice."));
+        }
+        let page = match f.json("GET", "/documents", &query, None) {
+            Ok(page) => page,
+            Err(e) => {
+                f.check()?;
+                // These end the run in their own way, with their own message.
+                if fetch::ends_run(&e) {
+                    return Err(e);
+                }
+                // The usual texts for these two speak of one document and its link.
+                let refused = e.starts_with("Onshape refused access to this document")
+                    || e.starts_with(fetch::NOT_FOUND);
+                // One folder this account may not open must not keep it from all its other
+                // documents. Only for the first page: after that, the folder is known to open.
+                if folder.is_some()
+                    && pages.len() == 1
+                    && (refused || e.ends_with("(Onshape answered 400)"))
+                {
+                    return Ok(Listing::Refused);
+                }
+                let reason: &str = match (refused, folder) {
+                    (true, None) => "Onshape did not give this account its list of documents.",
+                    (true, Some(_)) => {
+                        "Onshape did not give this account the contents of one of its folders."
+                    }
+                    (false, _) => &e,
+                };
+                return Err(cut_off(seen.len(), reason));
+            }
+        };
+        let depth = folder.map_or(0, |(_, depth)| depth);
+        let known = seen.len();
+        read_page(&page, f.user_id.as_deref(), depth, seen, list)
+            .map_err(|reason| cut_off(seen.len(), &reason))?;
+        // A page without anything new is no progress: such pages could go on forever.
+        if seen.len() > known {
+            f.advanced();
+        }
+        // No folder is inside itself: this is the account's own list again.
+        if folder.is_some_and(|(id, _)| lists(&page, id)) {
+            return Ok(Listing::NotTheFolder);
+        }
+        let next = next_query(&page, LIST_HOST).map_err(|reason| cut_off(seen.len(), reason))?;
+        match (next, folder) {
+            (None, _) => return Ok(Listing::Read),
+            // A next page that no longer names the folder is a page of another list.
+            (Some(next), Some((id, _))) if !names_folder(&next, id) => {
+                return Err(cut_off(seen.len(), BAD_NEXT));
+            }
+            (Some(next), _) => query = next,
+        }
+    }
+}
+
+fn cut_off(read: usize, reason: &str) -> String {
+    format!("{LIST_CUT_OFF}, so nothing was exported. Entries read: {read}. {reason}")
+}
+
+/// Says how many folders could not be opened. Used at the end of the run and in the log.
+pub(crate) fn not_opened_text(folders: usize) -> String {
+    let (what, them) = if folders == 1 {
+        ("folder", "it")
+    } else {
+        ("folders", "them")
+    };
+    format!(
+        "{folders} {what} could not be opened, so documents in {them} may be missing. Export those documents with their links."
+    )
+}
+
+fn lists(page: &Value, id: &str) -> bool {
+    page["items"].as_array().is_some_and(|items| {
+        items
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .any(|item| item.eq_ignore_ascii_case(id))
+    })
+}
+
+fn names_folder(query: &str, id: &str) -> bool {
+    query
+        .split('&')
+        .filter_map(|part| part.strip_prefix("parentId="))
+        .any(|parent| parent.eq_ignore_ascii_case(id))
+}
+
+/// `depth` is that of the folder the page belongs to, or 0 for the account's own list.
+fn read_page(
+    page: &Value,
+    user_id: Option<&str>,
+    depth: usize,
+    seen: &mut std::collections::HashSet<String>,
+    list: &mut DocumentList,
+) -> Result<(), String> {
+    let unreadable = "Onshape sent an answer that could not be read. Try again later.";
+    for item in page["items"].as_array().ok_or(unreadable)? {
+        let id = item["id"].as_str().ok_or(unreadable)?.to_ascii_lowercase();
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        if item["trash"] == true {
+            list.trashed += 1;
+            continue;
+        }
+        if item["isContainer"] == true {
+            if list.folders.len() == MAX_FOLDERS {
+                return Err(format!(
+                    "There are more than {MAX_FOLDERS} folders. Export the documents with their links instead."
+                ));
+            }
+            if depth == MAX_DEPTH {
+                return Err(format!(
+                    "Folders are more than {MAX_DEPTH} levels deep. Export the documents with their links instead."
+                ));
+            }
+            list.folders.push(Folder {
+                id: item["id"].as_str().ok_or(unreadable)?.to_owned(),
+                depth: depth + 1,
+            });
+            continue;
+        }
+        // Onshape does not say whether "My Documents" can hold documents shared by someone else.
+        // Leave one out only when both ids are known, so a missing field never hides a document.
+        if let (Some(owner), Some(user)) = (item["owner"]["id"].as_str(), user_id) {
+            if !owner.eq_ignore_ascii_case(user) {
+                list.not_owned += 1;
+                continue;
+            }
+        }
+        let link = item["defaultWorkspace"]["id"].as_str().and_then(|w| {
+            // The link parser also checks the shape of both ids.
+            parse_link(&format!("https://{LIST_HOST}/documents/{id}/w/{w}"))
+        });
+        list.documents.push(OwnedDocument {
+            name: item["name"].as_str().unwrap_or("onshape").to_owned(),
+            id,
+            link,
+        });
+    }
+    Ok(())
+}
+
+/// The query of the next page, or None at the end of the list. Only the query is taken from
+/// Onshape's address, and only when it names the document list on the same host.
+fn next_query(page: &Value, host: &str) -> Result<Option<String>, &'static str> {
+    let next = match &page["next"] {
+        Value::Null => return Ok(None),
+        Value::String(next) if next.is_empty() => return Ok(None),
+        Value::String(next) => next,
+        _ => return Err(BAD_NEXT),
+    };
+    let (path, query) = next
+        .strip_prefix("https://")
+        .and_then(|rest| rest.split_once('/'))
+        .filter(|(authority, _)| authority.eq_ignore_ascii_case(host))
+        .and_then(|(_, rest)| rest.split('#').next())
+        .and_then(|rest| rest.split_once('?'))
+        .ok_or(BAD_NEXT)?;
+    // "api/documents" or, with a version, "api/v10/documents".
+    let version = path
+        .strip_prefix("api/")
+        .and_then(|rest| rest.strip_suffix("documents"))
+        .ok_or(BAD_NEXT)?;
+    let versioned = version
+        .strip_prefix('v')
+        .and_then(|rest| rest.strip_suffix('/'))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+    if query.is_empty() || !(version.is_empty() || versioned) {
+        return Err(BAD_NEXT);
+    }
+    Ok(Some(query.to_owned()))
+}
+const BAD_NEXT: &str = "Onshape named a next page this app cannot use.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_page_must_be_the_document_list_on_the_same_host() {
+        let next = |value: Value| next_query(&json!({ "next": value }), LIST_HOST);
+        for end in [Value::Null, json!("")] {
+            assert_eq!(next(end), Ok(None));
+        }
+        assert_eq!(next_query(&json!({}), LIST_HOST), Ok(None));
+        for good in [
+            "https://cad.onshape.com/api/documents?filter=0&offset=20",
+            "https://cad.onshape.com/api/v10/documents?filter=0&offset=20#x",
+        ] {
+            assert_eq!(next(json!(good)), Ok(Some("filter=0&offset=20".into())));
+        }
+        for bad in [
+            json!(7),
+            json!("https://cad.onshape.com.example.com/api/documents?offset=20"),
+            json!("https://user@cad.onshape.com/api/documents?offset=20"),
+            json!("https://other.onshape.com/api/documents?offset=20"),
+            json!("http://cad.onshape.com/api/documents?offset=20"),
+            json!("https://cad.onshape.com/api/users?offset=20"),
+            json!("https://cad.onshape.com/api/v/documents?offset=20"),
+            json!("https://cad.onshape.com/api/v10/x/documents?offset=20"),
+            json!("https://cad.onshape.com/api/documents"),
+            json!("https://cad.onshape.com/api/documents?"),
+        ] {
+            assert_eq!(next(bad.clone()), Err(BAD_NEXT), "{bad}");
+        }
+    }
+}

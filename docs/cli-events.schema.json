@@ -98,6 +98,38 @@
       ]
     },
     {
+      "title": "listed",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "listed"
+        },
+        "documents": {
+          "type": "integer"
+        },
+        "not_owned": {
+          "type": "integer"
+        },
+        "trashed": {
+          "type": "integer"
+        },
+        "folders": {
+          "type": "integer"
+        },
+        "folders_not_opened": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "documents",
+        "not_owned",
+        "trashed",
+        "folders",
+        "folders_not_opened"
+      ]
+    },
+    {
       "title": "paused",
       "type": "object",
       "properties": {
@@ -195,7 +227,10 @@
         },
         "halted": {
           "type": "string",
-          "description": "Why the run ended early: limit, disk_full, browser_closed, network, or other."
+          "description": "Why the run ended early: limit, disk_full, browser_closed, network, list_incomplete, or other."
+        },
+        "not_saved": {
+          "type": "object"
         }
       },
       "required": [

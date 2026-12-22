@@ -10,6 +10,7 @@ const commandLabels = {
   fusion_open_output: 'Opening Fusion output', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
+  onshape_confirm: 'Confirming Onshape export',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
 };
@@ -501,6 +502,7 @@ function fusionStopWatching() {
 let onshapeRunning = false;
 let onshapeSaved = 0;
 let onshapeSummary = null;
+let onshapeListed = null;
 let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
@@ -527,6 +529,17 @@ $('o-pace').addEventListener('change', () => {
   try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {
     paceNotice('The Onshape pace could not be saved. Your choice applies to this session.');
   }
+});
+
+// The account's own documents need no links, so the link box makes room for the note.
+$('o-all').checked = false;
+function updateScope() {
+  $('o-links-field').hidden = $('o-all').checked;
+  $('o-all-hint').hidden = !$('o-all').checked;
+}
+$('o-all').addEventListener('change', () => {
+  message($('o-message'), '');
+  updateScope();
 });
 
 async function onshapeOpen() {
@@ -557,12 +570,15 @@ $('o-links').addEventListener('input', () => message($('o-message'), ''));
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
+  const all = $('o-all').checked;
   startOnshape({
-    links: $('o-links').value.split(/\r?\n/),
+    links: all ? [] : $('o-links').value.split(/\r?\n/),
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
+    drawings: $('o-drawings').checked,
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
+    ...(all ? { allDocuments: true } : {}),
   });
 });
 
@@ -580,7 +596,7 @@ async function startOnshape(request) {
     $('o-run').hidden = true;
     $('o-form').hidden = false;
     message($('o-message'), e?.message || String(e), true);
-    if (!$('onshape').hidden) $('o-links').focus();
+    if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
   }
 }
 
@@ -590,6 +606,8 @@ function beginRun(job) {
   countedProgress = false;
   onshapeSaved = 0;
   onshapeSummary = null;
+  onshapeListed = null;
+  $('o-confirm').hidden = true;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
@@ -620,29 +638,55 @@ const ONSHAPE_HALT = {
   disk_full: 'The output disk is full. Free some space or choose another folder, then run it again.',
   browser_closed: 'The browser window was closed. Run it again to carry on.',
   network: 'Onshape could not be reached. Check the internet connection, then run it again.',
+  list_incomplete: 'The list of your documents could not be read to the end, so nothing was exported. Check that Onshape opens in your browser, then run it again.',
   other: 'The export stopped early. Check lifeboat-onshape.log in the output folder, then run it again.',
 };
+
+// Counts only; what was left out is said, so a short list never passes for the whole account.
+function listedText(ev) {
+  const parts = [[ev.not_owned, 'owned by another account'], [ev.trashed, 'in the trash']]
+    .filter(([count]) => count > 0).map(([count, what]) => count + ' ' + what);
+  return (ev.documents ? 'You own ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's') + ' on cad.onshape.com.'
+    : ev.folders_not_opened ? 'No documents were found on cad.onshape.com.' : 'This account owns no documents on cad.onshape.com.')
+    + (parts.length ? ' Left out: ' + parts.join('; ') + '.' : '') + notOpenedText(ev);
+}
+
+// Said with the count and again at the end: documents in these folders may be missing.
+function notOpenedText(ev) {
+  const n = ev?.folders_not_opened;
+  return n > 0 ? ' ' + n + (n === 1 ? ' folder could not be opened, so documents in it' : ' folders could not be opened, so documents in them')
+    + ' may be missing. Export those documents with their links.' : '';
+}
+
+// "2 drawing tabs and 1 feature studio tab" from the counts per type in `finished`.
+function notSavedText(counts) {
+  const parts = Object.entries(counts || {}).map(([kind, n]) => n + ' ' + kind.replace(/_/g, ' ') + ' tab' + (n === 1 ? '' : 's'));
+  if (parts.length < 3) return parts.join(' and ');
+  return parts.slice(0, -1).join(', ') + ', and ' + parts[parts.length - 1];
+}
 
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.';
+    const { saved, failed, skipped, renamed, notSaved } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
     // `other` has no fixed cause, so the message that came with it says more.
     if (state === 'failed' && onshapeSummary.halted && !(onshapeSummary.halted === 'other' && guidance)) guidance = ONSHAPE_HALT[onshapeSummary.halted] || ONSHAPE_HALT.other;
-    if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
+    if (state === 'done') guidance = onshapeListed && !onshapeListed.documents ? listedText(onshapeListed) : 'Open the folder to see your files or choose Export more.';
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
     if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
     text = counts + ' ' + guidance;
+    if (!text.includes(notOpenedText(onshapeListed))) text += notOpenedText(onshapeListed);
     message($('o-step-text'), '');
   }
   // Never pull focus out of a field the person may be typing in.
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   const moveFocus = !$('onshape').hidden && !typing;
   onshapeRunning = false;
+  $('o-confirm').hidden = true;
   $('o-stop').hidden = true;
   $('o-paused').hidden = true;
   $('o-run').querySelector('.progress').hidden = state !== 'done' && !hasSavedFiles && !countedProgress;
@@ -709,6 +753,28 @@ function handleEvent(ev) {
     case 'step':
       message($('o-step-text'), ev.text);
       break;
+    case 'listed':
+      onshapeListed = ev;
+      message($('o-step-text'), listedText(ev));
+      break;
+    case 'confirm_needed': {
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
+      $('o-run').querySelector('.progress').hidden = true;
+      message($('o-step-text'), (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. A large account can take several days of Onshape’s daily allowance.');
+      $('o-confirm').textContent = 'Export ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's');
+      $('o-confirm').disabled = false;
+      $('o-confirm').hidden = false;
+      if (!$('onshape').hidden && !typing) $('o-confirm').focus();
+      break;
+    }
+    case 'confirmed': {
+      const focused = document.activeElement?.id === 'o-confirm';
+      $('o-confirm').hidden = true;
+      $('o-run').querySelector('.progress').hidden = false;
+      message($('o-step-text'), 'Starting the export…');
+      if (focused) $('o-stop').focus();
+      break;
+    }
     case 'progress':
       countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
@@ -744,7 +810,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '' };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved) };
       break;
     case 'ended':
       endRun(ev.state, ev.message);
@@ -804,7 +870,9 @@ const eventsReady = listen('onshape-event', payload => {
     const history = await invoke('onshape_history');
     if (history.request) lastRequest = {
       links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+      drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
+      ...(history.request.all_documents ? { allDocuments: true } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -813,6 +881,18 @@ const eventsReady = listen('onshape-event', payload => {
     for (const payload of pendingEvents) receiveOrdered(payload);
   }
 }).catch(e => message($('o-message'), String(e), true));
+
+$('o-confirm').addEventListener('click', async () => {
+  $('o-confirm').disabled = true;
+  try {
+    // The ordered confirmed event moves the panel on. Resume of this run does not ask again.
+    await invoke('onshape_confirm');
+    if (lastRequest) lastRequest.confirmed = true;
+  } catch (e) {
+    $('o-confirm').disabled = false;
+    message($('o-step-text'), e.message || String(e), true);
+  }
+});
 
 $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
@@ -832,6 +912,8 @@ $('o-again').addEventListener('click', () => {
   $('o-run').hidden = true;
   $('o-form').hidden = false;
   $('o-links').value = '';
+  $('o-all').checked = false;
+  updateScope();
   $('o-links').focus();
   onshapeOpen();
 });

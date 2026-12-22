@@ -8,13 +8,13 @@ CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two bu
   add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
   one step you do in Fusion yourself, and tells you when the add-in is on. The export itself runs
   inside Fusion.
-- **Onshape**: saves your Onshape Part Studios and assemblies through Chrome or Edge, with no API key.
+- **Onshape**: saves your Onshape Part Studios, assemblies, drawings, and uploaded files. It uses Chrome or Edge, with no API key.
   Sign in in the browser window CAD Lifeboat opens, including through your company’s single sign-on
   if needed.
   If you close its Onshape tab, it opens a new one and carries on; if you close the whole window, it opens the window again, or stops when **Carry on by itself** is off.
   Each Part Studio becomes one `.onshape-bundle` file, with a `.step` beside it unless it has no
   parts (only sketches, or nothing). Assemblies save as `.step` only. You can turn off separate STEP
-  files; this skips assemblies.
+  files; this skips assemblies. Drawings save as `.pdf`, unless you turn that off.
 
 CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them.
 
@@ -55,8 +55,11 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
-Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio
-or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
+assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+Or check **All documents I own** to export everything your account owns on `cad.onshape.com`, folders included. CAD Lifeboat
+shows the number of documents first and starts when you confirm. A large account can take several days of
+Onshape's daily allowance.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
@@ -78,9 +81,13 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume**, shown until you close the app, starts the same export again and skips unchanged items already saved.
 - A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
-- `lifeboat-onshape.log` in the output folder lists every Part Studio and assembly with its result,
+- `lifeboat-onshape.log` in the output folder lists every Part Studio, assembly, drawing, and uploaded file with its result,
   and the reason when it failed.
-- An assembly's STEP is waited for up to ten minutes. If one fails, check that you can open every document it uses.
+- Drawings are exported last. Each one costs several requests of the daily allowance.
+- Uploaded files (PDFs, images, spreadsheets, and CAD files) are saved unchanged under their own names. Tabs of
+  other types (a feature studio or a variable studio, for example) are not saved: the end message and the log count them
+  per type. Assemblies and drawings you turned off are counted there too.
+- An assembly's STEP or a drawing's PDF is waited for up to ten minutes. If one fails, check that you can open every document it uses.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
@@ -111,7 +118,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports every document you own. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building

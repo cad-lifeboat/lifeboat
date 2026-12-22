@@ -26,7 +26,7 @@
         </button>
         <button class="card" id="go-onshape" type="button">
           <span class="card-title">Onshape</span>
-          <span class="card-text">Save your Onshape Part Studios through your browser. Sign in to Onshape to get started.</span>
+          <span class="card-text">Save your Onshape Part Studios, assemblies, drawings, and uploaded files through your browser. Sign in to Onshape to get started.</span>
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
@@ -89,10 +89,12 @@
           </span>
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
-        <label class="field">
+        <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
+        <p id="o-all-hint" class="hint" hidden>Exports every document your account owns on cad.onshape.com; no links needed. A large account can take several days of Onshape's daily allowance. You see the number of documents before the export starts. Documents a company owns are left out: paste their links instead.</p>
+        <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio in it.</span>
+          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, and uploaded file in it.</span>
         </label>
         <label>Export speed
           <select id="o-pace">
@@ -103,6 +105,7 @@
         <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
         <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. Closing the app is safe. Start again with the same links and folder to carry on.</p>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+        <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
@@ -118,6 +121,7 @@
         <p id="o-step-text" role="status" aria-live="polite" aria-atomic="true" class="step-text"></p>
         <ul id="o-saved" class="saved"></ul>
         <div class="actions">
+          <button id="o-confirm" class="primary" type="button" hidden>Export these documents</button>
           <button id="o-stop" type="button">Stop</button>
           <button id="o-resume" class="primary" type="button" hidden>Resume</button>
           <button id="o-open" type="button" hidden>Open the folder</button>

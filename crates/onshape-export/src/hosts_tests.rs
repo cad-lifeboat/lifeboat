@@ -137,6 +137,7 @@ fn enterprise_transport_and_hosted_resume() {
             microversion: "mid".into(),
             path: output.clone(),
             step_path: None,
+            uploaded: false,
         },
     });
     resume::store(Some(&state_path), &state).unwrap();
@@ -268,6 +269,7 @@ fn enterprise_single_sign_on_page_waits() {
             microversion: "mid".into(),
             path: output,
             step_path: None,
+            uploaded: false,
         },
     }];
     resume::store(Some(&state_path), &state).unwrap();

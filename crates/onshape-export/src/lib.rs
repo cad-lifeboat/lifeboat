@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -14,7 +15,10 @@ mod assembly;
 mod browser;
 mod bundle;
 mod disk;
+mod documents;
+mod drawing;
 mod fetch;
+mod files;
 mod links;
 mod name_key;
 mod run_log;
@@ -24,9 +28,11 @@ mod resume;
 #[cfg(test)]
 mod test_support;
 mod time;
+mod translation;
 mod verify;
 pub use browser::{find_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
+pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 use time::utc_now;
 pub use verify::{verify, VerifyReport};
@@ -53,6 +59,19 @@ pub enum Event {
         dropping_fast: bool,
     },
     SignInNeeded,
+    /// The account's document list was read to its end: counts only, before anything is exported.
+    Listed {
+        /// Documents to export.
+        documents: usize,
+        /// Left out because another account owns them.
+        not_owned: usize,
+        /// Left out because they are in the trash.
+        trashed: usize,
+        /// Folders found; what is in them is counted above.
+        folders: usize,
+        /// Folders that could not be opened, so documents in them may be missing.
+        folders_not_opened: usize,
+    },
     Paused {
         until: String,
     },
@@ -74,6 +93,9 @@ pub enum Event {
         /// Why the run halted: a fixed code, never the message. Absent otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         halted: Option<&'static str>,
+        /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off. Absent when none.
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        not_saved: BTreeMap<String, usize>,
     },
 }
 /// Prepare a selected output folder for filesystem operations.
@@ -100,6 +122,8 @@ pub struct Options {
     pub headless: bool,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
+    /// Save drawing tabs as PDF. Each drawing costs several requests.
+    pub save_drawings: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -113,6 +137,7 @@ impl Options {
             headless: false,
             window_geometry: None,
             save_step: true,
+            save_drawings: true,
             browser_cleanup: None,
         }
     }
@@ -126,6 +151,10 @@ pub struct Summary {
     pub skipped: usize,
     pub renamed: usize,
     pub stopped: bool,
+    /// Folders Onshape would not list, so documents in them may be missing.
+    pub folders_not_opened: usize,
+    /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off.
+    pub not_saved: BTreeMap<String, usize>,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -134,6 +163,7 @@ enum HaltCode {
     DiskFull,
     BrowserClosed,
     Network,
+    ListIncomplete,
     Other,
 }
 impl HaltCode {
@@ -153,6 +183,7 @@ impl HaltCode {
             Self::DiskFull => "disk_full",
             Self::BrowserClosed => "browser_closed",
             Self::Network => "network",
+            Self::ListIncomplete => "list_incomplete",
             Self::Other => "other",
         }
     }
@@ -166,8 +197,18 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
     } else {
         "finished".to_owned()
     };
+    let not_saved = if summary.not_saved.is_empty() {
+        String::new()
+    } else {
+        let counts: Vec<_> = summary
+            .not_saved
+            .iter()
+            .map(|(kind, count)| format!("{kind}:{count}"))
+            .collect();
+        format!("not_saved={};", counts.join(","))
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -182,6 +223,8 @@ impl Summary {
             "the output disk is full. Free some space or choose another folder."
         } else if error == disk::UNAVAILABLE {
             "the output folder was no longer available. Reconnect the disk or network folder."
+        } else if error.starts_with(documents::NO_WORKSPACE) {
+            "Onshape's list gave no workspace for the document. Open it in Onshape and export it with its link."
         } else if error.starts_with(fetch::NOT_FOUND) {
             "Onshape couldn't find the document. The link may be wrong, the document may have been deleted, or it isn't shared with the Onshape account you're signed in as. Open the link in a browser to check."
         } else if error.contains("refused access") {
@@ -239,8 +282,35 @@ fn browser_running(p: &Path) -> bool {
             .is_ok()
         })
 }
+/// What to export.
+#[derive(Clone, Copy)]
+enum Source<'a> {
+    Links(&'a [String]),
+    /// Every document the signed-in account owns. Called with their number before the export
+    /// starts; false ends the run without exporting.
+    Owned(&'a dyn Fn(usize) -> bool),
+}
 pub fn export(
     links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+) -> Result<Summary, String> {
+    export_in_browser(Source::Links(links), opts, events, cancel)
+}
+/// Export every document the signed-in account owns. `confirm` gets the number of documents once
+/// the whole list is read; nothing is exported when it returns false. It may block, and should
+/// then return when `cancel` is set. It is not called for an empty list.
+pub fn export_all(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    confirm: &dyn Fn(usize) -> bool,
+) -> Result<Summary, String> {
+    export_in_browser(Source::Owned(confirm), opts, events, cancel)
+}
+fn export_in_browser(
+    source: Source<'_>,
     opts: &Options,
     events: &dyn Fn(Event),
     cancel: Arc<AtomicBool>,
@@ -268,7 +338,15 @@ pub fn export(
             text: "Opening Onshape in the browser…".into(),
         });
         let mut session = browser::Session::open(opts)?;
-        export_with_transport(links, opts, events, cancel, &mut session, &SystemClock)
+        export_source(
+            source,
+            opts,
+            events,
+            cancel,
+            &mut session,
+            &SystemClock,
+            &disk::available,
+        )
     })();
     if let Err(e) = &result {
         events(Event::Error { plain: e.clone() });
@@ -279,6 +357,7 @@ pub fn export(
             failed: 1,
             stopped: false,
             halted: None,
+            not_saved: BTreeMap::new(),
         });
     }
     result
@@ -303,10 +382,50 @@ pub fn export_with_transport(
     )
 }
 
+/// [`export_all`] with an injectable browser request and time interface.
+pub fn export_all_with_transport(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    confirm: &dyn Fn(usize) -> bool,
+) -> Result<Summary, String> {
+    export_source(
+        Source::Owned(confirm),
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        &disk::available,
+    )
+}
+
 /// Export with an injectable free-space probe, in bytes available to this user.
 #[allow(clippy::too_many_arguments)]
 pub fn export_with_free_space(
     links: &[String],
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: Arc<AtomicBool>,
+    transport: &mut dyn Transport,
+    clock: &dyn Clock,
+    free_space: &dyn Fn(&Path) -> std::io::Result<u64>,
+) -> Result<Summary, String> {
+    export_source(
+        Source::Links(links),
+        opts,
+        events,
+        cancel,
+        transport,
+        clock,
+        free_space,
+    )
+}
+
+fn export_source(
+    source: Source<'_>,
     opts: &Options,
     events: &dyn Fn(Event),
     cancel: Arc<AtomicBool>,
@@ -323,6 +442,7 @@ pub fn export_with_free_space(
         headless: opts.headless,
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
+        save_drawings: opts.save_drawings,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -352,6 +472,7 @@ pub fn export_with_free_space(
         opts.min_interval,
     );
     f.wait_for_allowance = opts.wait_for_allowance;
+    f.own_list = matches!(source, Source::Owned(_));
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -364,7 +485,66 @@ pub fn export_with_free_space(
             events(Event::Step { text: text.into() });
         }
         resume::recover(&opts.out_dir, &mut state);
-        let mut groups: Vec<(String, Vec<Link>)> = Vec::new();
+        // A document's name is known when it comes from the account's list, which saves a request.
+        type NamedLink = (Link, Option<String>);
+        let mut groups: Vec<(String, Vec<NamedLink>)> = Vec::new();
+        let links = match source {
+            Source::Links(links) => links,
+            Source::Owned(confirm) => {
+                f.use_host(documents::LIST_HOST)?;
+                f.wait_for_sign_in(false)?;
+                events(Event::Step {
+                    text: "Reading the list of your documents…".into(),
+                });
+                let list = match documents::list_owned(&mut f, events) {
+                    Ok(list) => list,
+                    Err(e) if e.starts_with(documents::LIST_CUT_OFF) => {
+                        halt_code = HaltCode::ListIncomplete;
+                        summary.halted = Some(e.clone());
+                        events(Event::Error { plain: e });
+                        return Ok(());
+                    }
+                    Err(e) => return Err(e),
+                };
+                events(Event::Listed {
+                    documents: list.documents.len(),
+                    not_owned: list.not_owned,
+                    trashed: list.trashed,
+                    folders: list.folder_count(),
+                    folders_not_opened: list.folders_not_opened,
+                });
+                summary.folders_not_opened = list.folders_not_opened;
+                if list.documents.is_empty() || !confirm(list.documents.len()) {
+                    return Ok(());
+                }
+                f.check()?;
+                let mut group = Vec::new();
+                for document in list.documents {
+                    if let Some(link) = document.link {
+                        group.push((link, Some(document.name)));
+                        continue;
+                    }
+                    let e = format!(
+                        "{} {}. Open it in Onshape and export it with its link.",
+                        documents::NO_WORKSPACE,
+                        document.name
+                    );
+                    item_log(
+                        &mut log.borrow_mut(),
+                        clock,
+                        (documents::LIST_HOST, &document.id, ""),
+                        "failed",
+                        None,
+                        clock.now(),
+                    )?;
+                    summary.failed += 1;
+                    summary.record_failure(&e);
+                    events(Event::Error { plain: e });
+                }
+                groups.push((documents::LIST_HOST.into(), group));
+                &[]
+            }
+        };
         for raw in links {
             let Some(link) = parse_link(raw) else {
                 summary.failed += 1;
@@ -384,36 +564,63 @@ pub fn export_with_free_space(
                 continue;
             };
             if let Some((_, group)) = groups.iter_mut().find(|(host, _)| host == &link.host) {
-                group.push(link);
+                group.push((link, None));
             } else {
-                groups.push((link.host.clone(), vec![link]));
+                groups.push((link.host.clone(), vec![(link, None)]));
             }
         }
         let mut skipped_assemblies = false;
+        let mut skipped_drawings = false;
+        // Links to the same document count its tabs once.
+        let mut left_out = std::collections::HashSet::new();
         for (host, group) in groups {
             f.use_host(&host)?;
             f.wait_for_sign_in(false)?;
             let mut work = Vec::new();
             // The revision each document is exported at, and `f.waits` when it was read.
             let mut revisions = std::collections::HashMap::new();
-            for link in group {
+            let documents = group.len();
+            for (n, (link, known_name)) in group.into_iter().enumerate() {
                 let started = clock.now();
                 let waits = f.waits;
+                if matches!(source, Source::Owned(_)) {
+                    events(Event::Step {
+                        text: format!("Looking at document {} of {documents}…", n + 1),
+                    });
+                }
                 let found = (|| -> Result<_, String> {
                     let mid = current_revision(&mut f, &link)?;
-                    let name =
-                        f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
-                            ["name"]
-                            .as_str()
-                            .unwrap_or("onshape")
-                            .to_owned();
-                    let tabs = list_elements(&mut f, &link, &mid)?;
-                    Ok((mid, name, tabs))
+                    let name = match known_name {
+                        Some(name) => name,
+                        None => {
+                            f.json("GET", &format!("/documents/{}", link.document_id), "", None)?
+                                ["name"]
+                                .as_str()
+                                .unwrap_or("onshape")
+                                .to_owned()
+                        }
+                    };
+                    let (tabs, others) = list_elements(&mut f, &link, &mid)?;
+                    if !opts.save_drawings
+                        && link.element_id.is_some()
+                        && tabs.iter().any(drawing::is_drawing)
+                    {
+                        return Err("The selected tab is a drawing, and saving drawings is turned off. Turn it on, or copy a link to a Part Studio, assembly, or uploaded file tab.".into());
+                    }
+                    Ok((mid, name, tabs, others))
                 })();
                 match found {
-                    Ok((mid, name, tabs)) => {
+                    Ok((mid, name, tabs, others)) => {
                         refusal = None;
+                        f.advanced();
                         revisions.insert(document_key(&link), (mid.clone(), waits));
+                        let mut leave_out = |tab: &Value| {
+                            let id = tab["id"].as_str().unwrap_or("").to_owned();
+                            if left_out.insert((host.clone(), link.document_id.clone(), id)) {
+                                *summary.not_saved.entry(files::tab_type(tab)).or_default() += 1;
+                            }
+                        };
+                        others.iter().for_each(&mut leave_out);
                         for tab in tabs {
                             if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
                                 if !skipped_assemblies {
@@ -423,6 +630,17 @@ pub fn export_with_free_space(
                                     });
                                     skipped_assemblies = true;
                                 }
+                                leave_out(&tab);
+                                continue;
+                            }
+                            if drawing::is_drawing(&tab) && !opts.save_drawings {
+                                if !skipped_drawings {
+                                    events(Event::Step {
+                                        text: "Skipping drawings: PDF files are turned off.".into(),
+                                    });
+                                    skipped_drawings = true;
+                                }
+                                leave_out(&tab);
                                 continue;
                             }
                             if !work
@@ -458,6 +676,7 @@ pub fn export_with_free_space(
                         summary.record_failure(&e);
                         if fetch::only_this_item(&e) {
                             refusal = None;
+                            f.advanced();
                         } else if refusal.as_ref().is_some_and(|(message, _)| message == &e) {
                             refusal.as_mut().unwrap().1 += 1;
                         } else {
@@ -474,16 +693,20 @@ pub fn export_with_free_space(
                     }
                 }
             }
+            // Models first: if the allowance runs out, it was not spent on drawings. The sort is
+            // stable, so the order is otherwise unchanged.
+            work.sort_by_key(|(_, _, _, tab)| drawing::is_drawing(tab));
             let total = work.len();
             f.total_items = Some(total);
             if total > 200 {
-                events(Event::Step { text: format!("Found {total} Part Studios and assemblies. Onshape limits how many requests an account can make per day; {}", if opts.wait_for_allowance { "a run this size may wait for the next day and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
+                events(Event::Step { text: format!("Found {total} Part Studios, assemblies, drawings, and uploaded files. Onshape limits how many requests an account can make per day; {}", if opts.wait_for_allowance { "a run this size may wait for the next day and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
             }
             for (n, (link, mut mid, name, tab)) in work.into_iter().enumerate() {
                 f.total_items = Some(total.saturating_sub(summary.skipped));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 let started = clock.now();
+                let uploaded = tab["elementType"] == "BLOB";
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
                 // Another item, or a wait, may have shown that the document changed since it was
@@ -553,6 +776,7 @@ pub fn export_with_free_space(
                     } else {
                         summary.skipped += 1;
                     }
+                    f.advanced();
                     refusal = None;
                 } else {
                     events(Event::Step {
@@ -567,15 +791,23 @@ pub fn export_with_free_space(
                     let mut waited_for_limit = false;
                     let result = loop {
                         let waits = f.waits;
-                        let result = if tab["elementType"] == "ASSEMBLY" {
-                            assembly::save(&mut f, &link, &name, &tab, opts, clock).and_then(
-                                |path| {
-                                    let size = std::fs::metadata(&path)
-                                        .map_err(|_| "Could not check the saved STEP file.")?
-                                        .len();
-                                    Ok((path, None, false, size))
-                                },
-                            )
+                        let single = if tab["elementType"] == "ASSEMBLY" {
+                            Some(assembly::save(&mut f, &link, &name, &tab, opts, clock))
+                        } else if drawing::is_drawing(&tab) {
+                            Some(drawing::save(&mut f, &link, &name, &tab, opts, clock))
+                        } else {
+                            None
+                        };
+                        let result = if let Some(saved) = single {
+                            saved.and_then(|path| {
+                                let size = std::fs::metadata(&path)
+                                    .map_err(|_| "Could not check the saved file.")?
+                                    .len();
+                                Ok((path, None, false, size))
+                            })
+                        } else if uploaded {
+                            files::save(&mut f, &link, &tab, opts)
+                                .map(|(path, size)| (path, None, false, size))
                         } else {
                             bundle::save(&mut f, &link, &mid, &name, &tab, opts)
                         };
@@ -630,6 +862,7 @@ pub fn export_with_free_space(
                                         microversion: mid.clone(),
                                         path: path.clone(),
                                         step_path: step_path.clone(),
+                                        uploaded,
                                     },
                                 },
                                 file_size,
@@ -652,6 +885,14 @@ pub fn export_with_free_space(
                             if let Some(path) = step_path {
                                 events(Event::Saved {
                                     path: bundle::display_path(&path),
+                                });
+                            }
+                            if uploaded && file_size == 0 {
+                                events(Event::Step {
+                                    text: format!(
+                                        "{} is an empty file in Onshape, so an empty file was saved.",
+                                        tab["name"].as_str().unwrap_or("The uploaded file")
+                                    ),
                                 });
                             }
                             if sketch_only {
@@ -679,10 +920,13 @@ pub fn export_with_free_space(
                             }
                             summary.failed += 1;
                             summary.record_failure(&e);
-                            // The message names the assembly: compare the reasons without it.
+                            // The message names the assembly or drawing: compare the reasons without it.
                             let reason = match tab["name"].as_str() {
                                 Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
                                     e.replacen(&format!("assembly {tab_name} "), "assembly ", 1)
+                                }
+                                Some(tab_name) if drawing::is_drawing(&tab) => {
+                                    e.replacen(&format!("drawing {tab_name} "), "drawing ", 1)
                                 }
                                 _ => e.clone(),
                             };
@@ -734,9 +978,9 @@ pub fn export_with_free_space(
                     "run it again later"
                 };
                 let saved = if summary.saved == 1 {
-                    "1 Part Studio".to_owned()
+                    "1 tab".to_owned()
                 } else {
-                    format!("{} Part Studios", summary.saved)
+                    format!("{} tabs", summary.saved)
                 };
                 let message = format!("{reason} Saved {saved}; {continuation} and it carries on where it stopped. See lifeboat-onshape.log for details.");
                 halt_code = HaltCode::Limit;
@@ -756,6 +1000,12 @@ pub fn export_with_free_space(
                 events(Event::Error { plain: e });
             }
         }
+    }
+    if summary.folders_not_opened > 0 {
+        let text = documents::not_opened_text(summary.folders_not_opened);
+        log.borrow_mut()
+            .append(&format!("{}\tfolders\t{text}\n", time::iso(clock.now())));
+        events(Event::Step { text });
     }
     let log_result = item_log(
         &mut log.borrow_mut(),
@@ -791,6 +1041,7 @@ pub fn export_with_free_space(
         failed: summary.failed,
         stopped: summary.stopped,
         halted: (summary.halted.is_some() && !summary.stopped).then(|| halt_code.as_str()),
+        not_saved: summary.not_saved.clone(),
     });
     Ok(summary)
 }
@@ -867,24 +1118,34 @@ pub fn list_part_studios(
 ) -> Result<Vec<Value>, String> {
     f.use_host(&link.host)?;
     Ok(list_elements(f, link, mid)?
+        .0
         .into_iter()
         .filter(|t| t["elementType"] == "PARTSTUDIO")
         .collect())
 }
-fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Value>, String> {
+/// The tabs to save, and the tabs of types this app does not save. A link to one tab gives only it.
+fn list_elements(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let rows = f.json(
         "GET",
         &format!("/documents/d/{}/m/{mid}/elements", link.document_id),
         "",
         None,
     )?;
-    let all: Vec<Value> = rows
+    let (all, others): (Vec<Value>, Vec<Value>) = rows
         .as_array()
         .ok_or("Onshape did not provide the document tabs. Open the document in Onshape to check access, then try again.")?
         .iter()
-        .filter(|t| t["elementType"] == "PARTSTUDIO" || t["elementType"] == "ASSEMBLY")
         .cloned()
-        .collect();
+        .partition(|t| {
+            ["PARTSTUDIO", "ASSEMBLY", "BLOB"]
+                .iter()
+                .any(|kind| t["elementType"] == *kind)
+                || drawing::is_drawing(t)
+        });
     if let Some(e) = &link.element_id {
         if !rows
             .as_array()
@@ -896,11 +1157,11 @@ fn list_elements(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<Vec<Valu
         }
         let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
         if selected.is_empty() {
-            return Err("The selected tab cannot be exported. Copy a link to a Part Studio or assembly tab instead.".into());
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, drawing, or uploaded file tab instead.".into());
         }
-        return Ok(selected);
+        return Ok((selected, Vec::new()));
     }
-    Ok(all)
+    Ok((all, others))
 }
 fn live_processes() -> Option<std::collections::HashSet<u32>> {
     #[cfg(windows)]
@@ -1119,6 +1380,21 @@ mod tests;
 mod hosts_tests;
 
 #[cfg(test)]
+mod all_documents_tests;
+
+#[cfg(test)]
+mod drawing_tests;
+
+#[cfg(test)]
+mod files_tests;
+
+#[cfg(test)]
+mod combined_tests;
+
+#[cfg(test)]
+mod waiting_tests;
+
+#[cfg(test)]
 mod listing_tests {
     use super::*;
     struct Tabs;
@@ -1135,7 +1411,10 @@ mod listing_tests {
                 status: 200,
                 text: serde_json::json!([
                     {"id": "0123456789abcdef01234567", "elementType": "DRAWING"},
-                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"}
+                    {"id": "0123456789abcdef01234568", "elementType": "PARTSTUDIO"},
+                    {"id": "0123456789abcdef0123456a", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
+                    {"id": "0123456789abcdef0123456b", "elementType": "APPLICATION", "dataType": "onshape-app/other"},
+                    {"id": "0123456789abcdef0123456c", "elementType": "BLOB"}
                 ])
                 .to_string(),
                 retry_after: None,
@@ -1203,7 +1482,7 @@ mod listing_tests {
         assert_eq!(summary.failed, 0);
     }
     #[test]
-    fn drawing_or_missing_selection_does_not_export_other_tabs() {
+    fn a_selected_tab_never_exports_other_tabs() {
         let mut transport = Tabs;
         let mut f = Fetcher::new(
             &mut transport,
@@ -1212,8 +1491,24 @@ mod listing_tests {
             Arc::new(AtomicBool::new(false)),
             Duration::ZERO,
         );
-        for id in ["0123456789abcdef01234567", "0123456789abcdef01234569"] {
-            let link = parse_link(&format!("https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567/e/{id}")).unwrap();
+        let base =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        // Both ways Onshape can name a drawing tab, and an uploaded file, select that tab alone.
+        for id in [
+            "0123456789abcdef01234567",
+            "0123456789abcdef0123456a",
+            "0123456789abcdef0123456c",
+        ] {
+            let link = parse_link(&format!("{base}/e/{id}")).unwrap();
+            let (tabs, others) = list_elements(&mut f, &link, "revision").unwrap();
+            assert_eq!((tabs.len(), others.len()), (1, 0));
+            assert_eq!(tabs[0]["id"], id);
+        }
+        let (all, others) = list_elements(&mut f, &parse_link(base).unwrap(), "revision").unwrap();
+        assert_eq!((all.len(), others.len()), (4, 1));
+        // Another application's tab and a missing one.
+        for id in ["0123456789abcdef0123456b", "0123456789abcdef01234569"] {
+            let link = parse_link(&format!("{base}/e/{id}")).unwrap();
             let result = list_elements(&mut f, &link, "revision");
             let error = result.unwrap_err();
             assert!(error.contains("Copy a link") || error.contains("copy a fresh link"));

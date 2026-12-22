@@ -115,6 +115,10 @@ pub struct Fetcher<'a> {
     pub(crate) saved_items: usize,
     pub(crate) total_items: Option<usize>,
     window_saved: usize,
+    /// The export of the account's own list, which can need several waits before the first item.
+    pub(crate) own_list: bool,
+    /// Steps through that list since the last wait: see [`Fetcher::advanced`].
+    window_steps: usize,
     last_reset: Option<SystemTime>,
     wait_ended: Option<SystemTime>,
     /// The kinds of request with more than the reserve left since the last wait.
@@ -141,6 +145,8 @@ pub struct Fetcher<'a> {
     holds: std::collections::HashMap<String, SystemTime>,
     /// " (Name)" of the signed-in account, from the sign-in check, or empty when unknown.
     account: String,
+    /// The signed-in account's id, from the same check, or None when unknown.
+    pub(crate) user_id: Option<String>,
 }
 impl<'a> Fetcher<'a> {
     pub fn new(
@@ -156,6 +162,8 @@ impl<'a> Fetcher<'a> {
             saved_items: 0,
             total_items: None,
             window_saved: 0,
+            own_list: false,
+            window_steps: 0,
             last_reset: None,
             wait_ended: None,
             refreshed: Default::default(),
@@ -177,11 +185,23 @@ impl<'a> Fetcher<'a> {
             allowances: Default::default(),
             holds: Default::default(),
             account: String::new(),
+            user_id: None,
         }
+    }
+    /// Counts a step through the account's own list as progress, like a saved item: a page with new
+    /// entries, a folder, a document whose tabs are known, or an item that was saved before. The
+    /// list has an end, so these steps do too. Links keep the rule that only a saved item counts.
+    pub(crate) fn advanced(&mut self) {
+        if self.own_list {
+            self.window_steps += 1;
+        }
+    }
+    fn stalled(&self) -> bool {
+        self.saved_items == self.window_saved && self.window_steps == 0
     }
     /// When to try again after stopping at the reserve: that answer carries no reset time. The
     /// allowance is a day's worth, so a day after the first request it counts again. When that
-    /// has passed and nothing could be saved since, or the last wait just ended and this kind of
+    /// has passed and nothing moved since, or the last wait just ended and this kind of
     /// request (`group`) never had more than the reserve left, an hour from now.
     fn assumed_reset(&self, group: &str) -> SystemTime {
         let now = self.clock.now();
@@ -189,7 +209,7 @@ impl<'a> Fetcher<'a> {
             && self.wait_ended.is_some_and(|ended| {
                 now.duration_since(ended).unwrap_or_default() < Duration::from_secs(3600)
             });
-        let tried = still_low || self.last_reset.is_some() && self.saved_items == self.window_saved;
+        let tried = still_low || self.last_reset.is_some() && self.stalled();
         self.window_start
             .filter(|_| !tried)
             .and_then(|start| start.checked_add(Duration::from_secs(24 * 3600)))
@@ -199,12 +219,15 @@ impl<'a> Fetcher<'a> {
     }
     /// Waits like at the reserve, for a translation that failed because of a limit.
     pub(crate) fn wait_for_limit(&mut self) -> Result<(), String> {
-        self.wait_allowance(self.assumed_reset(""), false)
+        let reset = self.assumed_reset("");
+        // Steps through the account's list say nothing about translations: only a saved item does.
+        self.window_steps = 0;
+        self.wait_allowance(reset, false)
     }
     /// Waits until Onshape's allowance counts again. stated: Onshape gave the time itself.
     fn wait_allowance(&mut self, reset: SystemTime, stated: bool) -> Result<(), String> {
         let gained = self.saved_items.saturating_sub(self.window_saved);
-        if gained == 0 {
+        if self.stalled() {
             self.empty_waits += 1;
         } else {
             self.empty_waits = 0;
@@ -236,8 +259,13 @@ impl<'a> Fetcher<'a> {
             }
             _ => String::new(),
         };
+        let again = if self.own_list {
+            "for all your documents with the same folder"
+        } else {
+            "with the same links and folder"
+        };
         let text = format!(
-            "{} of {} saved. Carries on at {}.{}{} The computer must be on and the app open. Closing the app is safe. Start again with the same links and folder to carry on.",
+            "{} of {} saved. Carries on at {}.{}{} The computer must be on and the app open. Closing the app is safe. Start again {again} to carry on.",
             self.saved_items, self.total_items.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
             time::iso(until), estimate,
             if stated { "" } else { " Onshape gave no time, so this assumes its limit is per day." }
@@ -263,6 +291,7 @@ impl<'a> Fetcher<'a> {
         self.wait_ended = Some(self.clock.now());
         self.refreshed.clear();
         self.window_saved = self.saved_items;
+        self.window_steps = 0;
         self.window_start = None;
         self.waits += 1;
         // Allow one request to see what is left, and keep the highest allowance seen: the reserve
@@ -369,14 +398,21 @@ impl<'a> Fetcher<'a> {
         stem: &str,
         extension: &str,
     ) -> Result<PathBuf, String> {
+        Ok(self.names(dir)?.output_path(stem, extension))
+    }
+    pub(crate) fn output_file(
+        &mut self,
+        dir: &Path,
+        stem: &str,
+        extension: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Ok(self.names(dir)?.output_file(stem, extension))
+    }
+    fn names(&mut self, dir: &Path) -> Result<&mut bundle::OutputNames, String> {
         if self.output_names.is_none() {
             self.output_names = Some(bundle::OutputNames::new(dir)?);
         }
-        Ok(self
-            .output_names
-            .as_mut()
-            .unwrap()
-            .output_path(stem, extension))
+        Ok(self.output_names.as_mut().unwrap())
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.check()?;
@@ -675,6 +711,7 @@ impl<'a> Fetcher<'a> {
             let body = self.text("GET", "/users/sessioninfo", "", None)?;
             if !body.trim().is_empty() {
                 self.account = account_label(&body);
+                self.user_id = account_id(&body);
                 return Ok(());
             }
             if !announced {
@@ -739,6 +776,14 @@ fn account_label(body: &str) -> String {
         })
         .map(|name| format!(" ({name})"))
         .unwrap_or_default()
+}
+
+/// The account's id from a sessioninfo answer, when it has one.
+fn account_id(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["id"].as_str().map(|id| id.trim().to_owned()))
+        .filter(|id| !id.is_empty())
 }
 
 pub(crate) fn not_found_message(path: &str, account: &str) -> String {
@@ -901,7 +946,7 @@ fn public_diagnostic(text: &str) -> String {
 
 /// Whether the cause lies in this document or tab, so the next one may well work. Anything else,
 /// unknown messages too, counts toward the stop after five: going on could use up the allowance.
-/// An assembly's message wraps the cause, so look inside it.
+/// An assembly's or drawing's message wraps the cause, so look inside it.
 pub(crate) fn only_this_item(error: &str) -> bool {
     error.ends_with(TRANSLATION_FAILED)
         || [404, 410, 422]
@@ -912,6 +957,9 @@ pub(crate) fn only_this_item(error: &str) -> bool {
             "The selected tab is no longer available",
             "sent a feature list this app cannot read",
             "sent an empty STEP file",
+            "saving drawings is turned off",
+            "sent a damaged PDF file",
+            "returned an empty PDF file",
             "The document changed while it was being exported",
             "still reported a limit for this item",
         ]

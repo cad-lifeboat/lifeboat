@@ -21,6 +21,8 @@ pub struct OnshapeState {
     history: Mutex<History>,
     quitting: AtomicBool,
     browser: Arc<onshape_export::BrowserCleanup>,
+    /// The person agreed to export the number of documents shown for the running export.
+    confirmed: AtomicBool,
 }
 
 struct Running {
@@ -94,6 +96,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.save_drawings = request.drawings;
         options.wait_for_allowance = request.wait_for_allowance;
         options.min_interval = min_interval(self.slow || request.slow);
         let forward = |event: onshape_export::Event| {
@@ -101,10 +104,38 @@ impl Exporter for Library {
                 events(value);
             }
         };
-        let summary =
-            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
+        let summary = if request.all_documents {
+            let state = self.app.state::<OnshapeState>();
+            onshape_export::export_all(&options, &forward, cancel.clone(), &|documents| {
+                wait_for_confirm(&state.confirmed, cancel, documents, events)
+            })?
+        } else {
+            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?
+        };
         summary_outcome(&summary)
     }
+}
+
+/// Shows the number of documents and waits until the person agrees or stops the export. A run they
+/// already agreed to (Resume) goes on at once.
+fn wait_for_confirm(
+    confirmed: &AtomicBool,
+    cancel: &AtomicBool,
+    documents: usize,
+    events: &dyn Fn(Value),
+) -> bool {
+    if confirmed.load(Ordering::SeqCst) {
+        return true;
+    }
+    events(json!({"type": "confirm_needed", "documents": documents}));
+    while !confirmed.load(Ordering::SeqCst) {
+        if cancel.load(Ordering::SeqCst) {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    events(json!({"type": "confirmed"}));
+    true
 }
 
 /// Use the same counted guidance for direct exports and queued jobs.
@@ -273,17 +304,28 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
+/// all_documents exports everything the account owns instead of the links; confirmed skips the
+/// question after the count, for a run the person already agreed to.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
     app: AppHandle,
     state: State<'_, OnshapeState>,
     links: Vec<String>,
     output_dir: String,
     step: bool,
+    drawings: Option<bool>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
+    all_documents: Option<bool>,
+    confirmed: Option<bool>,
 ) -> Result<(), String> {
-    let documents = clean_links(&links)?;
+    let all_documents = all_documents.unwrap_or(false);
+    let documents = if all_documents {
+        Vec::new()
+    } else {
+        clean_links(&links)?
+    };
     let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
@@ -299,13 +341,18 @@ pub fn onshape_start(
         *running = Some(Running {
             cancel: cancel.clone(),
         });
+        state
+            .confirmed
+            .store(confirmed.unwrap_or(false), Ordering::SeqCst);
     }
     let request = Request {
         documents,
         output_dir,
         step,
+        drawings: drawings.unwrap_or(true),
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
+        all_documents,
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     std::thread::spawn(move || {
@@ -340,6 +387,16 @@ pub fn onshape_start(
         drop(running);
     });
     Ok(())
+}
+
+/// The person agreed to export the documents counted by the running export.
+#[tauri::command]
+pub fn onshape_confirm(state: State<'_, OnshapeState>) -> bool {
+    let running = state.running.lock().unwrap();
+    if running.is_some() {
+        state.confirmed.store(true, Ordering::SeqCst);
+    }
+    running.is_some()
 }
 
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
@@ -609,8 +666,10 @@ mod tests {
             documents: vec!["document".into(); 500],
             output_dir: PathBuf::from("exports"),
             step: true,
+            drawings: true,
             slow: false,
             wait_for_allowance: true,
+            all_documents: false,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -622,6 +681,30 @@ mod tests {
         }
         history.start(None);
         assert!(history.snapshot().request.is_none());
+    }
+
+    #[test]
+    fn confirm_waits_for_the_person_or_a_stop() {
+        let seen = Mutex::new(Vec::new());
+        let events = |event: Value| seen.lock().unwrap().push(event);
+        let (yes, no) = (AtomicBool::new(true), AtomicBool::new(false));
+        // Already agreed: no question.
+        assert!(wait_for_confirm(&yes, &no, 3, &events));
+        assert!(seen.lock().unwrap().is_empty());
+        // Stopped while the question is open.
+        assert!(!wait_for_confirm(&no, &yes, 3, &events));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [json!({"type": "confirm_needed", "documents": 3})]
+        );
+        // Agreed while the question is open.
+        let confirmed = AtomicBool::new(false);
+        let agree = |event: Value| {
+            if event["type"] == "confirm_needed" {
+                confirmed.store(true, Ordering::SeqCst);
+            }
+        };
+        assert!(wait_for_confirm(&confirmed, &no, 3, &agree));
     }
 
     #[test]
