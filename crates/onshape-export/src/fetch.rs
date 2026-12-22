@@ -445,6 +445,30 @@ impl<'a> Fetcher<'a> {
         }
         self.check()
     }
+    /// Wait until Onshape has finished this translation job, for up to 10 minutes of its own time.
+    /// Every poll is a request of the daily allowance: after 40 seconds, ask only every 10.
+    pub(crate) fn translated(&mut self, mut job: Value) -> Result<Value, String> {
+        let mut worked = Duration::ZERO;
+        let mut polls = 0;
+        while job["requestState"] == "ACTIVE" {
+            if worked >= Duration::from_secs(600) {
+                return Err(TRANSLATION_TIMED_OUT.into());
+            }
+            let id = job["id"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(" Onshape did not provide a translation job id.")?
+                .to_owned();
+            let asked = self.clock.now();
+            self.sleep(Duration::from_secs(if polls < 20 { 2 } else { 10 }))?;
+            polls += 1;
+            job = self.json("GET", &format!("/translations/{id}"), "", None)?;
+            // A long wait before the answer (a limit, a sign-in, no connection) is not Onshape's time.
+            let answered = self.clock.now().duration_since(asked).unwrap_or_default();
+            worked += answered.min(MINUTE);
+        }
+        Ok(job)
+    }
     /// A pause of up to an hour. When nobody may be there, look at the browser every minute.
     fn pause(&mut self, d: Duration) -> Result<(), String> {
         let mut left = d;
@@ -895,6 +919,9 @@ pub(crate) fn endpoint_group(path: &str) -> String {
         .collect::<Vec<_>>()
         .join("/")
 }
+/// Why a translation was given up. The leading space lets it follow the sentence that names the item.
+pub(crate) const TRANSLATION_TIMED_OUT: &str =
+    " Translation timed out after 10 minutes. Try again.";
 /// How the message ends when Onshape ran a translation and it failed.
 pub(crate) const TRANSLATION_FAILED: &str = "(Onshape answered FAILED)";
 
@@ -962,6 +989,7 @@ pub(crate) fn only_this_item(error: &str) -> bool {
             "returned an empty PDF file",
             "The document changed while it was being exported",
             "still reported a limit for this item",
+            TRANSLATION_TIMED_OUT.trim_start(),
         ]
         .iter()
         .any(|text| error.contains(text))

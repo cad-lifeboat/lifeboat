@@ -792,9 +792,9 @@ fn export_source(
                     let result = loop {
                         let waits = f.waits;
                         let single = if tab["elementType"] == "ASSEMBLY" {
-                            Some(assembly::save(&mut f, &link, &name, &tab, opts, clock))
+                            Some(assembly::save(&mut f, &link, &name, &tab, opts))
                         } else if drawing::is_drawing(&tab) {
-                            Some(drawing::save(&mut f, &link, &name, &tab, opts, clock))
+                            Some(drawing::save(&mut f, &link, &name, &tab, opts))
                         } else {
                             None
                         };

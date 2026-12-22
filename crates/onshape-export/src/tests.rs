@@ -1435,6 +1435,95 @@ fn assembly_regression_failed() {
     assembly_scenario("failed");
 }
 
+/// Part Studios whose STEP Onshape translates slowly: the first `slow` of them never finish, the
+/// others after `polls` polls.
+struct SlowParts {
+    fake: Fake,
+    slow: usize,
+    polls: usize,
+    started: usize,
+    asked: usize,
+}
+impl Transport for SlowParts {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        let done = json!({"requestState":"DONE", "resultExternalDataIds":["step"]});
+        let value = if path.ends_with("/export/step") {
+            self.started += 1;
+            self.asked = 0;
+            json!({"id":"job", "requestState":"ACTIVE"})
+        } else if path == "/translations/job" {
+            self.asked += 1;
+            if self.started <= self.slow || self.asked < self.polls {
+                json!({"id":"job", "requestState":"ACTIVE"})
+            } else {
+                done
+            }
+        } else {
+            return self.fake.call(method, path, query, body, binary);
+        };
+        Ok(Response {
+            status: 200,
+            text: value.to_string(),
+            retry_after: None,
+            remaining: None,
+        })
+    }
+}
+fn slow_parts(documents: usize, slow: usize, polls: usize) -> (Summary, SlowParts, Duration) {
+    let p = dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    let links: Vec<_> = (0..documents)
+        .map(|n| link().replacen(ID, &format!("{n:024x}"), 1))
+        .collect();
+    let mut server = SlowParts {
+        fake: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        slow,
+        polls,
+        started: 0,
+        asked: 0,
+    };
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let summary = export_with_transport(
+        &links,
+        &opts,
+        &|_| {},
+        Arc::new(AtomicBool::new(false)),
+        &mut server,
+        &clock,
+    )
+    .unwrap();
+    std::fs::remove_dir_all(p).unwrap();
+    let took = clock.now().duration_since(UNIX_EPOCH).unwrap();
+    (summary, server, took)
+}
+#[test]
+fn a_part_studio_that_translates_for_minutes_is_saved() {
+    let (summary, server, took) = slow_parts(1, 0, 45);
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert_eq!(server.asked, 45);
+    assert_eq!(took, Duration::from_secs(20 * 2 + 25 * 10));
+}
+#[test]
+fn part_studios_that_never_finish_do_not_block_the_next_one() {
+    let (summary, server, took) = slow_parts(7, 6, 1);
+    assert!(summary.halted.is_none());
+    assert_eq!((summary.saved, summary.failed, server.started), (1, 6, 7));
+    assert_eq!(took, Duration::from_secs(6 * 600 + 2));
+}
+
 #[test]
 fn assembly_poll_wait_stops_promptly() {
     struct StopClock {
