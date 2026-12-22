@@ -67,7 +67,7 @@ or assembly tab selects just that tab. Remove the `/e/…` part to export all su
   are signed in.
 - When there is no connection, CAD Lifeboat says so and tries again every minute for up to 24 hours.
   It does the same when Onshape is not available. If only one item fails, the export goes on with the rest.
-- Choose **Slower** for very large exports to space requests six seconds apart instead of two. Groups of more than 200 items on one Onshape host show a notice before those items export.
+- Choose **Slower** for very large exports to space requests six seconds apart instead of two. You can change this while an export runs. Groups of more than 200 items on one Onshape host show a notice before those items export.
 - Onshape limits how often each kind of request may be sent, shared with your own work. Some of these limits
   reset within a minute. Before one runs out, CAD Lifeboat pauses for about a minute and carries on. When that
   does not help for about 7 minutes, it takes the allowance as used up: it waits, says when it carries on, and then carries on by itself.

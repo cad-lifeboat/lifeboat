@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -25,6 +25,8 @@ pub struct OnshapeState {
 
 struct Running {
     cancel: Arc<AtomicBool>,
+    /// Milliseconds between requests, for the window's own export only: a job brings its own pace.
+    pace: Option<Arc<AtomicU64>>,
 }
 
 pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -38,9 +40,9 @@ pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// Where a folder's progress is kept, so a rerun into it skips the Part Studios already saved.
 pub const STATE_FILE: &str = ".onshape-export-state.json";
 
-fn exporter(app: &AppHandle, slow: bool) -> Result<Box<dyn Exporter>, String> {
+fn exporter(app: &AppHandle, pace: Option<Arc<AtomicU64>>) -> Result<Box<dyn Exporter>, String> {
     Ok(Box::new(Library {
-        slow,
+        pace,
         profile_dir: profile_dir(app)?,
         app: app.clone(),
         browser: app.state::<OnshapeState>().browser.clone(),
@@ -52,7 +54,7 @@ pub fn available() -> bool {
 }
 
 struct Library {
-    slow: bool,
+    pace: Option<Arc<AtomicU64>>,
     app: AppHandle,
     profile_dir: PathBuf,
     browser: Arc<onshape_export::BrowserCleanup>,
@@ -95,7 +97,8 @@ impl Exporter for Library {
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
         options.wait_for_allowance = request.wait_for_allowance;
-        options.min_interval = min_interval(self.slow || request.slow);
+        options.min_interval = min_interval(request.slow);
+        options.live_interval = self.pace.clone();
         let forward = |event: onshape_export::Event| {
             if let Ok(value) = serde_json::to_value(&event) {
                 events(value);
@@ -129,6 +132,10 @@ fn summary_outcome(summary: &onshape_export::Summary) -> Result<(), String> {
 /// Seconds to wait between requests: longer when the person chose the slow pace.
 fn min_interval(slow: bool) -> Duration {
     Duration::from_secs(if slow { 6 } else { 2 })
+}
+
+fn pace_millis(slow: bool) -> u64 {
+    min_interval(slow).as_millis() as u64
 }
 
 /// Turns the export summary into the result the window shows. A stop the person asked for is fine.
@@ -289,7 +296,8 @@ pub fn onshape_start(
         return Err("Choose a folder to save into.".into());
     }
     lifeboat_core::require_output_folder(&output_dir)?;
-    let exporter = exporter(&app, slow.unwrap_or(false))?;
+    let pace = Arc::new(AtomicU64::new(pace_millis(slow.unwrap_or(false))));
+    let exporter = exporter(&app, Some(pace.clone()))?;
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut running = state.running.lock().unwrap();
@@ -298,6 +306,7 @@ pub fn onshape_start(
         }
         *running = Some(Running {
             cancel: cancel.clone(),
+            pace: Some(pace),
         });
     }
     let request = Request {
@@ -340,6 +349,21 @@ pub fn onshape_start(
         drop(running);
     });
     Ok(())
+}
+
+/// Change the pace of the window's own export while it runs, from its next request on. The history
+/// keeps it too, so that Resume uses it. False when no such export runs.
+#[tauri::command]
+pub fn onshape_pace(state: State<'_, OnshapeState>, slow: bool) -> bool {
+    let running = state.running.lock().unwrap();
+    let Some(pace) = running.as_ref().and_then(|running| running.pace.as_ref()) else {
+        return false;
+    };
+    pace.store(pace_millis(slow), Ordering::SeqCst);
+    if let Some(request) = state.history.lock().unwrap().request.as_mut() {
+        request.slow = slow;
+    }
+    true
 }
 
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
@@ -396,7 +420,7 @@ pub fn start_job_watcher(app: AppHandle) {
             .unwrap()
             .is_none();
         if idle && !jobs::pending(&home).is_empty() {
-            if let Ok(exporter) = exporter(&app, false) {
+            if let Ok(exporter) = exporter(&app, None) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
                 let claimed = {
                     let state = app.state::<OnshapeState>();
@@ -406,6 +430,7 @@ pub fn start_job_watcher(app: AppHandle) {
                     } else {
                         *running = Some(Running {
                             cancel: cancel_bridge.clone(),
+                            pace: None,
                         });
                         state.history.lock().unwrap().start(None);
                         true

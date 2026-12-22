@@ -116,6 +116,18 @@
         <div class="progress"><div class="bar" role="progressbar" aria-label="Export progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text" aria-live="polite" aria-atomic="true"></span></div>
         <p id="o-allowance" role="status" aria-live="polite" hidden></p>
         <p id="o-step-text" role="status" aria-live="polite" aria-atomic="true" class="step-text"></p>
+        <div id="o-live">
+          <div id="o-run-speed">
+            <label>Export speed
+              <select id="o-run-pace">
+                <option value="normal" selected>Normal (one request every 2 seconds)</option>
+                <option value="slow">Slower, for very large exports (one every 6 seconds)</option>
+              </select>
+            </label>
+            <span id="o-run-pace-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+          </div>
+          <p class="hint">Going back doesn’t stop the export. It carries on as long as CAD Lifeboat is open.</p>
+        </div>
         <ul id="o-saved" class="saved"></ul>
         <div class="actions">
           <button id="o-stop" type="button">Stop</button>

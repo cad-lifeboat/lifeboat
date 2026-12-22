@@ -134,6 +134,7 @@ pub struct Fetcher<'a> {
     events: &'a dyn Fn(Event),
     cancel: Arc<AtomicBool>,
     interval: Duration,
+    pub live_interval: Option<Arc<std::sync::atomic::AtomicU64>>,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -173,6 +174,7 @@ impl<'a> Fetcher<'a> {
             events,
             cancel,
             interval,
+            live_interval: None,
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -306,6 +308,12 @@ impl<'a> Fetcher<'a> {
             self.sleep(Duration::from_secs(5))?;
         }
     }
+    /// Time between two requests, as it is set now.
+    fn interval(&self) -> Duration {
+        self.live_interval.as_ref().map_or(self.interval, |live| {
+            Duration::from_millis(live.load(Ordering::Relaxed))
+        })
+    }
     fn load_page(&mut self) -> Result<(), String> {
         self.transport.navigate(&format!("https://{}/", self.host))
     }
@@ -313,7 +321,7 @@ impl<'a> Fetcher<'a> {
     fn reachable(&mut self) -> Result<bool, String> {
         if let Some(last) = self.last {
             let elapsed = self.clock.monotonic().saturating_sub(last);
-            self.sleep(self.interval.saturating_sub(elapsed))?;
+            self.sleep(self.interval().saturating_sub(elapsed))?;
         }
         self.check()?;
         self.last = Some(self.clock.monotonic());
@@ -524,7 +532,7 @@ impl<'a> Fetcher<'a> {
             }
             if let Some(last) = self.last {
                 let elapsed = self.clock.monotonic().saturating_sub(last);
-                self.sleep(self.interval.saturating_sub(elapsed))?;
+                self.sleep(self.interval().saturating_sub(elapsed))?;
             }
             self.check()?;
             if let Some(file) = output.as_deref_mut() {
@@ -1237,6 +1245,36 @@ mod carry_on_tests {
                     }
             )));
         }
+    }
+
+    #[test]
+    fn a_new_pace_applies_from_the_next_request() {
+        let clock = clock(None, None);
+        let mut transport = Replies {
+            clock: clock.clone(),
+            times: vec![],
+            replies: (0..5).map(|_| reply(200, None)).collect(),
+        };
+        let live = Arc::new(std::sync::atomic::AtomicU64::new(2000));
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            Duration::from_secs(1),
+        );
+        f.live_interval = Some(live.clone());
+        for pace in [2000, 2000, 6000, 6000, 2000] {
+            live.store(pace, Ordering::Relaxed);
+            f.call("GET", "/documents", "", None, false, false).unwrap();
+        }
+        drop(f);
+        let seconds: Vec<_> = transport
+            .times
+            .iter()
+            .map(|t| t.duration_since(UNIX_EPOCH).unwrap().as_secs())
+            .collect();
+        assert_eq!(seconds, [0, 2, 8, 14, 16]);
     }
 
     #[test]
