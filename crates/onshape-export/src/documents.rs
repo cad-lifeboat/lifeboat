@@ -73,16 +73,16 @@ enum Listing {
     NotTheFolder,
 }
 
-/// Reads the list, and once more after a wait: pages are counted from the start of the list, so a
+/// Reads the list, and once more after a wait or a pause: pages are counted from the start of the list, so a
 /// document deleted during the wait moves another one to a page that was read before.
 pub(crate) fn list_owned(
     f: &mut Fetcher<'_>,
     events: &dyn Fn(Event),
 ) -> Result<DocumentList, String> {
     let mut patience = MAX_FAULT_WAIT;
-    let waits = f.waits;
+    let before = (f.waits, f.pauses);
     let mut list = read_all(f, events, &mut patience)?;
-    if f.waits == waits {
+    if (f.waits, f.pauses) == before {
         return Ok(list);
     }
     events(Event::Step {

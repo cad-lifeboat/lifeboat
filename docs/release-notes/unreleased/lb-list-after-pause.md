@@ -1,0 +1,1 @@
+- **All documents I own**: when Onshape asks for a pause while the list of your documents is read, the app reads the list once more afterwards. Before, a document deleted during a pause of up to an hour could make the export miss another one.

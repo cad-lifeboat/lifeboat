@@ -133,6 +133,8 @@ pub struct Fetcher<'a> {
     /// When the first request since the start, or since the last wait, was sent.
     window_start: Option<SystemTime>,
     pub(crate) waits: usize,
+    /// Pauses of a minute or more that Onshape asked for. They are not in `waits`.
+    pub(crate) pauses: usize,
     output_names: Option<bundle::OutputNames>,
     transport: &'a mut dyn Transport,
     host: String,
@@ -175,6 +177,7 @@ impl<'a> Fetcher<'a> {
             empty_waits: 0,
             window_start: None,
             waits: 0,
+            pauses: 0,
             output_names: None,
             transport,
             host: "cad.onshape.com".into(),
@@ -707,6 +710,7 @@ impl<'a> Fetcher<'a> {
                     until: time::iso(self.clock.now() + delay),
                 });
                 self.pause(delay)?;
+                self.pauses += usize::from(delay >= MINUTE);
                 continue;
             }
             limited = 0;
