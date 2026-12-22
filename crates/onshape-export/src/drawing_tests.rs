@@ -315,7 +315,8 @@ fn a_slow_translation_is_waited_for_up_to_ten_minutes() {
     assert_eq!((summary.saved, summary.failed), (3, 1));
     assert!(errors(&events)[0].contains("timed out after 10 minutes"));
     assert!(elapsed >= Duration::from_secs(650));
-    assert!(elapsed < Duration::from_secs(700));
+    // 26 waits (20 of 2 seconds, then 10 each), the 10 minutes, and one more short job.
+    assert!(elapsed < Duration::from_secs(750));
     assert!(dir.join("Doc - Tab 0.pdf").is_file());
     assert!(dir.join("Doc - Tab 2.pdf").is_file());
     assert_eq!(files(&dir, ".pdf"), 2);
