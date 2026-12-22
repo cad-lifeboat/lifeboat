@@ -1274,6 +1274,14 @@ impl Transport for Tab {
         self.request("https://cad.onshape.com", method, path, query, body, binary)
     }
 }
+/// Whether the browser has a page open. An answer that cannot be read counts as none.
+fn has_page(port: u16) -> bool {
+    let list = http(port, "GET", "/json/list").unwrap_or_default();
+    serde_json::from_str::<Value>(&list)
+        .ok()
+        .and_then(|list| Some(list.as_array()?.iter().any(|t| t["type"] == "page")))
+        .unwrap_or(false)
+}
 /// The browser and its Onshape tab, which can both be opened again with the same profile.
 pub(crate) struct Session<'a> {
     // Dropped in this order: the connection first, then the browser.
@@ -1302,18 +1310,16 @@ impl<'a> Session<'a> {
                 }
             }
         }
-        // On a Mac, a browser goes on running after its last window was closed.
-        if !started {
-            if let Some(port) = existing_port(&opts.profile_dir) {
-                let list = http(port, "GET", "/json/list").unwrap_or_default();
-                let list: Value = serde_json::from_str(&list).unwrap_or_default();
-                let has_page = list
-                    .as_array()
-                    .is_some_and(|tabs| tabs.iter().any(|t| t["type"] == "page"));
-                if !has_page {
-                    let _ = http(port, "PUT", "/json/new?about:blank");
-                }
+        if started {
+            // It can be asked before its window is there, above all when it opens old pages again.
+            let since = Instant::now();
+            while !has_page(browser.port) && since.elapsed() < Duration::from_secs(30) {
+                thread::sleep(Duration::from_millis(100));
             }
+        }
+        // On a Mac, a browser goes on running after its last window was closed.
+        if !has_page(browser.port) {
+            let _ = http(browser.port, "PUT", "/json/new?about:blank");
         }
         let tab = browser.tab()?;
         if started {
