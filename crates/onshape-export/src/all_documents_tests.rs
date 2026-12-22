@@ -29,6 +29,15 @@ fn with(mut document: Value, key: &str, value: Value) -> Value {
     document[key] = value;
     document
 }
+fn folder(n: usize) -> Value {
+    json!({"id": id(n), "name": format!("Folder {n}"), "isContainer": true, "resourceType": "folder"})
+}
+fn first_page_of(n: usize) -> String {
+    format!(
+        "filter=0&sortColumn=createdAt&sortOrder=asc&offset=0&limit=20&parentId={}",
+        id(n)
+    )
+}
 fn page(items: Vec<Value>, next: Option<&str>) -> Reply {
     let mut page = json!({"href": "x", "items": items});
     if let Some(next) = next {
@@ -57,6 +66,8 @@ impl Reply {
 struct Account {
     session: Value,
     pages: Vec<Reply>,
+    /// Pages by folder id, the same way. A folder that is not here is empty.
+    folders: std::collections::HashMap<String, Vec<Reply>>,
     refused: Option<String>,
     calls: Vec<(String, String)>,
 }
@@ -65,9 +76,14 @@ impl Account {
         Self {
             session: json!({"id": ME, "name": "Test Person"}),
             pages,
+            folders: Default::default(),
             refused: None,
             calls: vec![],
         }
+    }
+    fn folder(mut self, n: usize, pages: Vec<Reply>) -> Self {
+        self.folders.insert(id(n), pages);
+        self
     }
     fn count(&self, matches: impl Fn(&str) -> bool) -> usize {
         self.calls.iter().filter(|(path, _)| matches(path)).count()
@@ -91,7 +107,14 @@ impl Transport for Account {
     ) -> Result<Response, String> {
         self.calls.push((path.into(), query.into()));
         let reply = if path == "/documents" {
-            self.pages[usize::from(query.contains("offset=20"))].clone()
+            let n = usize::from(query.contains("offset=20"));
+            match query.split_once("&parentId=") {
+                None => self.pages[n].clone(),
+                Some((_, folder)) => match self.folders.get(folder) {
+                    Some(pages) => pages[n].clone(),
+                    None => page(vec![], None),
+                },
+            }
         } else if self.refused.as_ref().is_some_and(|id| path.contains(id)) {
             Reply::new(403, String::new())
         } else {
@@ -195,7 +218,7 @@ fn every_page_is_read_and_only_own_documents_are_exported() {
     let run = run(&folder, &mut account);
     assert_eq!(
         run.listed().unwrap(),
-        json!({"type": "listed", "documents": 3, "not_owned": 1, "trashed": 1, "folders": 1})
+        json!({"type": "listed", "documents": 3, "not_owned": 1, "trashed": 1, "folders": 1, "folders_not_opened": 0})
     );
     assert_eq!(run.asked, Some(3));
     assert_eq!(run.outcome(), (3, 0, 0));
@@ -205,6 +228,7 @@ fn every_page_is_read_and_only_own_documents_are_exported() {
         [
             "filter=0&sortColumn=createdAt&sortOrder=asc&offset=0&limit=20",
             NEXT.split_once('?').unwrap().1,
+            first_page_of(4).as_str(),
         ]
     );
     // The full number of items is known before the first one is saved.
@@ -356,4 +380,217 @@ fn nothing_is_exported_without_the_go_ahead() {
         assert_eq!(account.count(|p| p.starts_with("/documents/")), 0);
         std::fs::remove_dir_all(folder).unwrap();
     }
+}
+
+#[test]
+fn an_account_without_folders_costs_no_extra_request() {
+    let dir = tests::dir();
+    let mut account = Account::new(vec![
+        page(vec![document(1)], Some(NEXT)),
+        page(vec![document(2)], None),
+    ]);
+    let run = run(&dir, &mut account);
+    assert_eq!(account.list_queries().len(), 2);
+    assert_eq!(run.listed().unwrap()["folders"], 0);
+    assert_eq!(run.outcome(), (2, 0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn folders_in_folders_are_read_and_each_document_is_exported_once() {
+    let dir = tests::dir();
+    let more = format!("{NEXT}&parentId={}", id(101));
+    // Document 1 is in the list, in folder 100, and in folder 101. Folder 101 has two pages.
+    let mut account = Account::new(vec![page(vec![document(1), folder(100)], None)])
+        .folder(
+            100,
+            vec![page(vec![document(1), document(2), folder(101)], None)],
+        )
+        .folder(
+            101,
+            vec![
+                page(vec![document(3), document(1)], Some(&more)),
+                page(
+                    vec![
+                        document(4),
+                        with(document(5), "owner", json!({"id": OTHER})),
+                        with(document(6), "trash", json!(true)),
+                    ],
+                    None,
+                ),
+            ],
+        );
+    let run = run(&dir, &mut account);
+    assert_eq!(
+        run.listed().unwrap(),
+        json!({"type": "listed", "documents": 4, "not_owned": 1, "trashed": 1, "folders": 2, "folders_not_opened": 0})
+    );
+    assert_eq!(run.asked, Some(4));
+    assert_eq!(run.outcome(), (4, 0, 0));
+    assert_eq!(run.summary.folders_not_opened, 0);
+    // One request for each page: the list, folder 100, and folder 101 twice.
+    assert_eq!(
+        account.list_queries()[1..],
+        [
+            first_page_of(100).as_str(),
+            first_page_of(101).as_str(),
+            more.split_once('?').unwrap().1,
+        ]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_loop_of_folders_is_read_once() {
+    let dir = tests::dir();
+    let mut account = Account::new(vec![page(vec![folder(100)], None)])
+        .folder(100, vec![page(vec![folder(101)], None)])
+        .folder(101, vec![page(vec![folder(100), document(1)], None)]);
+    let run = run(&dir, &mut account);
+    assert_eq!(account.list_queries().len(), 3);
+    assert_eq!(run.listed().unwrap()["folders"], 2);
+    assert_eq!(run.summary.folders_not_opened, 0);
+    assert_eq!(run.outcome(), (1, 0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_folder_read_only_in_part_exports_nothing() {
+    let more = format!("{NEXT}&parentId={}", id(100));
+    let first = || page(vec![document(2)], Some(&more));
+    for (pages, reason) in [
+        (
+            vec![first(), Reply::new(403, String::new())],
+            "one of its folders",
+        ),
+        (vec![Reply::new(500, String::new())], "is unavailable"),
+        (vec![Reply::new(200, "{}".into())], "could not be read"),
+        (
+            vec![first(), Reply::new(500, String::new())],
+            "is unavailable",
+        ),
+        // The folder opened, so this is a page that is missing, not a refused folder.
+        (
+            vec![first(), Reply::new(400, String::new())],
+            "answered 400",
+        ),
+        (vec![first(), first()], "same page twice"),
+        // The next page leaves the folder.
+        (vec![page(vec![document(2)], Some(NEXT))], "next page"),
+    ] {
+        let dir = tests::dir();
+        let mut account =
+            Account::new(vec![page(vec![document(1), folder(100)], None)]).folder(100, pages);
+        let run = run(&dir, &mut account);
+        assert!(run.listed().is_none(), "{reason}");
+        assert_eq!(run.asked, None);
+        assert_eq!(run.outcome(), (0, 0, 0));
+        assert_eq!(run.halted(), Some("list_incomplete"));
+        let message = run.summary.halted.as_deref().unwrap();
+        assert!(message.contains(reason), "{message}");
+        assert_eq!(account.count(|p| p.starts_with("/documents/")), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+/// The count is in the event, the summary, the last step, and the log.
+fn assert_not_opened(run: &Run, dir: &Path, count: usize, sentence: &str) {
+    assert_eq!(run.listed().unwrap()["folders_not_opened"], count);
+    assert_eq!(run.summary.folders_not_opened, count);
+    assert_eq!(run.halted(), None);
+    assert!(run
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::Step { text } if text.starts_with(sentence))));
+    let log = std::fs::read_to_string(dir.join("lifeboat-onshape.log")).unwrap();
+    assert_eq!(log.matches(sentence).count(), 1, "{log}");
+}
+
+#[test]
+fn a_folder_onshape_will_not_open_is_counted_and_the_rest_is_exported() {
+    for status in [400, 403, 404] {
+        refused_folder(status);
+    }
+}
+
+fn refused_folder(status: u16) {
+    let dir = tests::dir();
+    let odd = with(folder(102), "id", json!("a&b"));
+    let mut account = Account::new(vec![page(
+        vec![document(1), folder(100), folder(101), odd],
+        None,
+    )])
+    .folder(100, vec![Reply::new(status, String::new())])
+    .folder(101, vec![page(vec![document(2)], None)]);
+    let run = run(&dir, &mut account);
+    assert_eq!(run.outcome(), (2, 0, 0), "{status}");
+    assert_not_opened(
+        &run,
+        &dir,
+        2,
+        "2 folders could not be opened, so documents in them may be missing.",
+    );
+    // The id that does not fit in an address is never sent.
+    // After a 403 the sign-in is checked and the folder is asked for once more.
+    let again = usize::from(status == 403);
+    assert_eq!(account.list_queries().len(), 3 + again, "{status}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_ignored_folder_parameter_is_noticed_after_one_folder() {
+    let dir = tests::dir();
+    let whole = || page(vec![document(1), folder(100), folder(101)], None);
+    let mut account = Account::new(vec![whole()])
+        .folder(100, vec![whole()])
+        .folder(101, vec![whole()]);
+    let run = run(&dir, &mut account);
+    assert_eq!(account.list_queries().len(), 2);
+    assert_eq!(run.outcome(), (1, 0, 0));
+    assert_not_opened(&run, &dir, 2, "2 folders could not be opened");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn too_many_or_too_deep_folders_end_with_a_message() {
+    let many = Account::new(vec![page(
+        (0..2001).map(|n| folder(5000 + n)).collect(),
+        None,
+    )]);
+    let deep = (100..140).fold(
+        Account::new(vec![page(vec![folder(100)], None)]),
+        |account, n| account.folder(n, vec![page(vec![folder(n + 1)], None)]),
+    );
+    for (mut account, requests, reason) in [
+        (many, 1, "more than 2000 folders"),
+        (deep, 33, "more than 32 levels deep"),
+    ] {
+        let dir = tests::dir();
+        let run = run(&dir, &mut account);
+        assert_eq!(account.list_queries().len(), requests);
+        assert_eq!(run.halted(), Some("list_incomplete"));
+        assert!(run.summary.halted.as_deref().unwrap().contains(reason));
+        assert_eq!(run.outcome(), (0, 0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn the_request_allowance_can_run_out_while_folders_are_read() {
+    let dir = tests::dir();
+    let mut limit = Reply::new(429, String::new());
+    limit.retry_after = Some("7200".into());
+    let mut account = Account::new(vec![page(
+        vec![document(1), folder(100), folder(101)],
+        None,
+    )])
+    .folder(100, vec![page(vec![document(2)], None)])
+    .folder(101, vec![limit]);
+    let run = run(&dir, &mut account);
+    assert!(run.listed().is_none());
+    assert_eq!(run.asked, None);
+    assert_eq!(run.outcome(), (0, 0, 0));
+    assert_eq!(run.halted(), Some("limit"));
+    assert_eq!(account.count(|p| p.starts_with("/documents/")), 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }

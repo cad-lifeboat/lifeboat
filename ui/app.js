@@ -643,10 +643,18 @@ const ONSHAPE_HALT = {
 
 // Counts only; what was left out is said, so a short list never passes for the whole account.
 function listedText(ev) {
-  const parts = [[ev.not_owned, 'owned by another account'], [ev.trashed, 'in the trash'], [ev.folders, ev.folders === 1 ? 'folder' : 'folders']]
+  const parts = [[ev.not_owned, 'owned by another account'], [ev.trashed, 'in the trash']]
     .filter(([count]) => count > 0).map(([count, what]) => count + ' ' + what);
   return (ev.documents ? 'You own ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's') + ' on cad.onshape.com.'
-    : 'This account owns no documents on cad.onshape.com.') + (parts.length ? ' Left out: ' + parts.join('; ') + '.' : '');
+    : ev.folders_not_opened ? 'No documents were found on cad.onshape.com.' : 'This account owns no documents on cad.onshape.com.')
+    + (parts.length ? ' Left out: ' + parts.join('; ') + '.' : '') + notOpenedText(ev);
+}
+
+// Said with the count and again at the end: documents in these folders may be missing.
+function notOpenedText(ev) {
+  const n = ev?.folders_not_opened;
+  return n > 0 ? ' ' + n + (n === 1 ? ' folder could not be opened, so documents in it' : ' folders could not be opened, so documents in them')
+    + ' may be missing. Export those documents with their links.' : '';
 }
 
 function endRun(state, text) {
@@ -662,6 +670,7 @@ function endRun(state, text) {
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
     if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
     text = counts + ' ' + guidance;
+    if (!text.includes(notOpenedText(onshapeListed))) text += notOpenedText(onshapeListed);
     message($('o-step-text'), '');
   }
   // Never pull focus out of a field the person may be typing in.

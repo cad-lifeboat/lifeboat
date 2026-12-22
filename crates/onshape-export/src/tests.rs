@@ -395,6 +395,7 @@ fn event_json_contract() {
                 not_owned: 0,
                 trashed: 0,
                 folders: 0,
+                folders_not_opened: 0,
             },
             "listed",
         ),

@@ -115,6 +115,9 @@
         },
         "folders": {
           "type": "integer"
+        },
+        "folders_not_opened": {
+          "type": "integer"
         }
       },
       "required": [
@@ -122,7 +125,8 @@
         "documents",
         "not_owned",
         "trashed",
-        "folders"
+        "folders",
+        "folders_not_opened"
       ]
     },
     {

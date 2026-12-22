@@ -258,16 +258,25 @@ fn plain_event(e: &Event) -> String {
             not_owned,
             trashed,
             folders,
+            folders_not_opened,
         } => {
             let mut text = format!("Documents you own: {documents}.");
             for (count, what) in [
                 (not_owned, "owned by another account"),
                 (trashed, "in the trash"),
-                (folders, "folders"),
             ] {
                 if *count > 0 {
                     text.push_str(&format!(" Left out, {what}: {count}."));
                 }
+            }
+            let read = folders.saturating_sub(*folders_not_opened);
+            if read > 0 {
+                text.push_str(&format!(" Folders read: {read}."));
+            }
+            if *folders_not_opened > 0 {
+                text.push_str(&format!(
+                    " Folders that could not be opened: {folders_not_opened}. Documents in them may be missing."
+                ));
             }
             text
         }
@@ -639,6 +648,7 @@ mod tests {
                 not_owned: 3,
                 trashed: 2,
                 folders: 1,
+                folders_not_opened: 1,
             },
             Event::Paused {
                 until: "2026-12-16T12:00:00Z".into(),
@@ -806,18 +816,19 @@ mod tests {
 
     #[test]
     fn listed_text_names_only_what_was_left_out() {
-        let text = |not_owned, trashed, folders| {
+        let text = |not_owned, trashed, folders, folders_not_opened| {
             plain_event(&Event::Listed {
                 documents: 7,
                 not_owned,
                 trashed,
                 folders,
+                folders_not_opened,
             })
         };
-        assert_eq!(text(0, 0, 0), "Documents you own: 7.");
+        assert_eq!(text(0, 0, 0, 0), "Documents you own: 7.");
         assert_eq!(
-            text(2, 0, 1),
-            "Documents you own: 7. Left out, owned by another account: 2. Left out, folders: 1."
+            text(2, 0, 3, 1),
+            "Documents you own: 7. Left out, owned by another account: 2. Folders read: 2. Folders that could not be opened: 1. Documents in them may be missing."
         );
     }
 
@@ -1015,6 +1026,7 @@ mod tests {
                 not_owned: 3,
                 trashed: 2,
                 folders: 1,
+                folders_not_opened: 1,
             },
             Event::Paused {
                 until: "later".into(),

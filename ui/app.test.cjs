@@ -747,9 +747,9 @@ test('the document count waits for a confirm, and Resume does not ask again', as
   const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return {}; });
   a.run("show('onshape')");
   await a.run("startOnshape({links:[], outputDir:'/out', allDocuments:true})");
-  a.run("handleEvent({type:'listed', documents:12, not_owned:2, trashed:0, folders:1})");
+  a.run("handleEvent({type:'listed', documents:12, not_owned:2, trashed:0, folders:3, folders_not_opened:1})");
   a.run("handleEvent({type:'confirm_needed', documents:12})");
-  assert.match(a.el('o-step-text').textContent, /You own 12 documents on cad\.onshape\.com\. Left out: 2 owned by another account; 1 folder\. Nothing is exported yet\./);
+  assert.match(a.el('o-step-text').textContent, /You own 12 documents on cad\.onshape\.com\. Left out: 2 owned by another account\. 1 folder could not be opened, so documents in it may be missing\. Export those documents with their links\. Nothing is exported yet\./);
   assert.equal(a.el('o-confirm').textContent, 'Export 12 documents');
   assert.equal(a.el('o-confirm').hidden, false);
   assert.equal(a.el('o-stop').hidden, false);
@@ -787,7 +787,7 @@ test('a reload restores the open question and the kind of request', async () => 
     request: { documents: [], output_dir: '/out', step: true, slow: false, wait_for_allowance: true, all_documents: true },
     events: [
       { sequence: 1, output_dir: '/out', event: { type: 'started' } },
-      { sequence: 2, event: { type: 'listed', documents: 3, not_owned: 0, trashed: 0, folders: 0 } },
+      { sequence: 2, event: { type: 'listed', documents: 3, not_owned: 0, trashed: 0, folders: 0, folders_not_opened: 0 } },
       { sequence: 3, event: { type: 'confirm_needed', documents: 3 } },
     ],
   };
@@ -809,6 +809,24 @@ test('an empty account and a list cut off say so at the end', () => {
   a.run("beginRun(null); handleEvent({type:'finished', saved:0, failed:0, skipped:0, renamed:0, halted:'list_incomplete'})");
   a.run("handleEvent({type:'ended', state:'failed', message:'x'})");
   assert.match(a.el('o-step-text').textContent, /could not be read to the end, so nothing was exported/);
+});
+
+test('folders that could not be opened are named once at the end, whatever the result', () => {
+  const a = app();
+  const end = (listed, state) => {
+    a.run(`beginRun(null); handleEvent({type:'listed', not_owned:0, trashed:0, ${listed}})`);
+    a.run("handleEvent({type:'finished', saved:1, failed:0, skipped:0, renamed:0})");
+    a.run(`handleEvent({type:'ended', state:'${state}', message:''})`);
+    return a.el('o-step-text').textContent;
+  };
+  for (const state of ['done', 'failed', 'canceled']) {
+    const text = end('documents:4, folders:5, folders_not_opened:2', state);
+    assert.equal(text.split('2 folders could not be opened, so documents in them may be missing.').length, 2, text);
+  }
+  const none = end('documents:0, folders:1, folders_not_opened:1', 'done');
+  assert.match(none, /No documents were found on cad\.onshape\.com\./);
+  assert.equal(none.split('1 folder could not be opened').length, 2, none);
+  assert.doesNotMatch(end('documents:4, folders:5, folders_not_opened:0', 'done'), /folder[s]? could not/);
 });
 
 test('links box preserves blank lines and spaces for backend line numbers', async () => {

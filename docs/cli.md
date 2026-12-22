@@ -33,15 +33,22 @@ The state file is for `onshape-export` itself; its contents may change between v
 exports them. It cannot be combined with links or `--links-file`.
 
 - It covers your own documents on `cad.onshape.com`. Documents in the trash are left out. So are
-  documents owned by another account or by a company: paste their links to export them. All are counted. Folder entries are
-  counted too. A document inside a folder is exported when Onshape lists it by itself.
-- If the list cannot be read to its end, the command says so and exports nothing (`halted` is
+  documents owned by another account or by a company: paste their links to export them. All are counted.
+- Documents inside folders are included, and so are folders inside folders. Each document is exported once. Reading a
+  folder costs one request, and one more for each further page (Onshape sends at most 20 entries a page).
+  An account without folders costs no extra requests.
+- If Onshape does not let your account open a folder (it answers 400, 403, or 404), the export goes on without that
+  folder. If Onshape sends your whole list instead, the export goes on without that folder and the ones not read yet. The command and `lifeboat-onshape.log` say how many folders could not
+  be opened, because documents in them may be missing.
+- The list ends with a message, and nothing is exported, when there are more than 2000 folders or more than 32 levels of
+  them. Export with links then.
+- If the list, or a folder that did open, cannot be read to its end, the command says so and exports nothing (`halted` is
   `list_incomplete`).
 - One document that fails does not stop the rest. The usual stops still apply.
 - Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
   what is saved and pick up new documents.
 - Each run first asks about every document, two requests each, before it saves anything. A large account can
-  take several days of Onshape's daily allowance. Use `--wait-for-allowance` for one: without it, a run that
+  take several days of Onshape's daily allowance. The list and the folders are read again each run too. Use `--wait-for-allowance` for one: without it, a run that
   uses up the allowance on those first requests starts them over next time.
 
 ## Checking a folder
@@ -85,7 +92,7 @@ finished summary (or the requested help or version).
 | `allowance` | `day` (UTC date), `remaining` (integer), `low`, `dropping_fast` (booleans); only when the header is present |
 | `request` | `count` (integer: requests sent, retries included) |
 | `sign_in_needed` | none |
-| `listed` | `documents`, `not_owned`, `trashed`, `folders` (integers); once, only with `--all`, before the export starts |
+| `listed` | `documents`, `not_owned`, `trashed`, `folders`, `folders_not_opened` (integers); once, only with `--all`, before the export starts |
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |

@@ -57,7 +57,7 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio
 or assembly tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
-Or check **All documents I own** to export everything your account owns on `cad.onshape.com`. CAD Lifeboat
+Or check **All documents I own** to export everything your account owns on `cad.onshape.com`, folders included. CAD Lifeboat
 shows the number of documents first and starts when you confirm. A large account can take several days of
 Onshape's daily allowance.
 

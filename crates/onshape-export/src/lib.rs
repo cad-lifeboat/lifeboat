@@ -62,8 +62,10 @@ pub enum Event {
         not_owned: usize,
         /// Left out because they are in the trash.
         trashed: usize,
-        /// Entries that are not documents themselves.
+        /// Folders found; what is in them is counted above.
         folders: usize,
+        /// Folders that could not be opened, so documents in them may be missing.
+        folders_not_opened: usize,
     },
     Paused {
         until: String,
@@ -137,6 +139,8 @@ pub struct Summary {
     pub skipped: usize,
     pub renamed: usize,
     pub stopped: bool,
+    /// Folders Onshape would not list, so documents in them may be missing.
+    pub folders_not_opened: usize,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -473,7 +477,7 @@ fn export_source(
                 events(Event::Step {
                     text: "Reading the list of your documents…".into(),
                 });
-                let list = match documents::list_owned(&mut f) {
+                let list = match documents::list_owned(&mut f, events) {
                     Ok(list) => list,
                     Err(e) if e.starts_with(documents::LIST_CUT_OFF) => {
                         halt_code = HaltCode::ListIncomplete;
@@ -487,8 +491,10 @@ fn export_source(
                     documents: list.documents.len(),
                     not_owned: list.not_owned,
                     trashed: list.trashed,
-                    folders: list.folders,
+                    folders: list.folder_count(),
+                    folders_not_opened: list.folders_not_opened,
                 });
+                summary.folders_not_opened = list.folders_not_opened;
                 if list.documents.is_empty() || !confirm(list.documents.len()) {
                     return Ok(());
                 }
@@ -893,6 +899,12 @@ fn export_source(
                 events(Event::Error { plain: e });
             }
         }
+    }
+    if summary.folders_not_opened > 0 {
+        let text = documents::not_opened_text(summary.folders_not_opened);
+        log.borrow_mut()
+            .append(&format!("{}\tfolders\t{text}\n", time::iso(clock.now())));
+        events(Event::Step { text });
     }
     let log_result = item_log(
         &mut log.borrow_mut(),
