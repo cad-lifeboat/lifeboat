@@ -231,9 +231,9 @@ pub const DOWNLOAD_PREFIX: &str =
 pub const SUPPORTED_PROTOCOLS: &[u32] = &[1];
 
 /// The release built into Lifeboat, used when the network or GitHub is not there.
-pub const BUILTIN_VERSION: &str = "0.7.3";
-pub const BUILTIN_SHA256: &str = "bbc5f621914c81c6c22dbaaff7203e3e4c61ff86e0cd2f38c4604161beb1857e";
-pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.7.3.zip");
+pub const BUILTIN_VERSION: &str = "0.8.0";
+pub const BUILTIN_SHA256: &str = "1b1a371b8bebc61b0615ad995a02046e0085d9df1723d79f5f33cc5379a22863";
+pub static BUILTIN_ZIP: &[u8] = include_bytes!("../assets/FusionBulkExport-0.8.0.zip");
 
 const MANIFEST: &str = "FusionBulkExport.manifest";
 const STAMP: &str = "install-stamp.json";
