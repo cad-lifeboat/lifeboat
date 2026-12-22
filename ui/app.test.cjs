@@ -784,19 +784,6 @@ test('other workspaces are off at first, offered only with all documents, and se
   assert.equal(a.el('o-workspaces-field').hidden, true);
 });
 
-test('the question before the export says what other workspaces cost', async () => {
-  for (const [over, documents, expected] of [
-    [{}, 12, /each day\.$/],
-    [{ allWorkspaces: true }, 12, /each day\. Looking for other workspaces takes longer\.$/],
-    [{ allWorkspaces: true }, 1, /takes longer\.$/],
-  ]) {
-    const a = app();
-    await a.run('startOnshape(' + JSON.stringify({ links: [], outputDir: '/out', allDocuments: true, ...over }) + ')');
-    a.run('handleEvent(' + JSON.stringify({ type: 'confirm_needed', documents }) + ')');
-    assert.match(a.el('o-step-text').textContent, expected);
-  }
-});
-
 test('Resume and a reload keep the choice of other workspaces', async () => {
   for (const all_workspaces of [true, false, undefined]) {
     const history = {
@@ -815,63 +802,19 @@ test('Resume and a reload keep the choice of other workspaces', async () => {
   }
 });
 
-test('the document count waits for a confirm, and Resume does not ask again', async () => {
-  const calls = [];
-  const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return {}; });
-  a.run("show('onshape')");
-  await a.run("startOnshape({links:[], outputDir:'/out', allDocuments:true})");
-  a.run("handleEvent({type:'listed', documents:12, not_owned:2, trashed:0, folders:3, folders_not_opened:1})");
-  a.run("handleEvent({type:'confirm_needed', documents:12})");
-  assert.match(a.el('o-step-text').textContent, /You own 12 documents on cad\.onshape\.com\. Left out: 2 owned by another account\. 1 folder could not be opened, so documents in it may be missing\. Export those documents with their links\. Nothing is exported yet\./);
-  assert.equal(a.el('o-confirm').textContent, 'Export 12 documents');
-  assert.equal(a.el('o-confirm').hidden, false);
-  assert.equal(a.el('o-stop').hidden, false);
-  assert.equal(a.active(), 'o-confirm');
-  assert.equal(calls.some(c => c[0] === 'onshape_confirm'), false);
-  await a.el('o-confirm').click();
-  assert.equal(calls.filter(c => c[0] === 'onshape_confirm').length, 1);
-  assert.equal(a.el('o-confirm').disabled, true);
-  a.run("handleEvent({type:'confirmed'})");
-  assert.equal(a.el('o-confirm').hidden, true);
-  assert.equal(a.active(), 'o-stop');
-  a.run("handleEvent({type:'ended', state:'canceled'})");
-  a.el('o-resume').click();
-  await new Promise(setImmediate);
-  const starts = calls.filter(c => c[0] === 'onshape_start').map(c => c[1]);
-  assert.equal(starts.length, 2);
-  assert.equal(starts[0].confirmed, undefined);
-  assert.equal(starts[1].allDocuments, true);
-  assert.equal(starts[1].confirmed, true);
-});
-
-test('a failed confirm can be tried again, and Stop removes the question', async () => {
-  const a = app(async cmd => { if (cmd === 'onshape_confirm') throw Error('Try again'); return {}; });
-  a.run("beginRun(null); handleEvent({type:'confirm_needed', documents:1})");
-  assert.equal(a.el('o-confirm').textContent, 'Export 1 document');
-  await a.el('o-confirm').click();
-  assert.equal(a.el('o-confirm').disabled, false);
-  assert.equal(a.el('o-step-text').textContent, 'Error: Try again');
-  a.run("handleEvent({type:'ended', state:'canceled'})");
-  assert.equal(a.el('o-confirm').hidden, true);
-});
-
-test('a reload restores the open question and the kind of request', async () => {
+test('a reload restores the kind of request and the count, with nothing to agree to', async () => {
   const history = {
     request: { documents: [], output_dir: '/out', step: true, slow: false, wait_for_allowance: true, all_documents: true },
     events: [
       { sequence: 1, output_dir: '/out', event: { type: 'started' } },
       { sequence: 2, event: { type: 'listed', documents: 3, not_owned: 0, trashed: 0, folders: 0, folders_not_opened: 0 } },
-      { sequence: 3, event: { type: 'confirm_needed', documents: 3 } },
     ],
   };
   const open = app(undefined, undefined, history);
   await open.run('eventsReady');
   assert.equal(open.run('lastRequest.allDocuments'), true);
-  assert.equal(open.el('o-confirm').hidden, false);
-  history.events.push({ sequence: 4, event: { type: 'confirmed' } });
-  const going = app(undefined, undefined, history);
-  await going.run('eventsReady');
-  assert.equal(going.el('o-confirm').hidden, true);
+  assert.match(open.el('o-step-text').textContent, /You own 3 documents/);
+  assert.doesNotMatch(html, /id="[or]-confirm"/);
 });
 
 test('an empty account and a list cut off say so at the end', () => {
@@ -1366,7 +1309,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
       const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-all', 'o-workspaces', 'o-message'].includes(id) ? 'o-form'
-        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused', 'o-confirm'].includes(id) ? 'o-run' : id.startsWith('r-') ? 'o-view' : null;
+        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
@@ -1437,7 +1380,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_confirm', 'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'open_folder', 'onshape_forget_sign_in',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1584,7 +1527,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-start', 'r-confirm', 'r-browser', 'r-pause', 'r-stop', 'r-open', 'r-more', 'r-again', 'o-confirm', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-start', 'r-browser', 'r-pause', 'r-stop', 'r-open', 'r-more', 'r-again', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -2239,7 +2182,7 @@ test('an unfinished export shows one line with its time, and never starts by its
 });
 
 test('Resume after a restart sends the same request, for links and for all documents', async () => {
-  const requests = [linkRequest(), linkRequest({ links: [], allDocuments: true, confirmed: true, step: true, slow: false }),
+  const requests = [linkRequest(), linkRequest({ links: [], allDocuments: true, step: true, slow: false }),
     linkRequest({ links: [], allDocuments: true, drawings: false, waitForAllowance: true }),
     linkRequest({ links: [], allDocuments: true, allWorkspaces: true })];
   for (const request of requests) {
@@ -2273,14 +2216,6 @@ test('a stored request without the choice of other workspaces, or for links, lea
   }
 });
 
-test('an agreed document count is remembered, so Resume does not ask again', async () => {
-  const storage = new Map();
-  const a = await exporting(storage, linkRequest({ links: [], allDocuments: true }));
-  assert.equal(stored(storage).request.confirmed, undefined);
-  await a.el('o-confirm').click();
-  assert.equal(stored(storage).request.confirmed, true);
-});
-
 test('only a finished export is forgotten; canceled, failed, and closed ones are kept', async () => {
   for (const [state, kept] of [['done', false], ['canceled', true], ['failed', true], [null, true]]) {
     const storage = new Map();
@@ -2295,7 +2230,7 @@ test('only a finished export is forgotten; canceled, failed, and closed ones are
 
 test('folders that did not open keep Resume and the unfinished request, and what was saved is counted', async () => {
   const storage = new Map();
-  const request = linkRequest({ links: [], allDocuments: true, confirmed: true });
+  const request = linkRequest({ links: [], allDocuments: true });
   const a = await exporting(storage, request);
   const missing = '2 folders could not be opened, so documents in them may be missing. Export those documents with their links.';
   send(a, { type: 'listed', documents: 4, not_owned: 0, trashed: 0, folders: 5, folders_not_opened: 2 });
@@ -2499,7 +2434,7 @@ test('the note beside the checkbox says which workspaces of each document are sa
 // ---- all documents I own, on the page of a running export and after a restart ----
 const ALL = { links: [], outputDir: '/chosen', step: false, drawings: false, slow: true, waitForAllowance: true, allDocuments: true, allWorkspaces: true };
 
-test('the page of a running export asks before all documents are exported, and then says what was left out', async () => {
+test('all documents start with no second click, and the end says what was left out', async () => {
   const calls = [];
   const a = app(async cmd => { calls.push(cmd); return true; });
   await a.run('eventsReady');
@@ -2510,17 +2445,10 @@ test('the page of a running export asks before all documents are exported, and t
   const before = { ...VIEW, step: 'count', document: undefined, part: undefined, saved: 0, skipped: 0, failed: 0, documents: [] };
   send(before);
   send({ type: 'listed', documents: 12, not_owned: 0, trashed: 0, folders: 3, folders_not_opened: 1 });
-  send({ type: 'confirm_needed', documents: 12 });
-  assert.equal(a.el('r-headline').textContent, '12 documents found');
-  assert.match(a.el('r-why').textContent, /You own 12 documents.*1 folder could not be opened.*Nothing is exported yet/);
-  assert.equal(a.el('r-confirm').textContent, 'Export 12 documents');
-  assert.equal(a.el('r-confirm').hidden, false);
-  assert.equal(a.el('r-pause').hidden, true);
-  await a.el('r-confirm').click();
-  assert.ok(calls.includes('onshape_confirm'));
-  assert.equal(a.run('lastRequest.confirmed'), true);
-  send({ type: 'confirmed' });
-  assert.equal(a.el('r-confirm').hidden, true);
+  assert.equal(a.el('r-headline').textContent, 'Finding your documents');
+  assert.equal(a.el('r-pause').hidden, false);
+  assert.equal(a.el('r-stop').hidden, false);
+  assert.equal(calls.filter(cmd => cmd === 'onshape_start').length, 1);
   send({ ...before, step: 'save', document: { n: 0, total: 12, name: '' } });
   assert.equal(a.el('r-document').textContent, '12 documents');
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 12, skipped: 0, failed: 0, document: { n: 12, total: 12, name: 'Vise' } });
@@ -2532,11 +2460,29 @@ test('the page of a running export asks before all documents are exported, and t
 
 test('an export of all documents goes on after a restart with the same choices and folder', async () => {
   const calls = [];
-  const saved = { ...ALL, confirmed: true };
+  const saved = { ...ALL };
   const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_unfinished' ? { ...saved, paused: false } : {}; });
   for (let i = 0; i < 5; i++) await new Promise(setImmediate);
   assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([cmd]) => cmd === 'onshape_start'))), [['onshape_start', saved]]);
   assert.equal(a.el('o-all').checked, true);
   assert.equal(a.el('o-workspaces').checked, true);
   assert.equal(a.el('o-folder').value, '/chosen');
+});
+
+test('a restart while the documents are counted goes on by itself, with nothing to agree to', async () => {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_unfinished' ? { ...ALL, paused: false } : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.equal(calls.filter(([cmd]) => cmd === 'onshape_start').length, 1);
+  a.run("handleEvent({type:'listed', documents:3, not_owned:0, trashed:0, folders:0, folders_not_opened:0})");
+  assert.doesNotMatch(a.el('o-step-text').textContent, /Nothing is exported yet/);
+});
+
+test('the page says when an export ends, and what a wait is for', () => {
+  assert.match(html, /The export ends early only when you press Stop, when the disk is full, when the folder cannot be written/);
+  const a = app();
+  for (const [kind, headline] of [['list', /list of documents/], ['refused', /next try/]]) {
+    const words = a.run("runWords(" + JSON.stringify({ state: 'waiting', wait: { kind }, saved: 0, skipped: 0, failed: 0 }) + ")");
+    assert.match(words[0], headline);
+  }
 });

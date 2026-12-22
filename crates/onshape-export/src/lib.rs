@@ -383,7 +383,7 @@ fn export_in_browser(
         events(Event::Step {
             text: "Opening Onshape in the browser…".into(),
         });
-        let mut session = browser::Session::open(opts)?;
+        let mut session = open_window(opts, events, &cancel)?;
         export_source(
             source,
             opts,
@@ -408,6 +408,33 @@ fn export_in_browser(
         });
     }
     result
+}
+/// The browser window for a run. With waiting on, a window that does not open is tried again for
+/// an hour, unless there is no browser to open.
+fn open_window<'a>(
+    opts: &'a Options,
+    events: &dyn Fn(Event),
+    cancel: &AtomicBool,
+) -> Result<browser::Session<'a>, String> {
+    let mut tries = 0;
+    loop {
+        match browser::Session::open(opts) {
+            Ok(session) => return Ok(session),
+            Err(e) if !opts.wait_for_allowance || tries == 60 || find_browser().is_none() => {
+                return Err(e);
+            }
+            Err(e) => events(Event::Step {
+                text: format!("{e} Trying again in 1 min."),
+            }),
+        }
+        tries += 1;
+        for _ in 0..600 {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Export stopped.".into());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 /// Injectable browser request and time interfaces for embedding and offline testing.
 pub fn export_with_transport(
@@ -796,6 +823,16 @@ fn export_source(
                             if fetch::ends_run(&e) {
                                 return Err(e);
                             }
+                            if f.wait_for_allowance && refused_workspaces.another_try(&e, &e) {
+                                f.wait_after_refusals(&e)?;
+                                searched -= 1;
+                                to_look.push_front(Look::ForWorkspaces {
+                                    document,
+                                    name,
+                                    default,
+                                });
+                                continue;
+                            }
                             let address = match &default {
                                 Some(id) => format!("https://{host}/documents/{document}/w/{id}"),
                                 None => format!("https://{host}/documents/{document}"),
@@ -841,6 +878,7 @@ fn export_source(
                     let shown_name = known_name
                         .as_deref()
                         .map(|name| shown_document(name, workspace.as_deref()));
+                    let kept_name = known_name.clone();
                     let listed = (|| -> Result<_, String> {
                         if let Some(reason) =
                             skip_workspaces.as_ref().filter(|_| workspace.is_some())
@@ -893,6 +931,26 @@ fn export_source(
                             f.check()?;
                             if fetch::ends_run(&e) {
                                 return Err(e);
+                            }
+                            let row = if workspace.is_none() {
+                                &mut refused_documents
+                            } else {
+                                &mut refused_workspaces
+                            };
+                            if f.wait_for_allowance && row.another_try(&e, &e) {
+                                f.wait_after_refusals(&e)?;
+                                to_look.push_front(match workspace {
+                                    None => {
+                                        looked -= 1;
+                                        Look::AtDocument(link, kept_name)
+                                    }
+                                    Some(workspace) => Look::AtWorkspace {
+                                        link,
+                                        name: kept_name.unwrap_or_default(),
+                                        workspace,
+                                    },
+                                });
+                                continue;
                             }
                             let eid = link.element_id.as_deref().unwrap_or("");
                             item_log(
@@ -1162,6 +1220,17 @@ fn export_source(
                                 }
                                 continue;
                             }
+                            if opts.wait_for_allowance
+                                && !fetch::ends_run(e)
+                                && disk::halt_reason(e).is_none()
+                                && disk::writable(&opts.out_dir)
+                                && refused_items.another_try(e, &refusal_reason(&tab, e))
+                            {
+                                if let Err(e) = f.wait_after_refusals(e) {
+                                    break Err(e);
+                                }
+                                continue;
+                            }
                         }
                         break result;
                     };
@@ -1226,10 +1295,14 @@ fn export_source(
                         }
                         Err(e) => {
                             f.check()?;
-                            if disk::halt_reason(&e).is_some() || !opts.out_dir.is_dir() {
-                                let reason = disk::halt_reason(&e).unwrap_or(disk::UNAVAILABLE);
+                            let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+                            let broken = disk::halt_reason(&e).or(gone).or_else(|| {
+                                (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
+                            });
+                            if let Some(reason) = broken {
                                 name_failure(&mut log.borrow_mut(), events, names, reason);
-                                return Err(e);
+                                // The end of the run finds a folder that is gone by itself.
+                                return Err(if gone.is_some() { e } else { reason.to_owned() });
                             }
                             item_log(
                                 &mut log.borrow_mut(),
@@ -1246,16 +1319,7 @@ fn export_source(
                             summary.record_failure(&e);
                             report.borrow_mut().item_done(Err(&e), clock.monotonic());
                             name_failure(&mut log.borrow_mut(), events, names, &e);
-                            // The message names the assembly or drawing: compare the reasons without it.
-                            let reason = match tab["name"].as_str() {
-                                Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
-                                    e.replacen(&format!("assembly {tab_name} "), "assembly ", 1)
-                                }
-                                Some(tab_name) if drawing::is_drawing(&tab) => {
-                                    e.replacen(&format!("drawing {tab_name} "), "drawing ", 1)
-                                }
-                                _ => e.clone(),
-                            };
+                            let reason = refusal_reason(&tab, &e);
                             if refused_items.stops_run(&mut f, &e, &reason)? {
                                 let plain = refused_text(&e);
                                 halt_code = HaltCode::refusal(&e);
@@ -1319,11 +1383,7 @@ fn export_source(
                 summary.halted = Some(message.clone());
                 events(Event::Error { plain: message });
             } else if fetch::ends_run(&e) {
-                halt_code = if e.starts_with(fetch::WINDOW_CLOSED) {
-                    HaltCode::BrowserClosed
-                } else {
-                    HaltCode::Network
-                };
+                halt_code = HaltCode::BrowserClosed;
                 summary.halted = Some(e.clone());
                 events(Event::Error { plain: e });
             } else {
@@ -1563,13 +1623,35 @@ fn look_again(
 }
 /// Failures in a row for the same reason.
 #[derive(Default)]
-struct InARow(Option<(String, usize)>);
+struct InARow {
+    last: Option<(String, usize)>,
+    /// Hours waited for this row.
+    hours: usize,
+}
+/// Hourly tries of one item before it is left as failed and the next one gets its turn.
+const HOURLY_TRIES: usize = 24;
 impl InARow {
     fn clear(&mut self) {
-        self.0 = None;
+        *self = Self::default();
+    }
+    /// With waiting on: whether this one, refused like the five before it, gets another try in an
+    /// hour. After many hours without a change, one hour for each following one.
+    fn another_try(&mut self, error: &str, reason: &str) -> bool {
+        let more = !fetch::only_this_item(error)
+            && !fetch::server_fault(error)
+            && matches!(&self.last, Some((last, count)) if last == reason && *count >= 5);
+        if !more {
+            return false;
+        }
+        if self.hours == HOURLY_TRIES {
+            self.hours -= 1;
+            return false;
+        }
+        self.hours += 1;
+        true
     }
     /// Counts one more failure. True when it is the fifth for the same reason and going on could
-    /// only use up the allowance. `reason` is the error without the item's name.
+    /// only use up the allowance. Never with waiting on: see [`InARow::another_try`]. `reason` is the error without the item's name.
     fn stops_run(
         &mut self,
         f: &mut Fetcher<'_>,
@@ -1580,13 +1662,14 @@ impl InARow {
             self.clear();
             return Ok(false);
         }
-        let count = match &mut self.0 {
+        let count = match &mut self.last {
             Some((last, count)) if last == reason => {
                 *count += 1;
                 *count
             }
             _ => {
-                self.0 = Some((reason.to_owned(), 1));
+                self.hours = 0;
+                self.last = Some((reason.to_owned(), 1));
                 1
             }
         };
@@ -1598,7 +1681,19 @@ impl InARow {
             self.clear();
             return Ok(false);
         }
-        Ok(true)
+        Ok(!f.wait_for_allowance)
+    }
+}
+/// The reason without the name of the assembly or drawing that the message has in it.
+fn refusal_reason(tab: &Value, error: &str) -> String {
+    match tab["name"].as_str() {
+        Some(tab_name) if tab["elementType"] == "ASSEMBLY" => {
+            error.replacen(&format!("assembly {tab_name} "), "assembly ", 1)
+        }
+        Some(tab_name) if drawing::is_drawing(tab) => {
+            error.replacen(&format!("drawing {tab_name} "), "drawing ", 1)
+        }
+        _ => error.to_owned(),
     }
 }
 fn refused_text(error: &str) -> String {

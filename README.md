@@ -60,8 +60,8 @@ assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/â€
 Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
 workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
 save its other workspaces (branches) too. That costs one more request for each document, two for each other workspace, and
-what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted. CAD Lifeboat
-shows the number of documents first and starts when you confirm. A large account can take several days of
+what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted. The app
+starts as soon as it has counted your documents. A large account can take several days of
 Onshape's daily allowance.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
@@ -71,11 +71,10 @@ Onshape's daily allowance.
 - Links from a company's Onshape (`https://<company>.onshape.com/documents/â€¦`) work too: the window
   opens that company's sign-in, including a single sign-on page, and CAD Lifeboat waits until you
   are signed in.
-- When there is no connection, CAD Lifeboat says so and tries again every minute for up to 24 hours.
-  It does the same when Onshape is not available. If only one item fails, the export goes on with the rest.
-  While it reads the list of **All documents I own**, it waits up to one hour in all for a page that Onshape does not send.
-  A folder that still does not open is counted, and the rest is exported. Another page that is still missing ends the
-  export before anything is saved.
+- When there is no connection, or Onshape is not available, CAD Lifeboat says so and tries again every minute for an
+  hour, then every 20 minutes, without an end. If only one item fails, the export goes on with the rest.
+  The list of **All documents I own** is tried again the same way. A folder that still does not open is counted, and the
+  rest is exported.
 - Choose **Slower** for very large exports to space requests six seconds apart instead of two. You can change this while an export runs.
   A notice says so when more than 200 items on one Onshape host are left after CAD Lifeboat looked at every document.
 - Onshape limits how often each kind of request may be sent, shared with your own work. Some of these limits
@@ -89,12 +88,14 @@ Onshape's daily allowance.
   started is remembered.
   The list of **All documents I own** is read again each time.
 - With **Carry on by itself when Onshape allows it again** switched off, the export stops instead of waiting
-  for the allowance, and an item fails after a few tries without a connection.
-- After five identical refusals in a row the export stops. When Onshape only fails to answer for these five but answers
-  another request, the export goes on.
+  for the allowance, an item fails after a few tries without a connection, and five identical refusals in a row
+  stop the export.
+- After five identical refusals in a row, CAD Lifeboat waits an hour before it tries the next one again.
+- The export ends early only when you press Stop, when the disk is full, when the output folder cannot be written, when
+  the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume** starts the same export again and skips unchanged items already saved.
-- A full disk, or an output folder that disappears (a disconnected drive, for example), stops the export. Finished files are kept.
+- A full disk, or an output folder that disappears (a disconnected drive, for example) or cannot be written, stops the export. Finished files are kept.
 - `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, and uploaded file, with a
   short code instead of its name, and with its result. It has no names and no reasons, so you can share it.
 - Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in

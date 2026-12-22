@@ -693,25 +693,95 @@ fn five_refused_items_stop_the_run_although_each_document_can_be_listed() {
 }
 
 #[test]
-fn a_fault_of_the_list_is_waited_out_for_up_to_one_hour() {
-    for (seconds, saved, halted) in [
-        (60, 1, Value::Null),
-        (3000, 1, Value::Null),
-        (1_000_000, 0, json!("list_incomplete")),
-    ] {
-        let dir = tmp_dir("waiting-list-503");
+fn a_fault_of_the_list_of_three_hours_is_waited_out() {
+    for status in [503, 403] {
+        let dir = tmp_dir("waiting-list-fault");
         let clock = TestClock::new();
         let mut account = Account::new(&clock, vec![file()], |path, now| {
-            if path == "/documents" && now < Duration::from_secs(seconds) {
-                answer(503, String::new(), None)
+            if path == "/documents" && now < 3 * HOUR {
+                answer(status, String::new(), None)
             } else {
                 None
             }
         });
         let run = run(&dir, &mut account, &clock, true, true);
-        assert_eq!(run.outcome(), (saved, 0, 0), "{seconds}");
-        assert_eq!(run.halted, halted, "{seconds}");
-        assert!(clock.monotonic() < 2 * HOUR);
+        assert_eq!(run.outcome(), (1, 0, 0), "{status}");
+        assert_eq!(run.halted, Value::Null, "{status}");
+        assert!(clock.monotonic() >= 3 * HOUR && clock.monotonic() < 4 * HOUR + HOUR / 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_page_of_the_list_that_cannot_be_used_is_asked_for_again() {
+    let dir = tmp_dir("waiting-list-unreadable");
+    let clock = TestClock::new();
+    let mut pages = 0;
+    let mut account = Account::new(&clock, vec![file()], |path, _| {
+        if path != "/documents" {
+            return None;
+        }
+        pages += 1;
+        match pages {
+            1 => answer(200, "not json".into(), None),
+            2 => answer(200, "{}".into(), None),
+            3 => {
+                let next = "https://example.com/api/documents?offset=20";
+                answer(200, json!({"items": [], "next": next}).to_string(), None)
+            }
+            _ => None,
+        }
+    });
+    let run = run(&dir, &mut account, &clock, true, true);
+    assert_eq!(run.outcome(), (1, 0, 0));
+    assert_eq!(run.halted, Value::Null);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn one_document_refused_five_times_among_good_ones_is_left_and_the_rest_is_saved() {
+    let dir = tmp_dir("waiting-one-refused");
+    let clock = TestClock::new();
+    let bad = format!("/blobelements/d/{}/", id(3));
+    let mut account = Account::new(&clock, files(5), |path, _| {
+        if path.starts_with(&bad) {
+            answer(400, String::new(), None)
+        } else {
+            None
+        }
+    });
+    account.documents = 8;
+    let run = run(&dir, &mut account, &clock, true, true);
+    assert_eq!(run.outcome(), (35, 0, 5));
+    assert_eq!(run.halted, Value::Null);
+    assert_eq!(run.count("tries again in an hour"), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn everything_refused_for_some_hours_is_tried_once_an_hour_and_then_saved() {
+    // What is refused, for how many hours, what comes of it, and the hourly waits.
+    for (part, hours, outcome, waits) in [
+        ("/blobelements/", 5, (3, 0, 5), 5),
+        ("/elements", 5, (3, 0, 5), 5),
+        // For good: 24 hours for one item, then one hour for each following one.
+        ("/blobelements/", 1000, (0, 0, 8), 26),
+    ] {
+        let dir = tmp_dir("waiting-all-refused");
+        let clock = TestClock::new();
+        let mut account = Account::new(&clock, vec![file()], |path, now| {
+            let refused = path.starts_with(part) || path.ends_with(part);
+            if refused && now < hours * HOUR {
+                answer(400, String::new(), None)
+            } else {
+                None
+            }
+        });
+        account.documents = 8;
+        let run = run(&dir, &mut account, &clock, true, true);
+        assert_eq!(run.outcome(), outcome, "{part} {hours}");
+        assert_eq!(run.halted, Value::Null, "{part} {hours}");
+        assert_eq!(run.count("tries again in an hour"), waits, "{part} {hours}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -345,3 +345,23 @@ fn a_limit_and_a_restart_between_the_kinds_of_items_ask_for_nothing_twice() {
     assert_eq!(third.count("/externaldata/"), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_restart_while_the_documents_are_counted_loses_nothing() {
+    let dir = tmp_dir("combined-restart-counting");
+    let mut opts = options(&dir);
+    opts.wait_for_allowance = true;
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut first = Account {
+        stop_at: Some(("/documents", cancel.clone())),
+        ..Default::default()
+    };
+    let (summary, _) = unattended(&opts, &mut first, cancel);
+    assert!(summary.stopped);
+    assert_eq!(counts(&summary), (0, 0, 0));
+    assert_eq!(first.items(), [0; 4]);
+    let (summary, _) = unattended(&opts, &mut Account::default(), Arc::default());
+    assert_eq!(counts(&summary), (3, 0, 0));
+    assert_all_saved(&dir, 3);
+    std::fs::remove_dir_all(dir).unwrap();
+}

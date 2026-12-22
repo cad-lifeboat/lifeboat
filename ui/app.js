@@ -10,7 +10,6 @@ const commandLabels = {
   fusion_open_output: 'Opening Fusion output', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
-  onshape_confirm: 'Confirming Onshape export',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
   onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
@@ -505,8 +504,6 @@ let onshapeRunning = false;
 let onshapeSaved = 0;
 let onshapeSummary = null;
 let onshapeListed = null;
-// The number of documents the running export waits for an agreement on, else null.
-let onshapeConfirm = null;
 let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
@@ -571,7 +568,6 @@ function checkedRequest(r) {
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
-    ...(all && r.confirmed === true ? { confirmed: true } : {}),
   };
 }
 
@@ -760,8 +756,6 @@ function beginRun(job) {
   onshapeSaved = 0;
   onshapeSummary = null;
   onshapeListed = null;
-  onshapeConfirm = null;
-  $('o-confirm').hidden = true;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
@@ -845,7 +839,6 @@ function endRun(state, text) {
   const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
   const moveFocus = !$('onshape').hidden && !typing;
   onshapeRunning = false;
-  $('o-confirm').hidden = true;
   $('o-stop').hidden = true;
   $('o-live').hidden = true;
   $('o-paused').hidden = true;
@@ -926,30 +919,6 @@ function handleEvent(ev) {
       onshapeListed = ev;
       message($('o-step-text'), listedText(ev));
       break;
-    case 'confirm_needed': {
-      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName);
-      $('o-run').querySelector('.progress').hidden = true;
-      message($('o-step-text'), (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. A large account can take several days, because Onshape limits how much it gives out each day.'
-        + (lastRequest?.allWorkspaces ? ' Looking for other workspaces takes longer.' : ''));
-      $('o-confirm').textContent = 'Export ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's');
-      $('o-confirm').disabled = false;
-      $('o-confirm').hidden = false;
-      onshapeConfirm = ev.documents;
-      showRun();
-      const button = $($('o-view').hidden ? 'o-confirm' : 'r-confirm');
-      if (!$('onshape').hidden && !typing) button.focus();
-      break;
-    }
-    case 'confirmed': {
-      const focused = ['o-confirm', 'r-confirm'].includes(document.activeElement?.id);
-      $('o-confirm').hidden = true;
-      onshapeConfirm = null;
-      showRun();
-      $('o-run').querySelector('.progress').hidden = false;
-      message($('o-step-text'), 'Starting the export…');
-      if (focused) $($('o-view').hidden ? 'o-stop' : 'r-headline').focus();
-      break;
-    }
     case 'progress':
       countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
@@ -1079,23 +1048,6 @@ const eventsReady = listen('onshape-event', payload => {
     for (const payload of pendingEvents) receiveOrdered(payload);
   }
 }).catch(e => message($('o-message'), String(e), true)).then(renderUnfinished);
-
-async function confirmExport() {
-  $('o-confirm').disabled = true;
-  $('r-confirm').disabled = true;
-  try {
-    // The ordered confirmed event moves the panel on. Resume of this run does not ask again.
-    await invoke('onshape_confirm');
-    if (lastRequest) lastRequest.confirmed = true;
-    touchUnfinished({ confirmed: true });
-  } catch (e) {
-    $('o-confirm').disabled = false;
-    $('r-confirm').disabled = false;
-    message($('o-step-text'), e.message || String(e), true);
-    $('r-why').textContent = 'That did not work. ' + (e?.message || String(e));
-  }
-}
-$('o-confirm').addEventListener('click', confirmExport);
 
 $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;

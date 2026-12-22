@@ -380,11 +380,13 @@ fn drawings_can_be_turned_off_or_selected_alone() {
 #[test]
 fn drawings_leave_the_reserve_of_the_allowance() {
     let dir = tmp_dir("drawing-allowance");
-    let mut fake = Fake::new(&[Outcome::Pdf(0, PDF); 4]);
-    fake.remaining = vec![1000, 50];
+    let mut fake = Fake::new(&[Outcome::Pdf(0, PDF); 8]);
+    fake.remaining = vec![1000, 50, 50, 50, 50, 50, 50, 50];
     let (summary, _, _) = run(&options(&dir), &mut fake);
-    assert_eq!((summary.saved, summary.failed), (3, 0));
+    // One after each of the three short pauses, to see what is left; then the reserve stays. The
+    // Part Studio is saved too.
+    assert_eq!((summary.saved, summary.failed), (6, 0));
     assert!(summary.halted.is_some());
-    assert_eq!(fake.started(), 2);
+    assert_eq!(fake.started(), 5);
     std::fs::remove_dir_all(dir).unwrap();
 }

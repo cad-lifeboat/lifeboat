@@ -23,8 +23,6 @@ pub struct OnshapeState {
     history: Mutex<History>,
     quitting: AtomicBool,
     browser: Arc<onshape_export::BrowserCleanup>,
-    /// The person agreed to export the number of documents shown for the running export.
-    confirmed: AtomicBool,
 }
 
 struct Running {
@@ -142,20 +140,8 @@ impl Exporter for Library {
             }
         };
         let summary = if request.all_documents {
-            let state = self.app.state::<OnshapeState>();
-            onshape_export::export_all(&options, &forward, cancel.clone(), &|documents| {
-                // Reading a large list takes a while, and the person may have walked away.
-                if !state.confirmed.load(Ordering::SeqCst)
-                    && started.elapsed() > Duration::from_secs(60)
-                {
-                    notify(
-                        &self.app,
-                        "Your documents are counted",
-                        "Open CAD Lifeboat and choose Export to start saving them.",
-                    );
-                }
-                wait_for_confirm(&state.confirmed, cancel, documents, events)
-            })?
+            // Start is the agreement: the export begins as soon as the documents are counted.
+            onshape_export::export_all(&options, &forward, cancel.clone(), &|_| true)?
         } else {
             onshape_export::export(&request.documents, &options, &forward, cancel.clone())?
         };
@@ -172,28 +158,6 @@ impl Exporter for Library {
         }
         summary_outcome(&summary)
     }
-}
-
-/// Shows the number of documents and waits until the person agrees or stops the export. A run they
-/// already agreed to (Resume) goes on at once.
-fn wait_for_confirm(
-    confirmed: &AtomicBool,
-    cancel: &AtomicBool,
-    documents: usize,
-    events: &dyn Fn(Value),
-) -> bool {
-    if confirmed.load(Ordering::SeqCst) {
-        return true;
-    }
-    events(json!({"type": "confirm_needed", "documents": documents}));
-    while !confirmed.load(Ordering::SeqCst) {
-        if cancel.load(Ordering::SeqCst) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    events(json!({"type": "confirmed"}));
-    true
 }
 
 /// Use the same counted guidance for direct exports and queued jobs.
@@ -395,9 +359,8 @@ pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Opt
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
-/// all_documents exports everything the account owns instead of the links; confirmed skips the
-/// question after the count, for a run the person already agreed to. all_workspaces counts only
-/// with all_documents.
+/// all_documents exports everything the account owns instead of the links. all_workspaces counts
+/// only with all_documents.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
@@ -411,7 +374,6 @@ pub fn onshape_start(
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
     all_workspaces: Option<bool>,
-    confirmed: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -445,9 +407,6 @@ pub fn onshape_start(
             pace: Some(pace),
             pause,
         });
-        state
-            .confirmed
-            .store(confirmed.unwrap_or(false), Ordering::SeqCst);
     }
     let request = Request {
         documents,
@@ -462,7 +421,7 @@ pub fn onshape_start(
     state.history.lock().unwrap().start(Some(request.clone()));
     let unfinished = app.path().app_data_dir().ok();
     if let Some(dir) = &unfinished {
-        unattended::remember(dir, &request, state.confirmed.load(Ordering::SeqCst));
+        unattended::remember(dir, &request);
     }
     std::thread::spawn(move || {
         let emit = |event: Value| {
@@ -551,27 +510,6 @@ pub async fn onshape_show_browser(app: AppHandle) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || onshape_export::show_browser(&profile))
         .await
         .map_err(|e| e.to_string())
-}
-
-/// The person agreed to export the documents counted by the running export.
-#[tauri::command]
-pub fn onshape_confirm(app: AppHandle, state: State<'_, OnshapeState>) -> bool {
-    let running = state.running.lock().unwrap();
-    if running.is_some() {
-        state.confirmed.store(true, Ordering::SeqCst);
-        // After a restart the export then goes on without asking again.
-        let all = state
-            .history
-            .lock()
-            .unwrap()
-            .request
-            .as_ref()
-            .is_some_and(|request| request.all_documents);
-        if let Some(dir) = app.path().app_data_dir().ok().filter(|_| all) {
-            unattended::change(&dir, "confirmed", true);
-        }
-    }
-    running.is_some()
 }
 
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
@@ -882,30 +820,6 @@ mod tests {
         }
         history.start(None);
         assert!(history.snapshot().request.is_none());
-    }
-
-    #[test]
-    fn confirm_waits_for_the_person_or_a_stop() {
-        let seen = Mutex::new(Vec::new());
-        let events = |event: Value| seen.lock().unwrap().push(event);
-        let (yes, no) = (AtomicBool::new(true), AtomicBool::new(false));
-        // Already agreed: no question.
-        assert!(wait_for_confirm(&yes, &no, 3, &events));
-        assert!(seen.lock().unwrap().is_empty());
-        // Stopped while the question is open.
-        assert!(!wait_for_confirm(&no, &yes, 3, &events));
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [json!({"type": "confirm_needed", "documents": 3})]
-        );
-        // Agreed while the question is open.
-        let confirmed = AtomicBool::new(false);
-        let agree = |event: Value| {
-            if event["type"] == "confirm_needed" {
-                confirmed.store(true, Ordering::SeqCst);
-            }
-        };
-        assert!(wait_for_confirm(&confirmed, &no, 3, &agree));
     }
 
     #[test]

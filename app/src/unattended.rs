@@ -8,9 +8,8 @@ use std::process::{Child, Command, Stdio};
 const FILE: &str = "running-export.json";
 const NAME: &str = "io.github.cad-lifeboat.lifeboat.resume";
 
-/// Every choice of a started export, under the names the window starts one with. `confirmed`:
-/// the person already agreed to the number of documents of an export of all of them.
-fn record(request: &Request, confirmed: bool) -> Value {
+/// Every choice of a started export, under the names the window starts one with.
+fn record(request: &Request) -> Value {
     json!({
         "links": request.documents,
         "outputDir": request.output_dir,
@@ -20,14 +19,13 @@ fn record(request: &Request, confirmed: bool) -> Value {
         "waitForAllowance": request.wait_for_allowance,
         "allDocuments": request.all_documents,
         "allWorkspaces": request.all_workspaces,
-        "confirmed": confirmed,
         "paused": false,
     })
 }
 
 /// Remember a started export, and have the app open at the next login while it is not done.
-pub fn remember(dir: &Path, request: &Request, confirmed: bool) {
-    write(dir, &record(request, confirmed));
+pub fn remember(dir: &Path, request: &Request) {
+    write(dir, &record(request));
     if let Some(entry) = login_entry() {
         entry.add();
     }
@@ -289,13 +287,12 @@ mod tests {
             all_documents: true,
             all_workspaces: true,
         };
-        write(&dir, &record(&request, false));
-        change(&dir, "confirmed", true);
+        write(&dir, &record(&request));
         assert_eq!(
             unfinished(&dir).unwrap(),
             json!({"links": [], "outputDir": "/exports/chosen", "step": false,
                 "drawings": false, "slow": true, "waitForAllowance": true,
-                "allDocuments": true, "allWorkspaces": true, "confirmed": true,
+                "allDocuments": true, "allWorkspaces": true,
                 "paused": false})
         );
         std::fs::remove_dir_all(dir).unwrap();

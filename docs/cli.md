@@ -13,7 +13,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. |
 | `--profile DIR` | Uses a separate browser profile. |
-| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also tries again every minute for up to 24 hours when there is no connection or Onshape is not available, and opens the browser window again when it is closed. Off by default; Ctrl-C still stops it. |
+| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
@@ -47,12 +47,13 @@ exports them. It cannot be combined with links or `--links-file`.
   answers another request), the export goes on without that
   folder. If Onshape sends your whole list instead, the export goes on without that folder and the ones not read yet. The command and `lifeboat-onshape.log` say how many folders could not
   be opened, because documents in them may be missing. The exit code is then 1.
-- With `--wait-for-allowance`, a page that Onshape does not send is asked for again, for up to one hour in all.
+- With `--wait-for-allowance`, a page of the list that Onshape does not send, or that cannot be read, is asked for again
+  without an end: every minute for the first hour, then every 20 minutes, and every hour after a refusal.
 - If the export had to wait while it read the list, it reads the list once more, because a document deleted in the meantime
   moves the others and one could be missed. A document made or moved during the run is saved by the next one.
 - The list ends with a message, and nothing is exported, when there are more than 2000 folders or more than 32 levels of
   them. Export with links then.
-- If the list, or a folder that did open, cannot be read to its end, the command says so and exports nothing (`halted` is
+- Without `--wait-for-allowance`, if the list, or a folder that did open, cannot be read to its end, the command says so and exports nothing (`halted` is
   `list_incomplete`).
 - One document that fails does not stop the rest. The usual stops still apply.
 - Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
@@ -83,6 +84,26 @@ exports them. It cannot be combined with links or `--links-file`.
   the document. Its default workspace is still saved. After five such failures in a row for the same reason, the command does
   not ask about the rest. Each of those counts as a failure too.
 - The option can be switched on or off between runs into the same folder.
+
+## What ends an export that waits
+
+With `--wait-for-allowance` (the app has it on unless you switch it off), a limit, a lost connection, a fault in the
+document list, and refusals do not end the export:
+
+- No connection, or Onshape not available: tried again every minute for an hour, then every 20 minutes.
+- Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
+  refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,
+  each further one gets one more try after an hour.
+
+These still end it:
+
+- You stop it (Ctrl-C, or Stop in the app).
+- The disk is full, the output folder is gone, or nothing can be written into it. Free space, reconnect the disk, fix
+  the folder's permissions, or choose another folder, then run it again.
+- The browser window cannot be opened, or opened again, for an hour. Check that Chrome, Edge, or Chromium starts.
+- No Chrome, Edge, or Chromium is found.
+- `--all` finds more than 2000 folders or more than 32 levels of them. Export with links then.
+- The export cannot start: another export uses the folder, or the folder or the saved progress cannot be read.
 
 ## Items that failed
 

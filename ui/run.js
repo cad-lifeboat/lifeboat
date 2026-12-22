@@ -37,14 +37,14 @@ function runWords(view) {
   // Folders that did not open, and tabs that are not saved, are said with the end.
   const leftOut = notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '');
   switch (view.state) {
-    case 'confirm':
-      return [plural(view.confirm, 'document') + ' found', (onshapeListed ? listedText(onshapeListed) + ' ' : '') + 'Nothing is exported yet. Choose Export to start; after that, nobody needs to be there.'];
     case 'sign_in':
       return ['Please sign in to Onshape', 'Onshape has ended your sign-in. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
     case 'paused':
       return ['Paused', 'Nothing is being saved now. Choose Resume when you want to go on. Your sign-in stays, and so does everything saved so far.'];
     case 'waiting':
-      if (view.wait.kind === 'network') return ['Waiting for the internet', 'There is no connection to Onshape right now. CAD Lifeboat tries again every minute and goes on by itself.'];
+      if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
+      if (view.wait.kind === 'list') return ['Waiting for your list of documents', 'Onshape did not send the list of your documents. CAD Lifeboat tries again and goes on by itself.'];
+      if (view.wait.kind === 'refused') return ['Waiting before the next try', 'Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour, and goes on by itself.'];
       return ['Waiting for Onshape', (view.wait.per_round ? 'Onshape allows about ' + view.wait.per_round + ' tabs at a time, then it needs a break.' : 'Onshape needs a break before it gives out more.') + ' The export goes on by itself; you can leave.'];
     case 'stopped':
       return ['Stopped: ' + (view.saved + view.skipped) + ' of ' + plural(total, 'document') + ' saved', (view.message || 'Everything saved so far is in the folder.') + ' Choose Resume to go on where it stopped.'];
@@ -90,13 +90,7 @@ function renderRun(view) {
   $('r-why').textContent = why;
 
   const pause = $('r-pause');
-  pause.hidden = finished || view.state === 'sign_in' || view.state === 'confirm';
-  $('r-confirm').hidden = view.state !== 'confirm';
-  $('r-confirm').parentNode.hidden = $('r-confirm').hidden;
-  if (view.state === 'confirm') {
-    $('r-confirm').textContent = 'Export ' + plural(view.confirm, 'document');
-    $('r-confirm').disabled = $('o-confirm').disabled;
-  }
+  pause.hidden = finished || view.state === 'sign_in';
   pause.parentNode.hidden = pause.hidden;
   pause.textContent = view.state === 'paused' || view.state === 'stopped' ? 'Resume' : 'Pause';
   $('r-pause-hint').hidden = pause.hidden;
@@ -132,7 +126,6 @@ function renderRun(view) {
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
-    if (view.state === 'confirm' && place === now) state = 'begun';
     if (id === 'wait') state = view.state === 'waiting' ? 'now' : now > 2 ? 'done' : 'later';
     // Interrupted by a wait or a new sign-in: begun, but not what happens now.
     if (view.state === 'waiting' && place === now) state = 'begun';
@@ -173,7 +166,6 @@ let runPaused = false;
 function showRun() {
   if (!runView) return;
   const shown = { ...runView, folder: runFolder };
-  if (onshapeConfirm !== null && shown.state === 'running') Object.assign(shown, { state: 'confirm', confirm: onshapeConfirm });
   // A pause wins over a wait: that is what the person chose last.
   if (runPaused && (shown.state === 'running' || shown.state === 'waiting')) shown.state = 'paused';
   if ($('o-view').hidden) {
@@ -213,7 +205,6 @@ $('r-pause').addEventListener('click', async () => {
     $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
   }
 });
-$('r-confirm').addEventListener('click', confirmExport);
 $('r-stop').addEventListener('click', async () => {
   $('r-stop').disabled = true;
   try { await invoke('onshape_stop'); } catch (e) {

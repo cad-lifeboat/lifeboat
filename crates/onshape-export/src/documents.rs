@@ -74,10 +74,8 @@ const MAX_FOLDERS: usize = 2000;
 /// Folders inside folders, counted from a folder in the account's own list.
 const MAX_DEPTH: usize = 32;
 
-/// How long faults of Onshape are waited out while the list is read, all of them together.
-const MAX_FAULT_WAIT: Duration = Duration::from_secs(3600);
-/// The first wait after a fault. Each further one for the same page is twice as long.
-const FAULT_WAIT: Duration = Duration::from_secs(60);
+/// Faults of the first page of a folder before it counts as one that cannot be opened.
+const FOLDER_TRIES: u32 = 5;
 
 struct Folder {
     id: String,
@@ -130,16 +128,15 @@ pub(crate) fn list_owned(
     f: &mut Fetcher<'_>,
     events: &dyn Fn(Event),
 ) -> Result<DocumentList, String> {
-    let mut patience = MAX_FAULT_WAIT;
     let before = (f.waits, f.pauses);
-    let mut list = read_all(f, events, &mut patience)?;
+    let mut list = read_all(f, events)?;
     if (f.waits, f.pauses) == before {
         return Ok(list);
     }
     events(Event::Step {
         text: "Reading the list once more, because it may have changed during the wait…".into(),
     });
-    match read_all(f, events, &mut patience) {
+    match read_all(f, events) {
         Ok(newer) => list.merge(newer),
         // The first reading was whole: export that.
         Err(e) if e.starts_with(LIST_CUT_OFF) => events(Event::Step {
@@ -153,21 +150,17 @@ pub(crate) fn list_owned(
 /// Reads every page, or fails: a list that ends early is never returned as if it were whole.
 /// Onshape does not say whether documents inside folders are in the account's list, so each folder
 /// found is read too. Without folders this sends no extra request.
-fn read_all(
-    f: &mut Fetcher<'_>,
-    events: &dyn Fn(Event),
-    patience: &mut Duration,
-) -> Result<DocumentList, String> {
+fn read_all(f: &mut Fetcher<'_>, events: &dyn Fn(Event)) -> Result<DocumentList, String> {
     let mut list = DocumentList::default();
     let mut seen = std::collections::HashSet::new();
-    read_listing(f, None, &mut seen, &mut list, patience)?;
+    read_listing(f, None, &mut seen, &mut list)?;
     let mut n = 0;
     while let Some(Folder { id, depth }) = list.folders.get(n) {
         let (id, depth) = (id.clone(), *depth);
         events(Event::Step {
             text: format!("Reading folder {} of {}…", n + 1, list.folders.len()),
         });
-        match read_listing(f, Some((&id, depth)), &mut seen, &mut list, patience)? {
+        match read_listing(f, Some((&id, depth)), &mut seen, &mut list)? {
             Listing::Read => {}
             Listing::Refused => list.folders_not_opened += 1,
             Listing::NotTheFolder => {
@@ -181,14 +174,13 @@ fn read_all(
     Ok(list)
 }
 
-/// Reads all pages of the account's own list, or of one folder (its id and depth). `patience` is
-/// how long faults may still be waited out.
+/// Reads all pages of the account's own list, or of one folder (its id and depth). With waiting
+/// on, a fault is tried again without an end.
 fn read_listing(
     f: &mut Fetcher<'_>,
     folder: Option<(&str, usize)>,
     seen: &mut std::collections::HashSet<String>,
     list: &mut DocumentList,
-    patience: &mut Duration,
 ) -> Result<Listing, String> {
     let mut query = FIRST_PAGE.to_owned();
     if let Some((id, _)) = folder {
@@ -200,11 +192,11 @@ fn read_listing(
         query.push_str(&format!("&parentId={id}"));
     }
     let mut pages = std::collections::HashSet::new();
-    let mut wait = FAULT_WAIT;
+    let first = query.clone();
+    // Faults in a row, for the schedule of the tries.
+    let mut tries = 0;
     loop {
-        if !pages.insert(query.clone()) {
-            return Err(cut_off(seen.len(), "Onshape sent the same page twice."));
-        }
+        pages.insert(query.clone());
         let page = match f.json("GET", "/documents", &query, None) {
             Ok(page) => page,
             Err(e) => {
@@ -213,28 +205,29 @@ fn read_listing(
                 if fetch::ends_run(&e) {
                     return Err(e);
                 }
-                let fault = fetch::server_fault(&e);
-                if fault && f.wait_for_allowance && !patience.is_zero() {
-                    let pause = wait.min(*patience);
-                    f.wait_for_page(pause)?;
-                    *patience -= pause;
-                    wait *= 2;
-                    pages.remove(&query);
-                    continue;
-                }
                 // The usual texts for these two speak of one document and its link.
                 let refused = e.starts_with("Onshape refused access to this document")
                     || e.starts_with(fetch::NOT_FOUND);
                 // One folder this account may not open must not keep it from all its other
                 // documents. Only for the first page: after that, the folder is known to open.
-                // A fault counts only when Onshape answers another request.
+                // A fault counts only when Onshape answers another request, and with waiting
+                // on only after some tries.
+                let fault = fetch::server_fault(&e);
                 if folder.is_some()
                     && pages.len() == 1
                     && (refused
                         || e.ends_with("(Onshape answered 400)")
-                        || (fault && f.session_works()?))
+                        || (fault
+                            && (!f.wait_for_allowance || tries >= FOLDER_TRIES)
+                            && f.session_works()?))
                 {
                     return Ok(Listing::Refused);
+                }
+                if f.wait_for_allowance {
+                    let later = refused || fetch::payment_or_permission(&e);
+                    f.wait_for_page(fault_wait(&mut tries, later))?;
+                    pages.remove(&query);
+                    continue;
                 }
                 let reason: &str = match (refused, folder) {
                     (true, None) => "Onshape did not give this account its list of documents.",
@@ -246,24 +239,57 @@ fn read_listing(
                 return Err(cut_off(seen.len(), reason));
             }
         };
-        wait = FAULT_WAIT;
         let depth = folder.map_or(0, |(_, depth)| depth);
-        read_page(&page, f.user_id.as_deref(), depth, seen, list)
-            .map_err(|reason| cut_off(seen.len(), &reason))?;
+        if let Err(reason) = read_page(&page, f.user_id.as_deref(), depth, seen, list) {
+            // Too many or too deep folders stay so. An answer that cannot be read may not.
+            if f.wait_for_allowance && reason == UNREADABLE {
+                f.wait_for_page(fault_wait(&mut tries, false))?;
+                pages.remove(&query);
+                continue;
+            }
+            return Err(cut_off(seen.len(), &reason));
+        }
         // No folder is inside itself: this is the account's own list again.
         if folder.is_some_and(|(id, _)| lists(&page, id)) {
             return Ok(Listing::NotTheFolder);
         }
-        let next = next_query(&page, LIST_HOST).map_err(|reason| cut_off(seen.len(), reason))?;
-        match (next, folder) {
-            (None, _) => return Ok(Listing::Read),
+        let next = match (next_query(&page, LIST_HOST), folder) {
             // A next page that no longer names the folder is a page of another list.
-            (Some(next), Some((id, _))) if !names_folder(&next, id) => {
-                return Err(cut_off(seen.len(), BAD_NEXT));
+            (Ok(Some(next)), Some((id, _))) if !names_folder(&next, id) => Err(BAD_NEXT),
+            (Ok(Some(next)), _) if pages.contains(&next) => {
+                Err("Onshape sent the same page twice.")
             }
-            (Some(next), _) => query = next,
+            (next, _) => next,
+        };
+        match next {
+            Ok(None) => return Ok(Listing::Read),
+            Ok(Some(next)) => {
+                tries = 0;
+                query = next;
+            }
+            // Read this list from its start again: what was read is not added twice.
+            Err(_) if f.wait_for_allowance => {
+                f.wait_for_page(fault_wait(&mut tries, false))?;
+                pages.clear();
+                query.clone_from(&first);
+            }
+            Err(reason) => return Err(cut_off(seen.len(), reason)),
         }
     }
+}
+
+/// Every minute for the first hour, then every 20 minutes. `later`: an hour, after an answer that
+/// refuses.
+fn fault_wait(tries: &mut u32, later: bool) -> Duration {
+    let minutes = if later {
+        60
+    } else if *tries < 60 {
+        1
+    } else {
+        20
+    };
+    *tries += 1;
+    Duration::from_secs(60 * minutes)
 }
 
 fn cut_off(read: usize, reason: &str) -> String {
@@ -306,9 +332,8 @@ fn read_page(
     seen: &mut std::collections::HashSet<String>,
     list: &mut DocumentList,
 ) -> Result<(), String> {
-    let unreadable = "Onshape sent an answer that could not be read. Try again later.";
-    for item in page["items"].as_array().ok_or(unreadable)? {
-        let id = item["id"].as_str().ok_or(unreadable)?.to_ascii_lowercase();
+    for item in page["items"].as_array().ok_or(UNREADABLE)? {
+        let id = item["id"].as_str().ok_or(UNREADABLE)?.to_ascii_lowercase();
         if !seen.insert(id.clone()) {
             continue;
         }
@@ -328,7 +353,7 @@ fn read_page(
                 ));
             }
             list.folders.push(Folder {
-                id: item["id"].as_str().ok_or(unreadable)?.to_owned(),
+                id: item["id"].as_str().ok_or(UNREADABLE)?.to_owned(),
                 depth: depth + 1,
             });
             continue;
@@ -384,6 +409,7 @@ fn next_query(page: &Value, host: &str) -> Result<Option<String>, &'static str> 
     }
     Ok(Some(query.to_owned()))
 }
+const UNREADABLE: &str = "Onshape sent an answer that could not be read. Try again later.";
 const BAD_NEXT: &str = "Onshape named a next page this app cannot use.";
 
 #[cfg(test)]

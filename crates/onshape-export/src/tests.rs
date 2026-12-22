@@ -5014,27 +5014,28 @@ mod unattended {
     }
 
     #[test]
-    fn an_outage_ends_the_run_after_a_day_and_stop_is_noticed_at_once() {
+    fn an_outage_of_thirty_hours_is_waited_out_and_stop_is_noticed_at_once() {
         for stop in [None, Some("No connection.")] {
             let clock = clock();
-            let mut studios = 0;
-            let mut transport = shaky(&clock, |path, _| {
+            let (mut studios, mut down) = (0, None);
+            let mut transport = shaky(&clock, |path, now| {
                 studios += usize::from(studios < 2 && path.ends_with("/features"));
-                if studios == 2 {
+                if studios == 2 && now < *down.get_or_insert(now) + 30 * HOUR {
                     outage(None)
                 } else {
                     None
                 }
             });
             let run = run(&mut transport, &clock, true, stop);
-            assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
             if stop.is_some() {
                 assert!(run.summary.stopped);
+                assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
                 assert!(clock.monotonic() < Duration::from_secs(30));
             } else {
-                assert_eq!(run.finished["halted"], "network");
-                assert!(run.log.contains("saved=1;failed=0"));
-                assert!(clock.monotonic() >= 24 * HOUR && clock.monotonic() < 25 * HOUR);
+                assert_eq!((run.summary.saved, run.summary.failed), (3, 0));
+                assert_eq!(run.summary.halted, None);
+                assert_eq!(count(&run, "Trying again every 20 minutes."), 1);
+                assert!(clock.monotonic() >= 30 * HOUR && clock.monotonic() < 31 * HOUR);
             }
         }
     }

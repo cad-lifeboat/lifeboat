@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 const SEEDS: u64 = 400;
 const WORKERS: usize = 4;
 const ME: &str = "me";
-/// Longer than the 24 hours an export waits for a connection.
+/// Longer than a day.
 const FOR_GOOD: u64 = 30 * 3600;
 /// The most requests for one item when nothing goes wrong. A Part Studio with a shape needs these:
 /// features, two body details, configuration, variables, parts, the start of the translation, two

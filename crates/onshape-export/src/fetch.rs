@@ -403,13 +403,27 @@ impl<'a> Fetcher<'a> {
     }
     /// Waits before the same page of the account's list is asked for again.
     pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
-        (self.events)(Event::Step {
-            text: format!(
-                "Onshape did not send a page of your document list. Trying again in {} min.",
-                d.as_secs().div_ceil(60)
-            ),
-        });
-        self.waiting("onshape", Some(self.clock.now() + d));
+        let text = format!(
+            "Onshape did not send a page of your document list. Trying again in {} min.",
+            d.as_secs().div_ceil(60)
+        );
+        self.wait_in_steps("list", d, text)
+    }
+    /// Onshape refuses one thing after another the same way: the next try is in an hour.
+    pub(crate) fn wait_after_refusals(&mut self, error: &str) -> Result<(), String> {
+        let text = format!(
+            "Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour and carries on by itself. {error}"
+        );
+        self.wait_in_steps("refused", HOUR, text)
+    }
+    fn wait_in_steps(
+        &mut self,
+        cause: &'static str,
+        d: Duration,
+        text: String,
+    ) -> Result<(), String> {
+        (self.events)(Event::Step { text });
+        self.waiting(cause, Some(self.clock.now() + d));
         self.pause(d)?;
         self.waiting("", None);
         self.waits += 1;
@@ -422,21 +436,28 @@ impl<'a> Fetcher<'a> {
             return Ok(false);
         }
         let since = *self.outage_since.get_or_insert(self.clock.monotonic());
-        let mut announce = true;
+        let (mut announce, mut slower) = (true, false);
+        // Without an end: every minute for the first hour, then every 20 minutes.
         loop {
-            if self.clock.monotonic().saturating_sub(since) >= Duration::from_secs(24 * 3600) {
-                return Err(format!(
-                    "{OUTAGE}. Check your connection, then run it again to carry on."
-                ));
-            }
+            let long = self.clock.monotonic().saturating_sub(since) >= HOUR;
             if announce {
                 (self.events)(Event::Step {
                     text: format!("{cause} Trying again every minute."),
                 });
-                self.waiting("network", None);
             }
-            self.sleep(MINUTE)?;
-            announce = self.look_after_browser()?;
+            if long && !slower {
+                slower = true;
+                (self.events)(Event::Step {
+                    text: "Still no answer from Onshape. Trying again every 20 minutes.".into(),
+                });
+            }
+            let every = if long { 20 } else { 1 };
+            self.waiting("network", Some(self.clock.now() + MINUTE * every));
+            announce = false;
+            for _ in 0..every {
+                self.sleep(MINUTE)?;
+                announce |= self.look_after_browser()?;
+            }
             if self.reachable()? {
                 self.waits += 1;
                 (self.events)(Event::Step {
@@ -472,10 +493,30 @@ impl<'a> Fetcher<'a> {
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.check()?;
         self.host = links::valid_host(host).ok_or("The link does not name a supported Onshape website. Copy the document address from your Onshape browser window.")?;
-        match self.load_page() {
-            Err(e) if self.wait_for_allowance && browser_gone(&e) => self.reopen_browser(),
-            result => result.map_err(|e| public_diagnostic(&e)),
+        let mut tries = 0;
+        loop {
+            match self.load_page() {
+                Ok(()) => return Ok(()),
+                Err(e) if !self.wait_for_allowance => return Err(public_diagnostic(&e)),
+                Err(e) if browser_gone(&e) => return self.reopen_browser(),
+                Err(e) => self.try_later(&mut tries, &public_diagnostic(&e))?,
+            }
         }
+    }
+    /// After something that is not about one item: every minute for the first hour, then every 20
+    /// minutes, and never sooner than in an hour after a 402 or 403.
+    fn try_later(&mut self, tries: &mut u32, error: &str) -> Result<(), String> {
+        self.check()?;
+        let d = if payment_or_permission(error) {
+            HOUR
+        } else if *tries < 60 {
+            MINUTE
+        } else {
+            MINUTE * 20
+        };
+        *tries += 1;
+        let text = format!("{error} Trying again in {} min.", d.as_secs().div_ceil(60));
+        self.wait_in_steps("network", d, text)
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
@@ -825,10 +866,17 @@ impl<'a> Fetcher<'a> {
         }
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
-        let mut looks = 0;
+        let (mut looks, mut tries) = (0, 0);
         loop {
             looks += 1;
-            let body = self.text("GET", "/users/sessioninfo", "", None)?;
+            let body = match self.text("GET", "/users/sessioninfo", "", None) {
+                Ok(body) => body,
+                Err(e) if self.wait_for_allowance && !ends_run(&e) => {
+                    self.try_later(&mut tries, &e)?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             if !body.trim().is_empty() {
                 self.account = account_label(&body);
                 self.user_id = account_id(&body);
@@ -854,6 +902,7 @@ impl<'a> Fetcher<'a> {
     }
 }
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(3600);
 /// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
 const SHORT_WAITS: [u64; 3] = [65, 65, 300];
 /// After those, look again every 20 minutes, and after 6 hours every hour: Onshape does not say
@@ -876,11 +925,10 @@ const SESSION: &str = "/users/sessioninfo";
 pub(crate) const NOT_LOADED: &str = "page not loaded";
 /// Starts of the messages that end a run: the item in progress is not at fault.
 pub(crate) const WINDOW_CLOSED: &str = "The browser window was closed";
-pub(crate) const OUTAGE: &str = "Onshape could not be reached for 24 hours";
 
-/// Whether the error is about the whole run (a limit, the browser, or a long outage).
+/// Whether the error is about the whole run (a limit or the browser).
 pub(crate) fn ends_run(error: &str) -> bool {
-    [LIMIT_REACHED, WINDOW_CLOSED, OUTAGE]
+    [LIMIT_REACHED, WINDOW_CLOSED]
         .iter()
         .any(|start| error.starts_with(start))
 }
@@ -889,6 +937,13 @@ pub(crate) fn ends_run(error: &str) -> bool {
 /// message.
 pub(crate) fn server_fault(error: &str) -> bool {
     error.contains("Onshape is unavailable") || error.contains("Could not reach Onshape")
+}
+
+/// Answers that must not be asked about again soon.
+pub(crate) fn payment_or_permission(error: &str) -> bool {
+    error.contains("(Onshape answered 402)")
+        || error.contains("(Onshape answered 403)")
+        || error.contains("refused access")
 }
 
 fn browser_gone(error: &str) -> bool {
