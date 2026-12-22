@@ -96,6 +96,15 @@ pub enum Event {
     Saved {
         path: PathBuf,
     },
+    /// The saved files were checked at the end of the export.
+    Checked {
+        /// Files looked at.
+        checked: usize,
+        /// Files that were missing or damaged, and were saved once more.
+        not_right: usize,
+        /// Tabs whose files are still not right. Each is listed as a failure.
+        not_repaired: usize,
+    },
     NoStep {
         part_studio: String,
     },
@@ -196,6 +205,10 @@ pub struct Summary {
     pub skipped: usize,
     pub renamed: usize,
     pub stopped: bool,
+    /// Saved files looked at by the check at the end of the export.
+    pub checked: usize,
+    /// Of those, the files that were missing or damaged.
+    pub not_right: usize,
     /// Folders Onshape would not list, so documents in them may be missing.
     pub folders_not_opened: usize,
     /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off.
@@ -270,6 +283,8 @@ impl Summary {
             "the output folder was no longer available. Reconnect the disk or network folder."
         } else if error.starts_with(documents::NO_WORKSPACE) {
             "Onshape's list gave no workspace for the document. Open it in Onshape and export it with its link."
+        } else if error.starts_with("A saved file was ") {
+            "a saved file was still missing or damaged after it was saved again. Check the disk, then run the export again."
         } else if error.starts_with(documents::NOT_LISTED) {
             "the other workspaces of the document could not be listed, so they are missing. Run the export again to retry."
         } else if error.starts_with(fetch::NOT_FOUND) {
@@ -713,9 +728,15 @@ fn export_source(
         // Counts of the whole run: they are compared with all saved and skipped items.
         let mut done = 0;
         let mut told_total = false;
+        // The saved tabs of this run, for the check of their files at its end.
+        let mut kept: Vec<Kept> = Vec::new();
+        // Tabs saved once more by that check: host, document, state in the link, and tab.
+        let mut redone: HashSet<[String; 4]> = HashSet::new();
+        let mut not_repaired = 0;
         let hosts = groups.len();
         for (n, (host, mut to_look)) in groups.into_iter().enumerate() {
             let last_host = n + 1 == hosts;
+            let mut current_host = host.clone();
             f.use_host(&host)?;
             show(false);
             f.wait_for_sign_in(false)?;
@@ -1008,6 +1029,141 @@ fn export_source(
                             total: found.count,
                         });
                     }
+                    if !last_host || kept.is_empty() {
+                        break;
+                    }
+                    // All documents are through. Only local files are read here.
+                    let batch = std::mem::take(&mut kept);
+                    let first_look = redone.is_empty();
+                    let total = batch.len();
+                    if first_look {
+                        events(Event::Step {
+                            text: "Checking the saved files…".into(),
+                        });
+                    }
+                    let mut looked_at = HashSet::new();
+                    let mut take_out = HashSet::new();
+                    let mut wrong = Vec::new();
+                    for (checking, saved) in batch.into_iter().enumerate() {
+                        f.check()?;
+                        f.while_paused()?;
+                        report.borrow_mut().checking(
+                            checking + 1,
+                            total,
+                            summary.checked,
+                            summary.not_right,
+                        );
+                        show(checking != 0);
+                        let link = &saved.item.document.link;
+                        let eid = saved.item.tab["id"].as_str().unwrap_or("");
+                        let key = [
+                            link.host.as_str(),
+                            &link.document_id,
+                            eid,
+                            &saved.item.document.mid,
+                        ];
+                        if !looked_at.insert(key.map(str::to_owned)) {
+                            continue;
+                        }
+                        let tab = verify::check_tab(&mut state, key, opts.save_step)?;
+                        // A folder that is gone says nothing about the files in it.
+                        if tab.not_right > 0 && !opts.out_dir.is_dir() {
+                            return Err(disk::UNAVAILABLE.into());
+                        }
+                        if first_look {
+                            summary.checked += tab.files;
+                            summary.not_right += tab.not_right;
+                        }
+                        for path in &tab.restored {
+                            events(Event::Saved {
+                                path: bundle::display_path(path),
+                            });
+                        }
+                        take_out.extend(tab.take_out);
+                        if !tab.right {
+                            wrong.push((saved, tab.missing));
+                        }
+                    }
+                    report
+                        .borrow_mut()
+                        .checking(total, total, summary.checked, summary.not_right);
+                    show(false);
+                    state.take_out(&take_out);
+                    resume::store(opts.state_file.as_deref(), &state)?;
+                    let mut again = 0;
+                    for (saved, missing) in wrong {
+                        let Kept { item, counted } = saved;
+                        let link = &item.document.link;
+                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        let count = match counted {
+                            Counted::Saved => &mut summary.saved,
+                            Counted::Skipped => &mut summary.skipped,
+                            Counted::Renamed => &mut summary.renamed,
+                        };
+                        *count -= 1;
+                        let place = report.borrow_mut().document(&link.document_id, None);
+                        let new = counted == Counted::Saved;
+                        let key = [
+                            link.host.as_str(),
+                            &link.document_id,
+                            &link.workspace_or_version_id,
+                            eid,
+                        ];
+                        if redone.insert(key.map(str::to_owned)) {
+                            again += 1;
+                            done -= 1;
+                            report.borrow_mut().item_again(place, new);
+                            if drawing::is_drawing(&item.tab) {
+                                found.drawings.push_back(item);
+                            } else {
+                                found.models.push_back(item);
+                            }
+                            continue;
+                        }
+                        let reason = if missing {
+                            "A saved file was missing, also after saving it again."
+                        } else {
+                            "A saved file was damaged, also after saving it again."
+                        };
+                        not_repaired += 1;
+                        summary.failed += 1;
+                        summary.record_failure(reason);
+                        report.borrow_mut().item_lost(place, new, reason);
+                        let address = address(link, eid);
+                        let shown =
+                            shown_document(&item.document.name, item.document.workspace.as_deref());
+                        let names = [
+                            shown.as_str(),
+                            item.tab["name"].as_str().unwrap_or(""),
+                            &address,
+                        ];
+                        name_failure(&mut log.borrow_mut(), events, names, reason);
+                        events(Event::Error {
+                            plain: reason.into(),
+                        });
+                    }
+                    if again > 0 {
+                        let tabs = if again == 1 { "tab" } else { "tabs" };
+                        events(Event::Step {
+                            text: format!(
+                                "Saving {again} {tabs} again: a saved file was missing or damaged."
+                            ),
+                        });
+                        continue;
+                    }
+                    if summary.not_right > 0 {
+                        log.borrow_mut().append(&format!(
+                            "{}\tcheck\tchecked={};not_right={};not_repaired={not_repaired}\n",
+                            time::iso(clock.now()),
+                            summary.checked,
+                            summary.not_right,
+                        ));
+                    }
+                    events(Event::Checked {
+                        checked: summary.checked,
+                        not_right: summary.not_right,
+                        not_repaired,
+                    });
                     break;
                 };
                 let total = (last_host && to_look.is_empty()).then_some(found.count);
@@ -1033,6 +1189,12 @@ fn export_source(
                     total.map(|total| total.saturating_sub(summary.skipped + summary.renamed));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
+                // Only a tab saved again after the check can be of another host.
+                if link.host != current_host {
+                    f.use_host(&link.host)?;
+                    f.wait_for_sign_in(false)?;
+                    current_host.clone_from(&link.host);
+                }
                 let started = clock.now();
                 let uploaded = tab["elementType"] == "BLOB";
                 let eid = tab["id"].as_str().unwrap_or("");
@@ -1072,6 +1234,8 @@ fn export_source(
                     }
                     mid.clone_from(current);
                 }
+                // How this tab was counted, when it has files.
+                let mut counted = None;
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
                     found.settle(&link, eid, &listed_mid, Some(&mid));
                     let stem = bundle::tab_file_stem(
@@ -1140,8 +1304,10 @@ fn export_source(
                     )?;
                     if renamed {
                         summary.renamed += 1;
+                        counted = Some(Counted::Renamed);
                     } else {
                         summary.skipped += 1;
+                        counted = Some(Counted::Skipped);
                     }
                     refused_items.clear();
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
@@ -1310,6 +1476,7 @@ fn export_source(
                                 own_limits = 0;
                             }
                             summary.saved += 1;
+                            counted = Some(Counted::Saved);
                             f.saved_items = summary.saved;
                             report.borrow_mut().item_done(Ok(true), clock.monotonic());
                             resume::store(opts.state_file.as_deref(), &state)?;
@@ -1383,6 +1550,19 @@ fn export_source(
                             events(Event::Error { plain: e });
                         }
                     }
+                }
+                if let Some(counted) = counted {
+                    let document = Document {
+                        link: link.clone(),
+                        mid: mid.clone(),
+                        name: name.clone(),
+                        workspace: workspace.map(str::to_owned),
+                    };
+                    let tab = tab.clone();
+                    kept.push(Kept {
+                        item: Item { document, tab },
+                        counted,
+                    });
                 }
                 events(Event::Progress {
                     n: done,
@@ -1540,6 +1720,17 @@ fn shown_document(name: &str, workspace: Option<&str>) -> String {
 struct Item {
     document: Document,
     tab: Value,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Counted {
+    Saved,
+    Skipped,
+    Renamed,
+}
+/// A tab with saved files, and how the run counted it.
+struct Kept {
+    item: Item,
+    counted: Counted,
 }
 /// The tabs found so far, and those still to export.
 #[derive(Default)]
@@ -2117,6 +2308,8 @@ mod fault {
     }
 }
 
+#[cfg(test)]
+mod check_tests;
 #[cfg(test)]
 mod tests;
 

@@ -179,6 +179,30 @@
       ]
     },
     {
+      "title": "checked",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "checked"
+        },
+        "checked": {
+          "type": "integer"
+        },
+        "not_right": {
+          "type": "integer"
+        },
+        "not_repaired": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "checked",
+        "not_right",
+        "not_repaired"
+      ]
+    },
+    {
       "title": "error",
       "type": "object",
       "properties": {

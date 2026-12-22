@@ -1,4 +1,5 @@
-//! Read-only check of an output folder against its saved-progress file.
+//! Checks of saved files against the saved-progress file: of a whole folder, which only reads, and
+//! of the tabs of one export at its end.
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -125,6 +126,109 @@ fn locate(path: PathBuf, plan: Option<&resume::Rename>) -> PathBuf {
     .unwrap_or(path)
 }
 
+/// What is wrong with one saved file.
+enum Problem {
+    Missing,
+    Changed,
+    Bundle,
+    Step,
+    Pdf,
+}
+
+/// Look at one saved file: whether it is there, then its recorded size, then how its format begins
+/// and ends. Nothing but the zip directory is held in memory.
+fn problem(path: &Path, size: Option<u64>, uploaded: bool) -> Option<Problem> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Some(Problem::Missing);
+    };
+    if !meta.is_file() || size.is_some_and(|size| size != meta.len()) {
+        Some(Problem::Changed)
+    } else if uploaded {
+        // The person's own file: only its presence and size can be checked.
+        None
+    } else if has_extension(path, "onshape-bundle") {
+        (!bundle::valid_tail(path) || !valid_directory(path)).then_some(Problem::Bundle)
+    } else if has_extension(path, "step") {
+        (!valid_step(path)).then_some(Problem::Step)
+    } else if has_extension(path, "pdf") {
+        let valid = std::fs::File::open(path).is_ok_and(|mut file| drawing::valid_pdf(&mut file));
+        (!valid).then_some(Problem::Pdf)
+    } else {
+        None
+    }
+}
+
+/// The files of one saved tab, looked at when its export ends.
+#[derive(Default)]
+pub(crate) struct TabCheck {
+    /// Files looked at.
+    pub files: usize,
+    /// Files that are missing or damaged.
+    pub not_right: usize,
+    /// STEP files written again from their bundle, without asking Onshape.
+    pub restored: Vec<PathBuf>,
+    /// The records to take out of the saved progress: a file of theirs is not right. No file is
+    /// removed.
+    pub take_out: Vec<PathBuf>,
+    /// One of those files is missing.
+    pub missing: bool,
+    /// A record with all its files right is left.
+    pub right: bool,
+}
+
+/// Check the files of one tab at one revision: host, document, tab, and revision.
+pub(crate) fn check_tab(
+    state: &mut resume::State,
+    [host, document, element, mid]: [&str; 4],
+    save_step: bool,
+) -> Result<TabCheck, String> {
+    let mut tab = TabCheck::default();
+    for index in state.indices(host, document, element, mid) {
+        let size = state.size_at(index);
+        let record = state.record_mut(index);
+        let found = problem(&record.path, size, record.uploaded);
+        tab.files += 1;
+        let mut wrong = usize::from(found.is_some());
+        let mut missing = matches!(found, Some(Problem::Missing));
+        let step = record
+            .step_path
+            .clone()
+            .filter(|step| save_step && !record.uploaded && *step != record.path);
+        if let Some(step) = step {
+            tab.files += 1;
+            match problem(&step, None, false) {
+                None => {}
+                Some(Problem::Missing) if found.is_none() => {
+                    // The bundle holds a copy.
+                    tab.not_right += 1;
+                    match resume::restore_step(record)? {
+                        Some(path) if problem(&path, None, false).is_none() => {
+                            tab.restored.push(path);
+                        }
+                        _ => {
+                            missing = true;
+                            tab.take_out.push(record.path.clone());
+                            continue;
+                        }
+                    }
+                }
+                Some(found) => {
+                    wrong += 1;
+                    missing |= matches!(found, Problem::Missing);
+                }
+            }
+        }
+        tab.not_right += wrong;
+        if wrong == 0 {
+            tab.right = true;
+        } else {
+            tab.missing |= missing;
+            tab.take_out.push(record.path.clone());
+        }
+    }
+    Ok(tab)
+}
+
 /// Check every file recorded in `state_file`. Reads only; counts files, never names.
 pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
     // Windows long paths need a full path, so a relative folder is resolved first.
@@ -155,25 +259,13 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
             }
             report.checked += 1;
             let path = locate(path, plan.as_ref());
-            let Ok(meta) = std::fs::metadata(&path) else {
-                report.missing += 1;
-                continue;
-            };
-            if !meta.is_file() || size.is_some_and(|size| size != meta.len()) {
-                report.changed += 1;
-            } else if uploaded {
-                // The person's own file: only its presence and size can be checked.
-                continue;
-            } else if has_extension(&path, "onshape-bundle") {
-                if !bundle::valid_tail(&path) || !valid_directory(&path) {
-                    report.bad_bundles += 1;
-                }
-            } else if has_extension(&path, "step") && !valid_step(&path) {
-                report.bad_step += 1;
-            } else if has_extension(&path, "pdf")
-                && !std::fs::File::open(&path).is_ok_and(|mut file| drawing::valid_pdf(&mut file))
-            {
-                report.bad_pdf += 1;
+            match problem(&path, size, uploaded) {
+                None => {}
+                Some(Problem::Missing) => report.missing += 1,
+                Some(Problem::Changed) => report.changed += 1,
+                Some(Problem::Bundle) => report.bad_bundles += 1,
+                Some(Problem::Step) => report.bad_step += 1,
+                Some(Problem::Pdf) => report.bad_pdf += 1,
             }
         }
     }

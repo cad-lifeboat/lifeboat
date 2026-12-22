@@ -108,6 +108,11 @@ fn every_event_matches_the_documented_schema() {
         Event::NoStep {
             part_studio: "Part Studio 1".into(),
         },
+        Event::Checked {
+            checked: 5,
+            not_right: 1,
+            not_repaired: 0,
+        },
         Event::Error {
             plain: "Could not save.".into(),
         },

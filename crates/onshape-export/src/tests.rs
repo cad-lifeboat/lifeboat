@@ -189,7 +189,7 @@ impl Transport for Fake {
         let text = if p.ends_with("/export/step") {
             json!({"requestState":"DONE", "resultExternalDataIds":["step"]}).to_string()
         } else if p.contains("/externaldata/") {
-            "ISO-10303-21;".into()
+            "ISO-10303-21;END-ISO-10303-21;".into()
         } else if p.ends_with("sessioninfo") {
             "{}".into()
         } else if p.ends_with("currentmicroversion") {
@@ -514,7 +514,7 @@ fn missing_configuration_and_binary_download() {
     assert!(manifest["file_sources"]
         .get(format!("partstudios/{ID}/configuration.json"))
         .is_none());
-    assert_eq!(step.unwrap(), b"ISO-10303-21;");
+    assert_eq!(step.unwrap(), b"ISO-10303-21;END-ISO-10303-21;");
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -739,7 +739,7 @@ fn step_pair_collision_disabled_and_local_resume() {
         let member = bundle::stored_member(&zip, &format!("partstudios/{ID}/export.step"))
             .unwrap()
             .unwrap();
-        assert_eq!(member, b"ISO-10303-21;");
+        assert_eq!(member, b"ISO-10303-21;END-ISO-10303-21;");
         if save_step {
             assert_eq!(
                 record.path.file_name().unwrap(),
@@ -871,7 +871,7 @@ impl Transport for AssemblyFake {
             json!({"requestState":self.status,"resultExternalDataIds":["assembly"]}).to_string()
         } else if path.ends_with("/externaldata/assembly") {
             assert!(binary);
-            "assembly placed parts".into()
+            "ISO-10303-21;assembly placed partsEND-ISO-10303-21;".into()
         } else {
             return self.inner.call(method, path, query, body, binary);
         };
@@ -922,7 +922,10 @@ fn assemblies_export_fail_disable_and_resume() {
         ));
         if save_step && status == "DONE" {
             let path = p.join("onshape - Assembly.step");
-            assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+            );
             assert!(p.join("onshape - Part Studio.step").is_file());
             assert!(!p.join("onshape - Assembly.onshape-bundle").exists());
             let mut records = resume::load(opts.state_file.as_deref()).unwrap();
@@ -1071,7 +1074,10 @@ fn resume_recovers_bundle_without_progress_and_restores_missing_step() {
     std::fs::write(opts.state_file.as_ref().unwrap(), b"broken").unwrap();
     let result = run(&mut fake);
     assert_eq!((result.saved, result.skipped, result.failed), (0, 1, 0));
-    assert_eq!(std::fs::read(step).unwrap(), b"ISO-10303-21;");
+    assert_eq!(
+        std::fs::read(step).unwrap(),
+        b"ISO-10303-21;END-ISO-10303-21;"
+    );
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -1120,7 +1126,10 @@ fn assembly_without_progress_is_reexported_without_sidecars() {
     };
     assert_eq!(run(&mut fake).failed, 1);
     let path = p.join("onshape - Assembly.step");
-    assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+    );
     assert_eq!(saved_entries(&p), 1);
     std::fs::create_dir(p.join("progress")).unwrap();
     assert_eq!(run(&mut fake).saved, 1);
@@ -1131,7 +1140,10 @@ fn assembly_without_progress_is_reexported_without_sidecars() {
     std::fs::write(&saved, b"short").unwrap();
     assert_eq!(run(&mut fake).saved, 1);
     assert_eq!(fake.translations, 3);
-    assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+    );
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -1645,7 +1657,10 @@ fn assembly_same_names_keep_distinct_files_and_resume() {
     let paths: std::collections::HashSet<_> = state.iter().map(|r| r.path.clone()).collect();
     assert_eq!(paths.len(), 3);
     for r in state.iter().filter(|r| r.element != ID) {
-        assert_eq!(std::fs::read(&r.path).unwrap(), b"assembly placed parts");
+        assert_eq!(
+            std::fs::read(&r.path).unwrap(),
+            b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+        );
     }
     assert!(p.join("onshape - Shared (3).step").is_file());
     let before = fake.0.polls;
@@ -3663,9 +3678,9 @@ fn assembly_edge_tabs_finish_independently() {
                 self.large_step.clone()
             } else if path.ends_with("/externaldata/suppressed") {
                 // Suppressed occurrences are omitted by Onshape's translator.
-                "STEP active occurrence only".into()
+                "ISO-10303-21;STEP active occurrence onlyEND-ISO-10303-21;".into()
             } else if path.ends_with("/externaldata/shared") {
-                "STEP shared assembly".into()
+                "ISO-10303-21;STEP shared assemblyEND-ISO-10303-21;".into()
             } else {
                 assert!(!path.starts_with("/assemblies/"));
                 return self.inner.call(method, path, query, body, binary);
@@ -3690,7 +3705,12 @@ fn assembly_edge_tabs_finish_independently() {
             downloaded: false,
         },
         translations: Vec::new(),
-        large_step: (0..2000).map(|n| format!("instance {n}\n")).collect(),
+        large_step: format!(
+            "ISO-10303-21;\n{}END-ISO-10303-21;\n",
+            (0..2000)
+                .map(|n| format!("instance {n}\n"))
+                .collect::<String>()
+        ),
         refuse: false,
     };
     let events = RefCell::new(Vec::new());
@@ -3724,11 +3744,11 @@ fn assembly_edge_tabs_finish_independently() {
     );
     assert_eq!(
         std::fs::read_to_string(p.join("onshape - Suppressed.step")).unwrap(),
-        "STEP active occurrence only"
+        "ISO-10303-21;STEP active occurrence onlyEND-ISO-10303-21;"
     );
     assert_eq!(
         std::fs::read_to_string(p.join("onshape - Shared.step")).unwrap(),
-        "STEP shared assembly"
+        "ISO-10303-21;STEP shared assemblyEND-ISO-10303-21;"
     );
     assert!(p.join("onshape - Shared (2).onshape-bundle").is_file());
     let state = resume::load(opts.state_file.as_deref()).unwrap();
@@ -3872,12 +3892,12 @@ fn released_folder_resumes(fixture: &str) {
             ),
             (
                 format!("partstudios/{element}/export.step"),
-                b"ISO-10303-21;old".to_vec(),
+                b"ISO-10303-21;oldEND-ISO-10303-21;".to_vec(),
             ),
         ]);
         for (field, data) in [
             ("path", bytes.clone()),
-            ("step_path", b"ISO-10303-21;old".to_vec()),
+            ("step_path", b"ISO-10303-21;oldEND-ISO-10303-21;".to_vec()),
         ] {
             let path = p.join(row[field].as_str().unwrap());
             std::fs::write(&path, &data).unwrap();
@@ -4130,7 +4150,7 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     assert_eq!(std::fs::read(moved.join(bundle_name)).unwrap(), bytes);
     assert_eq!(
         std::fs::read(moved.join(step_name)).unwrap(),
-        b"ISO-10303-21;"
+        b"ISO-10303-21;END-ISO-10303-21;"
     );
     assert_eq!(
         std::fs::read_dir(&moved)
@@ -4528,7 +4548,7 @@ fn rename_with_new_version_downloads_and_keeps_previous_files() {
     assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
     assert_eq!(
         std::fs::read(before[0].step_path.as_ref().unwrap()).unwrap(),
-        b"ISO-10303-21;"
+        b"ISO-10303-21;END-ISO-10303-21;"
     );
     let after = resume::load(opts.state_file.as_deref()).unwrap();
     let new = after.iter().find(|r| r.microversion == "edited").unwrap();

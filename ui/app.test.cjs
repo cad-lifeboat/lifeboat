@@ -2023,7 +2023,7 @@ test('a running export says where it is, how much is left, and what comes next',
   assert.equal(text('r-time-left'), 'I’ll know after the first 25 documents.');
   assert.equal(text('r-pause'), 'Pause');
   assert.ok(!shown('r-next') && !shown('r-more') && !shown('r-browser'));
-  assert.deepEqual(planOf(a), ['✓|Sign in to Onshape|done', '✓|Find your documents|done', '●|Save the documents|now', '○|Done|later']);
+  assert.deepEqual(planOf(a), ['✓|Sign in to Onshape|done', '✓|Find your documents|done', '●|Save the documents|now', '○|Check the saved files|later', '○|Done|later']);
   assert.equal(a.active(), 'r-headline');
 });
 
@@ -2052,6 +2052,23 @@ test('a wait says why, counts down to the next try, and stands in the plan', asy
   assert.ok(shown('r-next'));
   assert.ok(planOf(a).includes('◐|Save the documents|goes on after'));
   assert.ok(planOf(a).includes('●|Wait for Onshape when it needs a break (1 time so far)|now'));
+});
+
+test('the check of the saved files stands in the plan, and the end shows its result', async () => {
+  const check = { n: 4, total: 9, files: 12, not_right: 0 };
+  const { a, send, text, shown } = await running(undefined, { step: 'check', part: undefined, check });
+  assert.equal(text('r-headline'), 'Checking the saved files');
+  assert.equal(text('r-document'), '312 documents');
+  assert.equal(text('r-part'), 'Checking tab 4 of 9');
+  assert.ok(!shown('r-time'));
+  assert.ok(planOf(a).includes('✓|Save the documents|done'));
+  assert.ok(planOf(a).includes('●|Check the saved files (4 of 9 tabs)|now'));
+  // A file that was not right is saved again: the check comes once more afterwards.
+  send({ ...VIEW, check: { ...check, n: 9, not_right: 2 } });
+  assert.ok(planOf(a).includes('○|Check the saved files|later'));
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 312, check: { n: 2, total: 2, files: 1234, not_right: 2 } });
+  assert.ok(planOf(a).includes('✓|Check the saved files (1234 files checked, 2 not right)|done'));
+  assert.match(text('r-why'), /Saved files: 1234 files checked, 2 not right; those were saved once more\./);
 });
 
 test('no connection is its own reason', async () => {

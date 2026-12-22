@@ -112,6 +112,15 @@ a link, separated by tabs. It exists only when something failed. The next run re
 saved progress was read and, with `--all`, after the list of your documents was read. **It contains the names of your
 documents and tabs**, as its first line says: keep it on the computer. `lifeboat-onshape.log` has no names and no reasons.
 
+## The check at the end
+
+When every document is through, and you have not stopped the export, it checks the files of the tabs it saved
+or found already saved, with the rules of `--verify` below. It reads only files on your computer. A tab with a
+missing or damaged file is taken out of the saved progress and exported once more, with the usual waits and
+limits. If its file is still not right, the tab is listed as a failure. No file is deleted: a damaged one stays,
+and the new copy gets a number added to its name. A missing STEP file beside a good `.onshape-bundle` is written
+again from the bundle, without asking Onshape.
+
 ## Checking a folder
 
 `onshape-export --verify DIR [--state FILE] [--json]` reads the state file (by default the app's
@@ -164,6 +173,7 @@ finished summary (or the requested help or version).
 | `no_step` | `part_studio` (string) |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
+| `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
 | `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
