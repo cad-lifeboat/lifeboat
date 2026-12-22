@@ -301,7 +301,7 @@ impl<'a> Account<'a> {
             stop_at_file: None,
         };
         account.flat = account.random.one_in(2);
-        account.page_size = account.random.pick(&[2, 5, 20]);
+        account.page_size = account.random.pick(&[2, 2, 5, 20]);
         for n in 0..account.random.pick(&[0, 0, 1, 4]) {
             let parent = account.any_folder();
             account.folders.push(AccountFolder {
@@ -390,8 +390,8 @@ impl<'a> Account<'a> {
         // Alone in their run, because other faults would hide what these two lead to.
         let alone = match self.random.below(8) {
             0 if faults => {
-                // While the list is read, after the first of its pages.
-                let at = 3 + self.random.below(self.pages());
+                // Who is signed in takes two requests, then come the pages: this is after the first.
+                let at = 4 + self.random.below(self.pages().div_ceil(2));
                 Some((at, Fault::DeleteDuringLimit))
             }
             1 if faults => Some((1, Fault::AllSlow)),
@@ -539,7 +539,8 @@ impl<'a> Account<'a> {
                     until: now + Duration::from_secs(600),
                     stated: true,
                 });
-                if let Some(n) = self.any_document() {
+                // The first one, so that all others move up.
+                if let Some(n) = self.documents.iter().position(AccountDocument::is_exported) {
                     self.documents[n].gone = true;
                     target = format!(" of document {n}");
                 }
