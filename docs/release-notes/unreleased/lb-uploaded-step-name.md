@@ -1,0 +1,1 @@
+- **Uploaded Onshape files named like `Part.step.`**, with a dot at the end, are never mistaken for the STEP file of a Part Studio with the same name.

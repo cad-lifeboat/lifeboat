@@ -8,7 +8,7 @@ use std::{
 pub(crate) const LIMIT: usize = 1024 * 1024;
 /// The list of what the latest export could not save. Unlike the log, it has names in it.
 pub const FAILED_LIST: &str = "lifeboat-onshape-failed.txt";
-const FAILED_HEADER: &str = "This file contains the names of your documents and tabs: keep it on your computer. It lists what the latest export could not save. The next export replaces it.\nDocument\tTab\tReason\tLink\n";
+const FAILED_HEADER: &str = "This file contains the names of your documents and tabs: keep it on your computer. It lists what the latest export could not save. The next export into this folder replaces it once it starts to save.\nDocument\tTab\tReason\tLink\n";
 const FAILED_NOTICE: &str =
     "Could not write lifeboat-onshape-failed.txt. The export goes on without that list.";
 const NOTICE: &str = "Could not write the export log. Export will continue without logging.";
@@ -50,8 +50,6 @@ impl<'a> RunLog<'a> {
                 file.seek(SeekFrom::End(0))?;
                 size as usize
             };
-            // The list of an earlier run says nothing about this one.
-            let _ = std::fs::remove_file(folder.join(FAILED_LIST));
             Ok((lock, file, size))
         })();
         match opened {
@@ -90,6 +88,14 @@ impl<'a> RunLog<'a> {
         file.write_all(tail)?;
         file.set_len(tail.len() as u64)?;
         Ok(tail.len())
+    }
+
+    /// Removes the list of an earlier run. Call it once this run is sure to export: until then that
+    /// list is the only record of what is missing.
+    pub(crate) fn forget_failed_items(&self) {
+        if let Some((_, lock)) = &self.lock {
+            let _ = std::fs::remove_file(lock.with_file_name(FAILED_LIST));
+        }
     }
 
     /// Adds a document, tab, reason, and link to the local list, which is made at the first one.

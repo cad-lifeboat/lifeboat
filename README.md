@@ -93,9 +93,14 @@ Onshape's daily allowance.
 - `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, and uploaded file, with a
   short code instead of its name, and with its result. It has no names and no reasons, so you can share it.
 - Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in
-  `lifeboat-onshape-failed.txt` in the output folder. It contains the names of your documents and tabs. The next export replaces it.
+  `lifeboat-onshape-failed.txt` in the output folder. It contains the names of your documents and tabs. The next export into
+  that folder replaces it once it starts to save: until you confirm the number of documents, the last list stays.
 - All files go into the one folder you chose, without the names of your Onshape folders. The name of an uploaded file does not
   include its document, so several documents with a `manual.pdf` give `manual.pdf`, `manual (2).pdf`, and so on.
+- When a folder of **All documents I own** could not be opened, the export ends as not finished and says how many folders.
+  What was saved is kept and counted, and **Resume** tries the folders again.
+- When you edit a document while one of its tabs is being saved, that tab is saved once more. If it changed again, it is
+  listed as failed.
 - When a document changed, the next export saves all its tabs again, uploaded files too, also when only one tab was edited.
   The earlier files are kept, and the new ones get a number, so a document with large files takes more room each time.
 - Each document's Part Studios, assemblies, and uploaded files are saved before the next document is looked at.

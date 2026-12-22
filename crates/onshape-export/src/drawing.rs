@@ -59,6 +59,7 @@ fn translate(
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
+    mid: &str,
     name: &str,
     tab: &Value,
     opts: &Options,
@@ -76,7 +77,7 @@ pub(crate) fn save(
         }
     })?;
 
-    // As for assemblies: a workspace edited during the export is not a failure.
+    bundle::still_at(f, link, mid)?;
     f.check()?;
     pending.commit_new(&path).map_err(bundle::save_error)?;
     Ok(path)

@@ -4,16 +4,23 @@ use super::*;
 /// The file's own name as a safe stem and extension. The extension is kept apart so that
 /// shortening a long name or numbering a duplicate never changes the file type.
 fn file_name(name: &str) -> (String, Option<String>) {
-    let split = name.trim().rsplit_once('.').filter(|(stem, extension)| {
+    if let Some((stem, extension)) = split_extension(name.trim()) {
+        return (bundle::safe_name(stem), Some(extension.to_owned()));
+    }
+    // Our own unfinished files end like this, and a later run removes those.
+    let safe = bundle::safe_name(&name.replace(".tmp-", "_tmp-"));
+    // Only the safe form of a name such as "Part.step." or a very long one can end in an extension.
+    match split_extension(&safe) {
+        Some((stem, extension)) => (bundle::safe_name(stem), Some(extension.to_owned())),
+        None => (safe, None),
+    }
+}
+fn split_extension(name: &str) -> Option<(&str, &str)> {
+    name.rsplit_once('.').filter(|(stem, extension)| {
         !stem.trim_matches(['.', ' ']).is_empty()
             && (1..=16).contains(&extension.len())
             && extension.bytes().all(|b| b.is_ascii_alphanumeric())
-    });
-    match split {
-        Some((stem, extension)) => (bundle::safe_name(stem), Some(extension.to_owned())),
-        // Our own unfinished files end like this, and a later run removes those.
-        None => (bundle::safe_name(&name.replace(".tmp-", "_tmp-")), None),
-    }
+    })
 }
 
 /// Keys of the names this export writes itself in the output folder, maybe only later.
@@ -36,6 +43,7 @@ fn own_names(opts: &Options) -> Vec<String> {
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
+    mid: &str,
     tab: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, u64), String> {
@@ -68,6 +76,7 @@ pub(crate) fn save(
         }
     })?;
     let size = pending.file().metadata().map_err(bundle::save_error)?.len();
+    bundle::still_at(f, link, mid)?;
     f.check()?;
     pending.commit_new(&path).map_err(bundle::save_error)?;
     Ok((path, size))

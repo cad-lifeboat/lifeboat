@@ -70,10 +70,8 @@ const FILE_NAMES: [&str; 17] = [
     FAILED_LIST,
     "x.tmp-12-3",
 ];
-/// Known bug: an uploaded file whose name ends with a dot after ".step" is saved without that dot,
-/// and without looking for a bundle of the same name. A later run then takes it for the STEP file
-/// of that bundle. See [`Folder::mistaken`]. Such a file is never empty here, because the bug could
-/// write a STEP file over an empty one.
+/// An uploaded file whose name ends with a dot after ".step" is saved without that dot. It must
+/// never take the name that belongs to the STEP file of a bundle: see [`Folder::mistaken`].
 const LIKE_A_STEP: &str = "Part - Part.step.";
 
 /// SplitMix64: the same numbers for the same seed everywhere.
@@ -336,7 +334,7 @@ impl<'a> Account<'a> {
             4 | 5 => {
                 name = self.random.pick(&FILE_NAMES);
                 Kind::File {
-                    empty: self.random.one_in(8) && name != LIKE_A_STEP,
+                    empty: self.random.one_in(8),
                 }
             }
             _ => self.random.pick(&[
@@ -521,9 +519,9 @@ impl<'a> Account<'a> {
         folders + 1 + (self.documents.len() + folders) / 10
     }
     /// The most requests before any item, without a fault: who is signed in (twice), the pages,
-    /// and the revision and the tabs of each document.
+    /// and the revision and the tabs of each document, both once more before its first drawing.
     fn lists(&self) -> usize {
-        2 + self.pages() + 2 * self.documents.len()
+        2 + self.pages() + 4 * self.documents.len()
     }
     /// The most requests of a run without a fault.
     fn work(&self) -> usize {
@@ -544,7 +542,7 @@ impl<'a> Account<'a> {
     ///    up to 10 minutes: under 80 times.
     fn budget(&self) -> usize {
         let listed = self.pages() + self.documents.len() + self.items();
-        let repeated = 2 * (listed + ITEM + 2);
+        let repeated = 2 * (listed + 2 * self.documents.len() + ITEM + 2);
         let refused = |fault: &Fault| match *fault {
             Fault::Limit { .. } | Fault::Translation(Translation::Limited { .. }) => 10,
             Fault::Broken { seconds, .. } => 2 * TRIES * listed + seconds as usize / 60 + 2,
@@ -762,11 +760,7 @@ impl<'a> Account<'a> {
             assert!(own, "saved someone else's document {}", record.document);
             let name = file_key(&record.path);
             assert!(names.insert(name.clone()), "{name} is recorded twice");
-            if let Some(step) = record
-                .step_path
-                .as_ref()
-                .filter(|_| !after.mistaken(record))
-            {
+            if let Some(step) = record.step_path.as_ref() {
                 let name = file_key(step);
                 assert!(names.insert(name.clone()), "{name} is recorded twice");
             }
@@ -807,7 +801,7 @@ impl<'a> Account<'a> {
         assert_eq!(summary.not_saved, not_saved);
         assert_eq!(summary.folders_not_opened, 0);
         let state_file = dir.join("state.json");
-        if state_file.is_file() && !folder.state.iter().any(|record| folder.mistaken(record)) {
+        if state_file.is_file() {
             let report = verify(&state_file).unwrap();
             assert!(report.ok(), "{report:?}");
         }
@@ -898,8 +892,7 @@ impl Folder {
         }
         Self { state, files }
     }
-    /// Whether an uploaded file is recorded as this bundle's STEP file. That is the known bug at
-    /// [`LIKE_A_STEP`]: once it is fixed, assert here that this never happens.
+    /// Whether an uploaded file is recorded as this bundle's STEP file. This must never happen.
     fn mistaken(&self, record: &resume::Record) -> bool {
         record.step_path.as_ref().is_some_and(|step| {
             let step = file_key(step);
@@ -925,10 +918,12 @@ impl Folder {
         }
         let step = shape.then_some(content);
         assert!(member("export.step") == step, "wrong STEP in {tab:?}");
-        if !self.mistaken(record) {
-            let beside = record.step_path.as_ref().map(|p| &self.files[&file_key(p)]);
-            assert!(beside == step.as_ref(), "wrong STEP file of {tab:?}");
-        }
+        assert!(
+            !self.mistaken(record),
+            "an uploaded file is the STEP file of {tab:?}"
+        );
+        let beside = record.step_path.as_ref().map(|p| &self.files[&file_key(p)]);
+        assert!(beside == step.as_ref(), "wrong STEP file of {tab:?}");
     }
 }
 
