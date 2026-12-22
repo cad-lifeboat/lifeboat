@@ -8,9 +8,9 @@ const PDF: &str = "%PDF-1.7\nsheet\n%%EOF\n";
 const UPLOADED: &str = "uploaded";
 const HOUR: Duration = Duration::from_secs(3600);
 
-struct TestClock(Cell<SystemTime>);
+pub(super) struct TestClock(Cell<SystemTime>);
 impl TestClock {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Cell::new(UNIX_EPOCH))
     }
 }
@@ -23,9 +23,9 @@ impl Clock for TestClock {
     }
 }
 
-type Answer = Option<Result<Response, String>>;
+pub(super) type Answer = Option<Result<Response, String>>;
 
-fn answer(status: u16, text: String, retry_after: Option<u64>) -> Answer {
+pub(super) fn answer(status: u16, text: String, retry_after: Option<u64>) -> Answer {
     Some(Ok(Response {
         status,
         text,
@@ -33,10 +33,10 @@ fn answer(status: u16, text: String, retry_after: Option<u64>) -> Answer {
         remaining: None,
     }))
 }
-fn limit(seconds: u64) -> Answer {
+pub(super) fn limit(seconds: u64) -> Answer {
     answer(429, String::new(), Some(seconds))
 }
-fn closed_window() -> Answer {
+pub(super) fn closed_window() -> Answer {
     Some(Err(
         "The browser window was closed. Click Resume to open it again.".into(),
     ))
@@ -95,8 +95,17 @@ fn file() -> Value {
 fn drawing(id: &str) -> Value {
     json!({"id": id, "name": id, "elementType": "APPLICATION", "dataType": "onshape-app/drawing"})
 }
-fn id(n: usize) -> String {
+pub(super) fn id(n: usize) -> String {
     format!("{n:024x}")
+}
+/// A download that breaks off has already written its first bytes.
+pub(super) fn write_download(result: &Result<Response, String>, output: &mut dyn Sink) {
+    let bytes = match result {
+        Ok(response) if response.status == 200 => response.text.as_bytes(),
+        Ok(_) => b"",
+        Err(_) => b"first bytes of a download that broke off",
+    };
+    std::io::Write::write_all(output, bytes).unwrap();
 }
 impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
     fn restart(&mut self) -> Result<(), String> {
@@ -110,13 +119,7 @@ impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
         output: &mut dyn Sink,
     ) -> Result<Response, String> {
         let result = self.call("GET", path, "", None, true);
-        // A download that breaks off has already written its first bytes.
-        let bytes = match &result {
-            Ok(response) if response.status == 200 => response.text.as_bytes(),
-            Ok(_) => b"",
-            Err(_) => b"first bytes of a download that broke off",
-        };
-        std::io::Write::write_all(output, bytes).unwrap();
+        write_download(&result, output);
         result
     }
     fn call(
@@ -202,8 +205,8 @@ impl<F: FnMut(&str, Duration) -> Answer> Transport for Account<'_, F> {
     }
 }
 
-struct Run {
-    summary: Summary,
+pub(super) struct Run {
+    pub(super) summary: Summary,
     texts: Vec<String>,
     halted: Value,
 }
@@ -220,7 +223,7 @@ impl Run {
     }
 }
 /// own_list: export all documents of the account instead of a link to the first one.
-fn run(
+pub(super) fn run(
     dir: &Path,
     transport: &mut dyn Transport,
     clock: &TestClock,
