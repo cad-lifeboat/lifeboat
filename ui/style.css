@@ -164,6 +164,8 @@ textarea { resize: vertical; }
 
 .step-text.error { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Headings get the focus only by the program, for screen readers. The keyboard cannot reach them. */
+h1:focus-visible, h2:focus-visible, h3:focus-visible { outline: none; }
 
 /* Control boundaries remain visible in both themes. */
 .actions button, .folder-row button, input[type=text], textarea, select { border-color: var(--control-border); }
