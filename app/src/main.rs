@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod onshape;
+mod unattended;
 
 use lifeboat_core::fusion;
 use serde::Serialize;
@@ -247,6 +248,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .manage(onshape::OnshapeState::default())
         .invoke_handler(tauri::generate_handler![
@@ -265,6 +267,7 @@ fn main() {
             onshape::onshape_history,
             onshape::onshape_available,
             onshape::onshape_start,
+            onshape::onshape_unfinished,
             onshape::onshape_stop,
             onshape::onshape_pace,
             onshape::onshape_pause,

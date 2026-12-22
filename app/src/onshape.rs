@@ -4,6 +4,7 @@
 //! person's own Chrome or Edge, with Lifeboat's own profile folder, and fetches from the signed-in
 //! Onshape tab. No API key; the password never passes through Lifeboat.
 
+use crate::unattended;
 use lifeboat_core::jobs::{self, Exporter, Request};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 
 /// One export at a time, from the window or from a job.
 #[derive(Default)]
@@ -68,6 +70,14 @@ struct Library {
     browser: Arc<onshape_export::BrowserCleanup>,
 }
 
+/// A message for a person who is not looking at the window, and a mark on the app's icon.
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    let _ = app.notification().builder().title(title).body(body).show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    }
+}
+
 fn window_geometry(app: &AppHandle) -> Option<onshape_export::WindowGeometry> {
     let window = app.get_webview_window("main")?;
     let position = window.outer_position().ok()?;
@@ -110,13 +120,36 @@ impl Exporter for Library {
         options.wait_for_allowance = request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
         options.live_interval = self.pace.clone();
+        let _awake = unattended::Awake::new();
+        let started = Instant::now();
         let forward = |event: onshape_export::Event| {
+            // At the start, the person is still there and sees the browser open.
+            if matches!(event, onshape_export::Event::SignInNeeded)
+                && started.elapsed() > Duration::from_secs(120)
+            {
+                notify(
+                    &self.app,
+                    "Please sign in to Onshape",
+                    "Onshape has ended your sign-in. The export goes on by itself when you have signed in again.",
+                );
+            }
             if let Ok(value) = serde_json::to_value(&event) {
                 events(value);
             }
         };
         let summary =
             onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
+        if !summary.stopped && started.elapsed() > Duration::from_secs(600) {
+            notify(
+                &self.app,
+                if summary.halted.is_some() {
+                    "The export has stopped"
+                } else {
+                    "The export is done"
+                },
+                "Open CAD Lifeboat to see what was saved.",
+            );
+        }
         summary_outcome(&summary)
     }
 }
@@ -290,6 +323,15 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
     state.history.lock().unwrap().snapshot()
 }
 
+/// The export that was running when the app or the computer went down, for the window to start.
+#[tauri::command]
+pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Option<Value> {
+    if state.running.lock().unwrap().is_some() {
+        return None;
+    }
+    unattended::unfinished(&app.path().app_data_dir().ok()?)
+}
+
 /// Start an export from the window. Events arrive as "onshape-event".
 #[tauri::command]
 pub fn onshape_start(
@@ -330,6 +372,10 @@ pub fn onshape_start(
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
+    let unfinished = app.path().app_data_dir().ok();
+    if let Some(dir) = &unfinished {
+        unattended::remember(dir, &request);
+    }
     std::thread::spawn(move || {
         let emit = |event: Value| {
             publish(
@@ -354,6 +400,10 @@ pub fn onshape_start(
         let state = app.state::<OnshapeState>();
         let mut running = state.running.lock().unwrap();
         *running = None;
+        // When the app quits, the export goes on the next time it is opened.
+        if let Some(dir) = unfinished.filter(|_| !state.quitting.load(Ordering::SeqCst)) {
+            unattended::forget(&dir);
+        }
         emit(ended_event(result, stopped));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = None;
@@ -367,7 +417,7 @@ pub fn onshape_start(
 /// Change the pace of the window's own export while it runs, from its next request on. The history
 /// keeps it too, so that Resume uses it. False when no such export runs.
 #[tauri::command]
-pub fn onshape_pace(state: State<'_, OnshapeState>, slow: bool) -> bool {
+pub fn onshape_pace(app: AppHandle, state: State<'_, OnshapeState>, slow: bool) -> bool {
     let running = state.running.lock().unwrap();
     let Some(pace) = running.as_ref().and_then(|running| running.pace.as_ref()) else {
         return false;
@@ -375,6 +425,9 @@ pub fn onshape_pace(state: State<'_, OnshapeState>, slow: bool) -> bool {
     pace.store(pace_millis(slow), Ordering::SeqCst);
     if let Some(request) = state.history.lock().unwrap().request.as_mut() {
         request.slow = slow;
+    }
+    if let Ok(dir) = app.path().app_data_dir() {
+        unattended::change(&dir, "slow", slow);
     }
     true
 }
@@ -386,6 +439,9 @@ pub fn onshape_pause(app: AppHandle, state: State<'_, OnshapeState>, paused: boo
     match state.running.lock().unwrap().as_ref() {
         Some(running) => running.pause.store(paused, Ordering::SeqCst),
         None => return false,
+    }
+    if let Ok(dir) = app.path().app_data_dir() {
+        unattended::change(&dir, "paused", paused);
     }
     publish(
         &app,

@@ -218,3 +218,18 @@ $('r-more').addEventListener('click', () => {
   $('o-links').focus();
   onshapeOpen();
 });
+
+// An export that was running when the app or the computer went down goes on by itself.
+eventsReady.then(async () => {
+  if (onshapeRunning) return;
+  const { paused, ...request } = await invoke('onshape_unfinished') || {};
+  if (!Array.isArray(request.links) || onshapeRunning) return;
+  $('o-links').value = request.links.join('\n');
+  $('o-folder').value = request.outputDir;
+  show('onshape');
+  await startOnshape(request);
+  if (paused && onshapeRunning) {
+    runPaused = true;
+    await invoke('onshape_pause', { paused: true });
+  }
+}).catch(() => {});

@@ -1252,7 +1252,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'open_folder', 'onshape_forget_sign_in',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1949,4 +1949,26 @@ test('a stopped export says so, keeps its reason, and can go on', async () => {
 test('the page uses no words of a programmer', () => {
   const page = html.split('id="o-view"')[1].split('id="o-run"')[0] + fs.readFileSync(__dirname + '/run.js', 'utf8').replace(/\/\/.*$/gm, '');
   for (const word of [/\brequests?\b(?=[^(]*['’])/i, /\bbundle/i, /\bAPI\b/, /allowance/i]) assert.doesNotMatch(page.replace(/lastRequest/g, ''), word);
+});
+
+test('an export that was running when the app closed goes on by itself, paused if it was', async () => {
+  for (const paused of [false, true]) {
+    const calls = [];
+    const saved = { links: ['a', 'b'], outputDir: '/exports', step: true, slow: true, waitForAllowance: true };
+    const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_unfinished' ? { ...saved, paused } : {}; });
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    const sent = JSON.parse(JSON.stringify(calls));
+    assert.deepEqual(sent.filter(([cmd]) => cmd === 'onshape_start'), [['onshape_start', saved]]);
+    assert.equal(sent.filter(([cmd]) => cmd === 'onshape_pause').length, paused ? 1 : 0);
+    assert.equal(a.el('onshape').hidden, false);
+    assert.equal(a.el('o-links').value, 'a\nb');
+  }
+});
+
+test('without an unfinished export the app opens on its first page', async () => {
+  const calls = [];
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? null : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.ok(!calls.includes('onshape_start'));
+  assert.equal(a.el('onshape').hidden, true);
 });

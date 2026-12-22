@@ -11,7 +11,7 @@ const commandLabels = {
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
-  onshape_pace: 'Changing the export speed',
+  onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
 };

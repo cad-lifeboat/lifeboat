@@ -1,0 +1,287 @@
+//! What an export needs to run for days without anybody: it is remembered until it has ended, so
+//! that it goes on after a restart of the app or the computer, and the computer stays awake.
+use lifeboat_core::jobs::Request;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+const FILE: &str = "running-export.json";
+const NAME: &str = "io.github.cad-lifeboat.lifeboat.resume";
+
+/// Remember a started export, and have the app open at the next login while it is not done.
+pub fn remember(dir: &Path, request: &Request) {
+    let value = json!({
+        "links": request.documents,
+        "outputDir": request.output_dir,
+        "step": request.step,
+        "slow": request.slow,
+        "waitForAllowance": request.wait_for_allowance,
+        "paused": false,
+    });
+    write(dir, &value);
+    if let Some(entry) = login_entry() {
+        entry.add();
+    }
+}
+
+/// Keep a choice the person made while the export runs.
+pub fn change(dir: &Path, key: &str, to: bool) {
+    if let Some(mut value) = unfinished(dir) {
+        value[key] = json!(to);
+        write(dir, &value);
+    }
+}
+
+/// The export has ended, or the person has stopped it.
+pub fn forget(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(FILE));
+    if let Some(entry) = login_entry() {
+        entry.remove();
+    }
+}
+
+/// The export that was running when the app or the computer went down.
+pub fn unfinished(dir: &Path) -> Option<Value> {
+    let value: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()?;
+    (value["links"].is_array() && value["outputDir"].is_string()).then_some(value)
+}
+
+/// Written beside the old file first: a power cut leaves one or the other.
+fn write(dir: &Path, value: &Value) {
+    let _ = std::fs::create_dir_all(dir);
+    let new = dir.join(format!("{FILE}.new"));
+    if std::fs::write(&new, value.to_string()).is_ok() {
+        let _ = std::fs::rename(new, dir.join(FILE));
+    }
+}
+
+/// Opens the app at login. A file on macOS and Linux, a value in the registry on Windows.
+#[derive(Debug, PartialEq)]
+enum LoginEntry {
+    File {
+        path: PathBuf,
+        text: String,
+    },
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Registry {
+        command: String,
+    },
+}
+
+impl LoginEntry {
+    fn add(&self) {
+        match self {
+            LoginEntry::File { path, text } => {
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                let _ = std::fs::write(path, text);
+            }
+            LoginEntry::Registry { command } => {
+                registry(&[
+                    "add", RUN_KEY, "/v", NAME, "/t", "REG_SZ", "/d", command, "/f",
+                ]);
+            }
+        }
+    }
+
+    fn remove(&self) {
+        match self {
+            LoginEntry::File { path, .. } => {
+                let _ = std::fs::remove_file(path);
+            }
+            LoginEntry::Registry { .. } => registry(&["delete", RUN_KEY, "/v", NAME, "/f"]),
+        }
+    }
+}
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
+fn registry(args: &[&str]) {
+    let mut command = Command::new("reg");
+    command.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // no console window
+    }
+    let _ = command.stdout(Stdio::null()).stderr(Stdio::null()).status();
+}
+
+fn login_entry() -> Option<LoginEntry> {
+    let exe = std::env::current_exe().ok()?;
+    #[cfg(windows)]
+    return Some(LoginEntry::Registry {
+        command: format!("\"{}\"", exe.display()),
+    });
+    #[cfg(not(windows))]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME")?);
+        if cfg!(target_os = "macos") {
+            mac_entry(&home, &exe)
+        } else {
+            // An AppImage runs from a mount that is gone after a restart.
+            let exe = std::env::var_os("APPIMAGE").map_or(exe, PathBuf::from);
+            Some(linux_entry(&home, &exe))
+        }
+    }
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn escape_xml(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Only for an installed app: opening a bare program file would show a Terminal window.
+#[cfg_attr(windows, allow(dead_code))]
+fn mac_entry(home: &Path, exe: &Path) -> Option<LoginEntry> {
+    let app = exe.ancestors().nth(3)?;
+    if app.extension()? != "app" {
+        return None;
+    }
+    let app = escape_xml(app.to_str()?);
+    Some(LoginEntry::File {
+        path: home.join(format!("Library/LaunchAgents/{NAME}.plist")),
+        text: format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>{NAME}</string>
+<key>ProgramArguments</key><array><string>/usr/bin/open</string><string>{app}</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+"#
+        ),
+    })
+}
+
+#[cfg_attr(windows, allow(dead_code))]
+fn linux_entry(home: &Path, exe: &Path) -> LoginEntry {
+    // The desktop entry format: quote the program, and escape what is special inside quotes.
+    let exe = exe
+        .display()
+        .to_string()
+        .replace('\\', "\\\\\\\\")
+        .replace('"', "\\\\\"")
+        .replace('$', "\\\\$")
+        .replace('`', "\\\\`")
+        .replace('%', "%%");
+    LoginEntry::File {
+        path: home.join(format!(".config/autostart/{NAME}.desktop")),
+        text: format!("[Desktop Entry]\nType=Application\nName=CAD Lifeboat\nExec=\"{exe}\"\n"),
+    }
+}
+
+/// Keeps the computer from going to sleep by itself. The screen may still turn off and lock, and
+/// closing the lid still puts it to sleep.
+pub struct Awake(Option<Child>);
+
+impl Awake {
+    pub fn new() -> Self {
+        #[cfg(windows)]
+        // SAFETY: a plain call without pointers. The state belongs to this thread and ends with it.
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        }
+        let mut command = if cfg!(target_os = "macos") {
+            // Ends with this app, whatever happens to it.
+            let mut command = Command::new("/usr/bin/caffeinate");
+            command.args(["-i", "-w", &std::process::id().to_string()]);
+            command
+        } else if cfg!(target_os = "linux") {
+            let mut command = Command::new("systemd-inhibit");
+            command.args([
+                "--what=idle:sleep",
+                "--who=CAD Lifeboat",
+                "--why=An export is running",
+            ]);
+            command.args(["tail", "-f", "/dev/null", "--pid"]);
+            command.arg(std::process::id().to_string());
+            command
+        } else {
+            return Self(None);
+        };
+        Self(
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .ok(),
+        )
+    }
+}
+
+impl Drop for Awake {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        // SAFETY: as above.
+        unsafe {
+            SetThreadExecutionState(ES_CONTINUOUS);
+        }
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+#[cfg(windows)]
+const ES_CONTINUOUS: u32 = 0x8000_0000;
+#[cfg(windows)]
+const ES_SYSTEM_REQUIRED: u32 = 1;
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetThreadExecutionState(flags: u32) -> u32;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unfinished_export_is_remembered_with_later_choices() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-unfinished-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(unfinished(&dir).is_none());
+        change(&dir, "paused", true);
+        assert!(unfinished(&dir).is_none(), "a choice alone is no export");
+        write(
+            &dir,
+            &json!({"links": ["a"], "outputDir": "/exports", "slow": false, "paused": false}),
+        );
+        change(&dir, "paused", true);
+        change(&dir, "slow", true);
+        let value = unfinished(&dir).unwrap();
+        assert_eq!(
+            (&value["paused"], &value["slow"]),
+            (&json!(true), &json!(true))
+        );
+        assert_eq!(value["links"], json!(["a"]));
+        std::fs::write(dir.join(FILE), "{\"links\":").unwrap();
+        assert!(unfinished(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_app_opens_at_login_from_where_it_is_installed() {
+        let home = Path::new("/home/x");
+        let exe = Path::new("/Applications/CAD & Lifeboat.app/Contents/MacOS/lifeboat");
+        let Some(LoginEntry::File { path, text }) = mac_entry(home, exe) else {
+            panic!("no entry");
+        };
+        assert!(path.ends_with(format!("Library/LaunchAgents/{NAME}.plist")));
+        assert!(text.contains("<string>/Applications/CAD &amp; Lifeboat.app</string>"));
+        assert!(mac_entry(home, Path::new("/usr/local/bin/lifeboat")).is_none());
+
+        let LoginEntry::File { path, text } = linux_entry(home, Path::new("/opt/100% my/app"))
+        else {
+            panic!("no entry");
+        };
+        assert!(path.ends_with(format!(".config/autostart/{NAME}.desktop")));
+        assert!(text.contains("Exec=\"/opt/100%% my/app\"\n"));
+    }
+}
