@@ -135,7 +135,7 @@ are not sure you may keep copies. If your company or school signs in at its own 
   saved as `<document> - <tab>.variables.json`, with its variables. Both come after all shapes, drawings, and files, and
   before the histories. An empty Feature Studio gives an empty file. If 5 of one kind in a row cannot be saved, the
   others of that kind are listed as failed without being asked for, and the export goes on.
-- Tabs of other types (a bill of materials, for example) are not saved: the end message and the log count them per type.
+- Tabs of other types (a bill of materials tab, for example) are not saved: the end message and the log count them per type.
   Assemblies and drawings you turned off are counted there too.
 - An assembly's STEP or a drawing's PDF is waited for up to ten minutes. If one fails, check that you can open every document it uses.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to

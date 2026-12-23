@@ -30,6 +30,13 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--help`, `-h` | Prints the options, and what each exit code means. |
 | `--` | Ends options; all following arguments are links. |
 
+Pass each export option at most once. Path options require a value. Help and version
+succeed anywhere before `--`, even when other options are invalid. If both are
+present, the first one wins. Links files must be readable text files containing
+at least one link. `--out` must name a folder, not a file.
+
+The state file is for `onshape-export` itself; its contents may change between versions. See [the state file guide](onshape-state.md) for where it lives, what is safe to delete, and moving an output folder.
+
 ### Part properties and parts lists
 
 Each document gets `<document> - parts.csv`, one row for each part: tab, part name, part
@@ -44,13 +51,6 @@ its parts list. Onshape is not asked to make a parts list: where it has none, no
 saved. These come after your shapes, drawings, and files, and before the histories. When
 properties could not be read, `parts.csv` has a `Note` column that says so. A refusal is no failure of the
 export, and after 5 in a row no more are asked for in that run. A file you changed is kept.
-
-Pass each export option at most once. Path options require a value. Help and version
-succeed anywhere before `--`, even when other options are invalid. If both are
-present, the first one wins. Links files must be readable text files containing
-at least one link. `--out` must name a folder, not a file.
-
-The state file is for `onshape-export` itself; its contents may change between versions. See [the state file guide](onshape-state.md) for where it lives, what is safe to delete, and moving an output folder.
 
 ## All documents you own
 
@@ -92,6 +92,10 @@ exports them. It cannot be combined with links or `--links-file`.
   then the histories of an export that saves shapes first. What is saved stays saved when a
   run ends early. A large account can take several days of Onshape's daily allowance: use `--wait-for-allowance` for one.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
+- What can cost more than is known comes after all current shapes, drawings, and files, in this order: Feature
+  Studios and Variable Studios, other drawing formats, `.assembly.json` lists, part properties with parts lists,
+  configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are still
+  asked for.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
   The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
 
@@ -119,6 +123,8 @@ still name all your documents.
 - It costs one request for each document in each run, one for each version that is new, and what its tabs need. A version
   never changes, so a saved one is not asked about again.
 - `--no-step` and `--no-drawings` apply to versions too. A link to a version saves that version only.
+- Configurations, part properties, parts lists, `.assembly.json` files, and other drawing formats are saved for the
+  current state only, not for versions.
 - After five refusals in a row for the same reason, the other versions are left out of that run, and the export goes on.
 
 ### Other workspaces

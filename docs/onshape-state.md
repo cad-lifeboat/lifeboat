@@ -41,7 +41,8 @@ Without a state file the exporter records no saved files and renames nothing. It
 The lists name files with their full paths. When the state file is in the output folder itself, and a list names a
 file outside of that folder, the next export first rewrites that path to the file of the same name in this folder,
 in its document folder if it was in one. This covers the state file, the rename journal, `.shapes`, `.definitions`,
-`.drawings`, and `.versions`, also for paths written on another system. The format does not change, so older
+`.drawings`, `.configurations`, and `.versions`, also for paths written on another system. `.parts`, `.documents`,
+and `.folders` name files below the output folder, so they need no change. The format does not change, so older
 versions read the lists as before. A file that is not in this folder, or that a link puts outside of it, then
 counts as missing. It is saved again. A state file kept outside of the output folder is not rewritten.
 
@@ -138,7 +139,14 @@ To move a folder with its history:
 2. Move the whole output folder, including the state file if it sits inside it.
 3. Next run, give the new location to `--out` (and `--state`).
 
-Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The paths in `<state>.folders` are relative, so the document folders are found. The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files, drawing PDFs, studios, and uploaded files are not recovered: they are exported again. Moving back to the old location before the next run keeps every record.
+When the state file is in the output folder, the run rewrites the paths in the lists to the new location first,
+so nothing is fetched again: see "A folder that was moved or copied" above.
+
+A state file kept outside of the output folder is not rewritten. Its paths still point at the old location, so every
+record fails the file check and is dropped (with the "saved file is missing" notice). The paths in `<state>.folders`
+are relative, so the document folders are found. The bundles are then recovered from their manifests, so they are not
+downloaded again. Assembly STEP files, drawing PDFs, studios, and uploaded files are not recovered: they are exported
+again. Moving back to the old location before the next run keeps every record.
 
 When `--out` is on another disk than the state file:
 
