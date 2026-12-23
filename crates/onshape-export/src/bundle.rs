@@ -367,6 +367,10 @@ pub(crate) fn save_shape(
     if no_parts {
         return Ok(None);
     }
+    let mut pending = export_step(f, link, eid, &opts.out_dir.join("shape.step"))?;
+    still_at(f, link, mid)?;
+    let (size, crc32) = measure(f, pending.file())?;
+    // A name stays taken, so one that fails above must not have one yet.
     let stem = tab_file_stem(
         name,
         workspace,
@@ -375,9 +379,6 @@ pub(crate) fn save_shape(
     let path = f
         .output_path(&opts.out_dir, &stem, "onshape-bundle")?
         .with_extension("step");
-    let mut pending = export_step(f, link, eid, &path)?;
-    still_at(f, link, mid)?;
-    let (size, crc32) = measure(f, pending.file())?;
     let step = resume::StepFile { path, size, crc32 };
     // Noted first: a stop in between leaves a note without a file, which counts for nothing. A file
     // without a note would be downloaded again.
