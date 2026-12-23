@@ -94,6 +94,8 @@ fn every_event_matches_the_documented_schema() {
         Event::SignInNeeded,
         Event::Listed {
             documents: 4,
+            company: Some(1),
+            host: Some("acme.onshape.com".into()),
             not_owned: 3,
             trashed: 2,
             folders: 1,

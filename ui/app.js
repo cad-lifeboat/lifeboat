@@ -592,6 +592,8 @@ function checkedRequest(r) {
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
     ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
+    ...(all && r.companyDocuments === true ? { companyDocuments: true } : {}),
+    ...(all && typeof r.address === 'string' && r.address ? { address: r.address } : {}),
   };
 }
 
@@ -667,8 +669,9 @@ function renderUnfinished() {
   $('unfinished').hidden = !saved;
   message($('unfinished-message'), '');
   if (!saved) return;
-  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments } = saved.request;
-  const what = allDocuments ? (skipDocuments ? 'the documents you chose' : 'all documents you own') + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, address } = saved.request;
+  const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
+  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
   $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
     + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
 }
@@ -707,7 +710,10 @@ $('unfinished-dismiss').addEventListener('click', async () => {
 // Only they can have their other workspaces saved: a link names its workspace.
 $('o-all').checked = false;
 $('o-workspaces').checked = false;
+$('o-company').checked = false;
+$('o-address').value = '';
 function updateScope() {
+  $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
@@ -778,6 +784,8 @@ function formRequest(all) {
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
+    ...(all && $('o-company').checked ? { companyDocuments: true } : {}),
+    ...(all && $('o-address').value.trim() ? { address: $('o-address').value.trim() } : {}),
     ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
   };
 }
@@ -884,8 +892,12 @@ const ONSHAPE_HALT = {
 function listedText(ev) {
   const parts = [[ev.not_owned, 'owned by another account'], [ev.trashed, 'in the trash']]
     .filter(([count]) => count > 0).map(([count, what]) => count + ' ' + what);
-  return (ev.documents ? 'You own ' + ev.documents + ' document' + (ev.documents === 1 ? '' : 's') + ' on cad.onshape.com.'
-    : ev.folders_not_opened ? 'No documents were found on cad.onshape.com.' : 'This account owns no documents on cad.onshape.com.')
+  const host = ev.host || 'cad.onshape.com';
+  const company = ev.company ?? null;
+  const own = ev.documents - (company || 0);
+  return (ev.documents ? 'You own ' + own + ' document' + (own === 1 ? '' : 's') + ' on ' + host + '.'
+      + (company === null ? '' : ' Your company or school owns ' + company + ' more that you can open.')
+    : ev.folders_not_opened || company !== null ? 'No documents were found on ' + host + '.' : 'This account owns no documents on ' + host + '.')
     + (parts.length ? ' Left out: ' + parts.join('; ') + '.' : '') + notOpenedText(ev);
 }
 
@@ -1138,6 +1150,8 @@ const eventsReady = listen('onshape-event', payload => {
       ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),
       ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
       ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
+      ...(history.request.all_documents && history.request.company_documents ? { companyDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.address ? { address: history.request.address } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -1168,6 +1182,8 @@ $('o-again').addEventListener('click', () => {
   $('o-all').checked = false;
   $('o-workspaces').checked = false;
   foldersChosen = false;
+  $('o-company').checked = false;
+  $('o-address').value = '';
   updateScope();
   runPanelShown = false;
   renderUnfinished();

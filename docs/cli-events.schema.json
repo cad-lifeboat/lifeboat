@@ -108,6 +108,12 @@
         "documents": {
           "type": "integer"
         },
+        "company": {
+          "type": "integer"
+        },
+        "host": {
+          "type": "string"
+        },
         "not_owned": {
           "type": "integer"
         },

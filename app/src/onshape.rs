@@ -155,6 +155,8 @@ impl Exporter for Library {
             newest_first: request.newest_first,
         };
         options.folders = request.folders.into();
+        options.company_documents = request.company_documents;
+        options.host = request.address.clone();
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
@@ -295,6 +297,20 @@ fn export_outcome(
         );
     }
     Err(message)
+}
+
+/// The typed Onshape address as a host name, or None for cad.onshape.com. A pasted page address
+/// is cut to its host. No site but Onshape's is accepted.
+fn onshape_address(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let rest = text.strip_prefix("https://").unwrap_or(text);
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = onshape_export::valid_host(host)
+        .ok_or("The Onshape address must look like name.onshape.com.")?;
+    Ok(Some(host).filter(|host| host != "cad.onshape.com"))
 }
 
 /// Extracts pasted addresses and reports errors using the original line numbers.
@@ -465,7 +481,8 @@ pub fn onshape_folders(output_dir: String) -> bool {
 
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces,
-/// skip_documents (the ids of documents left unchecked), and newest_first count only with it.
+/// skip_documents (the ids of documents left unchecked), newest_first, company_documents, and
+/// address count only with it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
@@ -482,12 +499,18 @@ pub fn onshape_start(
     newest_first: Option<bool>,
     quiet: Option<bool>,
     folders: Option<bool>,
+    company_documents: Option<bool>,
+    address: Option<String>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
         Vec::new()
     } else {
         clean_links(&links)?
+    };
+    let address = match address.filter(|_| all_documents) {
+        Some(text) => onshape_address(&text)?,
+        None => None,
     };
     let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     if !output_dir.is_absolute() {
@@ -505,6 +528,8 @@ pub fn onshape_start(
         skip_documents: skip_documents.filter(|_| all_documents).unwrap_or_default(),
         newest_first: all_documents && newest_first.unwrap_or(false),
         folders,
+        company_documents: all_documents && company_documents.unwrap_or(false),
+        address,
     };
     start_export(&app, request, quiet.unwrap_or(false), false)
 }
@@ -882,6 +907,29 @@ pub mod list;
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_an_onshape_address_is_accepted() {
+        for none in ["", "  ", "cad.onshape.com", "https://CAD.onshape.com/"] {
+            assert_eq!(onshape_address(none), Ok(None), "{none}");
+        }
+        for typed in [
+            " Acme.onshape.com ",
+            "https://acme.onshape.com/documents?x=1",
+        ] {
+            assert_eq!(onshape_address(typed), Ok(Some("acme.onshape.com".into())));
+        }
+        for bad in [
+            "acme",
+            "example.com",
+            "acme.onshape.com.example.com",
+            "http://acme.onshape.com",
+            "user@acme.onshape.com",
+            "acme.onshape.com:8080",
+        ] {
+            assert!(onshape_address(bad).is_err(), "{bad}");
+        }
+    }
+
     fn event(kind: &str) -> WindowEvent {
         WindowEvent {
             sequence: 0,
@@ -978,6 +1026,8 @@ mod tests {
             skip_documents: Vec::new(),
             newest_first: false,
             folders: None,
+            company_documents: false,
+            address: None,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -1137,6 +1187,8 @@ mod tests {
             skip_documents: Vec::new(),
             newest_first: false,
             folders: None,
+            company_documents: false,
+            address: None,
         };
         assert_eq!(
             started_event(&request),

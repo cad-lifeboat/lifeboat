@@ -1339,7 +1339,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-all', 'o-workspaces', 'o-message'].includes(id) ? 'o-form'
+      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-all', 'o-workspaces', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
         : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('o-docs-') ? 'o-docs' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
@@ -3261,4 +3261,45 @@ test('the overview page searches, filters, sorts, and pages through many rows', 
   page.el('filter').change();
   assert.deepEqual(page.documents(), ['Doc 7']);
   assert.match(page.text(page.shownRows()[0].children[3]), /Failed: Refused\./);
+});
+
+test('company documents and another address are chosen only with all documents', async () => {
+  const requests = [];
+  const storage = new Map();
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; }, undefined, undefined, storage);
+  assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents owned by my company or school that I can open/);
+  assert.match(html, /id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies\./);
+  assert.doesNotMatch(html, /id="o-company"[^>]*checked/);
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  await a.run('eventsReady');
+  a.el('o-folder').value = '/exports';
+  for (const id of ['o-step', 'o-drawings', 'o-wait']) a.el(id).checked = true;
+  a.el('o-company').checked = true;
+  a.el('o-address').value = ' acme.onshape.com ';
+  a.el('o-links').value = 'x';
+  await submit();
+  assert.equal('companyDocuments' in requests[0] || 'address' in requests[0], false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-company-field').hidden, false);
+  await submit();
+  assert.equal(requests[1].companyDocuments, true);
+  assert.equal(requests[1].address, 'acme.onshape.com');
+  const kept = plain(a.run('checkedRequest(lastRequest)'));
+  assert.equal(kept.companyDocuments, true);
+  assert.equal(kept.address, 'acme.onshape.com');
+});
+
+test('the count says own and company documents apart, and names the address', () => {
+  const a = app();
+  const text = ev => a.run('listedText(' + JSON.stringify({ not_owned: 0, trashed: 0, folders_not_opened: 0, ...ev }) + ')');
+  assert.equal(text({ documents: 2 }), 'You own 2 documents on cad.onshape.com.');
+  assert.equal(text({ documents: 4, company: 3, host: 'acme.onshape.com' }),
+    'You own 1 document on acme.onshape.com. Your company or school owns 3 more that you can open.');
+  assert.equal(text({ documents: 0, company: 0 }), 'No documents were found on cad.onshape.com.');
 });

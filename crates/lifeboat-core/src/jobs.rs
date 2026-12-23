@@ -365,6 +365,8 @@ impl Job {
             skip_documents: Vec::new(),
             newest_first: false,
             folders: None,
+            company_documents: false,
+            address: None,
         }
     }
 }
@@ -865,6 +867,10 @@ pub struct Request {
     /// Sort the files into folders. None: what is stored for the output folder, or else folders
     /// for a new one. A job makes no choice.
     pub folders: Option<bool>,
+    /// Also the documents a company or school owns. Only with `all_documents`.
+    pub company_documents: bool,
+    /// The Onshape address of the list, when it is not cad.onshape.com. Only with `all_documents`.
+    pub address: Option<String>,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

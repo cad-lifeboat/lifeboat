@@ -102,6 +102,12 @@ pub enum Event {
     Listed {
         /// Documents to export.
         documents: usize,
+        /// Of those, the ones a company or school owns. Only when they were asked for.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        company: Option<usize>,
+        /// The Onshape address of the list, when it is not cad.onshape.com.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
         /// Left out because another account owns them.
         not_owned: usize,
         /// Left out because they are in the trash.
@@ -211,6 +217,12 @@ pub struct Options {
     pub folders: Folders,
     /// `out_dir` is the folder of one document, so file names leave the document's name out.
     own_folder: bool,
+    /// Also the documents that a company or school owns and the account can open. Only for
+    /// [`export_all`].
+    pub company_documents: bool,
+    /// The Onshape address whose list [`export_all`] reads: `<name>.onshape.com`. None is
+    /// cad.onshape.com.
+    pub host: Option<String>,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -235,6 +247,8 @@ impl Options {
             documents: Choice::default(),
             folders: Folders::Unused,
             own_folder: false,
+            company_documents: false,
+            host: None,
             browser_cleanup: None,
         }
     }
@@ -588,9 +602,19 @@ fn export_source(
         documents: opts.documents.clone(),
         folders: opts.folders,
         own_folder: false,
+        company_documents: opts.company_documents,
+        host: opts.host.clone(),
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
+    // Never any other site: refused before anything is made or asked.
+    if opts
+        .host
+        .as_deref()
+        .is_some_and(|h| valid_host(h).is_none())
+    {
+        return Err("The Onshape address must look like name.onshape.com.".into());
+    }
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
@@ -701,6 +725,7 @@ fn export_source(
     f.pause_request = opts.pause.clone();
     f.hold_file = opts.hold_file.clone();
     f.own_list = matches!(source, Source::Owned(_));
+    f.company_documents = opts.company_documents;
     f.listing = f.own_list;
     let mut about = document_info::Documents::new(opts);
     // What is saved, also for the page written after the run.
@@ -736,7 +761,8 @@ fn export_source(
                 links
             }
             Source::Owned(confirm) => {
-                f.use_host(documents::LIST_HOST)?;
+                f.use_host(opts.host.as_deref().unwrap_or(documents::LIST_HOST))?;
+                let host = f.host().to_owned();
                 // Before the first request: a paused export has a page with Resume too.
                 show(false);
                 f.wait_for_sign_in(false)?;
@@ -757,6 +783,10 @@ fn export_source(
                 };
                 events(Event::Listed {
                     documents: list.documents.len(),
+                    company: opts
+                        .company_documents
+                        .then(|| list.documents.iter().filter(|d| d.company).count()),
+                    host: (host != documents::LIST_HOST).then(|| host.clone()),
                     not_owned: list.not_owned,
                     trashed: list.trashed,
                     folders: list.folder_count(),
@@ -828,7 +858,7 @@ fn export_source(
                     item_log(
                         &mut log.borrow_mut(),
                         clock,
-                        (documents::LIST_HOST, &document.id, ""),
+                        (&host, &document.id, ""),
                         "failed",
                         None,
                         clock.now(),
@@ -836,14 +866,13 @@ fn export_source(
                     summary.failed += 1;
                     summary.record_failure(&e);
                     document_failed(&report, &document.id, &e);
-                    let address =
-                        format!("https://{}/documents/{}", documents::LIST_HOST, document.id);
+                    let address = format!("https://{host}/documents/{}", document.id);
                     let names = [document.name.as_str(), "", &address];
                     name_failure(&mut log.borrow_mut(), events, names, &e);
                     events(Event::Error { plain: e });
                 }
                 group.extend(others);
-                groups.push((documents::LIST_HOST.into(), group));
+                groups.push((host, group));
                 &[]
             }
         };

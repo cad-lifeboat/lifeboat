@@ -185,6 +185,8 @@ pub struct Fetcher<'a> {
     window_saved: usize,
     /// The export of the account's own list.
     pub(crate) own_list: bool,
+    /// The list takes the documents of a company or school too.
+    pub(crate) company_documents: bool,
     /// That list is being read: nothing of it is kept when the run ends now.
     pub(crate) listing: bool,
     last_reset: Option<SystemTime>,
@@ -249,6 +251,7 @@ impl<'a> Fetcher<'a> {
             total_items: None,
             window_saved: 0,
             own_list: false,
+            company_documents: false,
             listing: false,
             last_reset: None,
             limits: Default::default(),
@@ -723,6 +726,10 @@ impl<'a> Fetcher<'a> {
             self.output_names.insert(dir.to_path_buf(), names);
         }
         Ok(self.output_names.get_mut(dir).unwrap())
+    }
+    /// The Onshape address requests go to.
+    pub(crate) fn host(&self) -> &str {
+        &self.host
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.check()?;

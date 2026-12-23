@@ -600,6 +600,8 @@ async function resumeUnfinished(tries = 60) {
   $('o-workspaces').checked = !!request.allWorkspaces;
   foldersChosen = request.folders === true || request.folders === false;
   if (foldersChosen) $('o-folders').checked = request.folders;
+  $('o-company').checked = !!request.companyDocuments;
+  $('o-address').value = [request.address].join(''); // Empty when there is none.
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');

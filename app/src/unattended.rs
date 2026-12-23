@@ -24,9 +24,15 @@ fn record(request: &Request) -> Value {
         "newestFirst": request.newest_first,
         "paused": false,
     });
-    // Only a choice the person made is kept: without one, the output folder decides again.
+    // Kept only when chosen: without a choice of folders, the output folder decides again.
     if let Some(folders) = request.folders {
         record["folders"] = json!(folders);
+    }
+    if request.company_documents {
+        record["companyDocuments"] = json!(true);
+    }
+    if let Some(address) = &request.address {
+        record["address"] = json!(address);
     }
     record
 }
@@ -313,6 +319,8 @@ mod tests {
             skip_documents: vec!["0123456789abcdef01234567".into()],
             newest_first: true,
             folders: Some(false),
+            company_documents: false,
+            address: None,
         };
         write(&dir, &record(&request));
         assert_eq!(

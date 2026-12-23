@@ -70,6 +70,10 @@ name and use **Uncheck all** or **Check shown**. **Most recently changed first**
 documents changed. Then click **Export N documents**. **Resume** keeps your choice, also after a restart, and documents
 made later count as checked. The app reads the list once to show it and once more when the export starts.
 
+Check **Also documents owned by my company or school that I can open** to save those too; ask your company first if you
+are not sure you may keep copies. If your company or school signs in at its own address, type it in **Onshape address**
+(like `name.onshape.com`).
+
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
   It opens beside the CAD Lifeboat window when there is room. On a small screen it covers as little of

@@ -180,7 +180,16 @@
           <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
           <button id="o-pick" type="button">Choose documents</button>
         </div>
-        <p id="o-all-hint" class="hint" hidden>Saves everything your account owns on cad.onshape.com; no links needed. A large account can take several days, because Onshape limits how much it gives out each day. After Start there is nothing more to click: the export begins once your documents are counted. The workspace Onshape opens by default is saved of each document; its other workspaces (branches) are saved only when you check the box below. Tabs of other types are not saved. Documents a company owns are left out: paste their links instead.</p>
+        <p id="o-all-hint" class="hint" hidden>Saves everything your account owns on cad.onshape.com, or at the address you name below; no links needed. A large account can take several days, because Onshape limits how much it gives out each day. After Start there is nothing more to click: the export begins once your documents are counted. The workspace Onshape opens by default is saved of each document; its other workspaces (branches) are saved only when you check the box below. Tabs of other types are not saved. Documents a company owns are left out unless you check the box below, or paste their links.</p>
+        <div id="o-company-field" hidden>
+          <label class="check"><input id="o-company" type="checkbox" aria-describedby="o-company-hint"> Also documents owned by my company or school that I can open</label>
+          <p id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies. Documents other people share with you from their own accounts stay left out.</p>
+          <label class="field">
+            <span class="label">Onshape address</span>
+            <input id="o-address" type="text" aria-describedby="o-address-hint" autocomplete="off" spellcheck="false" placeholder="cad.onshape.com">
+            <span id="o-address-hint" class="hint">Leave empty for cad.onshape.com. If your company or school signs in at its own address, type it, like name.onshape.com.</span>
+          </label>
+        </div>
         <div id="o-workspaces-field" hidden>
           <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
           <p id="o-workspaces-hint" class="hint">Takes longer and counts against Onshape’s limits: once for each document, again for each other workspace (branch), and for every tab of a workspace with changes of its own. They come after the default workspace of every document, and their names are in the file names. A workspace at a version that is already saved is not downloaded again.</p>
