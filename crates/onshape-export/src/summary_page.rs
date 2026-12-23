@@ -386,6 +386,23 @@ impl Summaries {
             ];
             early.insert(key, shape);
         }
+        // Lists of parts and other drawing formats, by the tab and revision they belong to.
+        let beside = self.state_file.as_deref().map(|state_file| {
+            let mut all = definitions::side_files(state_file);
+            all.extend(drawing_formats::side_files(state_file));
+            all
+        });
+        let beside = beside.unwrap_or_default();
+        let mut more: HashMap<[&str; 4], Vec<&Path>> = HashMap::new();
+        for file in &beside {
+            let key = [
+                file.host.as_str(),
+                &file.document,
+                &file.element,
+                &file.microversion,
+            ];
+            more.entry(key).or_default().push(&file.path);
+        }
         let mut files = Files {
             out_dir,
             seen: HashMap::new(),
@@ -428,6 +445,18 @@ impl Summaries {
                             date = date.max(found.1);
                             newest |= !old;
                             earlier |= old;
+                        }
+                    }
+                    let key = [
+                        doc.host.as_str(),
+                        &doc.id,
+                        tab.element.as_str(),
+                        &record.microversion,
+                    ];
+                    for path in more.get(&key).into_iter().flatten() {
+                        if let Some(found) = files.add(path, old, &mut links) {
+                            bytes += found.0;
+                            date = date.max(found.1);
                         }
                     }
                 }

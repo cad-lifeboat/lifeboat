@@ -133,15 +133,26 @@ fn load(path: &Path) -> Vec<Row> {
         .unwrap_or_default()
 }
 
-/// The version files that are listed: the file, its size, and whether it is an uploaded file.
-pub(crate) fn listed_files(state_file: &Path) -> Vec<(PathBuf, u64, bool)> {
+/// The version files that are listed, without those of the current state. Only reads.
+pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
     load(&list_file(state_file))
         .into_iter()
-        .flat_map(|row| row.tabs)
-        .filter(|tab| !tab.current)
-        .filter_map(|tab| {
-            let uploaded = tab.kind == "BLOB";
-            tab.file.map(|file| (file, tab.size, uploaded))
+        .flat_map(|row| {
+            let (host, document, revision) = (row.host, row.document, row.version.microversion);
+            row.tabs
+                .into_iter()
+                .filter(|tab| !tab.current)
+                .filter_map(move |tab| {
+                    Some(SideFile {
+                        host: host.clone(),
+                        document: document.clone(),
+                        element: tab.element,
+                        microversion: revision.clone(),
+                        path: tab.file?,
+                        size: tab.size,
+                        uploaded: tab.kind == "BLOB",
+                    })
+                })
         })
         .collect()
 }
@@ -253,6 +264,7 @@ pub(crate) struct Run<'a, 'f, 'l> {
     pub state: &'a mut resume::State,
     pub shapes: &'a resume::Shapes,
     pub empties: &'a resume::Empties,
+    pub layout: &'a mut folders::Layout,
 }
 
 /// The versions still to save in this run, and the list of what is saved.
@@ -523,9 +535,16 @@ impl Saver {
         });
         let started = run.clock.now();
         let mid = version.microversion.as_str();
-        let stem = bundle::joined_name([name.as_str(), &version.name, &tab.name]);
         let result = attempt(run, |run| {
-            let (f, opts) = (&mut *run.f, run.opts);
+            // The folder is made only for a file that is saved now.
+            let at = run.layout.options(run.opts, &host, &document, &name)?;
+            let (f, opts) = (&mut *run.f, &*at);
+            // In the folder of the document, file names leave its name out.
+            let stem = if opts.own_folder {
+                bundle::joined_name([version.name.as_str(), &tab.name])
+            } else {
+                bundle::joined_name([name.as_str(), &version.name, &tab.name])
+            };
             let path = match tab.kind.as_str() {
                 "PARTSTUDIO" => {
                     let (rows, list) = (&mut self.rows, self.path.as_deref());
@@ -540,8 +559,9 @@ impl Saver {
                 }
                 "ASSEMBLY" => assembly::save_as(f, &link, mid, &stem, &listing, opts)?,
                 "BLOB" => {
+                    let document = (!opts.own_folder).then_some(name.as_str());
                     let (stem, extension) =
-                        files::version_file_name(&name, &version.name, &tab.name);
+                        files::version_file_name(document, &version.name, &tab.name);
                     let extension = extension.as_deref();
                     Some(files::save_as(f, &link, mid, &stem, extension, &listing, opts)?.0)
                 }

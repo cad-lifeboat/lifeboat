@@ -229,6 +229,25 @@ pub(crate) fn check_tab(
     Ok(tab)
 }
 
+/// A file that is listed beside the progress file and not in it.
+pub(crate) struct SideFile {
+    pub host: String,
+    pub document: String,
+    pub element: String,
+    pub microversion: String,
+    pub path: PathBuf,
+    pub size: u64,
+    pub uploaded: bool,
+}
+
+/// The lists of parts, the drawings in other formats, and the files of named versions.
+pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
+    let mut files = definitions::side_files(state_file);
+    files.extend(drawing_formats::side_files(state_file));
+    files.extend(named_versions::side_files(state_file));
+    files
+}
+
 /// One file a progress file lists.
 struct Listed {
     path: PathBuf,
@@ -288,25 +307,13 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
             Some(Problem::Pdf) => report.bad_pdf += 1,
         }
     }
-    // Drawings in other formats: only presence and size can be checked.
-    for (path, size) in drawing_formats::saved_files(&state_file) {
-        if !seen.insert(path.clone()) {
+    // Also the files listed beside the progress file.
+    for file in side_files(&state_file) {
+        if !seen.insert(file.path.clone()) {
             continue;
         }
         report.checked += 1;
-        match problem(&path, Some(size), true) {
-            None => {}
-            Some(Problem::Missing) => report.missing += 1,
-            Some(_) => report.changed += 1,
-        }
-    }
-    // Files of named versions are listed beside the progress file, not in it.
-    for (path, size, uploaded) in named_versions::listed_files(&state_file) {
-        if !seen.insert(path.clone()) {
-            continue;
-        }
-        report.checked += 1;
-        match problem(&path, Some(size), uploaded) {
+        match problem(&file.path, Some(file.size), file.uploaded) {
             None => {}
             Some(Problem::Missing) => report.missing += 1,
             Some(Problem::Changed) => report.changed += 1,
@@ -534,6 +541,21 @@ fn listed_targets(
                 size: Some(step.size),
                 uploaded: false,
                 shape: true,
+            });
+        }
+    }
+    // Lists of parts, other drawing formats, and version files.
+    for file in side_files(state_file) {
+        let own = sorted.get(&folders::document_key(&file.host, &file.document));
+        let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
+        check.moved |= moved;
+        let path = place(&file.path, folder, &inner, plan.as_ref());
+        if seen.insert(path.clone()) {
+            targets.push(Target {
+                path,
+                size: Some(file.size),
+                uploaded: file.uploaded,
+                shape: false,
             });
         }
     }

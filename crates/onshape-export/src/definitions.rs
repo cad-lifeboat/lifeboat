@@ -145,7 +145,9 @@ impl Definitions {
             "{}.assembly",
             step.file_stem().unwrap_or_default().to_string_lossy()
         );
-        let path = f.output_file(&opts.out_dir, &stem, Some("json"))?;
+        // Into the folder of the STEP file, which can be the one of its document.
+        let dir = step.parent().unwrap_or(&opts.out_dir);
+        let path = f.output_file(dir, &stem, Some("json"))?;
         let written = PendingFile::new(&path).and_then(|mut pending| {
             pending.file().write_all(&data)?;
             pending.commit_new(&path)
@@ -208,6 +210,26 @@ impl Definitions {
         }
         Ok(done)
     }
+}
+
+/// Every list of parts that is noted beside this state file. Only reads.
+pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
+    Definitions::load(Some(state_file))
+        .rows
+        .into_iter()
+        .filter_map(|([host, document, element, microversion], file)| {
+            let (path, size) = file?;
+            Some(SideFile {
+                host,
+                document,
+                element,
+                microversion,
+                path,
+                size,
+                uploaded: false,
+            })
+        })
+        .collect()
 }
 
 /// Answers that will be the same in a later run.

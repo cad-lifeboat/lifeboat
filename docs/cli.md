@@ -93,9 +93,11 @@ still name all your documents.
 - Saved of each version: the STEP files of its Part Studios and assemblies, its drawings as PDF, and its uploaded files.
   No feature histories and no `.onshape-bundle` files: histories use up Onshape's slow limits.
 - They come after everything current of all documents, and before the histories. Newest version first.
-- The file names say which version they are from: `<document> - <version name> - <tab>`.
+- The file names say which version they are from: `<document> - <version name> - <tab>`. In sorted folders, they are in
+  the folder of their document, as `<version name> - <tab>`.
 - A tab that a version holds at a revision that is saved already is not downloaded again. So not every tab of a version
-  has a file named after it. `<state>.versions`, beside the state file, lists the tabs of each version, with their files.
+  has a file named after it. The document's `document.json` and the overview page (`index.html`) say which files belong
+  to each version. `<state>.versions`, beside the state file, keeps that list.
 - It costs one request for each document in each run, one for each version that is new, and what its tabs need. A version
   never changes, so a saved one is not asked about again.
 - `--no-step` and `--no-drawings` apply to versions too. A link to a version saves that version only.

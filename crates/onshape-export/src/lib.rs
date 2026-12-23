@@ -56,6 +56,7 @@ pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
 pub use summary_page::find as summary_page_in;
 use time::utc_now;
+use verify::SideFile;
 pub use verify::{check_folder, verify, BadFile, Fault, FileList, FolderCheck, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
 #[derive(Serialize, Debug, Clone)]
@@ -1352,6 +1353,7 @@ fn export_source(
                         state: &mut state,
                         shapes: &shapes,
                         empties: &empties,
+                        layout: &mut layout,
                     })?;
                     show(true);
                     continue;
@@ -2104,16 +2106,20 @@ fn export_source(
                 }
                 if counted.is_some() && drawing::is_drawing(&tab) {
                     // The other formats get the name of the PDF.
-                    let stem = state
+                    let pdf = state
                         .saved_record_mut(&link.host, &link.document_id, eid, &mid)
-                        .and_then(|record| record.path.file_stem()?.to_str().map(str::to_owned));
-                    if let Some(stem) = stem {
+                        .and_then(|record| {
+                            let stem = record.path.file_stem()?.to_str()?.to_owned();
+                            Some((record.path.parent()?.to_owned(), stem))
+                        });
+                    if let Some((dir, stem)) = pdf {
                         formats.queue(drawing_formats::Job {
                             link: link.clone(),
                             mid: mid.clone(),
                             document: shown_name.clone(),
                             tab: tab.clone(),
                             stem,
+                            dir,
                         });
                     }
                 }

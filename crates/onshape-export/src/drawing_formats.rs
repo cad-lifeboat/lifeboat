@@ -88,12 +88,22 @@ fn read_rows(path: &Path) -> Vec<Row> {
         .unwrap_or_default()
 }
 
-/// Every file listed beside this state file, with its size, for `--verify`.
-pub(crate) fn saved_files(state_file: &Path) -> Vec<(PathBuf, u64)> {
+/// Every file listed beside this state file. Only reads.
+pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
     read_rows(&side_file(state_file))
         .into_iter()
-        .flat_map(|row| row.files)
-        .map(|file| (file.path, file.size))
+        .flat_map(|row| {
+            let tab = (row.host, row.document, row.element, row.microversion);
+            row.files.into_iter().map(move |file| SideFile {
+                host: tab.0.clone(),
+                document: tab.1.clone(),
+                element: tab.2.clone(),
+                microversion: tab.3.clone(),
+                path: file.path,
+                size: file.size,
+                uploaded: false,
+            })
+        })
         .collect()
 }
 
@@ -108,6 +118,8 @@ pub(crate) struct Job {
     pub tab: Value,
     /// The name of the PDF without its extension.
     pub stem: String,
+    /// The folder of the PDF: the other formats go beside it.
+    pub dir: PathBuf,
 }
 
 impl Job {
@@ -253,7 +265,7 @@ impl Formats {
         let (mut tried_again, mut waited) = (false, false);
         let result = loop {
             let waits = run.f.waits;
-            let e = match translate(run.f, run.opts, job, format) {
+            let e = match translate(run.f, job, format) {
                 Ok(files) => break Ok(files),
                 Err(e) => e,
             };
@@ -429,12 +441,7 @@ fn text_dxf(start: &[u8]) -> bool {
 // POST /drawings/d/{did}/{w|v}/{wvid}/e/{eid}/translations, as for the PDF. What Onshape answers
 // for DWG and DXF is verified only during a real export, so every file it names is kept as it
 // came, if it begins like a DWG, a DXF, or a ZIP. Its extension follows what it is.
-fn translate(
-    f: &mut Fetcher<'_>,
-    opts: &Options,
-    job: &Job,
-    format: &str,
-) -> Result<Vec<SavedFile>, String> {
+fn translate(f: &mut Fetcher<'_>, job: &Job, format: &str) -> Result<Vec<SavedFile>, String> {
     let upper = format.to_ascii_uppercase();
     let link = &job.link;
     let started = f.json(
@@ -468,7 +475,7 @@ fn translate(
     }
     // All of them are downloaded before the first gets its name.
     let mut pending = Vec::new();
-    let beside = opts.out_dir.join(format!("{}.{format}", job.stem));
+    let beside = job.dir.join(format!("{}.{format}", job.stem));
     for id in &ids {
         let mut file = PendingFile::new(&beside).map_err(bundle::save_error)?;
         f.download(
@@ -507,7 +514,7 @@ fn translate(
         if kind == "zip" {
             stem = format!("{stem} {upper}");
         }
-        let path = f.output_path(&opts.out_dir, &stem, kind)?;
+        let path = f.output_path(&job.dir, &stem, kind)?;
         file.commit_new(&path).map_err(bundle::save_error)?;
         files.push(SavedFile { path, size });
     }

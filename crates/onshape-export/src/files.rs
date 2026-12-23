@@ -26,14 +26,18 @@ fn file_name_in(workspace: &str, name: &str) -> (String, Option<String>) {
     // The end of the name is now that of the workspace, so look at it as at a file name.
     file_name(&stem)
 }
-/// The file of a named version: the names of the document and the version come first.
+/// The file of a named version: the names of the document and the version come first. No
+/// document: the file is in its folder.
 pub(crate) fn version_file_name(
-    document: &str,
+    document: Option<&str>,
     version: &str,
     name: &str,
 ) -> (String, Option<String>) {
     let (stem, extension) = file_name(name);
-    let stem = bundle::joined_name([document, version, stem.as_str()]);
+    let stem = match document {
+        Some(document) => bundle::joined_name([document, version, stem.as_str()]),
+        None => bundle::joined_name([version, stem.as_str()]),
+    };
     if extension.is_some() {
         return (stem, extension);
     }
