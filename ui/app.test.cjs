@@ -1380,7 +1380,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'backup_on', 'backup_off', 'backup_now',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -2753,4 +2753,121 @@ test('Dismiss also stops what would start the export at the next login', async (
   const a = await reopened(new Map([[UNFINISHED, record()]]), async cmd => { used.push(cmd); return {}; });
   await a.el('unfinished-dismiss').click();
   assert.equal(used.filter(cmd => cmd === 'onshape_forget_unfinished').length, 1);
+});
+
+// "Keep this backup up to date".
+const NEXT = Date.UTC(2099, 11, 28, 12) / 1000;
+const backupDay = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, covers_finished: false, ...over });
+const allRequest = { links: [], outputDir: '/exports', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
+async function withBackup(view = { state: 'off' }) {
+  const calls = [];
+  const box = { view };
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, plain(args ?? {})]);
+    if (cmd === 'backup_status') return box.view;
+    if (cmd === 'backup_on') box.view = switchedOn({ covers_finished: true });
+    if (cmd === 'backup_off') box.view = { state: 'off' };
+    return cmd === 'onshape_unfinished' ? null : {};
+  });
+  a.run(fs.readFileSync(__dirname + '/backup.js', 'utf8'));
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  a.calls = name => calls.filter(c => c[0] === name).map(c => c[1]);
+  a.box = box;
+  return a;
+}
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+async function exportedAll(a, state = 'done', request = allRequest) {
+  await a.run('startOnshape(' + JSON.stringify(request) + ')');
+  send(a, { type: 'started', documents: [] });
+  send(a, { type: 'ended', state });
+  await settle();
+}
+
+test('with no backup nothing about one is shown', async () => {
+  const a = await withBackup();
+  assert.equal(a.el('backup').hidden, true);
+});
+
+test('a finished export of all documents offers to keep it up to date', async () => {
+  const a = await withBackup();
+  await exportedAll(a);
+  assert.equal(a.el('backup').hidden, false);
+  assert.equal(a.el('backup-offer').hidden, false);
+  a.el('backup-every').value = 'month';
+  await a.el('backup-on').click();
+  await settle();
+  assert.deepEqual(a.calls('backup_on'), [{ every: 'month' }]);
+  assert.equal(a.el('backup-offer').hidden, true);
+  assert.equal(a.el('backup-on-state').hidden, false);
+});
+
+test('a stopped export and an export of links offer nothing', async () => {
+  const stopped = await withBackup();
+  await exportedAll(stopped, 'canceled');
+  assert.equal(stopped.el('backup').hidden, true);
+  const links = await withBackup();
+  await exportedAll(links, 'done', linkRequest());
+  assert.equal(links.el('backup').hidden, true);
+});
+
+test('not now closes the offer', async () => {
+  const a = await withBackup();
+  await exportedAll(a);
+  a.el('backup-not-now').click();
+  assert.equal(a.el('backup').hidden, true);
+  assert.deepEqual(a.calls('backup_on'), []);
+});
+
+test('the page says when the next backup is and how the last one ended, and switches it off', async () => {
+  const a = await withBackup(switchedOn());
+  const text = () => a.el('backup-text').textContent;
+  assert.equal(text(), 'All documents you own are backed up every week into /exports.\nNext backup: ' + backupDay(NEXT)
+    + '.\nLast backup: ' + backupDay(NEXT - 604800) + '. It finished.');
+  for (const [over, expected] of [
+    [{ last: { at: 0, outcome: 'sign_in' } }, /waiting for you to sign in to Onshape\. Click Back up now\./],
+    [{ last: { at: 0, outcome: 'running' } }, /It did not finish\./],
+    [{ next: 1 }, /Next backup: as soon as nothing else is running\./],
+    [{ folder_missing: true }, /That folder is not there now\./],
+  ]) {
+    a.box.view = switchedOn(over);
+    await a.run('backupRefresh()');
+    assert.match(text(), expected);
+  }
+  await a.el('backup-off').click();
+  await settle();
+  assert.equal(a.el('backup').hidden, true);
+});
+
+test('damaged backup settings are said, and nothing is on', async () => {
+  const a = await withBackup({ state: 'damaged' });
+  assert.equal(a.el('backup').hidden, false);
+  assert.equal(a.el('backup-damaged').hidden, false);
+  assert.equal(a.el('backup-on-state').hidden, true);
+});
+
+test('a backup the app started is shown with its own choices, and is resumed by a click as usual', async () => {
+  const a = await withBackup(switchedOn({ covers_finished: true }));
+  send(a, { type: 'started', documents: [], request: { ...allRequest, slow: true, outputDir: '\\\\?\\D:\\Exports' } });
+  await settle();
+  assert.equal(a.run('lastRequest.outputDir'), 'D:\\Exports');
+  assert.equal(a.run('lastRequest.slow'), true);
+  assert.equal(a.el('backup-now').disabled, true);
+  send(a, { type: 'ended', state: 'done' });
+  await settle();
+  assert.equal(a.el('backup-now').disabled, false);
+  assert.equal(a.el('backup-offer').hidden, true);
+  await a.el('backup-now').click();
+  assert.equal(a.calls('backup_now').length, 1);
+});
+
+test('a quiet export goes on quietly after a restart, and Resume by a click does not', async () => {
+  const saved = { ...allRequest, quiet: true };
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_unfinished' ? saved : {}; });
+  await settle();
+  assert.equal(calls.find(c => c[0] === 'onshape_start')[1].quiet, true);
+  send(a, { type: 'ended', state: 'failed', message: 'Please sign in to Onshape.' });
+  assert.equal(a.run('lastRequest.quiet'), undefined);
 });

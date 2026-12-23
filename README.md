@@ -119,6 +119,22 @@ Onshape's daily allowance.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
+### Keep a backup up to date
+
+After an export of **All documents I own**, CAD Lifeboat offers **Keep this backup up to date**: every day, every week,
+or every month, into the same folder with the same options. When a backup is due and the app is running, it starts by
+itself. It fetches only what is new or changed.
+
+- The app must be running. While the backup is switched on, CAD Lifeboat opens when you log in.
+- A date that passed while the computer was off is made up once, at the next start.
+- A backup that starts by itself runs its browser without a window. If your Onshape sign-in has ended, you get a
+  notification **Please sign in to Onshape**, and no window opens. Click **Back up now** to sign in. Otherwise CAD
+  Lifeboat looks again at the next date.
+- A backup never starts while another export runs, while a job from another program waits, or while an earlier export
+  is unfinished.
+- The page shows the next date and how the last backup ended. **Back up now** starts one with a browser window.
+  **Switch off** ends it. Saved files stay.
+
 ### During a Fusion export
 
 Fusion may show **Not Responding** for a few seconds while exporting one design. This is normal.
@@ -140,6 +156,8 @@ from where it stopped.
   and company sign-in data. It keeps your exports, resume file, and usual browser profile.
 - To resume an unfinished export, CAD Lifeboat keeps its document links, folder, and options on this computer. It removes them
   when the export is done or you dismiss it. No password, cookie, or token is among them.
+- For a backup that is kept up to date, CAD Lifeboat keeps its folder, options, and dates on this computer until you
+  switch it off.
 - The exported files go only to the folder you choose.
 
 ## For other programs

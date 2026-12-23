@@ -4,8 +4,9 @@
 //! person's own Chrome or Edge, with Lifeboat's own profile folder, and fetches from the signed-in
 //! Onshape tab. No API key; the password never passes through Lifeboat.
 
-use crate::unattended;
+use crate::{backup, unattended};
 use lifeboat_core::jobs::{self, Exporter, Request};
+use lifeboat_core::schedule::Outcome;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -48,10 +49,12 @@ fn exporter(
     app: &AppHandle,
     pace: Option<Arc<AtomicU64>>,
     pause: Arc<AtomicBool>,
+    quiet: Option<Arc<AtomicBool>>,
 ) -> Result<Box<dyn Exporter>, String> {
     Ok(Box::new(Library {
         pace,
         pause,
+        quiet,
         profile_dir: profile_dir(app)?,
         app: app.clone(),
         browser: app.state::<OnshapeState>().browser.clone(),
@@ -65,6 +68,9 @@ pub fn available() -> bool {
 struct Library {
     pace: Option<Arc<AtomicU64>>,
     pause: Arc<AtomicBool>,
+    /// A backup that started by itself shows no browser window. Set to true when it ended because
+    /// the person has to sign in.
+    quiet: Option<Arc<AtomicBool>>,
     app: AppHandle,
     profile_dir: PathBuf,
     browser: Arc<onshape_export::BrowserCleanup>,
@@ -112,6 +118,7 @@ impl Exporter for Library {
             onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
         options.window_geometry = window_geometry(&self.app);
         options.browser_cleanup = Some(self.browser.clone());
+        options.headless = self.quiet.is_some();
         // Closed only by the person, or when the app quits: closing it can end the sign-in.
         options.keep_browser_open = true;
         options.pause = Some(self.pause.clone());
@@ -133,6 +140,15 @@ impl Exporter for Library {
         let _awake = unattended::Awake::new();
         let started = Instant::now();
         let forward = |event: onshape_export::Event| {
+            // Nobody is there and there is no window: end, and ask the person to come.
+            if matches!(event, onshape_export::Event::SignInNeeded) {
+                if let Some(signed_out) = &self.quiet {
+                    signed_out.store(true, Ordering::SeqCst);
+                    cancel.store(true, Ordering::SeqCst);
+                    notify(&self.app, "Please sign in to Onshape", SIGN_IN);
+                    return;
+                }
+            }
             // At the start, the person is still there and sees the browser open.
             if matches!(event, onshape_export::Event::SignInNeeded)
                 && started.elapsed() > Duration::from_secs(120)
@@ -166,6 +182,29 @@ impl Exporter for Library {
         }
         summary_outcome(&summary)
     }
+}
+
+const SIGN_IN: &str =
+    "Your backup is waiting. Open CAD Lifeboat and click Back up now, then sign in to Onshape.";
+
+/// The last export of the window that ran to its end. None while an export runs.
+pub fn finished_export(app: &AppHandle) -> Option<(Request, Outcome)> {
+    let state = app.state::<OnshapeState>();
+    let running = state.running.lock().unwrap();
+    if running.is_some() {
+        return None;
+    }
+    let history = state.history.lock().unwrap();
+    let outcome = match history.latest.get("ended")?.event["state"].as_str()? {
+        "done" => Outcome::Done,
+        "failed" => Outcome::Failed,
+        _ => return None,
+    };
+    Some((history.request.clone()?, outcome))
+}
+
+pub fn quitting(app: &AppHandle) -> bool {
+    app.state::<OnshapeState>().quitting.load(Ordering::SeqCst)
 }
 
 /// Use the same counted guidance for direct exports and queued jobs.
@@ -245,6 +284,20 @@ fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
 /// resume the export after a restart.
 fn started_event(request: &Request) -> Value {
     json!({"type": "started", "documents": request.documents})
+}
+
+/// A request under the names the window starts one with, for an export it did not start.
+fn window_request(request: &Request) -> Value {
+    json!({
+        "links": request.documents,
+        "outputDir": request.output_dir,
+        "step": request.step,
+        "drawings": request.drawings,
+        "slow": request.slow,
+        "waitForAllowance": request.wait_for_allowance,
+        "allDocuments": request.all_documents,
+        "allWorkspaces": request.all_workspaces,
+    })
 }
 
 /// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
@@ -389,7 +442,6 @@ pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>)
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
     app: AppHandle,
-    state: State<'_, OnshapeState>,
     links: Vec<String>,
     output_dir: String,
     step: bool,
@@ -398,6 +450,7 @@ pub fn onshape_start(
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
     all_workspaces: Option<bool>,
+    quiet: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -409,29 +462,6 @@ pub fn onshape_start(
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
-    lifeboat_core::require_output_folder(&output_dir)?;
-    // Another app window or the command can be exporting into this folder.
-    if onshape_export::progress_in_use(&output_dir.join(STATE_FILE)) {
-        return Err(
-            "An export is already running for this folder. Wait for it to finish, or stop it."
-                .into(),
-        );
-    }
-    let pace = Arc::new(AtomicU64::new(pace_millis(slow.unwrap_or(false))));
-    let pause = Arc::new(AtomicBool::new(false));
-    let exporter = exporter(&app, Some(pace.clone()), pause.clone())?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut running = state.running.lock().unwrap();
-        if running.is_some() || state.quitting.load(Ordering::SeqCst) {
-            return Err("An export is already running. Wait for it to finish, or stop it.".into());
-        }
-        *running = Some(Running {
-            cancel: cancel.clone(),
-            pace: Some(pace),
-            pause,
-        });
-    }
     let request = Request {
         documents,
         output_dir,
@@ -442,10 +472,55 @@ pub fn onshape_start(
         all_documents,
         all_workspaces: all_documents && all_workspaces.unwrap_or(false),
     };
-    state.history.lock().unwrap().start(Some(request.clone()));
+    start_export(&app, request, quiet.unwrap_or(false), false)
+}
+
+/// The one way an export of the window starts, also for a backup. `quiet` shows no browser window.
+/// `announce` tells the window what was started, when it did not ask for it itself.
+pub fn start_export(
+    app: &AppHandle,
+    request: Request,
+    quiet: bool,
+    announce: bool,
+) -> Result<(), String> {
+    let app = app.clone();
+    lifeboat_core::require_output_folder(&request.output_dir)?;
+    // Another app window or the command can be exporting into this folder.
+    if onshape_export::progress_in_use(&request.output_dir.join(STATE_FILE)) {
+        return Err(
+            "An export is already running for this folder. Wait for it to finish, or stop it."
+                .into(),
+        );
+    }
+    let pace = Arc::new(AtomicU64::new(pace_millis(request.slow)));
+    let pause = Arc::new(AtomicBool::new(false));
+    let signed_out = quiet.then(|| Arc::new(AtomicBool::new(false)));
+    let exporter = exporter(&app, Some(pace.clone()), pause.clone(), signed_out.clone())?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<OnshapeState>();
+        let mut running = state.running.lock().unwrap();
+        if running.is_some() || state.quitting.load(Ordering::SeqCst) {
+            return Err("An export is already running. Wait for it to finish, or stop it.".into());
+        }
+        *running = Some(Running {
+            cancel: cancel.clone(),
+            pace: Some(pace),
+            pause,
+        });
+    }
+    app.state::<OnshapeState>()
+        .history
+        .lock()
+        .unwrap()
+        .start(Some(request.clone()));
     let unfinished = app.path().app_data_dir().ok();
     if let Some(dir) = &unfinished {
         unattended::remember(dir, &request);
+        if quiet {
+            unattended::change(dir, "quiet", true);
+        }
+        backup::began(dir, &request);
     }
     std::thread::spawn(move || {
         let emit = |event: Value| {
@@ -460,19 +535,45 @@ pub fn onshape_start(
                 },
             );
         };
-        emit(started_event(&request));
+        let mut started = started_event(&request);
+        if announce {
+            started["request"] = window_request(&request);
+        }
+        emit(started);
+        let began = Instant::now();
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
         }
         let _ = std::fs::create_dir_all(&request.output_dir);
         let result = exporter.export(&request, &emit, &cancel);
-        let stopped = cancel.load(Ordering::SeqCst);
+        let signed_out = signed_out.is_some_and(|flag| flag.load(Ordering::SeqCst));
+        let stopped = cancel.load(Ordering::SeqCst) && !signed_out;
+        let result = if signed_out {
+            Err(SIGN_IN.to_string())
+        } else {
+            result
+        };
+        let outcome = match &result {
+            _ if signed_out => Outcome::SignIn,
+            _ if stopped => Outcome::Stopped,
+            Ok(()) => Outcome::Done,
+            Err(_) => Outcome::Failed,
+        };
+        // After 10 minutes the export itself says how it ended.
+        if quiet && outcome == Outcome::Failed && began.elapsed() <= Duration::from_secs(600) {
+            notify(
+                &app,
+                "The backup did not finish",
+                "Open CAD Lifeboat to see why.",
+            );
+        }
         let state = app.state::<OnshapeState>();
         let mut running = state.running.lock().unwrap();
         *running = None;
         // When the app quits, the export goes on the next time it is opened.
         if let Some(dir) = unfinished.filter(|_| !state.quitting.load(Ordering::SeqCst)) {
+            backup::ended(&dir, &request, outcome);
             unattended::forget(&dir);
         }
         emit(ended_event(result, stopped));
@@ -592,7 +693,7 @@ pub fn start_job_watcher(app: AppHandle) {
             .is_none();
         if idle && !jobs::pending(&home).is_empty() {
             let pause = Arc::new(AtomicBool::new(false));
-            if let Ok(exporter) = exporter(&app, None, pause.clone()) {
+            if let Ok(exporter) = exporter(&app, None, pause.clone(), None) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
                 let claimed = {
                     let state = app.state::<OnshapeState>();

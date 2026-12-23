@@ -459,11 +459,19 @@ pub(crate) struct Browser {
     keep: bool,
 }
 
+/// Whether the browser at this port runs without a window. It names itself so.
+fn is_headless(port: u16) -> bool {
+    http(port, "GET", "/json/version").is_ok_and(|body| body.contains("Headless"))
+}
+
 /// Bring the open browser window of this profile to the front. False when there is none.
 pub fn show_browser(profile: &Path) -> bool {
     let Probe::Ours(port) = probe_port_timeout(profile, Duration::from_secs(2)) else {
         return false;
     };
+    if is_headless(port) {
+        return false;
+    }
     let list: Value = http(port, "GET", "/json/list")
         .ok()
         .and_then(|body| serde_json::from_str(&body).ok())
@@ -819,7 +827,10 @@ pub(crate) fn launch_tracked(
     {
         return Err("Export stopped.".into());
     }
-    if let Some(port) = existing_port(profile) {
+    // A browser without a window, which a backup started, makes way when a window is wanted.
+    if let Some(port) = existing_port(profile).filter(|&port| {
+        headless || !is_headless(port) || !quit_gently(profile, Duration::from_secs(10))
+    }) {
         return Ok(Browser {
             process: Process::Reused,
             port,

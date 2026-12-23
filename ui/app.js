@@ -14,6 +14,7 @@ const commandLabels = {
   onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export', onshape_forget_unfinished: 'Dismissing the unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
+  backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
 };
 const commandWaits = new Map();
 function renderCommandWaits() {
@@ -898,6 +899,7 @@ function handleEvent(ev) {
     case 'started':
       // A replayed start is already stored, or was finished or dismissed since.
       if (!restoring && lastRequest && ev.documents) storeUnfinished({ ...lastRequest, links: ev.documents });
+      if (typeof backupEvent === 'function') backupEvent(ev);
       break;
     case 'allowance': {
       clearOldAllowance();
@@ -988,6 +990,9 @@ function handleEvent(ev) {
       }
       endRun(ev.state, ev.message);
       endOfRun(ev.state, ev.message);
+      // Resume after this is a click, so the browser window may show.
+      if (lastRequest) delete lastRequest.quiet;
+      if (typeof backupEvent === 'function') backupEvent(ev);
       break;
   }
 }
@@ -1034,6 +1039,9 @@ function receiveOrdered(payload) {
   lastSequence = payload.sequence;
   if (!payload.job && (payload.event.type === 'started' || (!onshapeRunning && payload.event.type !== 'ended'))) {
     runFolder = payload.output_dir;
+    // A backup was started by the app, not by this window: it says what it asked for.
+    const request = payload.event.request;
+    if (request) lastRequest = { ...request, outputDir: plainFolder(request.outputDir) };
     beginRun(null);
   }
   receiveEvent(payload);

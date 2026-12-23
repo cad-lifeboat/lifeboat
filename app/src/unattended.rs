@@ -1,6 +1,7 @@
 //! What an export needs to run for days without anybody: it is remembered until it has ended, so
 //! that it goes on after a restart of the app or the computer, and the computer stays awake.
 use lifeboat_core::jobs::Request;
+use lifeboat_core::schedule;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -42,7 +43,17 @@ pub fn change(dir: &Path, key: &str, to: bool) {
 /// The export has ended, or the person has stopped it.
 pub fn forget(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(FILE));
-    if let Some(entry) = login_entry() {
+    update_login(dir);
+}
+
+/// The app opens at login while an export is not done, or a backup is switched on.
+pub fn update_login(dir: &Path) {
+    let Some(entry) = login_entry() else {
+        return;
+    };
+    if unfinished(dir).is_some() || matches!(schedule::load(dir), schedule::Stored::On(_)) {
+        entry.add();
+    } else {
         entry.remove();
     }
 }
