@@ -1,0 +1,1 @@
+- **A simpler Onshape start page**: the options under **More options** are now in four groups, each hint is one short sentence, choices that do not apply are hidden, and the closed **More options** names what differs from the default.

@@ -63,7 +63,11 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
 assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
-The other choices named below are under **More options**.
+The other choices named below are under **More options**, in four groups (documents, files, folders, and pace).
+When it is closed, it names the choices that differ from the default. A choice that
+does not apply is hidden and keeps its value. **Also save every configuration** follows the lists and checkboxes of a
+configuration; number and text inputs stay at their defaults. If you add Parasolid, DWG, or DXF later, only the
+missing files are made for what is already saved.
 Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
 workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
 save its other workspaces (branches) too. That costs one more request for each document, two for each other workspace, and

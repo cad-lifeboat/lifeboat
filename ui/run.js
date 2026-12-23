@@ -611,6 +611,7 @@ async function resumeUnfinished(tries = 60) {
   $('o-configurations').checked = !!request.configurations;
   const shapes = request.shapeFormats;
   $('o-shape-formats').value = shapes || 'step';
+  showBasics(request);
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');
