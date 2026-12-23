@@ -165,7 +165,7 @@ fn entity(body: &str) -> Option<(Vec<&str>, Vec<&str>)> {
     (depth == 0 && body.ends_with(')')).then_some((names, listed))
 }
 
-fn empty_file(file: &mut std::fs::File) -> bool {
+pub(crate) fn empty_file(file: &mut std::fs::File) -> bool {
     let mut data = Vec::new();
     file.rewind().is_ok()
         && file.take(LIMIT + 1).read_to_end(&mut data).is_ok()

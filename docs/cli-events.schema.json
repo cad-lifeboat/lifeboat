@@ -294,6 +294,10 @@
         },
         "not_saved": {
           "type": "object"
+        },
+        "empty_tabs": {
+          "type": "integer",
+          "description": "Tabs with nothing in them, for which no STEP file is saved. Absent when none."
         }
       },
       "required": [

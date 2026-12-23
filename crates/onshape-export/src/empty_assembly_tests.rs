@@ -223,7 +223,8 @@ fn an_empty_assembly_is_done_without_a_file_and_not_asked_for_again() {
     let (dir, opts) = options();
     let mut server = Server::new(EMPTY);
     let (summary, events) = run(&opts, &mut server);
-    assert_eq!((summary.saved, summary.failed, summary.skipped), (1, 0, 0));
+    assert_eq!((summary.saved, summary.failed, summary.skipped), (0, 0, 0));
+    assert_eq!(summary.empty_tabs, 1);
     assert_eq!(server.asked(), 2);
     assert_eq!(step_files(&dir), 0);
     assert!(events.iter().any(|e| matches!(e, Event::Step { text }
@@ -239,7 +240,8 @@ fn an_empty_assembly_is_done_without_a_file_and_not_asked_for_again() {
     assert_eq!(page, Some((1, 0)));
 
     let (summary, _) = run(&opts, &mut server);
-    assert_eq!((summary.saved, summary.failed, summary.skipped), (0, 0, 1));
+    assert_eq!((summary.saved, summary.failed, summary.skipped), (0, 0, 0));
+    assert_eq!(summary.empty_tabs, 1);
     assert_eq!(server.asked(), 0);
 
     // An edited tab is asked for again, and saved when it holds something now.
@@ -270,4 +272,120 @@ fn a_file_saved_by_an_older_version_stays() {
     assert_eq!(std::fs::read(&path).unwrap(), EMPTY.as_bytes());
     assert!(!dir.join("state.empty").exists());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A document with one Part Studio.
+struct Studio {
+    features: Value,
+    /// None: Onshape will not list the parts.
+    parts: Option<Value>,
+    step: String,
+    translations: usize,
+}
+impl Transport for Studio {
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        let mut status = 200;
+        let text = if path.ends_with("/elements") {
+            json!([{"id":ASM,"name":"Part Studio 1","elementType":"PARTSTUDIO"}]).to_string()
+        } else if path.ends_with("currentmicroversion") {
+            json!({"microversion":"mid"}).to_string()
+        } else if path.ends_with("/features") {
+            json!({"features":self.features}).to_string()
+        } else if path.starts_with("/parts/") {
+            match &self.parts {
+                Some(parts) => parts.to_string(),
+                None => {
+                    status = 404;
+                    String::new()
+                }
+            }
+        } else if path.ends_with("/export/step") {
+            self.translations += 1;
+            json!({"requestState":"DONE","resultExternalDataIds":["shape"]}).to_string()
+        } else if path.ends_with("/externaldata/shape") {
+            self.step.clone()
+        } else {
+            "{}".into()
+        };
+        Ok(Response {
+            status,
+            text,
+            retry_after: None,
+            remaining: None,
+        })
+    }
+}
+
+fn run_studio(opts: &Options, server: &mut Studio) -> (Summary, Vec<Event>) {
+    let events = RefCell::new(Vec::new());
+    let summary = export_with_transport(
+        &[format!("https://cad.onshape.com/documents/{ID}/w/{ID}")],
+        opts,
+        &|e| events.borrow_mut().push(e),
+        Arc::new(AtomicBool::new(false)),
+        server,
+        &Still,
+    )
+    .unwrap();
+    (summary, events.into_inner())
+}
+
+#[test]
+fn an_empty_part_studio_keeps_its_history_and_is_named() {
+    let (dir, opts) = options();
+    let mut server = Studio {
+        features: json!([]),
+        parts: Some(json!([])),
+        step: EMPTY.into(),
+        translations: 0,
+    };
+    let (summary, events) = run_studio(&opts, &mut server);
+    assert_eq!(
+        (summary.saved, summary.failed, summary.empty_tabs),
+        (0, 0, 1)
+    );
+    assert_eq!(server.translations, 0);
+    assert_eq!(step_files(&dir), 0);
+    assert!(events.iter().any(|e| matches!(e, Event::Step { text }
+        if text == "Part Studio 1: empty Part Studio, so there is no STEP file for it.")));
+    assert!(!events.iter().any(|e| matches!(e, Event::NoStep { .. })));
+    assert_eq!(resume::load(opts.state_file.as_deref()).unwrap().len(), 1);
+
+    let (summary, _) = run_studio(&opts, &mut server);
+    assert_eq!((summary.skipped, summary.empty_tabs), (1, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_without_shape_is_left_out_only_when_no_part_is_listed() {
+    let curve = with("#30=GEOMETRIC_CURVE_SET('',(#31));");
+    for (parts, step, kept) in [
+        (None, EMPTY.to_owned(), false),
+        (None, curve, true),
+        (None, "not a STEP file".to_owned(), true),
+        (Some(json!([{"partId":"p"}])), EMPTY.to_owned(), true),
+    ] {
+        let (dir, opts) = options();
+        let mut server = Studio {
+            features: json!([{"featureType":"helix","featureId":"h"}]),
+            parts,
+            step,
+            translations: 0,
+        };
+        let (summary, _) = run_studio(&opts, &mut server);
+        assert_eq!(server.translations, 1);
+        assert_eq!(
+            (summary.saved, summary.empty_tabs, summary.failed),
+            (usize::from(kept), usize::from(!kept), 0)
+        );
+        assert_eq!(step_files(&dir), usize::from(kept));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

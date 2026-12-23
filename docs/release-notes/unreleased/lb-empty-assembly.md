@@ -1,1 +1,1 @@
-- **Empty assemblies**: a new Onshape document starts with an empty assembly tab. It no longer leaves a STEP file without any shape, which looked like a failed design. The tab counts as done, with the note "empty assembly".
+- **Empty tabs**: a new Onshape document starts with an empty Part Studio and an empty assembly. No STEP file without any shape is saved for them, so nothing looks like a failed design. The result counts them as empty tabs with nothing to save. The history of an empty Part Studio is still saved. Files that are already in your folder stay.

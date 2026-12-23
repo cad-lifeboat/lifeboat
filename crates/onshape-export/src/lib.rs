@@ -19,6 +19,8 @@ mod disk;
 mod document_info;
 mod documents;
 mod drawing;
+mod empty;
+pub use empty::empty_tabs_text;
 mod fetch;
 mod files;
 mod folders;
@@ -161,7 +163,13 @@ pub enum Event {
         /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off. Absent when none.
         #[serde(skip_serializing_if = "BTreeMap::is_empty")]
         not_saved: BTreeMap<String, usize>,
+        /// Tabs with nothing in them. No STEP file is saved for them. Absent when none.
+        #[serde(skip_serializing_if = "is_zero")]
+        empty_tabs: usize,
     },
+}
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 /// Prepare a selected output folder for filesystem operations.
 pub fn output_folder(path: &Path) -> Result<PathBuf, String> {
@@ -270,6 +278,8 @@ pub struct Summary {
     pub folders_not_opened: usize,
     /// Tabs left out, counted per type. The type cannot be saved, or saving it is turned off.
     pub not_saved: BTreeMap<String, usize>,
+    /// Tabs with nothing in them. They are not counted as saved or as failed.
+    pub empty_tabs: usize,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -322,8 +332,12 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
             .collect();
         format!("not_saved={};", counts.join(","))
     };
+    let empty = match summary.empty_tabs {
+        0 => String::new(),
+        tabs => format!("empty_tabs={tabs};"),
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{not_saved}{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -461,6 +475,7 @@ fn export_in_browser(
             halted: None,
             folders_not_opened: 0,
             not_saved: BTreeMap::new(),
+            empty_tabs: 0,
         });
     }
     result
@@ -1329,10 +1344,11 @@ fn export_source(
                             Counted::Saved => &mut summary.saved,
                             Counted::Skipped => &mut summary.skipped,
                             Counted::Renamed => &mut summary.renamed,
+                            Counted::Empty => &mut summary.empty_tabs,
                         };
                         *count -= 1;
                         let place = report.borrow_mut().document(&link.document_id, None);
-                        let new = counted == Counted::Saved;
+                        let new = matches!(counted, Counted::Saved | Counted::Empty);
                         let key = [
                             link.host.as_str(),
                             &link.document_id,
@@ -1421,8 +1437,8 @@ fn export_source(
                 let workspace = workspace.as_deref();
                 let shown_name = shown_document(&name, workspace);
                 let listed_mid = mid.clone();
-                f.total_items =
-                    total.map(|total| total.saturating_sub(summary.skipped + summary.renamed));
+                let without_file = summary.skipped + summary.renamed + summary.empty_tabs;
+                f.total_items = total.map(|total| total.saturating_sub(without_file));
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 // Only a tab saved again after the check can be of another host.
@@ -1682,7 +1698,7 @@ fn export_source(
                         None,
                         started,
                     )?;
-                    summary.skipped += 1;
+                    summary.empty_tabs += 1;
                     about.mark(&link, &listed_mid, eid, document_info::Mark::Empty);
                     refused_items.clear();
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
@@ -1697,6 +1713,7 @@ fn export_source(
                     // fails across a wait gets one more try. So does one whose document changed.
                     let mut tried_again = false;
                     let mut waited_for_limit = false;
+                    let mut holds_nothing = false;
                     let result = loop {
                         let waits = f.waits;
                         // The folder is made only for a tab that is saved now.
@@ -1741,6 +1758,7 @@ fn export_source(
                                 &tab,
                                 at,
                                 shape.as_ref(),
+                                &mut holds_nothing,
                             )
                             .map(Some)
                         };
@@ -1812,9 +1830,8 @@ fn export_source(
                             found.settle(&link, eid, &listed_mid, Some(&mid));
                             own_limits = 0;
                             // Done, with nothing to write.
-                            summary.saved += 1;
-                            f.saved_items = summary.saved;
-                            report.borrow_mut().item_done(Ok(true), clock.monotonic());
+                            summary.empty_tabs += 1;
+                            report.borrow_mut().item_empty(clock.monotonic());
                             item_log(
                                 &mut log.borrow_mut(),
                                 clock,
@@ -1853,8 +1870,13 @@ fn export_source(
                             if !uploaded {
                                 own_limits = 0;
                             }
-                            summary.saved += 1;
-                            counted = Some(Counted::Saved);
+                            if holds_nothing {
+                                summary.empty_tabs += 1;
+                                counted = Some(Counted::Empty);
+                            } else {
+                                summary.saved += 1;
+                                counted = Some(Counted::Saved);
+                            }
                             f.saved_items = summary.saved;
                             report.borrow_mut().item_done(Ok(true), clock.monotonic());
                             resume::store(opts.state_file.as_deref(), &state)?;
@@ -1888,7 +1910,14 @@ fn export_source(
                                     ),
                                 });
                             }
-                            if sketch_only {
+                            if holds_nothing {
+                                events(Event::Step {
+                                    text: format!(
+                                        "{}: empty Part Studio, so there is no STEP file for it.",
+                                        tab["name"].as_str().unwrap_or("Part Studio")
+                                    ),
+                                });
+                            } else if sketch_only {
                                 let part_studio =
                                     tab["name"].as_str().unwrap_or("Part Studio").to_owned();
                                 events(Event::Step { text: format!("{part_studio} has only sketches, so there is no STEP file for it.") });
@@ -2069,6 +2098,7 @@ fn export_source(
         halted: (summary.halted.is_some() && !summary.stopped).then(|| halt_code.as_str()),
         folders_not_opened: summary.folders_not_opened,
         not_saved: summary.not_saved.clone(),
+        empty_tabs: summary.empty_tabs,
     });
     Ok(summary)
 }
@@ -2125,6 +2155,8 @@ enum Counted {
     Saved,
     Skipped,
     Renamed,
+    /// A Part Studio with nothing in it: its history is saved.
+    Empty,
 }
 /// A tab with saved files, and how the run counted it.
 struct Kept {

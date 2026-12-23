@@ -16,7 +16,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--flat` | Puts new files straight into `DIR`. |
 | `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
 | `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. |
@@ -226,9 +226,11 @@ finished summary (or the requested help or version).
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
-| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
+
+`empty_tabs` counts the tabs with nothing in them. They are not failures, and no file is missing for them. A STEP file that comes back without any shape is not kept. An assembly with nothing in it is not counted in `saved` or `skipped`. A Part Studio with no parts and no features is counted here in the run that saves its history, and in `skipped` in later runs. When unsure, the command saves what it got.
 
 `not_saved` counts, per type, the tabs left out because the exporter does not save their type. For example:
 `{"feature_studio": 1, "variable_studio": 2}`. Assemblies are counted here too with `--no-step`. So are drawings with `--no-drawings`. They are not failures.

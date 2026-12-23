@@ -520,6 +520,15 @@ impl<'a> Report<'a> {
             Ok(false) => {}
             Err(reason) => self.happened("failed", None, Some(reason.to_owned())),
         }
+        self.finish_item(result, now);
+    }
+
+    /// The current item is done and had nothing to write, so no file is named as saved.
+    pub fn item_empty(&mut self, now: Duration) {
+        self.finish_item(Ok(true), now);
+    }
+
+    fn finish_item(&mut self, result: Result<bool, &str>, now: Duration) {
         let id = std::mem::take(&mut self.current_tab);
         let state = match result {
             Ok(true) => "saved",
