@@ -76,9 +76,6 @@ pub(crate) fn save(
     tab: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, u64), String> {
-    let eid = tab["id"].as_str().filter(|id| !id.is_empty()).ok_or(
-        "Onshape did not identify the uploaded file. Open it in Onshape to check that it loads, then try again.",
-    )?;
     let name = tab["name"].as_str().unwrap_or("file");
     let (stem, extension) = match workspace {
         Some(workspace) => file_name_in(workspace, name),
