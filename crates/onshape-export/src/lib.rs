@@ -3283,6 +3283,8 @@ mod parts_tests;
 
 #[cfg(test)]
 mod all_documents_tests;
+#[cfg(test)]
+mod all_on_tests;
 
 #[cfg(test)]
 mod unattended_review_tests;

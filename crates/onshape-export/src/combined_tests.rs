@@ -518,7 +518,7 @@ impl Transport for Everything {
     }
 }
 
-fn everything(dir: &Path) -> Options {
+pub(super) fn everything(dir: &Path) -> Options {
     let mut opts = Options::new(dir.join("profile"), dir.join("out"));
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(dir.join("out/state.json"));
