@@ -171,6 +171,7 @@ fn refused_studios_are_given_up_on_and_never_stop_the_export() {
         .filter(|path| path.starts_with("/variables/") && !path.contains("/e/gear/"))
         .collect();
     assert_eq!(asked.len(), 5);
-    assert_eq!(account.count("/features"), 1);
+    let histories = account.asked.iter().filter(|p| p.ends_with("/features"));
+    assert_eq!(histories.count(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
