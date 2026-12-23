@@ -116,7 +116,7 @@ fn studios_are_saved_skipped_and_saved_again_after_an_edit() {
     assert_eq!(saved[0]["variables"][0]["expression"], "4 mm");
     // After the shape, and before the history.
     assert!(account.first("/export/step") < account.first("/featurestudios/"));
-    assert!(account.first("/variables/") < account.first("/features"));
+    assert!(account.first("/variables/") < account.first("/e/gear/features"));
     // As an uploaded file, so that no version of the app reads it as anything else.
     let rows: Vec<Value> =
         serde_json::from_slice(&std::fs::read(out.join("state.json")).unwrap()).unwrap();
@@ -163,11 +163,12 @@ fn refused_studios_are_given_up_on_and_never_stop_the_export() {
     let summary = run(&dir, &mut account);
     assert!(summary.halted.is_none(), "{:?}", summary.halted);
     assert_eq!((summary.saved, summary.failed), (1, 8));
-    // Only the first 5 are asked for, each some times, and the history still follows.
+    // Only the first 5 are asked for, each some times, and the history still follows. That one asks
+    // for the variables of the Part Studio itself.
     let asked: HashSet<&String> = account
         .asked
         .iter()
-        .filter(|path| path.starts_with("/variables/"))
+        .filter(|path| path.starts_with("/variables/") && !path.contains("/e/gear/"))
         .collect();
     assert_eq!(asked.len(), 5);
     assert_eq!(account.count("/features"), 1);
