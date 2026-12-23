@@ -576,7 +576,7 @@ pub(crate) fn saved_files(state_file: &Path) -> Vec<String> {
         .collect()
 }
 
-/// The file of each document, by host and document id. Only reads.
+/// The file of each document. The key is its host and its id. Only reads.
 pub(crate) fn saved(state_file: &Path) -> BTreeMap<(String, String), String> {
     let rows: Vec<Row> = std::fs::read(record_file(state_file))
         .ok()

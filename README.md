@@ -57,6 +57,7 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
 assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+The other choices named below are under **More options**.
 Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
 workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
 save its other workspaces (branches) too. That costs one more request for each document, two for each other workspace, and
@@ -70,7 +71,7 @@ name and use **Uncheck all** or **Check shown**. **Most recently changed first**
 documents changed. Then click **Export N documents**. **Resume** keeps your choice, also after a restart, and documents
 made later count as checked. The app reads the list once to show it and once more when the export starts.
 
-Check **Also documents owned by my company or school that I can open** to save those too; ask your company first if you
+Under **More options**, check **Also documents owned by my company or school that I can open** to save those too; ask your company first if you
 are not sure you may keep copies. If your company or school signs in at its own address, type it in **Onshape address**
 (like `name.onshape.com`).
 

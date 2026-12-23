@@ -138,6 +138,8 @@ input[type=text], textarea {
 textarea { resize: vertical; }
 .hint { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
 .check { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+.more { margin-bottom: 12px; }
+.more summary { cursor: pointer; margin-bottom: 12px; }
 
 .paused { background: var(--warn-bg); color: var(--warn); padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-weight: 550; }
 .step-text { color: var(--muted); margin: 0 0 8px; min-height: 1.5em; }
