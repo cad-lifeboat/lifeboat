@@ -269,6 +269,16 @@ pub(crate) struct Configurations {
     /// Tabs in a row where only the default shape came back.
     unchanged: usize,
     told: bool,
+    /// What a tab that was put aside had found out before.
+    held: HashMap<Key, Held>,
+}
+
+/// Found out about a tab, and not noted yet.
+#[derive(Default)]
+struct Held {
+    unchanged: Vec<(Row, String)>,
+    cannot: Vec<String>,
+    differs: bool,
 }
 
 fn key(item: &Item) -> Key {
@@ -342,6 +352,11 @@ impl Configurations {
         self.waiting.pop_front()
     }
 
+    /// One that was put aside, to be taken first again.
+    pub(crate) fn put_back(&mut self, item: Item) {
+        self.waiting.push_front(item);
+    }
+
     fn store(&self) -> Result<(), String> {
         let tabs: Vec<&Tab> = self.tabs.values().collect();
         resume::store(self.path.as_deref(), &tabs)
@@ -386,6 +401,7 @@ impl Configurations {
         else {
             return Ok(());
         };
+        let held = self.held.remove(&key).unwrap_or_default();
         let missing: Vec<(String, String)> = choices
             .wanted()
             .into_iter()
@@ -393,6 +409,11 @@ impl Configurations {
                 !rows
                     .iter()
                     .any(|row| row.configuration == *configuration && row.done())
+                    && !held.cannot.contains(configuration)
+                    && !held
+                        .unchanged
+                        .iter()
+                        .any(|(row, _)| row.configuration == *configuration)
             })
             .collect();
         if (first_time || !missing.is_empty()) && !choices.unlisted.is_empty() {
@@ -416,7 +437,7 @@ impl Configurations {
                 ),
             });
         }
-        if missing.is_empty() {
+        if missing.is_empty() && held.unchanged.is_empty() && held.cannot.is_empty() {
             return Ok(());
         }
         self.ready(run, link)?;
@@ -434,12 +455,12 @@ impl Configurations {
         );
         // Whether Onshape has shown for this tab that it takes the choice. Failed translations are
         // noted only then: otherwise the request itself may be at fault.
-        let mut differs = !rows.is_empty();
+        let mut differs = held.differs || !rows.is_empty();
         // Until then, the ones with the default shape are not noted, each with what to say of it.
-        let mut unchanged: Vec<(Row, String)> = Vec::new();
+        let mut unchanged = held.unchanged;
         // Whether one is left for a later run.
         let mut later = false;
-        let mut cannot = Vec::new();
+        let mut cannot = held.cannot;
         let mut failed_in_a_row = 0;
         let count = missing.len();
         for (n, (configuration, label)) in missing.into_iter().enumerate() {
@@ -467,7 +488,19 @@ impl Configurations {
                 "{} ({label})",
                 default.file_stem().unwrap_or_default().to_string_lossy()
             );
-            let (result, bytes, note) = match self.export(run, &item, &dir, &configuration)? {
+            let exported = match self.export(run, &item, &dir, &configuration) {
+                Ok(exported) => exported,
+                Err(e) => {
+                    let held = Held {
+                        unchanged,
+                        cannot,
+                        differs,
+                    };
+                    self.held.insert(key, held);
+                    return Err(e);
+                }
+            };
+            let (result, bytes, note) = match exported {
                 Ok(mut pending) => {
                     let file = pending.file();
                     let size = file.metadata().map_err(bundle::save_error)?.len();
@@ -728,7 +761,7 @@ impl Configurations {
         dir: &Path,
         configuration: &str,
     ) -> Result<Result<PendingFile, String>, String> {
-        let (mut tried_again, mut waited) = (false, false);
+        let (mut tried_again, mut waited) = (false, std::mem::take(&mut run.f.waited_before));
         loop {
             let waits = run.f.waits;
             let e = match translate(run.f, item, dir, configuration) {

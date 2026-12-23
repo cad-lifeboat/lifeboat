@@ -19,6 +19,15 @@ pub(crate) fn is_studio(tab: &Value) -> bool {
     tab["elementType"].as_str().is_some_and(is_studio_kind)
 }
 
+/// Which of the two kinds a studio tab is.
+pub(crate) fn kind(tab: &Value) -> Kind {
+    if tab["elementType"] == "VARIABLESTUDIO" {
+        Kind::VariableStudios
+    } else {
+        Kind::FeatureStudios
+    }
+}
+
 /// Failures in a row for each of the two kinds of studios.
 #[derive(Default)]
 pub(crate) struct Refused([usize; 2]);

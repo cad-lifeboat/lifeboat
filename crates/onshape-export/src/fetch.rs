@@ -229,6 +229,17 @@ pub struct Fetcher<'a> {
     allowance_day: String,
     allowances: std::collections::HashMap<String, (u64, u64)>,
     holds: std::collections::HashMap<String, SystemTime>,
+    /// Set while something is done that can be put aside: from then on something else can go on. A
+    /// wait that ends later than this, and in more than [`SHORT`], is handed back as [`ASIDE`].
+    pub(crate) others_from: Option<SystemTime>,
+    /// Until when what was being done was put aside.
+    aside_until: Option<SystemTime>,
+    /// It was put aside for a limit that a translation answered with.
+    aside_after_limit: bool,
+    /// What is done now was put aside for such a limit, so it has been waited for once.
+    pub(crate) waited_before: bool,
+    /// Kinds of request whose wait was not sat out: their numbers are unknown after it.
+    put_off: std::collections::HashSet<String>,
     /// How many short pauses in a row did not bring this kind of request above the reserve.
     short_waits: std::collections::HashMap<String, usize>,
     /// " (Name)" of the signed-in account, from the sign-in check, or empty when unknown.
@@ -282,6 +293,11 @@ impl<'a> Fetcher<'a> {
             allowance_day: String::new(),
             allowances: Default::default(),
             holds: Default::default(),
+            others_from: None,
+            aside_until: None,
+            aside_after_limit: false,
+            waited_before: false,
+            put_off: Default::default(),
             short_waits: Default::default(),
             account: String::new(),
             user_id: None,
@@ -296,7 +312,46 @@ impl<'a> Fetcher<'a> {
         self.limit_looks = (looks + 1, self.saved_items);
         self.note_break(None);
         let tried = SHORT_WAITS.len() + looks;
-        self.look_after(next_look(tried), tried)
+        let waited = self.look_after(next_look(tried), tried);
+        self.aside_after_limit = self.aside_until.is_some();
+        waited
+    }
+    pub(crate) fn time(&self) -> SystemTime {
+        self.clock.now()
+    }
+    /// Whether a wait until then is handed back instead of sat out here. Never when Onshape also
+    /// refuses to say who is signed in: then the whole account waits.
+    fn put_aside(&mut self, until: SystemTime) -> Result<bool, String> {
+        let Some(others) = self.others_from else {
+            return Ok(false);
+        };
+        if until <= others.max(self.clock.now() + SHORT) || !self.session_works()? {
+            return Ok(false);
+        }
+        self.aside_until = Some(until);
+        Ok(true)
+    }
+    /// Until when the last thing was put aside, and whether for a translation's limit. Given once.
+    pub(crate) fn take_aside(&mut self) -> Option<(SystemTime, bool)> {
+        let after_limit = std::mem::take(&mut self.aside_after_limit);
+        self.aside_until.take().map(|until| (until, after_limit))
+    }
+    /// After a wait was handed back: this kind of request is not sent before it is over.
+    fn keep_off(&mut self, group: &str) {
+        if let Some(until) = self.aside_until {
+            self.holds.insert(group.to_owned(), until);
+            self.put_off.insert(group.to_owned());
+        }
+    }
+    /// Sit out what everything left is waiting for.
+    pub(crate) fn wait_aside(&mut self, until: SystemTime, what: &str) -> Result<(), String> {
+        let text = format!(
+            "Onshape needs a break before {what}. Carries on at {}. The computer must be on and the app open.",
+            time::iso(until)
+        );
+        self.note_break(None);
+        (self.events)(Event::LongBreak);
+        self.wait_until(until, &text)
     }
     fn note_break(&self, length: Option<Duration>) {
         if let Some(cell) = self.break_length {
@@ -349,6 +404,9 @@ impl<'a> Fetcher<'a> {
     /// One wait of a limit whose end is not known.
     fn look_after(&mut self, wait: Duration, tried: usize) -> Result<(), String> {
         let until = self.clock.now() + wait;
+        if self.put_aside(until)? {
+            return Err(ASIDE.into());
+        }
         if tried == SHORT_WAITS.len() {
             (self.events)(Event::LongBreak);
         }
@@ -369,6 +427,9 @@ impl<'a> Fetcher<'a> {
         let until = reset
             .checked_add(Duration::from_secs(5))
             .ok_or("Invalid allowance reset time.")?;
+        if self.put_aside(until)? {
+            return Err(ASIDE.into());
+        }
         let estimate = match (self.last_reset.or(self.window_start), self.total_items) {
             (Some(previous), Some(total)) if gained > 0 => {
                 let window = reset.duration_since(previous).unwrap_or_default();
@@ -849,7 +910,19 @@ impl<'a> Fetcher<'a> {
         loop {
             self.check()?;
             if let Some(until) = self.holds.get(&group).copied() {
-                self.pause(until.duration_since(self.clock.now()).unwrap_or_default())?;
+                if self.put_aside(until)? {
+                    return Err(ASIDE.into());
+                }
+                let left = until.duration_since(self.clock.now()).unwrap_or_default();
+                if left > SHORT && self.put_off.contains(&group) {
+                    self.wait_aside(until, "the next request of this kind")?;
+                } else {
+                    self.pause(left)?;
+                }
+                if self.put_off.remove(&group) {
+                    self.refill(&group);
+                    self.waits += 1;
+                }
             }
             let day = time::iso(self.clock.now())[..10].to_owned();
             if self.allowance_day != day {
@@ -880,7 +953,8 @@ impl<'a> Fetcher<'a> {
                 });
             if let Some((reason, left)) = low {
                 if let Some(until) = self.limits.due(&group) {
-                    self.sit_out_plan(&group, until)?;
+                    let waited = self.sit_out_plan(&group, until);
+                    waited.inspect_err(|_| self.keep_off(&group))?;
                     self.refill(&group);
                     continue;
                 }
@@ -915,7 +989,8 @@ impl<'a> Fetcher<'a> {
                 self.limits.planned(&group, now, now + wait, tried + 1);
                 self.tell_limits();
                 self.note_break(self.limits.learned(&group));
-                self.look_after(wait, tried)?;
+                let waited = self.look_after(wait, tried);
+                waited.inspect_err(|_| self.keep_off(&group))?;
                 self.refill(&group);
                 continue;
             }
@@ -1012,7 +1087,8 @@ impl<'a> Fetcher<'a> {
                         .unwrap_or(self.clock.now());
                     self.limits.told(&group, self.clock.now(), delay);
                     if self.wait_for_allowance {
-                        self.wait_allowance(reset)?;
+                        let waited = self.wait_allowance(reset);
+                        waited.inspect_err(|_| self.keep_off(&group))?;
                         continue;
                     }
                     return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
@@ -1116,6 +1192,12 @@ impl<'a> Fetcher<'a> {
                 let delay = retry_after(r.retry_after.as_deref(), limited, self.clock.now());
                 self.holds.insert(group.clone(), self.clock.now() + delay);
                 limited = limited.saturating_add(1);
+                if self.put_aside(self.clock.now() + delay)? {
+                    if raw_retry_after(r.retry_after.as_deref(), self.clock.now()).is_some() {
+                        self.put_off.insert(group.clone());
+                    }
+                    return Err(ASIDE.into());
+                }
                 (self.events)(Event::Paused {
                     until: time::iso(self.clock.now() + delay),
                 });
@@ -1243,6 +1325,11 @@ fn next_look(tried: usize) -> Duration {
 pub(crate) fn reserve(highest: u64) -> u64 {
     (highest / 10).min(100).max((highest / 2).min(2))
 }
+/// A longer wait for a limit of one kind lets the rest of the export go on.
+const SHORT: Duration = Duration::from_secs(300);
+/// Start of the error that hands a long wait back: see [`Fetcher::others_from`]. It never leaves
+/// the export.
+const ASIDE: &str = "ASIDE: ";
 const SESSION: &str = "/users/sessioninfo";
 /// The text of a status 0 answer when the browser could not load Onshape's page at all.
 pub(crate) const NOT_LOADED: &str = "page not loaded";
@@ -1251,7 +1338,7 @@ pub(crate) const WINDOW_CLOSED: &str = "The browser window was closed";
 
 /// Whether the error is about the whole run (a limit or the browser).
 pub(crate) fn ends_run(error: &str) -> bool {
-    [LIMIT_REACHED, WINDOW_CLOSED]
+    [LIMIT_REACHED, WINDOW_CLOSED, ASIDE]
         .iter()
         .any(|start| error.starts_with(start))
 }

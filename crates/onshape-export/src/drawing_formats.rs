@@ -198,6 +198,11 @@ impl Formats {
         self.waiting.pop_front()
     }
 
+    /// One that was put aside, to be taken first again.
+    pub(crate) fn put_back(&mut self, job: Job) {
+        self.waiting.push_front(job);
+    }
+
     pub(crate) fn unchecked(&self) -> bool {
         !self.kept.is_empty()
     }
@@ -225,7 +230,13 @@ impl Formats {
                     continue;
                 }
             }
-            self.kept.push((job.clone(), format));
+            // A job that was put aside comes a second time.
+            let kept = self.kept.iter().any(|(kept, as_format)| {
+                *as_format == format && kept.mid == job.mid && kept.element() == job.element()
+            });
+            if !kept {
+                self.kept.push((job.clone(), format));
+            }
         }
         Ok(())
     }
@@ -264,7 +275,7 @@ impl Formats {
             job.element(),
         );
         let started = run.clock.now();
-        let (mut tried_again, mut waited) = (false, false);
+        let (mut tried_again, mut waited) = (false, std::mem::take(&mut run.f.waited_before));
         let result = loop {
             let waits = run.f.waits;
             let e = match translate(run.f, job, format) {

@@ -245,6 +245,7 @@ struct Wanted {
     tabs: Option<HashSet<String>>,
 }
 
+#[derive(Clone)]
 enum Job {
     Document(usize),
     Version(usize, Version),
@@ -374,11 +375,13 @@ impl Saver {
                 text: "Now the named versions, without their histories.".into(),
             });
         }
-        match job {
+        let done = match job.clone() {
             Job::Document(place) => self.list_versions(run, place),
             Job::Version(place, version) => self.list_tabs(run, place, version),
             Job::Tab(place, row, tab) => self.save_tab(run, place, row, tab),
-        }
+        };
+        // Put aside for a limit: it is the next one again.
+        done.inspect_err(|_| self.jobs.push_front(job))
     }
 
     fn list_versions(&mut self, run: &mut Run<'_, '_, '_>, place: usize) -> Result<(), String> {
@@ -768,7 +771,7 @@ fn attempt<T>(
     run: &mut Run<'_, '_, '_>,
     mut work: impl FnMut(&mut Run<'_, '_, '_>) -> Result<T, String>,
 ) -> Result<Result<T, String>, String> {
-    let mut waited_for_limit = false;
+    let mut waited_for_limit = std::mem::take(&mut run.f.waited_before);
     loop {
         let e = match work(run) {
             Ok(value) => return Ok(Ok(value)),

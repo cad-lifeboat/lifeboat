@@ -1,11 +1,16 @@
 //! The kinds of files beyond the shapes, drawings, uploaded files, and histories. How strictly
 //! Onshape limits their requests shows only in a real export. One rule for all of them: a request
 //! limit on one kind ends only that kind for the rest of the export, and says so. The export goes
-//! on. With waiting on, the export waits first, as for everything else.
+//! on.
+//!
+//! With waiting on, a limit of more than five minutes on one kind, or on the histories while a
+//! kind waits, puts only that aside: its items stay in their queues, which [`Aside`] closes until
+//! the wait is over. The waits themselves are the fetcher's, and as long as for everything else.
 use super::*;
+use std::collections::VecDeque;
 
 macro_rules! kinds {
-    ($($kind:ident => $message:literal,)+) => {
+    ($($kind:ident => $name:literal, $message:literal,)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Kind {
             $($kind,)+
@@ -14,6 +19,13 @@ macro_rules! kinds {
         impl Kind {
             #[cfg(test)]
             pub(crate) const ALL: &'static [Self] = &[$(Self::$kind,)+];
+
+            /// How a wait for it names it.
+            pub(crate) const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$kind => $name,)+
+                }
+            }
 
             /// What is said when a limit ends this kind.
             pub(crate) const fn message(self) -> &'static str {
@@ -27,14 +39,14 @@ macro_rules! kinds {
 
 // In the order in which an export asks for them.
 kinds! {
-    FeatureStudios => "Onshape's request limit for Feature Studios is reached. A later run tries again.",
-    VariableStudios => "Onshape's request limit for Variable Studios is reached. A later run tries again.",
-    DrawingFormats => "Onshape's request limit is reached, so the remaining DWG and DXF files are left for a later run. The PDFs are saved.",
-    ShapeFormats => "Onshape's request limit is reached, so the remaining Parasolid files are left for a later run. The STEP files are saved.",
-    Definitions => "Onshape's request limit is reached, so the remaining lists of parts and mates are left for a later run. The STEP files are saved.",
-    Parts => "Onshape's request limit is reached, so the remaining part properties and parts lists are left for a later run. Your designs are saved.",
-    Configurations => "Onshape's request limit is reached, so the remaining configurations are left for a later run. Your designs are saved.",
-    Versions => "Onshape's request limit is reached, so the remaining named versions are left for a later run. The current state is saved.",
+    FeatureStudios => "Feature Studios", "Onshape's request limit for Feature Studios is reached. A later run tries again.",
+    VariableStudios => "Variable Studios", "Onshape's request limit for Variable Studios is reached. A later run tries again.",
+    DrawingFormats => "the DWG and DXF files", "Onshape's request limit is reached, so the remaining DWG and DXF files are left for a later run. The PDFs are saved.",
+    ShapeFormats => "the Parasolid files", "Onshape's request limit is reached, so the remaining Parasolid files are left for a later run. The STEP files are saved.",
+    Definitions => "the lists of parts and mates", "Onshape's request limit is reached, so the remaining lists of parts and mates are left for a later run. The STEP files are saved.",
+    Parts => "the part properties and parts lists", "Onshape's request limit is reached, so the remaining part properties and parts lists are left for a later run. Your designs are saved.",
+    Configurations => "the configurations", "Onshape's request limit is reached, so the remaining configurations are left for a later run. Your designs are saved.",
+    Versions => "the named versions", "Onshape's request limit is reached, so the remaining named versions are left for a later run. The current state is saved.",
 }
 
 /// The message to end `kind` with, when this error is a request limit.
@@ -42,4 +54,96 @@ pub(crate) fn limit(kind: Kind, error: &str) -> Option<&'static str> {
     error
         .starts_with(fetch::LIMIT_REACHED)
         .then(|| kind.message())
+}
+
+/// Something that waits for a limit of its own while the rest of the export goes on: one of the
+/// kinds, or the histories (None).
+struct Waiting {
+    lane: Option<Kind>,
+    until: SystemTime,
+    /// A translation answered with the limit: it has been waited for once.
+    after_limit: bool,
+}
+
+fn name(lane: Option<Kind>) -> &'static str {
+    lane.map_or("the histories", Kind::name)
+}
+
+/// What is put aside now. Its items stay in their queues, which the export passes over until the
+/// wait is over. Only with waiting on.
+#[derive(Default)]
+pub(crate) struct Aside(Vec<Waiting>);
+
+impl Aside {
+    pub(crate) fn open(&self, lane: Option<Kind>, now: SystemTime) -> bool {
+        !self.0.iter().any(|w| w.lane == lane && w.until > now)
+    }
+
+    /// The first studio whose kind is not waiting.
+    pub(crate) fn studio(&self, queue: &mut VecDeque<Item>, now: SystemTime) -> Option<Item> {
+        let at = queue
+            .iter()
+            .position(|item| self.open(Some(studios::kind(&item.tab)), now))?;
+        queue.remove(at)
+    }
+
+    /// Before one thing of `lane` is asked for. The histories are only put aside while something
+    /// else waits, and only when that is over sooner.
+    pub(crate) fn begin(&mut self, f: &mut Fetcher<'_>, lane: Option<Kind>) {
+        let before = self.0.iter().position(|w| w.lane == lane);
+        f.waited_before = before.is_some_and(|at| self.0.remove(at).after_limit);
+        // What was prepared before a wait may be gone after it.
+        f.waits += usize::from(f.waited_before);
+        f.others_from = match lane {
+            _ if !f.wait_for_allowance => None,
+            Some(_) => Some(f.time()),
+            None => {
+                let now = f.time();
+                let ends = self.0.iter().map(|w| w.until);
+                ends.filter(|until| *until > now).min()
+            }
+        };
+    }
+
+    /// After it. True: it was put aside, and its item goes back to the front of its queue.
+    pub(crate) fn end(
+        &mut self,
+        f: &mut Fetcher<'_>,
+        lane: Option<Kind>,
+        events: &dyn Fn(Event),
+    ) -> bool {
+        f.others_from = None;
+        f.waited_before = false;
+        let Some((until, after_limit)) = f.take_aside() else {
+            return false;
+        };
+        events(Event::Step {
+            text: format!(
+                "Onshape's limit for {} is reached until {}. The rest goes on, and CAD Lifeboat comes back to them then.",
+                name(lane),
+                time::iso(until)
+            ),
+        });
+        self.0.push(Waiting {
+            lane,
+            until,
+            after_limit,
+        });
+        true
+    }
+
+    /// Nothing else is left: sit out the wait that ends first. False when nothing is put aside.
+    pub(crate) fn wait(&mut self, f: &mut Fetcher<'_>) -> Result<bool, String> {
+        let Some(next) = self.0.iter().min_by_key(|w| w.until) else {
+            return Ok(false);
+        };
+        let (until, what) = (next.until, name(next.lane));
+        if until > f.time() {
+            f.wait_aside(until, what)?;
+        } else {
+            let now = f.time();
+            self.0.retain(|w| w.until > now);
+        }
+        Ok(true)
+    }
 }

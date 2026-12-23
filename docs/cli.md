@@ -171,6 +171,11 @@ folder.
 With `--wait-for-allowance` (the app has it on unless you switch it off), a limit, a lost connection, a fault in the
 document list, and refusals do not end the export:
 
+- A limit of more than five minutes on studios, other drawing formats, Parasolid files, `.assembly.json` lists, part
+  properties, configurations, or named versions: the rest of that one is put aside, everything else goes on, and the
+  export comes back to it when its wait is over. The histories are put aside the same way while one of these waits for
+  less time. When nothing else is left, the export waits. When Onshape also refuses to say who is signed in, everything
+  waits.
 - No connection, or Onshape not available: tried again every minute for an hour, then every 20 minutes.
 - Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
   refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,

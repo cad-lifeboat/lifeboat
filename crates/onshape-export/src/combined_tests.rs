@@ -379,6 +379,21 @@ struct Everything {
     limited: Option<Kind>,
 }
 impl Everything {
+    /// Whether this is a request of `kind`: of the current state, but for the versions.
+    fn asks_for(kind: Kind, path: &str, format: &str) -> bool {
+        match kind {
+            Kind::FeatureStudios => {
+                path.starts_with("/featurestudios/") && path.contains("/m/now/")
+            }
+            Kind::VariableStudios => path.contains("/m/now/") && path.ends_with("/variables"),
+            Kind::DrawingFormats => format == "DWG",
+            Kind::ShapeFormats => format == "PARASOLID",
+            Kind::Definitions => path.starts_with("/assemblies/") && path.ends_with("/e/box"),
+            Kind::Parts => path.starts_with("/metadata/") || path.ends_with("/bom"),
+            Kind::Configurations => path.ends_with("/e/box/configuration"),
+            Kind::Versions => path.contains("/v/v1/"),
+        }
+    }
     fn take(&mut self) -> Vec<String> {
         std::mem::take(&mut self.asked)
     }
@@ -406,19 +421,9 @@ impl Transport for Everything {
             String::new()
         };
         self.asked.push(format!("{path}{what}"));
-        // Those of the current state, but for the versions.
-        let hit = self.limited.is_some_and(|kind| match kind {
-            Kind::FeatureStudios => {
-                path.starts_with("/featurestudios/") && path.contains("/m/now/")
-            }
-            Kind::VariableStudios => path.contains("/m/now/") && path.ends_with("/variables"),
-            Kind::DrawingFormats => format == "DWG",
-            Kind::ShapeFormats => parasolid,
-            Kind::Definitions => path.starts_with("/assemblies/") && path.ends_with("/e/box"),
-            Kind::Parts => path.starts_with("/metadata/") || path.ends_with("/bom"),
-            Kind::Configurations => path.ends_with("/e/box/configuration"),
-            Kind::Versions => path.contains("/v/v1/"),
-        });
+        let hit = self
+            .limited
+            .is_some_and(|kind| Self::asks_for(kind, path, format));
         if hit {
             return limit(7200).unwrap();
         }
@@ -790,4 +795,191 @@ fn without_waiting_a_limit_on_one_kind_ends_only_that_kind() {
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+/// [`Everything`] with limits of hours on some kinds, and the time of every request.
+struct Timed<'a> {
+    clock: &'a TestClock,
+    account: Everything,
+    /// The kind, the length of its limit, and once it was asked for: its request and the end.
+    limits: Vec<(Kind, Duration, Option<(String, Duration)>)>,
+    /// Onshape then also refuses to say who is signed in: the whole account is limited.
+    whole_account: bool,
+    asked: Vec<(Duration, String)>,
+    early: usize,
+}
+impl TestClock {
+    fn since_start(&self) -> Duration {
+        self.now().duration_since(UNIX_EPOCH).unwrap()
+    }
+}
+impl Transport for Timed<'_> {
+    fn call(
+        &mut self,
+        method: &str,
+        path: &str,
+        query: &str,
+        body: Option<Value>,
+        binary: bool,
+    ) -> Result<Response, String> {
+        let now = self.clock.since_start();
+        let format = body
+            .as_ref()
+            .and_then(|body| body["formatName"].as_str())
+            .unwrap_or("")
+            .to_owned();
+        let configured = body
+            .as_ref()
+            .is_some_and(|body| body["configuration"].is_string());
+        let group = fetch::endpoint_group(path);
+        if self.whole_account
+            && path == "/users/sessioninfo"
+            && self
+                .limits
+                .iter()
+                .any(|(_, _, hit)| hit.as_ref().is_some_and(|(_, end)| now < *end))
+        {
+            return limit(60).unwrap();
+        }
+        for (kind, length, hit) in &mut self.limits {
+            match hit {
+                Some((limited, end)) if *limited == group && now < *end => {
+                    self.early += 1;
+                    return limit((*end - now).as_secs()).unwrap();
+                }
+                Some(_) => {}
+                None => {
+                    let asks_for_it = match kind {
+                        // Its choices are also a request of the histories.
+                        Kind::Configurations => configured && path.contains("/e/box/"),
+                        _ => Everything::asks_for(*kind, path, &format),
+                    };
+                    if asks_for_it {
+                        *hit = Some((group, now + *length));
+                        return limit(length.as_secs()).unwrap();
+                    }
+                }
+            }
+        }
+        self.asked.push((now, path.to_owned()));
+        self.account.call(method, path, query, body, binary)
+    }
+}
+
+/// One export with limits, waiting on. Returns the transport and what was said, with its time.
+fn timed<'a>(
+    dir: &Path,
+    clock: &'a TestClock,
+    limits: &[(Kind, u64)],
+    whole_account: bool,
+) -> (Timed<'a>, Vec<(Duration, String)>) {
+    let mut transport = Timed {
+        clock,
+        account: Everything::default(),
+        limits: limits
+            .iter()
+            .map(|&(kind, hours)| (kind, Duration::from_secs(hours * 3600), None))
+            .collect(),
+        whole_account,
+        asked: Vec::new(),
+        early: 0,
+    };
+    let said = RefCell::new(Vec::new());
+    let summary = export_all_with_transport(
+        &everything(dir),
+        &|event| match event {
+            Event::Step { text } | Event::Error { plain: text } => {
+                said.borrow_mut().push((clock.since_start(), text));
+            }
+            _ => {}
+        },
+        Arc::default(),
+        &mut transport,
+        clock,
+        &|_| true,
+    )
+    .unwrap();
+    assert!(summary.halted.is_none(), "{limits:?}: {:?}", summary.halted);
+    assert_eq!((summary.saved, summary.failed), (11, 0), "{limits:?}");
+    let files = saved_in(&dir.join("out"));
+    for &kind in Kind::ALL {
+        let end = file_of(kind);
+        assert!(
+            files.iter().any(|name| name.ends_with(end)),
+            "{limits:?} {end}: {files:?}"
+        );
+    }
+    assert_eq!(transport.early, 0, "{limits:?}");
+    (transport, said.into_inner())
+}
+
+/// When the last request of the histories was answered.
+fn histories_done(transport: &Timed<'_>) -> Duration {
+    let of_histories = |path: &str| path.ends_with("/features") || path.ends_with("/featurescript");
+    transport
+        .asked
+        .iter()
+        .filter(|(_, path)| of_histories(path))
+        .map(|(at, _)| *at)
+        .max()
+        .unwrap()
+}
+
+/// When the first request whose path passes was answered.
+fn first(transport: &Timed<'_>, wanted: impl Fn(&str) -> bool) -> Duration {
+    transport
+        .asked
+        .iter()
+        .find(|(_, path)| wanted(path))
+        .unwrap()
+        .0
+}
+
+const HOURS_11: Duration = Duration::from_secs(11 * 3600);
+
+#[test]
+fn a_kind_limited_for_hours_is_put_aside_while_the_histories_go_on() {
+    for (n, &kind) in Kind::ALL.iter().enumerate() {
+        let dir = tmp_dir(&format!("combined-aside-{n}"));
+        let clock = TestClock(RefCell::new(UNIX_EPOCH));
+        let (transport, said) = timed(&dir, &clock, &[(kind, 11)], false);
+        assert!(histories_done(&transport) < HOURS_11, "{kind:?}");
+        // The kind was completed in the same run.
+        assert!(clock.since_start() >= HOURS_11, "{kind:?}");
+        // A wait is named only when nothing else is left.
+        let waits: Vec<_> = said
+            .iter()
+            .filter(|(_, text)| text.starts_with("Onshape needs a break before"))
+            .collect();
+        assert!(!waits.is_empty(), "{kind:?}: {said:?}");
+        for (at, text) in waits {
+            assert!(*at >= histories_done(&transport), "{kind:?}: {text}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn two_kinds_come_back_each_when_its_own_wait_is_over() {
+    let dir = tmp_dir("combined-aside-two");
+    let clock = TestClock(RefCell::new(UNIX_EPOCH));
+    let limits = [(Kind::DrawingFormats, 11), (Kind::Parts, 3)];
+    let (transport, _) = timed(&dir, &clock, &limits, false);
+    let hours_3 = Duration::from_secs(3 * 3600);
+    assert!(histories_done(&transport) < hours_3);
+    let parts = first(&transport, |path| {
+        path.starts_with("/metadata/") || path.ends_with("/bom")
+    });
+    assert!(parts >= hours_3 && parts < HOURS_11, "{parts:?}");
+    assert!(first(&transport, |path| path.ends_with("/externaldata/DWG")) >= HOURS_11);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_limit_of_the_whole_account_pauses_everything() {
+    let dir = tmp_dir("combined-aside-account");
+    let clock = TestClock(RefCell::new(UNIX_EPOCH));
+    let (transport, _) = timed(&dir, &clock, &[(Kind::Parts, 11)], true);
+    assert!(histories_done(&transport) >= HOURS_11);
+    std::fs::remove_dir_all(dir).unwrap();
 }

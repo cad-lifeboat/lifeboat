@@ -60,7 +60,7 @@ pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
-use kinds::Kind;
+use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
@@ -1027,6 +1027,7 @@ fn export_source(
         // Tabs saved once more by that check: host, document, state in the link, and tab.
         let mut redone: HashSet<[String; 4]> = HashSet::new();
         let mut not_repaired = 0;
+        let mut aside = Aside::default();
         let hosts = groups.len();
         for (n, (host, mut to_look)) in groups.into_iter().enumerate() {
             let last_host = n + 1 == hosts;
@@ -1357,9 +1358,14 @@ fn export_source(
                 } else if let Some(item) = found.failed_shapes.pop_front() {
                     second_try = true;
                     item
-                } else if let Some(item) = found.studios.pop_front() {
+                } else if let Some(item) = aside.studio(&mut found.studios, clock.now()) {
                     item
-                } else if let Some(job) = formats.pop() {
+                } else if let Some(job) = aside
+                    .open(Some(Kind::DrawingFormats), clock.now())
+                    .then(|| formats.pop())
+                    .flatten()
+                {
+                    aside.begin(&mut f, Some(Kind::DrawingFormats));
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
                         opts,
@@ -1372,10 +1378,20 @@ fn export_source(
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
-                    formats.save(&mut lent, job)?;
+                    let saved = formats.save(&mut lent, job.clone());
+                    if aside.end(&mut f, Some(Kind::DrawingFormats), events) {
+                        formats.put_back(job);
+                        continue;
+                    }
+                    saved?;
                     show(true);
                     continue;
-                } else if let Some(job) = shapes_as.pop() {
+                } else if let Some(job) = aside
+                    .open(Some(Kind::ShapeFormats), clock.now())
+                    .then(|| shapes_as.pop())
+                    .flatten()
+                {
+                    aside.begin(&mut f, Some(Kind::ShapeFormats));
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
                         opts,
@@ -1388,10 +1404,19 @@ fn export_source(
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
-                    shapes_as.save(&mut lent, job)?;
+                    let saved = shapes_as.save(&mut lent, job.clone());
+                    if aside.end(&mut f, Some(Kind::ShapeFormats), events) {
+                        shapes_as.put_back(job);
+                        continue;
+                    }
+                    saved?;
                     show(true);
                     continue;
-                } else if let Some(item) = found.definitions.pop_front() {
+                } else if let Some(item) = aside
+                    .open(Some(Kind::Definitions), clock.now())
+                    .then(|| found.definitions.pop_front())
+                    .flatten()
+                {
                     let Some(step) = definitions.wanted(&item, &state) else {
                         continue;
                     };
@@ -1408,7 +1433,13 @@ fn export_source(
                         text: format!("Saving the list of parts of {tab_name}…"),
                     });
                     let started = clock.now();
-                    let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts)?;
+                    aside.begin(&mut f, Some(Kind::Definitions));
+                    let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts);
+                    if aside.end(&mut f, Some(Kind::Definitions), events) {
+                        found.definitions.push_front(item);
+                        continue;
+                    }
+                    let done = done?;
                     if let Some(done) = done {
                         if let Some(text) = done.note {
                             events(Event::Step { text });
@@ -1425,7 +1456,11 @@ fn export_source(
                     }
                     show(true);
                     continue;
-                } else if let Some(item) = found.parts.pop_front() {
+                } else if let Some(item) = aside
+                    .open(Some(Kind::Parts), clock.now())
+                    .then(|| found.parts.pop_front())
+                    .flatten()
+                {
                     if lists.wanted(&item, &state, &shapes)? {
                         let link = &item.document.link;
                         f.check()?;
@@ -1440,7 +1475,13 @@ fn export_source(
                             text: format!("Saving the part properties of {tab_name}…"),
                         });
                         let started = clock.now();
-                        let done = lists.ask(&mut f, &item, &state, &shapes)?;
+                        aside.begin(&mut f, Some(Kind::Parts));
+                        let done = lists.ask(&mut f, &item, &state, &shapes);
+                        if aside.end(&mut f, Some(Kind::Parts), events) {
+                            found.parts.push_front(item);
+                            continue;
+                        }
+                        let done = done?;
                         if let Some(text) = done.note {
                             events(Event::Step { text });
                         }
@@ -1459,7 +1500,12 @@ fn export_source(
                     }
                     show(true);
                     continue;
-                } else if let Some(item) = configured.pop() {
+                } else if let Some(item) = aside
+                    .open(Some(Kind::Configurations), clock.now())
+                    .then(|| configured.pop())
+                    .flatten()
+                {
+                    aside.begin(&mut f, Some(Kind::Configurations));
                     let mut lent = configurations::Run {
                         f: &mut f,
                         opts,
@@ -1473,12 +1519,18 @@ fn export_source(
                         state: &state,
                         shapes: &shapes,
                     };
-                    configured.save(&mut lent, item)?;
+                    let saved = configured.save(&mut lent, item.clone());
+                    if aside.end(&mut f, Some(Kind::Configurations), events) {
+                        configured.put_back(item);
+                        continue;
+                    }
+                    saved?;
                     show(true);
                     continue;
-                } else if versions.pending() {
+                } else if versions.pending() && aside.open(Some(Kind::Versions), clock.now()) {
                     disk::check(&opts.out_dir, free_space, events, false)?;
-                    versions.step(&mut named_versions::Run {
+                    aside.begin(&mut f, Some(Kind::Versions));
+                    let stepped = versions.step(&mut named_versions::Run {
                         f: &mut f,
                         opts,
                         events,
@@ -1489,10 +1541,17 @@ fn export_source(
                         shapes: &shapes,
                         empties: &empties,
                         layout: &mut layout,
-                    })?;
+                    });
+                    if !aside.end(&mut f, Some(Kind::Versions), events) {
+                        stepped?;
+                    }
                     show(true);
                     continue;
-                } else if let Some(item) = found.histories.pop_front() {
+                } else if let Some(item) = aside
+                    .open(None, clock.now())
+                    .then(|| found.histories.pop_front())
+                    .flatten()
+                {
                     history = true;
                     if !told_histories {
                         told_histories = true;
@@ -1504,6 +1563,8 @@ fn export_source(
                         });
                     }
                     item
+                } else if aside.wait(&mut f)? {
+                    continue;
                 } else {
                     // The last workspace often holds nothing new, so no item tells the total.
                     if searches > 0 {
@@ -2012,7 +2073,16 @@ fn export_source(
                     // What Onshape was preparing before a long wait may be gone after it: an item that
                     // fails across a wait gets one more try. So does one whose document changed.
                     let mut tried_again = false;
-                    let mut waited_for_limit = false;
+                    // Studios and histories can be put aside for their limits.
+                    let lane = if studios::is_studio(&tab) {
+                        Some(Some(studios::kind(&tab)))
+                    } else {
+                        history.then_some(None)
+                    };
+                    if let Some(lane) = lane {
+                        aside.begin(&mut f, lane);
+                    }
+                    let mut waited_for_limit = std::mem::take(&mut f.waited_before);
                     let mut holds_nothing = false;
                     let result = loop {
                         let waits = f.waits;
@@ -2133,6 +2203,23 @@ fn export_source(
                         }
                         break result;
                     };
+                    if lane.is_some_and(|lane| aside.end(&mut f, lane, events)) {
+                        done -= 1;
+                        let workspace = workspace.map(str::to_owned);
+                        let document = Document {
+                            link,
+                            mid: listed_mid,
+                            name,
+                            workspace,
+                        };
+                        let queue = if history {
+                            &mut found.histories
+                        } else {
+                            &mut found.studios
+                        };
+                        queue.push_front(Item { document, tab });
+                        continue;
+                    }
                     match result {
                         Ok(None) => {
                             empties.add(&link.host, &link.document_id, eid, &mid)?;
@@ -2536,6 +2623,7 @@ fn shown_document(name: &str, workspace: Option<&str>) -> String {
         None => name.to_owned(),
     }
 }
+#[derive(Clone)]
 struct Item {
     document: Document,
     tab: Value,
