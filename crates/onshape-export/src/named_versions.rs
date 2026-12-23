@@ -190,7 +190,7 @@ pub(crate) fn saved_versions(state_file: &Path) -> Vec<SavedVersion> {
                     Some((tab.name, file))
                 })
                 .collect();
-            (!files.is_empty()).then(|| SavedVersion {
+            (!files.is_empty()).then_some(SavedVersion {
                 host: row.host,
                 document: row.document,
                 id: row.version.id,
