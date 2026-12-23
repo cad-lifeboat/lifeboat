@@ -804,7 +804,7 @@ pub(crate) fn probe_port_timeout(profile: &Path, timeout: Duration) -> Probe {
 
 #[cfg(test)]
 pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> {
-    launch_tracked(profile, headless, None, None)
+    launch_tracked(profile, headless, None, None, false)
 }
 
 pub(crate) fn launch_tracked(
@@ -812,6 +812,7 @@ pub(crate) fn launch_tracked(
     headless: bool,
     cleanup: Option<Arc<BrowserCleanup>>,
     geometry: Option<WindowGeometry>,
+    stays: bool,
 ) -> Result<Browser, String> {
     if cleanup
         .as_ref()
@@ -903,6 +904,13 @@ fn launch_executable_tracked(
             cmd.stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .args(&args);
+            // Ctrl-C in a terminal goes to the whole group, and would end a browser that is to stay.
+            #[cfg(unix)]
+            if stays {
+                std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            }
+            #[cfg(not(unix))]
+            let _ = stays;
             Process::Child(
                 cmd.spawn()
                     .map_err(|e| format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}: {e})", exe.display()))?,
@@ -1303,6 +1311,7 @@ impl<'a> Session<'a> {
             opts.headless,
             opts.browser_cleanup.clone(),
             opts.window_geometry,
+            opts.keep_browser_open,
         )?;
         let started = !matches!(browser.process, Process::Reused);
         if opts.keep_browser_open {
@@ -1840,7 +1849,14 @@ mod launch_tests {
     fn quit_prevents_a_late_browser_launch() {
         let cleanup = Arc::new(BrowserCleanup::default());
         cleanup.stop();
-        assert!(launch_tracked(Path::new("unused-profile"), false, Some(cleanup), None).is_err());
+        assert!(launch_tracked(
+            Path::new("unused-profile"),
+            false,
+            Some(cleanup),
+            None,
+            false
+        )
+        .is_err());
     }
 
     #[test]
