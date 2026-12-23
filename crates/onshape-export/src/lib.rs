@@ -3514,6 +3514,8 @@ mod history_savings_tests;
 #[cfg(test)]
 mod http_retry_tests;
 #[cfg(test)]
+mod missing_tests;
+#[cfg(test)]
 mod random_unattended_tests;
 #[cfg(test)]
 mod right_now_tests;

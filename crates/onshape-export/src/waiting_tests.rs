@@ -1076,3 +1076,53 @@ fn a_refusal_without_a_time_is_looked_at_on_the_plan() {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+/// Onshape asks for a break of five hours. After two of them it ends the sign-in, and the person
+/// signs in again an hour later.
+#[test]
+fn a_sign_in_that_ends_in_the_middle_of_a_break_is_asked_for_then_and_the_export_goes_on() {
+    let dir = tmp_dir("waiting-signed-out");
+    let clock = TestClock::new();
+    let mut files_asked = Vec::new();
+    let mut account = Account::new(&clock, vec![file()], |path, now| {
+        if path.starts_with("/blobelements/") {
+            files_asked.push(now);
+        }
+        if (2 * HOUR..3 * HOUR).contains(&now) {
+            let session = path == "/users/sessioninfo";
+            answer(if session { 204 } else { 401 }, String::new(), None)
+        } else if now < 5 * HOUR && path.starts_with("/blobelements/") {
+            limit((5 * HOUR - now).as_secs())
+        } else {
+            None
+        }
+    });
+    let mut opts = options(&dir, true);
+    opts.keep_browser_open = true;
+    let asked = RefCell::new(Vec::new());
+    let events = |event: Event| {
+        if matches!(event, Event::SignInNeeded) {
+            asked.borrow_mut().push(clock.monotonic());
+        }
+    };
+    let summary = export_all_with_transport(
+        &opts,
+        &events,
+        Arc::default(),
+        &mut account,
+        &clock,
+        &|_| true,
+    )
+    .unwrap();
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert!(summary.halted.is_none(), "{:?}", summary.halted);
+    // Said while the break lasts, once, and not only at its end.
+    let asked = asked.into_inner();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0] >= 2 * HOUR && asked[0] < 3 * HOUR, "{asked:?}");
+    // The new sign-in does not cut the break short.
+    assert!(clock.monotonic() >= 5 * HOUR && clock.monotonic() < 5 * HOUR + HOUR / 2);
+    drop(account);
+    assert!(files_asked.len() <= 7, "{files_asked:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

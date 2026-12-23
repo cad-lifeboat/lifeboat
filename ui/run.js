@@ -106,11 +106,11 @@ function runWords(view) {
   switch (view.state) {
     case 'sign_in':
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
-      return ['Please sign in to Onshape', 'Onshape has ended your sign-in. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
+      return ['Sign in to Onshape again to go on', 'Onshape has ended your sign-in, as it does from time to time. Everything saved so far stays. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
     case 'paused':
-      return ['Paused', 'Nothing new starts until you choose Resume. Your sign-in stays, and so does everything saved so far.'];
+      return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
-      if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: your sign-in and everything saved so far stay. The export goes on by itself after this pause.'];
+      if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: everything saved so far stays. The export goes on by itself after this pause.'];
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
       if (view.wait.kind === 'list') return ['Waiting for your list of documents', 'Onshape did not send the list of your documents. CAD Lifeboat tries again and goes on by itself.'];
       if (view.wait.kind === 'refused') return ['Waiting before the next try', 'Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour, and goes on by itself.'];
@@ -127,7 +127,7 @@ function runWords(view) {
       if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       if (view.shapes) {
-        const slow = 'Onshape allows only so many of them at a time, so a large account takes days.';
+        const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape may ask you to sign in again about once a day.';
         if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + ' CAD Lifeboat goes on by itself.'];
         return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow];
       }

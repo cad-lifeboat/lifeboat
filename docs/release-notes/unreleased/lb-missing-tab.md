@@ -1,0 +1,1 @@
+- When a design was deleted or is no longer shared by the time the export gets to it, CAD Lifeboat now counts it as one missing design, names it, and carries on at once. Before, one of Onshape's two answers for this made it ask you to sign in again.

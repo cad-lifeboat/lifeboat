@@ -2533,7 +2533,8 @@ test('a pause that did not work is not shown as one', async () => {
 
 test('a needed sign-in offers the browser window', async () => {
   const { a, calls, shown, text } = await running(async cmd => cmd !== 'onshape_show_browser', { state: 'sign_in' });
-  assert.equal(text('r-headline'), 'Please sign in to Onshape');
+  assert.equal(text('r-headline'), 'Sign in to Onshape again to go on');
+  assert.match(text('r-why'), /Everything saved so far stays\. .* goes on by itself\./);
   assert.ok(shown('r-browser') && !shown('r-pause'));
   await a.el('r-browser').click();
   assert.ok(calls.some(([cmd]) => cmd === 'onshape_show_browser'));

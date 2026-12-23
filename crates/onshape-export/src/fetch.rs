@@ -630,6 +630,9 @@ impl<'a> Fetcher<'a> {
     pub(crate) fn while_paused(&mut self) -> Result<(), String> {
         let since = self.clock.monotonic();
         let mut shown = None;
+        // While another program holds the export, one thing goes on: hours without any request could
+        // end the sign-in, and nobody would hear of it before the hold is over.
+        let (mut asked, mut signed_out) = (since, false);
         loop {
             let held = self.held();
             if held != shown {
@@ -638,6 +641,8 @@ impl<'a> Fetcher<'a> {
                         reason: reason.clone(),
                         until: until.map(time::iso),
                     }),
+                    // Without a sign-in, the next request asks for it.
+                    None if signed_out => {}
                     None => self.waiting("", None),
                 }
                 shown = held;
@@ -648,6 +653,23 @@ impl<'a> Fetcher<'a> {
                 .is_some_and(|pause| pause.load(Ordering::Relaxed));
             if shown.is_none() && !paused {
                 break;
+            }
+            let every = MINUTE * if signed_out { 1 } else { 30 };
+            if shown.is_some()
+                && !paused
+                && self.watch_sign_in
+                && self.clock.monotonic().saturating_sub(asked) >= every
+            {
+                asked = self.clock.monotonic();
+                let out = self.ask_session_now()?.is_ok_and(|r| says_signed_out(&r));
+                if out && !signed_out {
+                    self.announce_sign_in();
+                } else if signed_out && !out {
+                    // The window notes the sign-in, and shows the hold again.
+                    self.waiting("", None);
+                    shown = None;
+                }
+                signed_out = out;
             }
             self.sleep(Duration::from_millis(200))?;
         }
@@ -671,6 +693,10 @@ impl<'a> Fetcher<'a> {
             self.sleep(self.interval().saturating_sub(elapsed))?;
         }
         self.while_paused()?;
+        self.ask_session_now()
+    }
+    /// The same, also while the export is held.
+    fn ask_session_now(&mut self) -> Result<Result<Response, String>, String> {
         self.check()?;
         self.last = Some(self.clock.monotonic());
         self.requests += 1;
@@ -705,10 +731,13 @@ impl<'a> Fetcher<'a> {
     }
     /// Whether Onshape says that nobody is signed in. No answer at all does not mean that.
     fn signed_out(&mut self) -> Result<bool, String> {
-        Ok(self.ask_session()?.is_ok_and(|r| {
-            matches!(r.status, 401 | 403)
-                || matches!(r.status, 200 | 204) && r.text.trim().is_empty()
-        }))
+        Ok(self.ask_session()?.is_ok_and(|r| says_signed_out(&r)))
+    }
+    /// Whether Onshape names the account that is signed in. No answer does not mean that.
+    fn signed_in(&mut self) -> Result<bool, String> {
+        Ok(self
+            .ask_session()?
+            .is_ok_and(|r| r.status == 200 && account_id(&r.text).is_some()))
     }
     /// Waits before the same page of the account's list is asked for again.
     pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
@@ -1165,6 +1194,11 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 && optional {
                 return Ok(None);
             }
+            // Said about one deleted or no longer shared tab. Asking to sign in, or asking for it
+            // again, would not help while somebody is signed in.
+            if r.status == 403 && item_path(path) && says_missing(&r.text) && self.signed_in()? {
+                return Err(missing_message(path, &self.account, r.status));
+            }
             let over_limit = (400..500).contains(&r.status) && limit_message(&r.text);
             if matches!(r.status, 401 | 403) && !over_limit {
                 // Session probes report signed-out state without recursively waiting.
@@ -1283,7 +1317,7 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 {
                 // Onshape answers 404 for a wrong link, a deleted document, and one not shared
                 // with this account alike, so the message cannot claim one cause.
-                return Err(not_found_message(path, &self.account));
+                return Err(missing_message(path, &self.account, r.status));
             }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide the requested document or tab; try again later. (Onshape answered {})", r.status));
@@ -1426,7 +1460,25 @@ fn account_id(body: &str) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-pub(crate) fn not_found_message(path: &str, account: &str) -> String {
+/// The answer about the sign-in when nobody is signed in.
+fn says_signed_out(r: &Response) -> bool {
+    matches!(r.status, 401 | 403) || matches!(r.status, 200 | 204) && r.text.trim().is_empty()
+}
+
+/// Whether the request is about one document or something in it, not about the account.
+fn item_path(path: &str) -> bool {
+    path.starts_with("/documents/") || path.contains("/d/")
+}
+
+/// Onshape's answer for something that was deleted or is no longer shared, sent as a 403. Compared
+/// whole, so that a notice about the account or a limit is never taken for it.
+fn says_missing(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|v| {
+        v["message"] == "Resource does not exist, or you do not have permission to access it."
+    })
+}
+
+fn missing_message(path: &str, account: &str, status: u16) -> String {
     let (what, deleted) = if path.starts_with("/documents/") {
         ("", "the document may have been deleted")
     } else {
@@ -1434,7 +1486,7 @@ pub(crate) fn not_found_message(path: &str, account: &str) -> String {
     };
     format!(
         "{NOT_FOUND}{what}. The link may be wrong, {deleted}, or it isn't shared with the Onshape \
-         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered 404)"
+         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered {status})"
     )
 }
 
@@ -1603,6 +1655,7 @@ fn public_diagnostic(text: &str) -> String {
 /// An assembly's or drawing's message wraps the cause, so look inside it.
 pub(crate) fn only_this_item(error: &str) -> bool {
     error.ends_with(TRANSLATION_FAILED)
+        || error.contains(NOT_FOUND)
         || [404, 410, 422]
             .iter()
             .any(|status| error.ends_with(&format!("(Onshape answered {status})")))
