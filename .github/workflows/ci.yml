@@ -49,6 +49,10 @@ jobs:
         run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p lifeboat-core -p onshape-export
+        env:
+          # The tests write many small files. On Windows the usual folder for them is on the slow system drive.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
