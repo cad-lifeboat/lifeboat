@@ -183,102 +183,106 @@
       <div id="o-unavailable" role="status" aria-live="polite" aria-atomic="true" class="panel note" hidden>This copy of CAD Lifeboat cannot export from Onshape. Install a version with Onshape export to continue.</div>
       <div id="o-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
 
-      <form id="o-form" class="panel form" autocomplete="off">
-        <div class="field">
-          <label class="label" for="o-folder">Save into</label>
-          <span class="folder-row">
-            <input id="o-folder" type="text" aria-describedby="o-folder-full" readonly>
-            <button id="o-choose" type="button" aria-label="Change save folder">Change…</button>
-          </span>
-          <span id="o-folder-full" class="hint folder-full"></span>
+      <!-- The same band and grid as the page of a running export (#o-view). The band is outside the grid, or it would not stay in sight. -->
+      <div id="o-band" class="r-now o-band">
+        <div class="r-say">
+          <h3 id="o-band-title">Save documents by link</h3>
+          <p id="o-band-what"></p>
         </div>
-        <div class="check-row">
-          <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint o-owned"> All documents I own</label>
-          <button id="o-pick" type="button">Choose documents</button>
+        <div class="r-live">
+          <p id="o-count" class="r-next"></p>
+          <p id="o-owned"></p>
         </div>
-        <p id="o-all-hint" class="hint" hidden>Saves every document you own, which can take several days for a large account. Company documents and other workspaces (branches) are under More options.</p>
-        <p id="o-owned" class="hint" hidden>Choose documents counts them after you sign in, says roughly how long they take, and lets you pick fewer. To paste links instead, uncheck this.</p>
-        <label id="o-links-field" class="field">
-          <span class="label">Document links</span>
-          <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape, and CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in them.</span>
-        </label>
-        <details id="o-more" class="more">
-          <summary>More options<span id="o-more-changed" class="changed"></span></summary>
-          <fieldset class="group">
-            <legend>Which documents</legend>
-            <div id="o-company-field" hidden>
-              <label class="check"><input id="o-company" type="checkbox" aria-describedby="o-company-hint"> Also documents owned by my company or school that I can open</label>
-              <p id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies, because this adds their documents (not those shared from other people’s own accounts) and the time to save them.</p>
-              <label class="field">
-                <span class="label">Onshape address</span>
-                <input id="o-address" type="text" aria-describedby="o-address-hint" autocomplete="off" spellcheck="false" placeholder="cad.onshape.com">
-                <span id="o-address-hint" class="hint">Only if you sign in at your company’s or school’s own address, like name.onshape.com.</span>
-              </label>
-            </div>
-            <div id="o-workspaces-field" hidden>
-              <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
-              <p id="o-workspaces-hint" class="hint">Takes longer and counts against Onshape’s limits, but you also get the other workspaces (branches) of each document, saved after all the default ones.</p>
-            </div>
-            <label class="field">Also save named versions
-              <select id="o-versions" aria-describedby="o-versions-hint">
-                <option value="" selected>None</option>
-                <option value="3">The last 3 of each document</option>
-                <option value="all">All of them</option>
-              </select>
-            </label>
-            <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, studios, and uploaded files (no feature histories) of your named versions after everything else, at the cost of more time within Onshape’s limits.</p>
-          </fieldset>
-          <fieldset class="group">
-            <legend>Which files</legend>
-            <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
-            <div id="o-step-field">
-              <label class="field">Shapes as
-                <select id="o-shape-formats" aria-describedby="o-shape-formats-hint">
-                  <option value="step" selected>STEP</option>
-                  <option value="step,parasolid">STEP and Parasolid</option>
-                </select>
-              </label>
-              <p id="o-shape-formats-hint" class="hint">Parasolid (.x_t) files are read by many design programs, and each one is one more conversion, which Onshape limits.</p>
-              <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Also save every configuration</label>
-              <p id="o-configurations-hint" class="hint">Saves one more STEP file (never Parasolid) for each different shape from the lists and checkboxes of a configuration, at most 50 for each tab, and each try is one more conversion, which Onshape limits.</p>
-            </div>
-            <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
-            <div id="o-drawings-field">
-              <label class="field">Drawings as
-                <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">
-                  <option value="pdf" selected>PDF</option>
-                  <option value="pdf,dwg">PDF and DWG</option>
-                  <option value="pdf,dxf">PDF and DXF</option>
-                  <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
-                </select>
-              </label>
-              <p id="o-drawing-formats-hint" class="hint">DWG and DXF let you work on a drawing further, and each is one more conversion for every drawing, which Onshape limits.</p>
-            </div>
-          </fieldset>
-          <fieldset class="group">
-            <legend>Folders</legend>
-            <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
-            <p id="o-folders-hint" class="hint">Gives each document its own folder for new files, inside folders like yours in Onshape when you save all your documents, and never moves a saved file.</p>
-          </fieldset>
-          <fieldset class="group">
-            <legend>Pace and waiting</legend>
-            <label class="field">Export speed
-              <select id="o-pace">
-                <option value="normal" selected>Normal (one request every 2 seconds)</option>
-                <option value="slow">Slower, for very large exports (one every 6 seconds)</option>
-              </select>
-            </label>
-            <label class="check"><input id="o-wait" type="checkbox" checked aria-describedby="o-wait-hint"> Carry on by itself when Onshape allows it again</label>
-            <p id="o-wait-hint" class="hint">Waits when Onshape says to and then goes on, even if you close the browser window, or close the app and open it again later, which can take days for a large account.</p>
-            <p class="hint">The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p>
-          </fieldset>
-        </details>
-        <div class="actions">
-          <button id="o-start" class="primary" type="submit">Start export</button>
-          <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+        <div class="r-controls">
+          <div class="r-buttons">
+            <button id="o-start" class="primary" type="submit" form="o-form" aria-describedby="o-owned">Start export</button>
+          </div>
+          <p id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
+          <p class="hint">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
         </div>
-        <p class="hint">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
+      </div>
+      <div class="o-grid">
+      <form id="o-form" autocomplete="off">
+        <div class="panel form o-first" role="group" aria-labelledby="o-first-title">
+          <h3 id="o-first-title">Where and which documents</h3>
+          <div class="field">
+            <label class="label" for="o-folder">Save into</label>
+            <span class="folder-row">
+              <input id="o-folder" type="text" aria-describedby="o-folder-full" readonly>
+              <button id="o-choose" type="button" aria-label="Change save folder">Change…</button>
+            </span>
+            <span id="o-folder-full" class="hint folder-full"></span>
+          </div>
+          <div class="check-row">
+            <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
+            <button id="o-pick" type="button">Choose documents</button>
+          </div>
+          <p id="o-all-hint" class="hint" hidden>Pick fewer with Choose documents, or uncheck this to paste links. Company documents and other workspaces (branches) are under More options.</p>
+          <label id="o-links-field" class="field">
+            <span class="label">Document links</span>
+            <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
+            <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape, and CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in them.</span>
+          </label>
+          <details id="o-more" class="more">
+            <summary>More options<span id="o-more-changed" class="changed"></span></summary>
+            <div class="group">
+              <div id="o-company-field" hidden>
+                <label class="check"><input id="o-company" type="checkbox" aria-describedby="o-company-hint"> Also documents my company or school owns</label>
+                <details class="why"><summary><span id="o-company-hint" class="hint">Ask first whether you may keep copies.</span></summary><p class="hint">Adds the documents they own that you can open, but not those shared from other people’s own accounts. It also adds the time to save them.</p></details>
+                <div class="pair"><label for="o-address">Onshape address</label>
+                  <input id="o-address" type="text" aria-describedby="o-address-hint" autocomplete="off" spellcheck="false" placeholder="cad.onshape.com"></div>
+                <p id="o-address-hint" class="hint">Only if your company or school has its own, like name.onshape.com.</p>
+              </div>
+              <div id="o-workspaces-field" hidden>
+                <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces (branches)</label>
+                <p id="o-workspaces-hint" class="hint">Saved last, and takes longer.</p>
+              </div>
+              <div class="pair"><label for="o-versions">Named versions</label>
+                <select id="o-versions" aria-describedby="o-versions-hint">
+                  <option value="" selected>None</option>
+                  <option value="3">Last 3 of each document</option>
+                  <option value="all">All of them</option>
+                </select></div>
+              <details class="why"><summary><span id="o-versions-hint" class="hint">Saved last, and takes longer.</span></summary><p class="hint">Saves the STEP files, drawings, studios, and uploaded files of each version (no feature histories), as fast as Onshape’s limits allow.</p></details>
+            </div>
+          </details>
+          <p class="hint o-narrow">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
+        </div>
+        <!-- These two stand beside the first card while More options is open. -->
+        <div id="o-files-card" class="panel form group o-card" role="group" aria-labelledby="o-files-title">
+          <h3 id="o-files-title">Which files</h3>
+          <p class="hint">Each extra format or configuration is one more conversion, which Onshape limits.</p>
+          <div class="pair"><label class="check"><input id="o-step" type="checkbox" aria-describedby="o-shape-formats-hint" checked> Shapes as</label>
+            <select id="o-shape-formats" aria-label="Shape files">
+              <option value="step" selected>STEP</option>
+              <option value="step,parasolid">STEP and Parasolid</option>
+            </select></div>
+          <p id="o-shape-formats-hint" class="hint">Many design programs read Parasolid (.x_t) files.</p>
+          <div id="o-step-field">
+            <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Every configuration</label>
+            <details class="why"><summary><span id="o-configurations-hint" class="hint">One more STEP file for each different shape.</span></summary><p class="hint">Takes the lists and checkboxes of a configuration, at most 50 for each tab. These shapes are never saved as Parasolid.</p></details>
+          </div>
+          <div class="pair"><label class="check"><input id="o-drawings" type="checkbox" aria-describedby="o-drawing-formats-hint" checked> Drawings as</label>
+            <select id="o-drawing-formats" aria-label="Drawing files">
+              <option value="pdf" selected>PDF</option>
+              <option value="pdf,dwg">PDF and DWG</option>
+              <option value="pdf,dxf">PDF and DXF</option>
+              <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
+            </select></div>
+          <p id="o-drawing-formats-hint" class="hint">DWG and DXF let you work on a drawing further.</p>
+        </div>
+        <div id="o-pace-card" class="panel form group o-card" role="group" aria-labelledby="o-pace-title">
+          <h3 id="o-pace-title">Folders and pace</h3>
+          <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
+          <details class="why"><summary><span id="o-folders-hint" class="hint">Gives each document its own folder, and never moves a saved file.</span></summary><p class="hint">When you save all your documents, their folders go inside folders like yours in Onshape.</p></details>
+          <div class="pair"><label for="o-pace">Speed</label>
+            <select id="o-pace">
+              <option value="normal" selected>Normal (every 2 seconds)</option>
+              <option value="slow">Slower (every 6 seconds)</option>
+            </select></div>
+          <label class="check"><input id="o-wait" type="checkbox" checked aria-describedby="o-wait-hint"> Carry on by itself when Onshape allows it again</label>
+          <details class="why"><summary><span id="o-wait-hint" class="hint">Waits as long as Onshape says, for days if needed.</span></summary><p class="hint">Goes on even if you close the browser window, or close the app and open it again later. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p></details>
+        </div>
       </form>
 
       <div id="o-docs" class="panel" role="region" aria-labelledby="o-docs-title" hidden>
@@ -442,6 +446,7 @@
         <p id="c-notes" class="hint" style="white-space: pre-line" hidden></p>
       </div>
 
+      </div>
       <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg" role="status" aria-live="polite" aria-atomic="true"></span></p>
     </section>
   </main>

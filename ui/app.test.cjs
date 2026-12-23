@@ -34,7 +34,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
     return elements.get(id);
   }
   const context = vm.createContext({
-    window: { __TAURI__: { core: { invoke: (cmd, args) => cmd === "onshape_history" ? Promise.resolve(history) : invoke(cmd, args) }, event: { listen } }, scrollTo() {} },
+    window: { __TAURI__: { core: { invoke: (cmd, args) => cmd === "onshape_history" ? Promise.resolve(history) : invoke(cmd, args) }, event: { listen } }, scrollTo() {}, addEventListener(type, fn) { this['on' + type] = fn; } },
     document: { get activeElement() { return elements.get(active); },
       addEventListener(name, fn) {
         (handlers[name] ||= []).push(fn);
@@ -765,7 +765,7 @@ test('All documents I own replaces the links, shows its note, and leaves link re
     a.run("handleEvent({type:'ended', state:'done'})");
   };
   assert.match(html, /id="o-all" type="checkbox"[^>]*> All documents I own/);
-  assert.match(html, /id="o-all-hint" class="hint" hidden>[^<]*several days/);
+  assert.match(html, /id="o-all-hint" class="hint" hidden>[^<]*uncheck this to paste links/);
   a.el('o-links').value = 'https://a';
   a.el('o-folder').value = '/out';
   await submit();
@@ -793,8 +793,8 @@ test('other workspaces are off at first, offered only with all documents, and se
     await new Promise(setImmediate);
     a.run("handleEvent({type:'ended', state:'done'})");
   };
-  assert.match(html, /<div id="o-workspaces-field" hidden>\s*<label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document<\/label>/);
-  assert.match(html, /id="o-workspaces-hint" class="hint">Takes longer and counts against Onshape’s limits/);
+  assert.match(html, /<div id="o-workspaces-field" hidden>\s*<label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces \(branches\)<\/label>/);
+  assert.match(html, /id="o-workspaces-hint" class="hint">Saved last, and takes longer\./);
   assert.doesNotMatch(html, /id="o-workspaces"[^>]*checked/);
   assert.equal(a.el('o-workspaces').checked, false);
   a.el('o-folder').value = '/out';
@@ -821,8 +821,10 @@ test('other workspaces are off at first, offered only with all documents, and se
 
 test('drawing formats and named versions are under More options, and show what goes on', async () => {
   const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
-  const more = html.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
-  for (const text of ['Drawings as', 'Also save named versions']) assert.ok(more.includes('<label class="field">' + text), text);
+  // One line each: the checkbox or the name, and its menu beside it.
+  assert.match(html, /<div class="pair"><label class="check"><input id="o-step"[^>]*> Shapes as<\/label>\s*<select id="o-shape-formats"/);
+  assert.match(html, /<div class="pair"><label class="check"><input id="o-drawings"[^>]*> Drawings as<\/label>\s*<select id="o-drawing-formats"/);
+  assert.match(html, /<div class="pair"><label for="o-versions">Named versions<\/label>\s*<select id="o-versions"/);
   const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, drawingFormats: 'pdf,dxf', versions: 'all' };
   const a = app(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
   await a.run('eventsReady');
@@ -836,7 +838,7 @@ test('named versions are off at first and sent only when chosen', async () => {
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
   const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
   assert.match(html, /<select id="o-versions" aria-describedby="o-versions-hint">\s*<option value="" selected>None<\/option>/);
-  assert.match(html, /id="o-versions-hint" class="hint">[^<]*\(no feature histories\)/);
+  assert.match(html, /id="o-versions-hint" class="hint">[^<]*<\/span><\/summary><p class="hint">[^<]*\(no feature histories\)/);
   const submit = async () => {
     a.el('o-form').submit({ preventDefault() {} });
     await new Promise(setImmediate);
@@ -1375,7 +1377,7 @@ test('Fusion damaged manifest offers repair through update and an unwritable fol
 
 test('Onshape state table shows the right buttons, at most one primary, visible focus, and failure guidance', async t => {
   const back = 'onshape[data-back]';
-  const form = [back, 'o-choose', 'o-pick', 'o-start', 'c-choose', 'o-forget'];
+  const form = [back, 'o-start', 'o-choose', 'o-pick', 'c-choose', 'o-forget'];
   const running = [back, 'o-stop', 'c-choose', 'o-forget'];
   const stopped = [back, 'o-resume', 'o-open', 'o-again', 'c-choose', 'o-forget'];
   const rows = [
@@ -1627,7 +1629,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'f-choose', 'f-start', 'fv-report', 'fv-folder', 'fv-back', 'fv-stop', 'fv-copy'],
-    onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
+    onshape: ['back', 'o-start', 'o-choose', 'o-pick', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -1908,7 +1910,7 @@ test('the line about a wait shows the local date and time, for a job too', () =>
 });
 
 test('the wait hint says how to carry on after closing the app', () => {
-  assert.match(html, /id="o-wait-hint" class="hint">[^<]*even if you close the browser window, or close the app and open it again later/);
+  assert.match(html, /id="o-wait-hint" class="hint">[^<]*<\/span><\/summary><p class="hint">[^<]*even if you close the browser window, or close the app and open it again later/);
   assert.doesNotMatch(html, /same links/);
 });
 
@@ -2885,7 +2887,7 @@ test('progress without a known total says how many items are done and claims no 
 });
 
 test('the note beside the checkbox says which workspaces of each document are saved', () => {
-  assert.match(html, /id="o-all-hint"[^>]*>[^<]*saves? every document you own[^<]*Company documents and other workspaces \(branches\) are under More options/i);
+  assert.match(html, /id="o-all-hint"[^>]*>[^<]*Company documents and other workspaces \(branches\) are under More options/i);
 });
 
 // ---- all documents I own, on the page of a running export and after a restart ----
@@ -3445,8 +3447,8 @@ test('company documents and another address are chosen only with all documents',
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; }, undefined, undefined, storage);
   a.el('o-all').checked = false; // For links, a first-time user unchecks this.
   a.el('o-all').change();
-  assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents owned by my company or school that I can open/);
-  assert.match(html, /id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies, /);
+  assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents my company or school owns/);
+  assert.match(html, /id="o-company-hint" class="hint">Ask first whether you may keep copies\./);
   assert.doesNotMatch(html, /id="o-company"[^>]*checked/);
   const submit = async () => {
     a.el('o-form').submit({ preventDefault() {} });
@@ -3498,20 +3500,29 @@ test('a backup of chosen documents does not say all documents', async () => {
 });
 
 test('the start of an export shows few choices, and the rest is under More options, closed', () => {
-  const form = html.match(/<form id="o-form"[\s\S]*?<\/form>/)[0];
-  const more = form.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
-  assert.match(more, /<summary>More options</);
+  const form = html.slice(html.indexOf('<div id="o-band"'), html.indexOf('</form>'));
+  const from = text => form.indexOf(text);
+  const [start, card] = [from('<details id="o-more"'), from('<div id="o-files-card"')];
+  assert.match(form.slice(start), /^<details id="o-more" class="more">\s*<summary>More options</);
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
-  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-versions', 'o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
+  assert.deepEqual(ids(form.slice(0, start)), ['o-start', 'o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links']);
+  assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-versions']);
+  // The other cards stand beside the first one only while More options is open.
+  const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
+  assert.match(css, /#o-form:has\(#o-more:not\(\[open\]\)\) \.o-card \{ display: none; \}/);
+  assert.equal(form.match(/<div id="o-(?:files|pace)-card" class="[^"]*\bo-card\b/g).length, 2);
+  assert.deepEqual(ids(form.slice(card)), ['o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
 });
 
-test('More options holds four groups with plain headings, and no hint of the start page is longer than two sentences', () => {
-  const more = html.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
-  assert.deepEqual([...more.matchAll(/<fieldset class="group">\s*<legend>([^<]+)<\/legend>/g)].map(m => m[1]),
-    ['Which documents', 'Which files', 'Folders', 'Pace and waiting']);
-  const start = html.slice(html.indexOf('<form id="o-form"'), html.indexOf('</form>'));
+test('the start page has a band and three cards with plain headings, and no hint is longer than two sentences', () => {
+  const start = html.slice(html.indexOf('<div id="o-band"'), html.indexOf('</form>'));
+  assert.deepEqual([...start.matchAll(/<h3 id="[^"]+">([^<]+)<\/h3>/g)].map(m => m[1]),
+    ['Save documents by link', 'Where and which documents', 'Which files', 'Folders and pace']);
+  // The band with Start comes first.
+  assert.ok(start.indexOf('id="o-start"') < start.indexOf('id="o-first-title"'));
+  // The limit on conversions is said once for all formats.
+  assert.equal(start.match(/one more conversion/g).length, 1);
   const hints = [...start.matchAll(/<(p|span)\b[^>]*class="hint"[^>]*>([^<]*)<\/\1>/g)].map(m => m[2]);
   assert.ok(hints.length >= 12);
   for (const hint of hints) {
@@ -3577,7 +3588,7 @@ test('an option that does not apply is hidden, not greyed out, and keeps its val
     a.el('o-drawings').checked = on;
     changed();
     assert.equal(a.el('o-step-field').hidden, !on);
-    assert.equal(a.el('o-drawings-field').hidden, !on);
+    for (const id of ['o-shape-formats', 'o-drawing-formats']) assert.equal(a.el(id).hidden, !on);
     for (const id of ['o-shape-formats', 'o-drawing-formats', 'o-configurations']) assert.equal(a.el(id).disabled, false);
   }
   assert.equal(a.el('o-shape-formats').value, 'step,parasolid');
@@ -3726,29 +3737,29 @@ test('exports of another program and of the button in Fusion get no Stop', async
 });
 
 test('all documents are checked for somebody who has not exported yet, and only for them', async () => {
-  assert.match(html, /<p id="o-owned" class="hint" hidden>Choose documents counts them after you sign in/);
   const opens = storage => startForm(undefined, storage).a; // As the scripts leave it.
   const first = opens(new Map());
   assert.equal(first.el('o-all').checked, true);
   assert.equal(first.el('o-links-field').hidden, true);
-  assert.equal(first.el('o-owned').hidden, false);
+  assert.equal(first.el('o-band-title').textContent, 'Save all your documents');
+  assert.equal(first.el('o-count').textContent, 'Counted after you sign in');
   // Some documents were left out last time: the next Start must not take all of them.
   const before = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, skipDocuments: ['a'] };
   const later = opens(new Map([['onshape-requests', JSON.stringify([before])]]));
   assert.equal(later.el('o-all').checked, false);
   assert.equal(later.el('o-links-field').hidden, false);
-  assert.equal(later.el('o-owned').hidden, true);
+  assert.equal(later.el('o-band-title').textContent, 'Save documents by link');
 });
 
-test('the number of documents and a rough time stand beside All documents once they were counted', async () => {
+test('the number of documents and a rough time stand in the band once they were counted', async () => {
   const storage = new Map();
   const { a, changed } = startForm(undefined, storage);
   a.el('o-all').checked = true;
   a.el('o-all').change();
-  const text = () => a.el('o-owned').textContent;
-  assert.match(text(), /^Choose documents counts them after you sign in.* To paste links instead, uncheck this\.$/);
+  const text = () => a.el('o-count').textContent + ' | ' + a.el('o-owned').textContent;
+  assert.match(text(), /^Counted after you sign in \| A large account can take several days\. /);
   a.run('rememberOwned(formRequest(true), 187)');
-  assert.match(text(), /^187 documents, counted .+: roughly 8 hours for all shapes, and 12 days for all feature histories\. To pick fewer, use Choose documents\. To paste links instead, uncheck this\.$/);
+  assert.match(text(), /^187 documents \| Roughly 8 hours for all shapes, and 12 days for all feature histories\. Counted .+\.$/);
   // Without carrying on after Onshape's breaks, no time is promised for the histories.
   a.el('o-wait').checked = false;
   changed();
@@ -3767,11 +3778,53 @@ test('the number of documents and a rough time stand beside All documents once t
   assert.match(text(), /^187 documents/);
   // Few documents need no break, and one is not many.
   a.run('rememberOwned(formRequest(true), 1)');
-  assert.match(text(), /^1 document, counted .+: roughly 5 minutes\. /);
+  assert.match(text(), /^1 document \| Roughly 5 minutes\. Counted /);
   // Damaged data counts as nothing known.
   storage.set('onshape-owned', '{');
   changed();
-  assert.match(text(), /^Choose documents counts them/);
+  assert.match(text(), /^Counted after you sign in/);
+});
+
+test('the band says what will be saved, and counts pasted links', () => {
+  const { a, changed } = startForm();
+  const what = () => a.el('o-band-what').textContent;
+  changed();
+  assert.equal(what(), 'You get feature histories, STEP files, drawings as PDF, studios, and uploaded files.');
+  a.el('o-shape-formats').value = 'step,parasolid';
+  a.el('o-drawings').checked = false;
+  a.el('o-versions').value = 'all';
+  a.el('o-configurations').checked = true;
+  a.el('o-files-card').change();
+  assert.equal(what(), 'You get feature histories, STEP files, Parasolid files, studios, and uploaded files. Also named versions and every configuration.');
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-count').textContent, 'No links yet');
+  a.el('o-links').value = 'https://a\n\nhttps://b';
+  a.el('o-links').input();
+  assert.equal(a.el('o-count').textContent, '2 links');
+});
+
+test('the band shrinks while the options scroll by, and the page does not jump', () => {
+  const { a } = startForm();
+  const band = a.el('o-band'), { window } = a.context;
+  band.style = {};
+  let top = 40;
+  band.getBoundingClientRect = () => ({ top });
+  Object.defineProperty(band, 'offsetHeight', { get: () => band.classList.contains('scrolled') ? 58 : 200 });
+  const scroll = y => { window.scrollY = y; top = Math.max(0, 40 - y); window.onscroll(); };
+  scroll(10);
+  assert.equal(band.classList.contains('scrolled'), false);
+  scroll(300);
+  assert.equal(band.classList.contains('scrolled'), true);
+  assert.equal(band.style.marginBottom, '156px'); // The usual 14, and what the band gave up.
+  window.onresize();
+  assert.equal(band.style.marginBottom, '156px');
+  scroll(0);
+  assert.equal(band.classList.contains('scrolled'), false);
+  assert.equal(band.style.marginBottom, '');
+  // In the grid the band would leave with its own row.
+  assert.ok(html.indexOf('id="o-band"') < html.indexOf('class="o-grid"'));
+  assert.match(html, /<button id="o-start"[^>]* form="o-form"/);
 });
 
 test('an export of all documents keeps their number, and one without some of them does not', async () => {

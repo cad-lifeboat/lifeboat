@@ -755,7 +755,6 @@ function updateScope() {
   $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
-  $('o-owned').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
   refreshOptions();
 }
@@ -815,7 +814,7 @@ $('o-choose').addEventListener('click', async () => {
 });
 
 // An error about the links goes away as soon as they are edited.
-$('o-links').addEventListener('input', () => message($('o-message'), ''));
+$('o-links').addEventListener('input', () => { message($('o-message'), ''); refreshOptions(); });
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
