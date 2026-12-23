@@ -196,7 +196,7 @@
           <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
           <button id="o-pick" type="button">Choose documents</button>
         </div>
-        <p id="o-all-hint" class="hint" hidden>Saves every document you own, which can take several days for a large account, while company documents as well as other workspaces (branches) are left out unless you check their boxes under More options.</p>
+        <p id="o-all-hint" class="hint" hidden>Saves every document you own, which can take several days for a large account. Company documents and other workspaces (branches) are under More options.</p>
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
@@ -212,7 +212,7 @@
               <label class="field">
                 <span class="label">Onshape address</span>
                 <input id="o-address" type="text" aria-describedby="o-address-hint" autocomplete="off" spellcheck="false" placeholder="cad.onshape.com">
-                <span id="o-address-hint" class="hint">Type your company’s or school’s own address, like name.onshape.com, only if you sign in there, and otherwise leave this empty for cad.onshape.com.</span>
+                <span id="o-address-hint" class="hint">Only if you sign in at your company’s or school’s own address, like name.onshape.com.</span>
               </label>
             </div>
             <div id="o-workspaces-field" hidden>
@@ -238,9 +238,9 @@
                   <option value="step,parasolid">STEP and Parasolid</option>
                 </select>
               </label>
-              <p id="o-shape-formats-hint" class="hint">Parasolid (.x_t) files are read by many design programs, and each one takes one more conversion from Onshape’s daily limit.</p>
+              <p id="o-shape-formats-hint" class="hint">Parasolid (.x_t) files are read by many design programs, and each one is one more conversion, which Onshape limits.</p>
               <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Also save every configuration</label>
-              <p id="o-configurations-hint" class="hint">Saves one more STEP file (never Parasolid) for each different shape from the lists and checkboxes of a configuration, at most 50 for each tab, and each try takes one more conversion from Onshape’s daily limit.</p>
+              <p id="o-configurations-hint" class="hint">Saves one more STEP file (never Parasolid) for each different shape from the lists and checkboxes of a configuration, at most 50 for each tab, and each try is one more conversion, which Onshape limits.</p>
             </div>
             <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
             <div id="o-drawings-field">
@@ -252,7 +252,7 @@
                   <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
                 </select>
               </label>
-              <p id="o-drawing-formats-hint" class="hint">DWG and DXF let you work on a drawing further, and each takes one more conversion for each drawing from Onshape’s daily limit.</p>
+              <p id="o-drawing-formats-hint" class="hint">DWG and DXF let you work on a drawing further, and each is one more conversion for every drawing, which Onshape limits.</p>
             </div>
           </fieldset>
           <fieldset class="group">
@@ -277,7 +277,7 @@
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
         </div>
-        <p class="hint">Sign in to Onshape in the Chrome or Edge window that CAD Lifeboat opens, and your password goes only to Onshape.</p>
+        <p class="hint">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
       </form>
 
       <div id="o-docs" class="panel" role="region" aria-labelledby="o-docs-title" hidden>

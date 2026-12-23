@@ -2879,7 +2879,7 @@ test('progress without a known total says how many items are done and claims no 
 });
 
 test('the note beside the checkbox says which workspaces of each document are saved', () => {
-  assert.match(html, /id="o-all-hint"[^>]*>[^<]*other workspaces \(branches\) are left out unless you check their boxes under More options/);
+  assert.match(html, /id="o-all-hint"[^>]*>[^<]*saves? every document you own[^<]*Company documents and other workspaces \(branches\) are under More options/i);
 });
 
 // ---- all documents I own, on the page of a running export and after a restart ----
@@ -3499,7 +3499,7 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-versions', 'o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
 });
 
-test('More options holds four groups with plain headings, and every hint of the start page is one sentence', () => {
+test('More options holds four groups with plain headings, and no hint of the start page is longer than two sentences', () => {
   const more = html.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
   assert.deepEqual([...more.matchAll(/<fieldset class="group">\s*<legend>([^<]+)<\/legend>/g)].map(m => m[1]),
     ['Which documents', 'Which files', 'Folders', 'Pace and waiting']);
@@ -3508,8 +3508,9 @@ test('More options holds four groups with plain headings, and every hint of the 
   assert.ok(hints.length >= 12);
   for (const hint of hints) {
     assert.match(hint, /\.$/, hint);
-    assert.doesNotMatch(hint.replace(/\.x_t|\w+\.onshape\.com/g, ''), /[.!?]\s|[;]/, hint);
-    assert.doesNotMatch(hint, /allowance|translation|\bkinds?\b|tabs with a revision/, hint);
+    const ends = hint.replace(/\.x_t|\w+\.onshape\.com(?!\.$)/g, '').match(/[.!?](\s|$)/g);
+    assert.ok(ends.length <= 2 && !hint.includes(';'), hint);
+    assert.doesNotMatch(hint, /allowance|daily|translation|\bkinds?\b|tabs with a revision/, hint);
   }
 });
 
@@ -3584,12 +3585,16 @@ test('folders count as changed only when they differ from what the output folder
   assert.equal(changed(), ': 1 changed (folders on)');
 });
 
-test('a resumed export and a remembered speed are counted without a touch', async () => {
-  const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, allWorkspaces: true, versions: '3' };
-  const { a } = startForm(async cmd => cmd === 'onshape_unfinished' ? unfinished : {}, new Map([['onshape-pace', 'slow']]));
+test('the form shows and counts every choice of a resumed export, and a remembered speed', async () => {
+  const unfinished = { links: [], outputDir: '/out', step: false, drawings: false, slow: true, waitForAllowance: false, allDocuments: true, allWorkspaces: true, versions: '3' };
+  const { a } = startForm(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
   await a.run('eventsReady');
   await new Promise(setImmediate);
-  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (other workspaces, named versions, slower speed)');
+  for (const id of ['o-step', 'o-drawings', 'o-wait']) assert.equal(a.el(id).checked, false, id);
+  assert.equal(a.el('o-more-changed').textContent, ': 6 changed (other workspaces, named versions, no STEP, no drawings, slower speed, no carrying on)');
+
+  const { changed } = startForm(async () => null, new Map([['onshape-pace', 'slow']]));
+  assert.equal(changed(), ': 1 changed (slower speed)');
 });
 
 // Start and Stop on the Fusion page. `fake` is what the app's side answers, changed by a test.
