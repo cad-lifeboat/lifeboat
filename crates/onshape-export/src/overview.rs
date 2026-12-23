@@ -231,6 +231,8 @@ pub(crate) struct Report<'a> {
     /// The most items between two breaks, and the items done at the last one.
     round: usize,
     at_break: usize,
+    /// Long breaks in the current round.
+    breaks: usize,
     sent: Option<Duration>,
     /// The history has lines that were not kept for the next start yet.
     unkept: bool,
@@ -296,6 +298,7 @@ impl Default for Report<'_> {
             period: None,
             round: 0,
             at_break: 0,
+            breaks: 0,
             sent: None,
             unkept: false,
             wait_began: 0,
@@ -371,8 +374,13 @@ impl<'a> Report<'a> {
         }
         self.started = Some(now);
         self.waited = Duration::ZERO;
+        // Breaks of the first round say nothing about those of the histories.
         self.worked_items = 0;
         self.at_break = 0;
+        self.breaks = 0;
+        self.round = 0;
+        self.period = None;
+        self.per_round = None;
         self.time_left(now);
     }
 
@@ -577,7 +585,9 @@ impl<'a> Report<'a> {
         let Some(tally) = self.items.get(document) else {
             return;
         };
+        // One that could not be listed has no tabs, and nothing of it is safe.
         let safe = tally.looked
+            && (tally.failed == 0 || !tally.tabs.is_empty())
             && tally.tabs.iter().all(|tab| {
                 tab.shape || tab.kind == "drawing" || matches!(tab.state, "saved" | "skipped")
             });
@@ -674,7 +684,7 @@ impl<'a> Report<'a> {
         }
         // Without a break so far, its length would be missing from the answer. A run that is
         // short enough to end before one needs no guess.
-        if self.view.waits == 0 && left > self.worked_items {
+        if self.breaks == 0 && left > self.worked_items {
             self.view.eta_after_break = true;
             return;
         }
@@ -815,6 +825,7 @@ impl<'a> Report<'a> {
     /// The first look of a long break, after the short ones did not help.
     pub fn long_break(&mut self, period: Option<Duration>) {
         self.view.waits += 1;
+        self.breaks += 1;
         self.period = period;
         let since = self.worked_items.saturating_sub(self.at_break);
         if since >= 10 {
@@ -1133,7 +1144,9 @@ mod tests {
         assert_eq!(counts(&mut r).0, (1, 2, 0));
         r.item(a, "3", "Sheet", HOUR);
         r.item_done(Ok(true), HOUR);
+        r.long_break(Some(HOUR));
         r.histories(HOUR);
+        assert_eq!((r.breaks, r.period, r.view.waits), (0, None, 1));
         for (document, id) in [(a, "1"), (a, "2"), (b, "4")] {
             r.item(document, id, "Part", HOUR);
             r.item_done(Ok(true), HOUR);

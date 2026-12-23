@@ -184,7 +184,7 @@ pub struct Options {
     pub save_step: bool,
     /// Save the STEP file of every Part Studio, and everything else that Onshape gives out quickly,
     /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
-    /// with `save_step`.
+    /// with `save_step` and `wait_for_allowance`.
     pub shapes_first: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
     pub save_drawings: bool,
@@ -556,7 +556,7 @@ fn export_source(
         hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
-        shapes_first: opts.shapes_first && opts.save_step,
+        shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
         browser_cleanup: opts.browser_cleanup.clone(),
@@ -1092,8 +1092,9 @@ fn export_source(
                     if !told_histories {
                         told_histories = true;
                         report.borrow_mut().histories(clock.monotonic());
+                        show(false);
                         events(Event::Step {
-                            text: "The shapes are saved. Now the histories of the Part Studios follow. Onshape allows only so many of them at a time, so a large account takes days.".into(),
+                            text: "The first round is done. Now the histories of the Part Studios follow. Onshape allows only so many of them at a time, so a large account takes days.".into(),
                         });
                     }
                     item
@@ -1323,64 +1324,78 @@ fn export_source(
                     let known = shapes
                         .get(&link.host, &link.document_id, eid, &mid)
                         .is_some();
-                    let mut limited = false;
+                    let mut waited_for_limit = false;
                     let result = loop {
                         if known {
                             break Ok(false);
                         }
-                        let result =
-                            bundle::save_shape(&mut f, &link, &mid, &name, workspace, &tab, opts);
-                        match result {
+                        let row = |step: Option<resume::StepFile>| resume::Shape {
+                            host: link.host.clone(),
+                            document: link.document_id.clone(),
+                            element: eid.into(),
+                            microversion: mid.clone(),
+                            step,
+                        };
+                        let mut note =
+                            |step: &resume::StepFile| shapes.add(row(Some(step.clone())));
+                        let result = bundle::save_shape(
+                            &mut f, &link, &mid, &name, workspace, &tab, opts, &mut note,
+                        );
+                        let e = match result {
                             Ok(step) => {
-                                let size = step.as_ref().map(|step| step.size);
-                                if let Some(step) = &step {
-                                    events(Event::Saved {
+                                match &step {
+                                    Some(step) => events(Event::Saved {
                                         path: bundle::display_path(&step.path),
-                                    });
+                                    }),
+                                    None => shapes.add(row(None))?,
                                 }
-                                shapes.add(resume::Shape {
-                                    host: link.host.clone(),
-                                    document: link.document_id.clone(),
-                                    element: eid.into(),
-                                    microversion: mid.clone(),
-                                    step,
-                                })?;
+                                // One without parts says nothing about translations.
+                                if step.is_some() {
+                                    own_limits = 0;
+                                }
                                 item_log(
                                     &mut log.borrow_mut(),
                                     clock,
                                     identity,
                                     "shape",
-                                    size,
+                                    step.map(|step| step.size),
                                     started,
                                 )?;
+                                refused_items.clear();
                                 break Ok(true);
                             }
-                            Err(e) => {
-                                f.check()?;
-                                let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
-                                let broken = disk::halt_reason(&e).or(gone).or_else(|| {
-                                    (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
-                                });
-                                if let Some(reason) = broken {
-                                    name_failure(&mut log.borrow_mut(), events, names, reason);
-                                    return Err(if gone.is_some() { e } else { reason.to_owned() });
-                                }
-                                if fetch::ends_run(&e) {
-                                    return Err(e);
-                                }
-                                // The account's limit, not one of this Part Studio.
-                                if fetch::translation_limit(&e)
-                                    && opts.wait_for_allowance
-                                    && !limited
-                                    && !f.session_works()?
-                                {
-                                    limited = true;
-                                    f.wait_for_limit()?;
-                                    continue;
-                                }
+                            Err(e) => e,
+                        };
+                        f.check()?;
+                        let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+                        let broken = disk::halt_reason(&e).or(gone).or_else(|| {
+                            (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
+                        });
+                        if let Some(reason) = broken {
+                            name_failure(&mut log.borrow_mut(), events, names, reason);
+                            return Err(if gone.is_some() { e } else { reason.to_owned() });
+                        }
+                        if fetch::ends_run(&e) {
+                            return Err(e);
+                        }
+                        // The same rules as for a whole tab below: one limit can be that of the
+                        // item, a second one in a row is the account's.
+                        if fetch::translation_limit(&e) {
+                            if f.session_works()? && (waited_for_limit || own_limits == 0) {
+                                own_limits += 1;
                                 break Err(e);
                             }
+                            waited_for_limit = true;
+                            f.wait_for_limit()?;
+                            continue;
                         }
+                        let reason = refusal_reason(&tab, &e);
+                        if refused_items.another_try(&e, &reason) {
+                            f.wait_after_refusals(&e)?;
+                            continue;
+                        }
+                        refused_items.stops_run(&mut f, &e, &reason)?;
+                        break Err(e);
                     };
                     // One that failed is tried again with its history, which gives the reason then.
                     report.borrow_mut().shape_done(
@@ -2199,7 +2214,7 @@ fn item_log(
     // the window and the list of failed items give the full reason. Summary text contains counts
     // and fixed states.
     let result = if result.starts_with("summary ")
-        || matches!(result, "saved" | "empty" | "skipped" | "renamed")
+        || matches!(result, "saved" | "shape" | "empty" | "skipped" | "renamed")
     {
         result
     } else {

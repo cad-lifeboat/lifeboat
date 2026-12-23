@@ -2063,6 +2063,11 @@ test('shapes and histories have their own counts, times, and places in the plan'
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'waiting', wait: { kind: 'onshape' }, limits: [LIMIT], history: [{ at: 1, what: 'shape', name: 'Gear' }] });
   assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
   assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
+  // Nothing is called safe while a shape is missing.
+  send({ ...VIEW, shapes: { ...shapes, saved: 311, done: true } });
+  assert.doesNotMatch(text('r-why'), /safe/);
+  assert.equal(text('r-shapes-time'), 'The rest is tried again with the history');
+  send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, history: [{ at: 1, what: 'shape', name: 'Gear' }] });
   assert.match(a.el('r-history').children[0].children[1].textContent, /Saved the shape of Gear/);
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
   assert.ok(!shown('r-shapes-row') && !shown('r-time'));

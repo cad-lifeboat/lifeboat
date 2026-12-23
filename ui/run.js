@@ -97,7 +97,7 @@ function runWords(view) {
   const check = view.check;
   const checked = check && check.files ? ' Saved files: ' + checkResult(check) + (check.not_right ? '; those were saved once more.' : '.') : '';
   // After the first round, a wait costs no shape any more.
-  const safe = view.shapes?.done ? ' The shapes are safe already.' : '';
+  const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
   const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '');
   switch (view.state) {
     case 'sign_in':
@@ -124,7 +124,7 @@ function runWords(view) {
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       if (view.shapes) {
         const slow = 'Onshape allows only so many of them at a time, so a large account takes days.';
-        if (view.shapes.done) return ['Saving the histories', 'The shapes are safe already. Now come the histories: ' + slow + ' CAD Lifeboat goes on by itself.'];
+        if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + ' CAD Lifeboat goes on by itself.'];
         return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow];
       }
       return ['Saving your documents', 'CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
@@ -438,7 +438,7 @@ function renderRun(view) {
   $('r-history-time').hidden = !shapes || view.step === 'check';
   if (shapes) {
     setText('r-shapes', count(shapes.saved));
-    setText('r-shapes-time', first ? shapes.eta ? range(shapes.eta) : 'I’ll know after the first 10 shapes.' : 'This round is done');
+    setText('r-shapes-time', first ? shapes.eta ? range(shapes.eta) : 'I’ll know after the first 10 shapes.' : shapes.saved === total ? 'This round is done' : 'The rest is tried again with the history');
     setText('r-history-time', timeLeft(view));
   }
   $('r-time').hidden = ended || shapes || view.step === 'check';

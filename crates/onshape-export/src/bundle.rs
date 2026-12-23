@@ -334,7 +334,9 @@ fn measure(f: &Fetcher<'_>, file: &mut std::fs::File) -> Result<(u64, u32), Stri
 }
 
 /// Saves only the STEP file of a Part Studio. None of its requests is of a kind that takes hours to
-/// come back, so all shapes of an account can be saved before the first history.
+/// come back, so all shapes of an account can be saved before the first history. `note` keeps where
+/// the file goes.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_shape(
     f: &mut Fetcher<'_>,
     link: &Link,
@@ -343,6 +345,7 @@ pub(crate) fn save_shape(
     workspace: Option<&str>,
     tab_row: &Value,
     opts: &Options,
+    note: &mut dyn FnMut(&resume::StepFile) -> Result<(), String>,
 ) -> Result<Option<resume::StepFile>, String> {
     let did = &link.document_id;
     let eid = tab_row["id"]
@@ -375,8 +378,12 @@ pub(crate) fn save_shape(
     let mut pending = export_step(f, link, eid, &path)?;
     still_at(f, link, mid)?;
     let (size, crc32) = measure(f, pending.file())?;
-    pending.commit_new(&path).map_err(save_error)?;
-    Ok(Some(resume::StepFile { path, size, crc32 }))
+    let step = resume::StepFile { path, size, crc32 };
+    // Noted first: a stop in between leaves a note without a file, which counts for nothing. A file
+    // without a note would be downloaded again.
+    note(&step)?;
+    pending.commit_new(&step.path).map_err(save_error)?;
+    Ok(Some(step))
 }
 
 /// A copy of the shape saved before, or None when the file is not what was saved.

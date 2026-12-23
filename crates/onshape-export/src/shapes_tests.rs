@@ -15,6 +15,8 @@ struct Account<'a> {
     asked: Vec<String>,
     since: Option<Duration>,
     used: u64,
+    /// Until then, every STEP export is refused for the whole account, in its answer.
+    no_steps_before: Duration,
     /// Histories that were given out.
     given: usize,
     /// The app is closed at this history.
@@ -28,6 +30,7 @@ impl<'a> Account<'a> {
             asked: Vec::new(),
             since: None,
             used: 0,
+            no_steps_before: Duration::ZERO,
             given: 0,
             closed_at: None,
             cancel: Arc::default(),
@@ -104,6 +107,8 @@ impl Transport for Account<'_> {
             ])
         } else if path.starts_with("/parts/") && path.ends_with("/none") {
             json!([])
+        } else if path.ends_with("/export/step") && self.clock.monotonic() < self.no_steps_before {
+            json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else if path.starts_with("/drawings/") {
@@ -236,6 +241,25 @@ fn every_shape_and_drawing_is_saved_before_the_first_history() {
         .all(|d| d.state == "shape" || d.state == "now"));
     let end = run.views.last().unwrap();
     assert_eq!((end.state, end.saved), ("finished", DOCUMENTS));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
+    let dir = tmp_dir("shapes-limit");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.no_steps_before = clock.monotonic() + HOUR;
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    // The first refusal is taken for one of that Part Studio, the second for the account's.
+    let history = account.asked.iter().position(|p| p.ends_with("/features"));
+    let before = &account.asked[..history.unwrap()];
+    let steps = before.iter().filter(|p| p.ends_with("/externaldata/step"));
+    assert_eq!(steps.count(), DOCUMENTS - 1);
+    assert!(account.count("/export/step") <= DOCUMENTS + 4);
+    assert_complete(&dir);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
