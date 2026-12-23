@@ -1288,6 +1288,9 @@ fn export_source(
                     item
                 } else if let Some(item) = found.workspace_drawings.pop_front() {
                     item
+                } else if let Some(item) = found.failed_shapes.pop_front() {
+                    second_try = true;
+                    item
                 } else if let Some(job) = formats.pop() {
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
@@ -1304,9 +1307,6 @@ fn export_source(
                     formats.save(&mut lent, job)?;
                     show(true);
                     continue;
-                } else if let Some(item) = found.failed_shapes.pop_front() {
-                    second_try = true;
-                    item
                 } else if let Some(item) = found.definitions.pop_front() {
                     let Some(step) = definitions.wanted(&item, &state) else {
                         continue;

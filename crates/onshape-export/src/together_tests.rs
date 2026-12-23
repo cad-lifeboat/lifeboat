@@ -105,6 +105,10 @@ fn a_folder_of_an_older_version_goes_on_without_fetching_anything_again() {
 #[derive(Default)]
 struct Everything {
     asked: Vec<String>,
+    /// Lists of parts, DWG and DXF files, and the files of older versions are all refused.
+    refuse_extras: bool,
+    /// How long the last run waited, by its clock.
+    waited: Duration,
 }
 
 impl Transport for Everything {
@@ -129,11 +133,18 @@ impl Transport for Everything {
         let format = body.as_ref().and_then(|body| body["formatName"].as_str());
         let format = format.unwrap_or("").to_ascii_lowercase();
         let drawing = path.starts_with("/drawings/");
+        let parts = path.starts_with("/assemblies/") && !path.ends_with("/translations");
+        let older = path.contains("/v/")
+            && (path.ends_with("/export/step") || path.ends_with("/translations"));
+        let other_format = drawing && matches!(format.as_str(), "dwg" | "dxf");
         self.asked.push(if drawing {
             format!("{path} {format}")
         } else {
             path.to_owned()
         });
+        if self.refuse_extras && (parts || older || other_format) {
+            return answer(400, String::new(), None).unwrap();
+        }
         let row = |id: &str, name: &str, day: u8, mid: &str| json!({"id": id, "name": name, "createdAt": format!("2026-01-0{day}T00:00:00Z"), "microversion": mid});
         let done = |id: &str| json!({"requestState": "DONE", "resultExternalDataIds": [id]});
         let value = if path == "/users/sessioninfo" {
@@ -201,7 +212,11 @@ fn run_everything(dir: &Path, account: &mut Everything) -> Summary {
     opts.named_versions = NamedVersions::All;
     let clock = TestClock::new();
     account.asked.clear();
-    export_all_with_transport(&opts, &|_| {}, Arc::default(), account, &clock, &|_| true).unwrap()
+    let summary =
+        export_all_with_transport(&opts, &|_| {}, Arc::default(), account, &clock, &|_| true)
+            .unwrap();
+    account.waited = clock.now().duration_since(UNIX_EPOCH).unwrap();
+    summary
 }
 
 const EVERY_FILE: [&str; 12] = [
@@ -281,6 +296,57 @@ fn everything_goes_into_the_folder_of_its_document_and_is_checked_and_listed() {
         gone.map(|file| Path::new("Doc").join(file))
             .into_iter()
             .collect()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_current_state_comes_first_then_the_extras_and_then_the_histories() {
+    let dir = tmp_dir("together-order");
+    let mut account = Everything::default();
+    run_everything(&dir, &mut account);
+    let current = |path: &String| !path.contains("/v/");
+    let shape_drawing_or_file = |path: &String| {
+        current(path)
+            && (path.ends_with("/export/step")
+                || (path.starts_with("/assemblies/") && path.ends_with("/translations"))
+                || path.ends_with(" pdf")
+                || path.starts_with("/blobelements/"))
+    };
+    let extra = |path: &String| {
+        (path.starts_with("/assemblies/") && !path.ends_with("/translations"))
+            || path.ends_with(" dwg")
+            || path.ends_with(" dxf")
+            || path.contains("/v/")
+    };
+    let history = |path: &String| path.ends_with("/features");
+    let asked = &account.asked;
+    let last_first = asked.iter().rposition(shape_drawing_or_file).unwrap();
+    let first_extra = asked.iter().position(extra).unwrap();
+    let last_extra = asked.iter().rposition(extra).unwrap();
+    let first_history = asked.iter().position(history).unwrap();
+    assert!(last_first < first_extra, "{asked:?}");
+    assert!(last_extra < first_history, "{asked:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn refused_extras_do_not_hold_up_the_histories() {
+    let dir = tmp_dir("together-refused");
+    let mut account = Everything {
+        refuse_extras: true,
+        ..Everything::default()
+    };
+    let summary = run_everything(&dir, &mut account);
+    // DWG, DXF, and the three files of the older version. A list of parts is never a failure.
+    assert_eq!(summary.failed, 5);
+    assert!(summary.halted.is_none(), "{:?}", summary.halted);
+    assert!(account.asked.iter().any(|path| path.ends_with("/features")));
+    assert!(dir.join("out/Doc/Gear.onshape-bundle").is_file());
+    assert!(
+        account.waited < Duration::from_secs(3600),
+        "{:?}",
+        account.waited
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
