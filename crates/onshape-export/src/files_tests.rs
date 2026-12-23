@@ -318,8 +318,8 @@ fn a_document_with_only_other_tabs_finishes_and_counts_them() {
     server.tabs = vec![
         json!({"id": "a", "name": "Private", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"}),
         json!({"id": "b", "name": "Private", "elementType": "DRAWING"}),
-        json!({"id": "c", "name": "Private", "elementType": "VARIABLESTUDIO"}),
-        json!({"id": "d", "name": "Private", "elementType": "FEATURESTUDIO"}),
+        json!({"id": "c", "name": "Private", "elementType": "PUBLICATION"}),
+        json!({"id": "d", "name": "Private", "elementType": "BILLOFMATERIALS"}),
         json!({"id": "e", "name": "Private", "elementType": "New;kind\t=1"}),
         json!({"id": "f", "name": "Private"}),
     ];
@@ -331,11 +331,11 @@ fn a_document_with_only_other_tabs_finishes_and_counts_them() {
     assert_eq!((summary.saved, summary.failed), (0, 0));
     assert!(summary.halted.is_none());
     let expected: BTreeMap<String, usize> = [
+        ("bill_of_materials".to_owned(), 1),
         ("drawing".to_owned(), 2),
-        ("feature_studio".to_owned(), 1),
         ("newkind1".to_owned(), 1),
+        ("publication".to_owned(), 1),
         ("unknown".to_owned(), 1),
-        ("variable_studio".to_owned(), 1),
     ]
     .into();
     assert_eq!(summary.not_saved, expected);
@@ -345,7 +345,7 @@ fn a_document_with_only_other_tabs_finishes_and_counts_them() {
     ));
     let log = std::fs::read_to_string(out.join("lifeboat-onshape.log")).unwrap();
     assert!(log.contains(
-        ";not_saved=drawing:2,feature_studio:1,newkind1:1,unknown:1,variable_studio:1;finished\t"
+        ";not_saved=bill_of_materials:1,drawing:2,newkind1:1,publication:1,unknown:1;finished\t"
     ));
     assert!(!log.contains("Private"));
     assert!(saved_names(&out).is_empty());
@@ -376,7 +376,7 @@ fn a_link_to_one_file_saves_only_that_file() {
     ]);
     server
         .tabs
-        .push(json!({"id": tab_id(2), "name": "Notes", "elementType": "FEATURESTUDIO"}));
+        .push(json!({"id": tab_id(2), "name": "Notes", "elementType": "BILLOFMATERIALS"}));
     let to = |n: usize| format!("{}/e/{}", link(), tab_id(n));
     let (summary, _) = run(&[to(1)], &options(&out), &mut server);
     assert_eq!((summary.saved, summary.failed), (1, 0));

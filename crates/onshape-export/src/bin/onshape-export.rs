@@ -95,7 +95,7 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
 --versions N|all also saves the named versions of each document, the newest N or all: their
-STEP files, drawings, and uploaded files, after everything current, and before the histories.
+STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
 No histories of versions are saved: they use up Onshape's slow limits.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.

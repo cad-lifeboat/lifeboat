@@ -1,5 +1,5 @@
-//! Named versions: the STEP files, drawings, and uploaded files of the versions a person named,
-//! saved after the current state of every document and before the histories. No histories of
+//! Named versions: the STEP files, drawings, studios, and uploaded files of the versions a person
+//! named, saved after the current state of every document and before the histories. No histories of
 //! versions: those requests have the slowest limits.
 //!
 //! Version files are never in the progress file, so renames and the check at the end of an export
@@ -96,12 +96,13 @@ impl Tab {
         json!({"id": self.element, "name": self.name, "elementType": self.kind, "dataType": self.data_type})
     }
 
-    /// Part Studios, assemblies, uploaded files, and then drawings.
+    /// Part Studios, assemblies, uploaded files, drawings, and then studios.
     fn order(&self) -> u8 {
         match self.kind.as_str() {
             "PARTSTUDIO" => 0,
             "ASSEMBLY" => 1,
             "BLOB" => 2,
+            kind if studios::is_studio_kind(kind) => 4,
             _ => 3,
         }
     }
@@ -150,7 +151,7 @@ pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
                         microversion: revision.clone(),
                         path: tab.file?,
                         size: tab.size,
-                        uploaded: tab.kind == "BLOB",
+                        uploaded: tab.kind == "BLOB" || studios::is_studio_kind(&tab.kind),
                     })
                 })
         })
@@ -564,6 +565,9 @@ impl Saver {
                         files::version_file_name(document, &version.name, &tab.name);
                     let extension = extension.as_deref();
                     Some(files::save_as(f, &link, mid, &stem, extension, &listing, opts)?.0)
+                }
+                kind if studios::is_studio_kind(kind) => {
+                    Some(studios::save_as(f, &link, mid, &stem, &listing, opts)?)
                 }
                 _ => Some(drawing::save_as(f, &link, mid, &stem, &listing, opts)?),
             };

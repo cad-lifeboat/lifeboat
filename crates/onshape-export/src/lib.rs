@@ -33,6 +33,7 @@ mod named_versions;
 pub mod overview;
 mod parts;
 mod run_log;
+mod studios;
 mod summary_page;
 mod text;
 pub use text::join_list;
@@ -808,6 +809,7 @@ fn export_source(
         loaded = true;
         let mut definitions = definitions::Definitions::load(opts.state_file.as_deref());
         let mut told_histories = false;
+        let mut refused_studios = studios::Refused::default();
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
         let mut versions = named_versions::Saver::new(opts);
@@ -1298,6 +1300,8 @@ fn export_source(
                 } else if let Some(item) = found.failed_shapes.pop_front() {
                     second_try = true;
                     item
+                } else if let Some(item) = found.studios.pop_front() {
+                    item
                 } else if let Some(job) = formats.pop() {
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
@@ -1578,7 +1582,7 @@ fn export_source(
                 let total = (last_host && to_look.is_empty()).then_some(found.count);
                 if !told_total && total.is_some_and(|total| total - done > 200) {
                     told_total = true;
-                    events(Event::Step { text: format!("Found {} Part Studios, assemblies, drawings, and uploaded files. Onshape limits how many requests an account can make per day; {}", found.count, if opts.wait_for_allowance { "a run this size may wait for Onshape and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
+                    events(Event::Step { text: format!("Found {} Part Studios, assemblies, drawings, Feature Studios, Variable Studios, and uploaded files. Onshape limits how many requests an account can make per day; {}", found.count, if opts.wait_for_allowance { "a run this size may wait for Onshape and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
                 }
                 done += 1;
                 let Item {
@@ -1607,7 +1611,8 @@ fn export_source(
                     current_host.clone_from(&link.host);
                 }
                 let started = clock.now();
-                let uploaded = tab["elementType"] == "BLOB";
+                // A studio is recorded like an uploaded file: only its size is ever checked.
+                let uploaded = tab["elementType"] == "BLOB" || studios::is_studio(&tab);
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
                 let address = address(&link, eid);
@@ -1919,6 +1924,15 @@ fn export_source(
                                 drawing::save(&mut f, &link, &mid, &name, workspace, &tab, at)
                                     .map(Some),
                             ),
+                            Ok(_) if studios::is_studio(&tab) => {
+                                let tab_name = tab["name"].as_str().unwrap_or("Studio");
+                                let stem = folders::stem(at.own_folder, &name, workspace, tab_name);
+                                Some(
+                                    refused_studios
+                                        .save(&mut f, &link, &mid, &stem, &tab, at)
+                                        .map(Some),
+                                )
+                            }
                             Ok(_) => None,
                         };
                         let result = if let Some(saved) = single {
@@ -2000,6 +2014,7 @@ fn export_source(
                                 continue;
                             }
                             if opts.wait_for_allowance
+                                && !studios::is_studio(&tab)
                                 && !fetch::ends_run(e)
                                 && disk::halt_reason(e).is_none()
                                 && disk::writable(&opts.out_dir)
@@ -2143,7 +2158,10 @@ fn export_source(
                             let mark = document_info::Mark::Failed(e.clone());
                             about.mark(&link, &listed_mid, eid, mark);
                             let reason = refusal_reason(&tab, &e);
-                            if refused_items.stops_run(&mut f, &e, &reason)? {
+                            // Studios are given up on by themselves: see `studios::Refused`.
+                            if !studios::is_studio(&tab)
+                                && refused_items.stops_run(&mut f, &e, &reason)?
+                            {
                                 let plain = refused_text(&e);
                                 halt_code = HaltCode::refusal(&e);
                                 summary.halted = Some(plain.clone());
@@ -2413,6 +2431,8 @@ struct Found {
     workspace_drawings: VecDeque<Item>,
     /// Part Studios whose shape was not saved at the first try: before the first history.
     failed_shapes: VecDeque<Item>,
+    /// Feature Studios and Variable Studios: after all shapes, drawings, and files.
+    studios: VecDeque<Item>,
     /// Saved assemblies whose list of parts may be missing: before the first history.
     definitions: VecDeque<Item>,
     /// Saved tabs whose part properties may be missing: before the first history.
@@ -2502,6 +2522,8 @@ impl Found {
             _ if drawing::is_drawing(&item.tab) => "drawing",
             Some("ASSEMBLY") => "assembly",
             Some("BLOB") => "file",
+            Some("FEATURESTUDIO") => "feature_studio",
+            Some("VARIABLESTUDIO") => "variable_studio",
             _ => "part_studio",
         };
         let link = &item.document.link;
@@ -2524,6 +2546,8 @@ impl Found {
             } else {
                 self.drawings.push_back(item);
             }
+        } else if studios::is_studio(&item.tab) {
+            self.studios.push_back(item);
         } else {
             self.models.push_back(item);
         }
@@ -2780,6 +2804,7 @@ fn list_elements(
             ["PARTSTUDIO", "ASSEMBLY", "BLOB"]
                 .iter()
                 .any(|kind| t["elementType"] == *kind)
+                || studios::is_studio(t)
                 || drawing::is_drawing(t)
         });
     if let Some(e) = &link.element_id {
@@ -2793,7 +2818,7 @@ fn list_elements(
         }
         let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
         if selected.is_empty() {
-            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, drawing, or uploaded file tab instead.".into());
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab instead.".into());
         }
         return Ok((selected, Vec::new()));
     }
@@ -3185,6 +3210,8 @@ mod random_unattended_tests;
 mod right_now_tests;
 #[cfg(test)]
 mod shapes_tests;
+#[cfg(test)]
+mod studios_tests;
 #[cfg(test)]
 mod unattended_tests;
 

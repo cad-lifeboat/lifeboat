@@ -17,7 +17,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
 | `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
 | `--versions N\|all` | Also saves the named versions of each document: the newest `N` of them, or all. See [Named versions](#named-versions). Off by default. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, studios, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
@@ -86,7 +86,9 @@ exports them. It cannot be combined with links or `--links-file`.
 - Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
   what is saved and pick up new documents.
 - Each run reads the list and the folders first. Then it asks about one document, two requests, saves its Part Studios,
-  assemblies, and uploaded files, and goes on with the next document. Drawings come last. What is saved stays saved when a
+  assemblies, and uploaded files, and goes on with the next document. Drawings come after all documents, then Feature
+  Studios (`<document> - <tab>.fs`, the code as Onshape has it) and Variable Studios (`<document> - <tab>.variables.json`),
+  then the histories of an export that saves shapes first. What is saved stays saved when a
   run ends early. A large account can take several days of Onshape's daily allowance: use `--wait-for-allowance` for one.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
@@ -105,7 +107,7 @@ still name all your documents.
 
 `--versions 3` or `--versions all` also saves the versions you named. The automatic `Start` version is left out.
 
-- Saved of each version: the STEP files of its Part Studios and assemblies, its drawings as PDF, and its uploaded files.
+- Saved of each version: the STEP files of its Part Studios and assemblies, its drawings as PDF, its Feature Studios and Variable Studios, and its uploaded files.
   No feature histories and no `.onshape-bundle` files: histories use up Onshape's slow limits.
 - They come after everything current of all documents, and before the histories. Newest version first.
 - The file names say which version they are from: `<document> - <version name> - <tab>`. In sorted folders, they are in
@@ -214,7 +216,8 @@ or opening a browser:
 - no recorded file is missing;
 - each bundle, assembly STEP file, drawing PDF, and uploaded file has the same size as when it was saved. So does each
   DWG, DXF, or ZIP file of a drawing; its size is the only check.
-  This is the only check for uploaded files (PDFs, images, and so on), whatever their name says.
+  This is the only check for uploaded files (PDFs, images, and so on), whatever their name says, and for the `.fs` and
+  `.variables.json` files of studios.
 
 This finds cut-off STEP files. No size is recorded for a STEP file beside a bundle, so damage in the middle of one is not found.
 
@@ -291,7 +294,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
-Use `--state FILE` to skip unchanged assemblies, drawings, and uploaded files too.
+Use `--state FILE` to skip unchanged assemblies, drawings, studios, and uploaded files too.
 
 ## Error reasons
 

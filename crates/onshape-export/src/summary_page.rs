@@ -784,6 +784,8 @@ const BODY: &str = r#"</style>
 <li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>
 <li><b>.csv</b> is a table of parts: <b>parts.csv</b> lists the properties of all parts of a document, and <b>.bom.csv</b> is the parts list of an assembly. A spreadsheet program opens it.</li>
 <li><b>.dwg</b> and <b>.dxf</b> are drawings for working on further. Most 2D design programs open them. Some come in a ZIP file.</li>
+<li><b>.fs</b> is the code of a Feature Studio. A text editor opens it.</li>
+<li><b>.variables.json</b> lists the variables of a Variable Studio. A text editor opens it.</li>
 <li><b>document.json</b> says what a document is: its name, versions, tabs, and more. A text editor opens it.</li>
 <li>Other files are the ones you uploaded. They open with the program you made them for.</li>
 </ul>

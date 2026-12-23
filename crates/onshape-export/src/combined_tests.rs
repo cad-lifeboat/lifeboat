@@ -4,7 +4,7 @@ use super::*;
 use crate::test_support::tmp_dir;
 use std::cell::RefCell;
 
-/// In the account's own list: a drawing, an uploaded file, and a feature studio.
+/// In the account's own list: a drawing, an uploaded file, and a bill of materials.
 const TOP: &str = "0000000000000000000000d1";
 /// Inside the folder: a Part Studio.
 const INNER: &str = "0000000000000000000000d2";
@@ -98,7 +98,7 @@ impl Transport for Account {
             let mut tabs = json!([
                 {"id": "sheet", "name": "Sheet", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
                 {"id": "file", "name": FILE_NAME, "elementType": "BLOB"},
-                {"id": "code", "name": "Code", "elementType": "FEATURESTUDIO"}
+                {"id": "code", "name": "Code", "elementType": "BILLOFMATERIALS"}
             ]);
             if let (true, Some(tabs)) = (self.assembly, tabs.as_array_mut()) {
                 tabs.push(json!({"id": "asm", "name": "Asm", "elementType": "ASSEMBLY"}));
@@ -197,7 +197,7 @@ fn the_allowance_can_run_out_before_any_item_and_the_next_run_repeats_none() {
             .collect();
         // The first item is saved before the second document is looked at: no total is known.
         assert_eq!(totals, [0, 3][..saved], "{limit_at}");
-        assert_eq!(summary.not_saved, not_saved(&["feature_studio"]));
+        assert_eq!(summary.not_saved, not_saved(&["bill_of_materials"]));
         assert!(matches!(
             events.last(),
             Some(Event::Finished { halted: Some("limit"), not_saved, .. }) if not_saved.len() == 1
@@ -253,13 +253,16 @@ fn drawings_turned_off_are_counted_and_saved_by_a_later_run() {
     let mut account = Account::default();
     let (summary, _) = run(&opts, &mut account);
     assert_eq!(counts(&summary), (2, 0, 0));
-    assert_eq!(summary.not_saved, not_saved(&["drawing", "feature_studio"]));
+    assert_eq!(
+        summary.not_saved,
+        not_saved(&["drawing", "bill_of_materials"])
+    );
     assert_eq!(account.count("/drawings/"), 0);
     opts.save_drawings = true;
     let mut account = Account::default();
     let (summary, _) = run(&opts, &mut account);
     assert_eq!(counts(&summary), (1, 2, 0));
-    assert_eq!(summary.not_saved, not_saved(&["feature_studio"]));
+    assert_eq!(summary.not_saved, not_saved(&["bill_of_materials"]));
     assert_eq!(account.items(), [0, 0, 1, 1]);
     assert_all_saved(&dir, 3);
     std::fs::remove_dir_all(dir).unwrap();
