@@ -60,7 +60,7 @@
         </button>
         <button class="card" id="go-onshape" type="button">
           <span class="card-title">Onshape</span>
-          <span class="card-text">Save your Onshape Part Studios, assemblies, drawings, and uploaded files through your browser. Sign in to Onshape to get started.</span>
+          <span class="card-text">Save your Onshape Part Studios, assemblies, drawings, Feature Studios, Variable Studios, and uploaded files through your browser. Sign in to Onshape to get started.</span>
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
@@ -95,6 +95,21 @@
         <div id="f-progress" class="progress" hidden><div class="bar" role="progressbar" aria-label="Installation progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text" aria-live="polite" aria-atomic="true"></span></div>
         <p id="f-call" role="status" aria-live="polite" hidden></p>
         <div id="f-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
+        <div id="f-export" class="panel form" hidden>
+          <h3>Export from here</h3>
+          <div class="field">
+            <label class="label" for="f-folder">Save into</label>
+            <span class="folder-row">
+              <input id="f-folder" type="text" placeholder="No folder chosen yet" readonly>
+              <button id="f-choose" type="button" aria-label="Change the Fusion save folder">Change…</button>
+            </span>
+          </div>
+          <p class="hint">You cannot use Fusion while it exports, and Fusion must stay signed in. Starting again with the same folder carries on.</p>
+          <div class="actions">
+            <button id="f-start" type="button">Start export</button>
+            <span id="f-export-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+          </div>
+        </div>
         <div id="f-done" role="status" aria-live="polite" aria-atomic="true" class="panel success" hidden></div>
         <div id="f-steps" class="panel steps" hidden>
           <h3 id="f-setup-title">Start the exporter in Fusion</h3>
@@ -125,6 +140,7 @@
               <button id="fv-report" class="calm" type="button" hidden>Open the report</button>
               <button id="fv-folder" type="button" hidden>Open the folder</button>
               <button id="fv-back" type="button" hidden>Back to setup</button>
+              <button id="fv-stop" type="button" hidden>Stop after this design</button>
               <button id="fv-copy" type="button">Copy troubleshooting details</button>
             </div>
             <p id="fv-hint" class="hint" hidden></p>
@@ -154,7 +170,7 @@
           <h3 id="fv-plan-title">The plan</h3>
           <ol id="fv-plan" class="r-list" aria-labelledby="fv-plan-title"></ol>
         </div>
-        <div id="fv-foot" class="r-foot"><span>You can leave this page or lock the screen. The export runs in Fusion, so keep Fusion open.</span></div>
+        <div id="fv-foot" class="r-foot"><span id="fv-foot-text">You can leave this page or lock the screen. The export runs in Fusion, so keep Fusion open.</span></div>
       </div>
     </section>
 
@@ -184,7 +200,7 @@
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, and uploaded file in it.</span>
+          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in it.</span>
         </label>
         <details id="o-more" class="more">
           <summary>More options</summary>
@@ -210,6 +226,15 @@
           <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
           <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list. Closing the app is safe. An export that was running goes on when you open it again.</p>
           <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+          <label class="field">Shapes as
+            <select id="o-shape-formats" aria-describedby="o-shape-formats-hint">
+              <option value="step" selected>STEP</option>
+              <option value="step,parasolid">STEP and Parasolid</option>
+            </select>
+          </label>
+          <p id="o-shape-formats-hint" class="hint">Parasolid (.x_t) is the form Onshape keeps shapes in, and many design programs read it. It is one more translation for each Part Studio and assembly, from your daily allowance. A shape already saved as STEP gets only the Parasolid file.</p>
+          <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Also save every configuration</label>
+          <p id="o-configurations-hint" class="hint">One more STEP file for each size or variant of a Part Studio or assembly, from the lists and checkboxes of its configuration, at most 50 for each tab. Number and text inputs stay at their defaults. Each file is one more translation, from your daily allowance. A file is kept only when its shape differs from the ones already saved. Configurations are saved as STEP only, also with Parasolid chosen.</p>
           <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
           <label class="field">Drawings as
             <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">
@@ -227,7 +252,7 @@
               <option value="all">All of them</option>
             </select>
           </label>
-          <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, and uploaded files of your named versions, after everything as it is now. No feature histories of versions are saved: they use up Onshape’s slow limits. The extra files take longer and count against Onshape’s limits.</p>
+          <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, studios, and uploaded files of your named versions, after everything as it is now. No feature histories of versions are saved: they use up Onshape’s slow limits. The extra files take longer and count against Onshape’s limits.</p>
           <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
           <p id="o-folders-hint" class="hint">One folder for each document. With all documents you own, these are inside folders like yours in Onshape. Off for a folder that already has saved files; if you turn it on, only new files go into folders. Saved files never move.</p>
         </details>
@@ -403,6 +428,7 @@
   </main>
   <script src="app.js"></script>
   <script src="fusion-run.js"></script>
+  <script src="fusion-export.js"></script>
   <script src="run.js"></script>
   <script src="choose.js"></script>
   <script src="check.js"></script>

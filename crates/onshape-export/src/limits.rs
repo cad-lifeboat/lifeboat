@@ -56,9 +56,7 @@ pub(crate) struct Limits {
 
 /// Where the numbers are kept for this progress file.
 pub(crate) fn file(state: &Path) -> PathBuf {
-    let mut name = state.as_os_str().to_os_string();
-    name.push(".limits");
-    PathBuf::from(name)
+    Beside::Limits.path(state)
 }
 
 fn seconds(time: SystemTime) -> u64 {

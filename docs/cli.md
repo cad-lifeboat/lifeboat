@@ -17,11 +17,13 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
 | `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
 | `--versions N\|all` | Also saves the named versions of each document: the newest `N` of them, or all. See [Named versions](#named-versions). Off by default. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, studios, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. Among the histories, the documents that changed since a history of theirs was saved come first, then those that need the fewest requests to be complete; when the app's **Most recently changed first** is chosen, the order stays as it is. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
+| `--configurations` | Also saves one STEP file for each configuration of a Part Studio or assembly, named `<document> - <tab> (<option names>).step`. The choices come from the lists and checkboxes of the configuration. A number or text input has no list, so its default value is used, and the export says so. At most 50 configurations per tab count, the default one included; the rest are counted and named in a message. Each file is one more translation. They come after all current shapes, drawings, and files, and before the histories, and are listed in `<state>.configurations`. A file is kept only when its points, radii, colors, or numbers of faces differ from the default STEP file and from the other configurations saved for that tab; otherwise the export says that Onshape gave the same shape. A configuration Onshape cannot build is named in a message and is not a failed item. Configurations are saved as STEP only, also with `--shape-formats step,parasolid`. When every configuration of a tab comes back with the default shape, Onshape may not have taken the choice: the export says so once, counts the tab in `same_shape_tabs`, and asks again only with a version of the program that asks in another way. After 3 such tabs in a row it asks for no more configurations in that run. Not with `--no-step`. |
+| `--shape-formats LIST` | Also saves each Part Studio and assembly as Parasolid (`.x_t`): `step,parasolid`. The list always includes `step`, so it cannot be used with `--no-step`. Each file is one more translation. They are asked for after all STEP files, drawings, and uploaded files, and before the histories. A shape already saved as STEP gets only the Parasolid file. A file Onshape refuses is listed as a failed item, and the STEP file stays; after 5 refusals in a row for the same reason the format is left for the next run. A file is saved only if it begins like Parasolid text or a ZIP; a ZIP is kept whole, as `<name> Parasolid.zip`. Named versions are saved as STEP only. |
 | `--drawing-formats LIST` | Also saves each drawing as DWG, DXF, or both: `pdf,dwg`, `pdf,dxf`, or `pdf,dwg,dxf`. The list always includes `pdf`. Each extra format is one more translation per drawing. They are asked for after all PDFs, models, and files, and before the histories. A drawing already saved as PDF gets only the missing formats. A format Onshape refuses is listed as a failed item, and the PDF stays; after 5 refusals in a row for the same reason that format is left for the next run. A failed translation counts toward the 5 like a refused request. A file is saved only if it begins like a DWG, a DXF, or a ZIP, and its extension follows that. A ZIP from Onshape is kept whole, as `<name> DWG.zip` or `<name> DXF.zip`. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
@@ -35,6 +37,21 @@ present, the first one wins. Links files must be readable text files containing
 at least one link. `--out` must name a folder, not a file.
 
 The state file is for `onshape-export` itself; its contents may change between versions. See [the state file guide](onshape-state.md) for where it lives, what is safe to delete, and moving an output folder.
+
+### Part properties and parts lists
+
+Each document gets `<document> - parts.csv`, one row for each part: tab, part name, part
+number, description, revision, material, other properties by their names, and the saved
+file. Each assembly gets `<assembly>.bom.csv`, its parts list (bill of materials) as
+Onshape gives it. A spreadsheet program opens them. A text that begins with `=`, `+`, `-`,
+or `@` gets a leading apostrophe, so that no spreadsheet runs it as a formula.
+
+Each Part Studio with parts needs one more request for its part properties, unless
+Onshape's list of parts shows that there are none of your own. Each assembly needs one for
+its parts list. Onshape is not asked to make a parts list: where it has none, none is
+saved. These come after your shapes, drawings, and files, and before the histories. When
+properties could not be read, `parts.csv` has a `Note` column that says so. A refusal is no failure of the
+export, and after 5 in a row no more are asked for in that run. A file you changed is kept.
 
 ## All documents you own
 
@@ -71,9 +88,16 @@ exports them. It cannot be combined with links or `--links-file`.
 - Without `--state`, progress is kept in `DIR/.onshape-export-state.json`. Run the same command again to skip
   what is saved and pick up new documents.
 - Each run reads the list and the folders first. Then it asks about one document, two requests, saves its Part Studios,
-  assemblies, and uploaded files, and goes on with the next document. Drawings come last. What is saved stays saved when a
+  assemblies, and uploaded files, and goes on with the next document. Drawings come after all documents, then Feature
+  Studios (`<document> - <tab>.fs`, the code as Onshape has it) and Variable Studios (`<document> - <tab>.variables.json`),
+  then the histories of an export that saves shapes first. What is saved stays saved when a
   run ends early. A large account can take several days of Onshape's daily allowance: use `--wait-for-allowance` for one.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
+- What can cost more than is known comes after all current shapes, drawings, and files, in this order: Feature
+  Studios and Variable Studios, other drawing formats, Parasolid files, `.assembly.json` lists, part properties with
+  parts lists, configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are
+  still asked for. Without `--wait-for-allowance`, a request limit on one of them ends only that one, with a message,
+  and the export goes on. A later run gets the rest.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
   The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
 
@@ -90,7 +114,7 @@ still name all your documents.
 
 `--versions 3` or `--versions all` also saves the versions you named. The automatic `Start` version is left out.
 
-- Saved of each version: the STEP files of its Part Studios and assemblies, its drawings as PDF, and its uploaded files.
+- Saved of each version: the STEP files of its Part Studios and assemblies, its drawings as PDF, its Feature Studios and Variable Studios, and its uploaded files.
   No feature histories and no `.onshape-bundle` files: histories use up Onshape's slow limits.
 - They come after everything current of all documents, and before the histories. Newest version first.
 - The file names say which version they are from: `<document> - <version name> - <tab>`. In sorted folders, they are in
@@ -101,6 +125,8 @@ still name all your documents.
 - It costs one request for each document in each run, one for each version that is new, and what its tabs need. A version
   never changes, so a saved one is not asked about again.
 - `--no-step` and `--no-drawings` apply to versions too. A link to a version saves that version only.
+- Configurations, part properties, parts lists, `.assembly.json` files, and other drawing formats are saved for the
+  current state only, not for versions.
 - After five refusals in a row for the same reason, the other versions are left out of that run, and the export goes on.
 
 ### Other workspaces
@@ -145,6 +171,11 @@ folder.
 With `--wait-for-allowance` (the app has it on unless you switch it off), a limit, a lost connection, a fault in the
 document list, and refusals do not end the export:
 
+- A limit of more than five minutes on studios, other drawing formats, Parasolid files, `.assembly.json` lists, part
+  properties, configurations, or named versions (each kind of tab by itself): the rest of that one is put aside, everything else goes on, and the
+  export comes back to it when its wait is over. The histories are put aside the same way while one of these waits for
+  less time. When nothing else is left, the export waits. When Onshape also refuses to say who is signed in, everything
+  waits.
 - No connection, or Onshape not available: tried again every minute for an hour, then every 20 minutes.
 - Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
   refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,
@@ -181,7 +212,7 @@ documents and tabs**, as its first line says: keep it on the computer. `lifeboat
 ## The check at the end
 
 When every document is through, and you have not stopped the export, it checks the files of the tabs it saved
-or found already saved, with the rules of `--verify` below. It reads only files on your computer. A tab with a
+or found already saved, with the rules of `--verify` below (but without the checksums inside bundles). It reads only files on your computer. A tab with a
 missing or damaged file is taken out of the saved progress and exported once more, with the usual waits and
 limits. If its file is still not right, the tab is listed as a failure. No file is deleted: a damaged one stays,
 and the new copy gets a number added to its name. A missing STEP file beside a good `.onshape-bundle` is written
@@ -190,22 +221,24 @@ again from the bundle, without asking Onshape.
 ## Checking a folder
 
 `onshape-export --verify DIR [--state FILE] [--json]` reads the state file (by default the app's
-`.onshape-export-state.json` inside `DIR`) and checks every file it records, without changing anything
-or opening a browser:
-
+`.onshape-export-state.json` inside `DIR`) and the lists beside it, and checks every file they name, without
+changing anything or opening a browser. It is the same check as the app's **Check a saved backup**, so both say the
+same about the same folder:
 - each `.onshape-bundle` has an intact end record and zip directory;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
 - each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
-- no recorded file is missing;
+- no listed file is missing;
 - each bundle, assembly STEP file, drawing PDF, and uploaded file has the same size as when it was saved. So does each
   DWG, DXF, or ZIP file of a drawing; its size is the only check.
-  This is the only check for uploaded files (PDFs, images, and so on), whatever their name says.
+  This is the only check for uploaded files (PDFs, images, and so on), whatever their name says, and for the `.fs` and
+  `.variables.json` files of studios.
+- each Parasolid (`.x_t`) file begins with the header of a Parasolid text file.
 
 This finds cut-off STEP files. No size is recorded for a STEP file beside a bundle, so damage in the middle of one is not found.
 
-It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF`.
+It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF, X bad Parasolid`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step`, `bad_pdf`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `bad_pdf`, `bad_parasolid`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
 
 If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.
@@ -213,10 +246,16 @@ If an export was interrupted while renaming a saved pair, a `.rename` plan sits 
 calling it missing, and sets `rename_pending` to `true` (in plain mode it prints one sentence on
 stderr). Run the export again to finish the rename. A damaged plan is ignored.
 
-The app's **Check a saved backup** uses the same checks. It also compares the contents of each bundle with their
-checksums, checks the files in the chosen folder also when that folder was moved or copied, and works without a
-state file. It finds files in the folders that `<state>.folders` lists, and also asks for the document files to be
-there.
+The files are looked up in `DIR` and in the folders that `<state>.folders` lists. This works for a folder that was
+moved or copied to another drive or computer too. A file outside of `DIR` is never taken for one of the backup: not a path
+that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
+compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
+
+The app's check also works without a state file. The command does not.
+
+An export into a moved or copied folder goes on from where it was, when the state file is in that folder. It first
+makes the lists beside the state file name the files in this folder. Files that are there are not fetched again, a
+file that did not come along is, and nothing in the first folder is changed.
 
 ## JSON output
 
@@ -246,7 +285,7 @@ finished summary (or the requested help or version).
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
-| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
@@ -276,7 +315,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 | 130 | Stopped: Ctrl-C, or the program reading the output closed it. |
 
 Finished files are kept in every case. Run the same command again to carry on.
-Use `--state FILE` to skip unchanged assemblies, drawings, and uploaded files too.
+Use `--state FILE` to skip unchanged assemblies, drawings, studios, and uploaded files too.
 
 ## Error reasons
 

@@ -41,13 +41,13 @@ impl DrawingFormats {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct SavedFile {
-    path: PathBuf,
-    size: u64,
+pub(crate) struct SavedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
 }
 
 impl SavedFile {
-    fn there(&self) -> bool {
+    pub(crate) fn there(&self) -> bool {
         std::fs::metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() == self.size)
     }
 }
@@ -75,9 +75,7 @@ impl Row {
 }
 
 fn side_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".drawings");
-    PathBuf::from(name)
+    Beside::Drawings.path(state_file)
 }
 
 /// A missing or damaged list is an empty one: those files are asked for again.
@@ -161,6 +159,8 @@ pub(crate) struct Formats {
     /// The last refusal of each format, and how often in a row it came.
     refused: HashMap<&'static str, (String, usize)>,
     told: bool,
+    /// Onshape's request limit was reached: no more are asked for in this run.
+    limited: bool,
 }
 
 /// Refusals in a row for the same reason before a format is no longer asked for.
@@ -198,6 +198,11 @@ impl Formats {
         self.waiting.pop_front()
     }
 
+    /// One that was put aside, to be taken first again.
+    pub(crate) fn put_back(&mut self, job: Job) {
+        self.waiting.push_front(job);
+    }
+
     pub(crate) fn unchecked(&self) -> bool {
         !self.kept.is_empty()
     }
@@ -216,20 +221,28 @@ impl Formats {
     pub(crate) fn save(&mut self, run: &mut Run<'_, '_, '_>, job: Job) -> Result<(), String> {
         for format in self.wanted.names() {
             if !self.saved(&job, format) {
-                let given_up = self
-                    .refused
-                    .get(format)
-                    .is_some_and(|(_, count)| *count >= REFUSALS);
+                let given_up = self.limited
+                    || self
+                        .refused
+                        .get(format)
+                        .is_some_and(|(_, count)| *count >= REFUSALS);
                 if given_up || !self.save_one(run, &job, format)? {
                     continue;
                 }
             }
-            self.kept.push((job.clone(), format));
+            // A job that was put aside comes a second time.
+            let kept = self.kept.iter().any(|(kept, as_format)| {
+                *as_format == format && kept.mid == job.mid && kept.element() == job.element()
+            });
+            if !kept {
+                self.kept.push((job.clone(), format));
+            }
         }
         Ok(())
     }
 
-    /// Ask for one format. False: it failed, and is listed with its reason. An error ends the run.
+    /// Ask for one format. False: it failed, and is listed with its reason, or a
+    /// request limit ended this kind. An error ends the run.
     fn save_one(
         &mut self,
         run: &mut Run<'_, '_, '_>,
@@ -262,7 +275,7 @@ impl Formats {
             job.element(),
         );
         let started = run.clock.now();
-        let (mut tried_again, mut waited) = (false, false);
+        let (mut tried_again, mut waited) = (false, std::mem::take(&mut run.f.waited_before));
         let result = loop {
             let waits = run.f.waits;
             let e = match translate(run.f, job, format) {
@@ -291,6 +304,13 @@ impl Formats {
                     run.f.wait_for_limit()?;
                     continue;
                 }
+            }
+            if let Some(message) = kinds::limit(Kind::DrawingFormats, &e) {
+                self.limited = true;
+                (run.events)(Event::Step {
+                    text: message.into(),
+                });
+                return Ok(false);
             }
             if fetch::ends_run(&e) {
                 return Err(e);
@@ -388,10 +408,15 @@ impl Formats {
             if !run.opts.out_dir.is_dir() {
                 return Err(disk::UNAVAILABLE.into());
             }
-            if !self.save_one(run, &job, format)? {
+            if !self.limited && !self.save_one(run, &job, format)? && !self.limited {
+                // It failed, and is listed with its reason.
                 *run.not_repaired += 1;
-            } else if !self.saved(&job, format) {
-                let reason = "A saved file was missing or damaged, also after saving it again.";
+            } else if self.limited || !self.saved(&job, format) {
+                let reason = if self.limited {
+                    "A saved file was missing or damaged, and Onshape's request limit kept it from being saved again."
+                } else {
+                    "A saved file was missing or damaged, also after saving it again."
+                };
                 *run.not_repaired += 1;
                 run.summary.failed += 1;
                 run.summary.record_failure(reason);

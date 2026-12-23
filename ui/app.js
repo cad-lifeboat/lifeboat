@@ -7,6 +7,8 @@ const commandLabels = {
   fusion_status: 'Checking Fusion installation and updates',
   fusion_job_progress: 'Reading Fusion export progress', fusion_result: 'Reading Fusion export results',
   fusion_install: 'Installing Fusion Bulk Export', fusion_agent: 'Checking Fusion connection',
+  fusion_export_start: 'Asking Fusion to export', fusion_export_current: 'Looking for your Fusion export',
+  fusion_export_stop: 'Asking Fusion to stop',
   fusion_open_output: 'Opening Fusion output', fusion_failures: 'Reading what was not saved', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
@@ -152,12 +154,17 @@ let fusionWatch = null;
 let fusionBusy = false;
 let fusionAgent = null;
 let fusionReady = false;
+// The export started here that has not ended: {waiting, stopping}.
+let fusionMine = null;
+function fusionReadMine(current) {
+  fusionMine = typeof current?.waiting === 'boolean' ? current : null;
+}
 
 // At most one highlighted button: what a person most likely wants next. Copy and Back never are.
 // When a button that has the focus disappears, the focus moves to the first one still there.
 function fusionActions() {
-  const next = [$('f-install'), $('f-open-report'), $('f-open-folder')];
-  const actions = [...next, $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
+  const next = [$('f-install'), $('f-open-report'), $('f-open-folder'), $('f-start')];
+  const actions = [...next, $('f-choose'), $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
   const visible = element => !element.hidden && !element.closest?.('[hidden]');
   const primary = next.find(visible);
   for (const element of next) element.classList.toggle('primary', element === primary);
@@ -171,6 +178,7 @@ async function fusionOpen() {
   $('fusion-unsupported').hidden = true;
   $('fusion-main').hidden = false;
   $('f-done').hidden = true;
+  $('f-export').hidden = true;
   $('f-progress').hidden = true;
   message($('f-message'), '');
   $('f-installed').textContent = 'Checking…';
@@ -196,7 +204,9 @@ async function fusionOpen() {
   }
   renderFusionJob(await invoke('fusion_job_progress').catch(() => null));
   renderFusionResult(await invoke('fusion_result').catch(() => null));
+  fusionReadMine(await invoke('fusion_export_current').catch(() => null));
   fusionAddinVersion = status.installed?.version;
+  $('f-export').hidden = !(status.installed || status.agent.state === 'running');
   fusionStopWatching();
   fusionWatch = setInterval(pollFusion, 3000);
   const inst = status.installed;
@@ -267,6 +277,7 @@ $('f-install').addEventListener('click', async () => {
     button.hidden = true;
     fusionActions();
     fusionAddinVersion = done.version;
+    $('f-export').hidden = false;
     $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
     const panel = $('f-done');
     panel.textContent = '';
@@ -309,6 +320,8 @@ function showSteps(agent, restart) {
 
 async function pollFusion(restart = false) {
   try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+  // Before the progress and the result: an export that has just ended has its result by then.
+  try { fusionReadMine(await invoke('fusion_export_current')); } catch (_) { /* keep waiting */ }
   try { renderFusionJob(await invoke('fusion_job_progress')); } catch (_) { /* keep waiting */ }
   try { renderFusionResult(await invoke('fusion_result')); } catch (_) { /* keep waiting */ }
   fusionRun();
@@ -371,7 +384,7 @@ function renderAgent(agent, restart) {
   live.classList.toggle('on', on);
   live.classList.toggle('waiting', !on);
   live.querySelector('.live-text').textContent = on
-    ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
+    ? 'The add-in is on in Fusion. To export, click Start export on this page, or open the Utilities tab in Fusion and click Fusion Bulk Export (the orange cube).'
     : 'Waiting for Fusion. Follow the steps above to start the add-in.';
   renderFusionNext(restart);
 }
@@ -533,6 +546,10 @@ $('o-drawing-formats').value = 'pdf';
 $('o-drawings').addEventListener('change', () => {
   $('o-drawing-formats').disabled = !$('o-drawings').checked;
 });
+$('o-shape-formats').value = 'step';
+$('o-step').addEventListener('change', () => {
+  $('o-shape-formats').disabled = !$('o-step').checked;
+});
 $('o-wait').checked = true;
 try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
 $('o-wait').addEventListener('change', () => {
@@ -586,6 +603,11 @@ function extraFormats(list) {
   return ['pdf,dwg', 'pdf,dxf', 'pdf,dwg,dxf'].includes(list) ? { drawingFormats: list } : {};
 }
 
+// Shape formats beside STEP, as a request names them; nothing when it is STEP only.
+function extraShapes(list) {
+  return list === 'step,parasolid' ? { shapeFormats: list } : {};
+}
+
 // The known fields of a request, or null when one is missing or has the wrong type.
 function checkedRequest(r) {
   if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
@@ -597,6 +619,8 @@ function checkedRequest(r) {
     links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...extraFormats(r.drawingFormats),
+    ...(r.configurations === true ? { configurations: true } : {}),
+    ...extraShapes(r.shapeFormats),
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
@@ -793,6 +817,8 @@ function formRequest(all) {
     step: $('o-step').checked,
     drawings: $('o-drawings').checked,
     ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
+    ...($('o-step').checked && $('o-configurations').checked ? { configurations: true } : {}),
+    ...($('o-step').checked ? extraShapes($('o-shape-formats').value) : {}),
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
@@ -934,11 +960,15 @@ function emptyText(n) {
   return n ? n + ' empty tab' + (n === 1 ? '' : 's') + ', nothing to save' : '';
 }
 
+function sameShapeText(n) {
+  return n ? 'Configurations of ' + n + ' tab' + (n === 1 ? '' : 's') + ' were not saved, because Onshape gave the same shape for all of them' : '';
+}
+
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed, notSaved, empty } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '');
+    const { saved, failed, skipped, renamed, notSaved, empty, sameShape } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
@@ -1073,7 +1103,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
       break;
     case 'overview':
       runView = ev;
@@ -1165,6 +1195,8 @@ const eventsReady = listen('onshape-event', payload => {
       drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...extraFormats(['pdf', history.request.drawing_dwg && 'dwg', history.request.drawing_dxf && 'dxf'].filter(Boolean).join(',')),
+      ...(history.request.configurations ? { configurations: true } : {}),
+      ...extraShapes(history.request.shape_parasolid ? 'step,parasolid' : ''),
       ...(history.request.all_documents ? { allDocuments: true } : {}),
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
       ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),

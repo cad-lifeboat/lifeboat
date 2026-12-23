@@ -98,7 +98,7 @@ function runWords(view) {
   const checked = check && check.files ? ' Saved files: ' + checkResult(check) + (check.not_right ? '; those were saved once more.' : '.') : '';
   // After the first round, a wait costs no shape any more.
   const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
-  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '');
+  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '');
   switch (view.state) {
     case 'sign_in':
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
@@ -285,7 +285,7 @@ function foundWords(view) {
   return found ? plural(found, 'document') + ' found so far' : 'Looking for your documents';
 }
 
-const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', file: 'file' };
+const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'file' };
 const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
@@ -608,6 +608,9 @@ async function resumeUnfinished(tries = 60) {
   $('o-versions').value = versions || '';
   const formats = request.drawingFormats;
   $('o-drawing-formats').value = formats || 'pdf';
+  $('o-configurations').checked = !!request.configurations;
+  const shapes = request.shapeFormats;
+  $('o-shape-formats').value = shapes || 'step';
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');

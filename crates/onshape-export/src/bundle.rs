@@ -41,6 +41,9 @@ pub(crate) fn output_collision<'a>(stem: &str, names: impl Iterator<Item = &'a s
 pub(crate) struct OutputNames {
     dir: PathBuf,
     keys: std::collections::HashSet<String>,
+    /// The names given out since the last [`OutputNames::give_back`], with their keys. Names that
+    /// are reserved together are in one entry.
+    given: Vec<Vec<(String, PathBuf)>>,
 }
 
 #[cfg(test)]
@@ -60,14 +63,31 @@ impl OutputNames {
         Ok(Self {
             dir: dir.to_owned(),
             keys,
+            given: Vec::new(),
         })
     }
 
+    /// Frees the names that were given out for files that never came: the save failed, or it was
+    /// put aside and will ask for its name again. A file that is there keeps its name, and so does
+    /// the other half of its pair.
+    pub(crate) fn give_back(&mut self) {
+        for names in self.given.drain(..) {
+            let used = names
+                .iter()
+                .any(|(_, path)| std::fs::symlink_metadata(path).is_ok());
+            if !used {
+                for (key, _) in names {
+                    self.keys.remove(&key);
+                }
+            }
+        }
+    }
+
     pub(crate) fn output_path(&mut self, stem: &str, extension: &str) -> PathBuf {
-        // A bundle and its STEP share a stem, so they are reserved together, including when a
-        // later save fails. A drawing's files stand alone and may have a model's name.
+        // A bundle and its STEP share a stem, so they are reserved together. A drawing's files and a Parasolid file stand alone and may have a
+        // model's name.
         let alone = [extension];
-        let reserved: &[&str] = if matches!(extension, "pdf" | "dwg" | "dxf" | "zip") {
+        let reserved: &[&str] = if matches!(extension, "pdf" | "dwg" | "dxf" | "x_t" | "zip") {
             &alone
         } else {
             &["onshape-bundle", "step"]
@@ -85,7 +105,9 @@ impl OutputNames {
                 .iter()
                 .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
             if !added && !keys.iter().any(|key| self.keys.contains(key)) {
-                self.keys.extend(keys);
+                self.keys.extend(keys.iter().cloned());
+                let paths = names.iter().map(|name| self.dir.join(name));
+                self.given.push(keys.into_iter().zip(paths).collect());
                 return self.dir.join(format!("{candidate}.{extension}"));
             }
             candidate = format!("{stem} ({n})");
@@ -109,8 +131,11 @@ impl OutputNames {
         loop {
             // A file that another program added after the listing counts as taken too.
             let added = std::fs::symlink_metadata(self.dir.join(&name)).is_ok();
-            if !added && self.keys.insert(name_key::key(&name)) {
-                return self.dir.join(name);
+            let key = name_key::key(&name);
+            if !added && self.keys.insert(key.clone()) {
+                let path = self.dir.join(name);
+                self.given.push(vec![(key, path.clone())]);
+                return path;
             }
             name = format!("{stem} ({n}){suffix}");
             n += 1;
@@ -266,6 +291,14 @@ pub(crate) fn joined_name<const N: usize>(parts: [&str; N]) -> String {
     }
 }
 
+/// What is asked for when a Part Studio is exported to STEP.
+pub(crate) fn step_request() -> Value {
+    json!({
+        "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
+        "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"
+    })
+}
+
 /// Has Onshape make the STEP file of a Part Studio, and loads it into a new file beside `out`.
 fn export_step(
     f: &mut Fetcher<'_>,
@@ -276,9 +309,12 @@ fn export_step(
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
     let kind = &link.kind;
-    let job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
-        "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
-        "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"})))?;
+    let job = f.json(
+        "POST",
+        &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"),
+        "",
+        Some(step_request()),
+    )?;
     let job = f.translated(job).map_err(|e| {
         // The messages of the wait itself begin with a space, to follow this sentence.
         if e.starts_with(' ') {
@@ -337,6 +373,7 @@ fn measure(f: &Fetcher<'_>, file: &mut std::fs::File) -> Result<(u64, u32), Stri
 /// Saves only the STEP file of a Part Studio. None of its requests is of a kind that takes hours to
 /// come back, so all shapes of an account can be saved before the first history. `note` keeps where
 /// the file goes. `stem`: the name of the file without its extension.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_shape(
     f: &mut Fetcher<'_>,
     link: &Link,
@@ -345,6 +382,7 @@ pub(crate) fn save_shape(
     tab_row: &Value,
     opts: &Options,
     note: &mut dyn FnMut(&resume::StepFile) -> Result<(), String>,
+    listed_parts: &mut Option<String>,
 ) -> Result<Option<resume::StepFile>, String> {
     let did = &link.document_id;
     let eid = tab_row["id"]
@@ -363,6 +401,7 @@ pub(crate) fn save_shape(
             .ok()
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
     });
+    listed_parts.clone_from(&parts);
     if no_parts {
         return Ok(None);
     }
@@ -1270,6 +1309,31 @@ mod unit_tests {
         }
         LISTED_ENTRIES.with(|count| assert_eq!(count.get(), 2));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2_002);
+    }
+
+    #[test]
+    fn a_name_without_a_file_is_free_again() {
+        let dir = tmp_dir("name-given-back");
+        let mut names = OutputNames::new(&dir).unwrap();
+        for extension in ["step", "x_t"] {
+            let wanted = dir.join(format!("Part.{extension}"));
+            assert_eq!(names.output_path("Part", extension), wanted);
+            names.give_back();
+            assert_eq!(names.output_path("Part", extension), wanted);
+        }
+        let code = dir.join("Part.fs");
+        assert_eq!(names.output_file("Part", Some("fs")), code);
+        names.give_back();
+        assert_eq!(names.output_file("Part", Some("fs")), code);
+        // A file that is there keeps its name, and that of its pair, also in another case.
+        std::fs::write(dir.join("Part.step"), b"x").unwrap();
+        std::fs::write(&code, b"x").unwrap();
+        names.give_back();
+        let next = names.output_path("PART", "onshape-bundle");
+        assert_eq!(next, dir.join("PART (2).onshape-bundle"));
+        let next = names.output_file("PART", Some("fs"));
+        assert_eq!(next, dir.join("PART (2).fs"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

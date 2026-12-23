@@ -298,6 +298,10 @@
         "empty_tabs": {
           "type": "integer",
           "description": "Tabs with nothing in them, for which no STEP file is saved. Absent when none."
+        },
+        "same_shape_tabs": {
+          "type": "integer",
+          "description": "Tabs whose configurations all came back with the same shape as the default one, so none was saved. Absent when none."
         }
       },
       "required": [

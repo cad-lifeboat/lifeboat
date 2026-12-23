@@ -93,9 +93,7 @@ pub(crate) struct Summaries {
 
 /// Where the names are kept, beside the progress file.
 pub(crate) fn names_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".names");
-    PathBuf::from(name)
+    Beside::Names.path(state_file)
 }
 
 /// The names a page can have, in the order they are tried.
@@ -386,13 +384,36 @@ impl Summaries {
             ];
             early.insert(key, shape);
         }
-        // Lists of parts and other drawing formats. The key is the tab and its revision.
+        // Lists of parts, other drawing formats, and other configurations. The key is the tab and
+        // its revision.
+        // Version files have rows of their own.
         let beside = self.state_file.as_deref().map(|state_file| {
-            let mut all = definitions::side_files(state_file);
-            all.extend(drawing_formats::side_files(state_file));
-            all
+            let lists = Beside::ALL.iter();
+            lists
+                .filter(|list| **list != Beside::Versions)
+                .flat_map(|list| list.files(state_file))
+                .collect::<Vec<_>>()
         });
-        let beside = beside.unwrap_or_default();
+        let mut beside = beside.unwrap_or_default();
+        let csv = self.state_file.as_deref().map(parts::saved_files);
+        let mut part_files = HashMap::new();
+        for csv in csv.unwrap_or_default() {
+            let mut path = out_dir.to_path_buf();
+            path.extend(csv.file.split('/'));
+            let Some((element, microversion)) = csv.assembly else {
+                part_files.insert((csv.host, csv.document), path);
+                continue;
+            };
+            beside.push(verify::SideFile {
+                host: csv.host,
+                document: csv.document,
+                element,
+                microversion,
+                path,
+                size: 0,
+                uploaded: false,
+            });
+        }
         let mut more: HashMap<[&str; 4], Vec<&Path>> = HashMap::new();
         for file in &beside {
             let key = [
@@ -558,6 +579,22 @@ impl Summaries {
                     m: date,
                     f: links,
                 });
+            }
+            // The list of all parts of the document.
+            if let Some(path) = part_files.get(&(doc.host.clone(), doc.id.clone())) {
+                let mut links = Vec::new();
+                if let Some((bytes, date)) = files.add(path, false, &mut links) {
+                    rows.push(Row {
+                        d: name.clone(),
+                        t: "Part properties".into(),
+                        k: "document",
+                        s: "complete",
+                        r: None,
+                        b: bytes,
+                        m: date,
+                        f: links,
+                    });
+                }
             }
             // The file that says what the document is.
             if let Some(file) = details.get(&(doc.host.clone(), doc.id.clone())) {
@@ -744,10 +781,15 @@ const BODY: &str = r#"</style>
 <summary>What are these files, and how do I open them?</summary>
 <ul>
 <li><b>.step</b> is the shape of a part or an assembly. Most 3D design programs open it. Use Open or Import there.</li>
+<li><b>(…).step</b>, with names in parentheses, is the shape of one configuration of a part or an assembly.</li>
+<li><b>.x_t</b> is the same shape as Parasolid, the form Onshape keeps it in. Many 3D design programs open it.</li>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
 <li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>
+<li><b>.csv</b> is a table of parts: <b>parts.csv</b> lists the properties of all parts of a document, and <b>.bom.csv</b> is the parts list of an assembly. A spreadsheet program opens it.</li>
 <li><b>.dwg</b> and <b>.dxf</b> are drawings for working on further. Most 2D design programs open them. Some come in a ZIP file.</li>
+<li><b>.fs</b> is the code of a Feature Studio. A text editor opens it.</li>
+<li><b>.variables.json</b> lists the variables of a Variable Studio. A text editor opens it.</li>
 <li><b>document.json</b> says what a document is: its name, versions, tabs, and more. A text editor opens it.</li>
 <li>Other files are the ones you uploaded. They open with the program you made them for.</li>
 </ul>

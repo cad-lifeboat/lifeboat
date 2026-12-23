@@ -3,6 +3,7 @@
 
 mod backup;
 mod check;
+mod fusion_export;
 mod onshape;
 mod unattended;
 
@@ -298,6 +299,9 @@ fn main() {
             fusion_failures,
             fusion_open_output,
             fusion_job_progress,
+            fusion_export::fusion_export_start,
+            fusion_export::fusion_export_current,
+            fusion_export::fusion_export_stop,
             fusion_install,
             choose_folder,
             default_folder,

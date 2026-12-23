@@ -438,6 +438,7 @@ fn event_json_contract() {
                 folders_not_opened: 0,
                 not_saved: Default::default(),
                 empty_tabs: 0,
+                same_shape_tabs: 0,
             },
             "finished",
         ),

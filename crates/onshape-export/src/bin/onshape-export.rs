@@ -1,7 +1,7 @@
 //! `--json` writes one JSON object per stdout line, tagged by `type` with snake_case
 //! event names. `paused.until` is UTC in `YYYY-MM-DDTHH:MM:SSZ` format, for example
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
-use onshape_export::{Choice, DrawingFormats, Event, NamedVersions, Options};
+use onshape_export::{Choice, DrawingFormats, Event, NamedVersions, Options, ShapeFormats};
 use std::{
     collections::BTreeSet,
     io::{self, Write},
@@ -67,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings | --drawing-formats LIST] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -95,7 +95,7 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
 --versions N|all also saves the named versions of each document, the newest N or all: their
-STEP files, drawings, and uploaded files, after everything current, and before the histories.
+STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
 No histories of versions are saved: they use up Onshape's slow limits.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
@@ -104,6 +104,10 @@ folders. --flat puts new files straight into DIR. Without either, DIR keeps its 
 DIR gets folders, and one with saved files stays flat. Saved files never move.
 --drawing-formats pdf,dwg,dxf also saves each drawing as DWG, DXF, or both. The list always
 includes pdf. Each extra format is one more translation per drawing.
+--configurations also saves one STEP file for each configuration of a Part Studio or assembly,
+at most 50 for each tab. Each is one more translation. They are saved as STEP only.
+--shape-formats step,parasolid also saves each Part Studio and assembly as Parasolid (.x_t),
+one more translation each.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -123,6 +127,8 @@ enum Command {
         save_step: bool,
         save_drawings: bool,
         drawing_formats: DrawingFormats,
+        configurations: bool,
+        shape_formats: ShapeFormats,
         wait_for_allowance: bool,
         /// Every document the account owns; `links` is then empty.
         all: bool,
@@ -189,6 +195,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut save_drawings = true;
     let mut folders = None;
     let mut drawing_formats = None;
+    let mut configurations = false;
+    let mut shape_formats = None;
     let mut named_versions = NamedVersions::None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
@@ -235,6 +243,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     return Err("Pass --drawing-formats only once.".into());
                 }
             }
+            "--shape-formats" => {
+                let list = args
+                    .next()
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or("--shape-formats needs a list, such as step,parasolid.")?;
+                if shape_formats.replace(ShapeFormats::parse(&list)?).is_some() {
+                    return Err("Pass --shape-formats only once.".into());
+                }
+            }
             "--versions" if named_versions != NamedVersions::None => {
                 return Err("Pass --versions only once.".into())
             }
@@ -270,6 +287,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--no-step" => save_step = false,
             "--no-drawings" if !save_drawings => return Err("Pass --no-drawings only once.".into()),
             "--no-drawings" => save_drawings = false,
+            "--configurations" if configurations => {
+                return Err("Pass --configurations only once.".into())
+            }
+            "--configurations" => configurations = true,
             "--folders" | "--flat" if folders.is_some() => {
                 return Err("Pass --folders or --flat only once.".into())
             }
@@ -287,6 +308,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || !save_step
             || !save_drawings
             || drawing_formats.is_some()
+            || configurations
+            || shape_formats.is_some()
             || wait_for_allowance
             || all
             || all_workspaces
@@ -306,6 +329,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     }
     if drawing_formats.is_some() && !save_drawings {
         return Err("Use either --no-drawings or --drawing-formats.".into());
+    }
+    if configurations && !save_step {
+        return Err("Use either --no-step or --configurations.".into());
+    }
+    if shape_formats.is_some() && !save_step {
+        return Err("Use either --no-step or --shape-formats.".into());
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
     if all && (file.is_some() || !links.is_empty()) {
@@ -355,6 +384,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         save_step,
         save_drawings,
         drawing_formats: drawing_formats.unwrap_or_default(),
+        configurations,
+        shape_formats: shape_formats.unwrap_or_default(),
         wait_for_allowance,
         all,
         all_workspaces,
@@ -487,6 +518,7 @@ fn plain_event(e: &Event) -> String {
             folders_not_opened,
             not_saved,
             empty_tabs,
+            same_shape_tabs,
             ..
         } => {
             let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
@@ -498,6 +530,9 @@ fn plain_event(e: &Event) -> String {
             }
             if *empty_tabs > 0 {
                 line += &format!(", {}", onshape_export::empty_tabs_text(*empty_tabs));
+            }
+            if *same_shape_tabs > 0 {
+                line += &format!(", tabs without their configurations: {same_shape_tabs}");
             }
             line
         }
@@ -591,6 +626,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         save_step,
         save_drawings,
         drawing_formats,
+        configurations,
+        shape_formats,
         wait_for_allowance,
         all,
         all_workspaces,
@@ -620,8 +657,11 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.state_file = state;
     opts.save_step = save_step;
     opts.assembly_definitions = true;
+    opts.part_properties = true;
     opts.save_drawings = save_drawings;
     opts.drawing_formats = drawing_formats;
+    opts.configurations = configurations;
+    opts.shape_formats = shape_formats;
     opts.all_workspaces = all_workspaces;
     opts.document_info = true;
     opts.documents = Choice {
@@ -728,26 +768,28 @@ fn verify_folder(
     json: bool,
 ) -> Result<i32, CliError> {
     let state = state.unwrap_or_else(|| out.join(STATE_FILE));
-    let report =
-        onshape_export::verify(&state).map_err(|e| CliError::new("state_unreadable", e))?;
+    let report = onshape_export::verify_folder(out, &state)
+        .map_err(|e| CliError::new("state_unreadable", e))?;
     let code = i32::from(!report.ok());
     let line = if json {
         serde_json::json!({
             "type": "finished", "checked": report.checked, "missing": report.missing,
             "changed": report.changed, "bad_bundles": report.bad_bundles,
-            "bad_step": report.bad_step, "bad_pdf": report.bad_pdf, "rename_pending": report.rename_pending,
+            "bad_step": report.bad_step, "bad_pdf": report.bad_pdf,
+            "bad_parasolid": report.bad_parasolid, "rename_pending": report.rename_pending,
             "exit_code": code,
         })
         .to_string()
     } else {
         format!(
-            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP, {} bad PDF",
+            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP, {} bad PDF, {} bad Parasolid",
             report.checked,
             report.missing,
             report.changed,
             report.bad_bundles,
             report.bad_step,
-            report.bad_pdf
+            report.bad_pdf,
+            report.bad_parasolid
         )
     };
     VERIFIED.store(true, Ordering::Relaxed);
@@ -832,6 +874,7 @@ fn main() {
             folders_not_opened: 0,
             not_saved: Default::default(),
             empty_tabs: 0,
+            same_shape_tabs: 0,
         });
         let line = if json {
             finished_line(&event, code)
@@ -877,6 +920,7 @@ mod tests {
             folders_not_opened: 0,
             not_saved: Default::default(),
             empty_tabs: 0,
+            same_shape_tabs: 0,
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -929,6 +973,7 @@ mod tests {
                 folders_not_opened: 1,
                 not_saved: [("drawing".to_owned(), 2)].into(),
                 empty_tabs: 0,
+                same_shape_tabs: 0,
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -1026,11 +1071,26 @@ mod tests {
             vec!["--verify", "a", "--no-step"],
             vec!["--verify", "a", "--no-drawings"],
             vec!["--verify", "a", "--drawing-formats", "pdf,dwg"],
+            vec!["--verify", "a", "--configurations"],
             vec!["--verify", "a", "--profile", "p"],
             vec!["--verify", "a", LINK],
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn configurations_are_opt_in_and_need_step_files() {
+        for (values, wanted) in [
+            (vec!["--out", "out", LINK], false),
+            (vec!["--out", "out", "--configurations", LINK], true),
+        ] {
+            assert!(matches!(
+                args(&values).unwrap(),
+                Command::Export { configurations, .. } if configurations == wanted
+            ));
+        }
+        assert!(args(&["--out", "out", "--no-step", "--configurations", LINK]).is_err());
+        assert!(HELP.contains("--configurations"));
     }
     #[test]
     fn drawings_are_on_unless_turned_off() {
@@ -1049,6 +1109,25 @@ mod tests {
                 ..
             }
         ));
+    }
+    #[test]
+    fn shape_formats_always_include_step() {
+        let formats = |values: &[&str]| match args(values) {
+            Ok(Command::Export { shape_formats, .. }) => Some(shape_formats),
+            _ => None,
+        };
+        let out = |list: &'static str| formats(&["--out", "out", "--shape-formats", list, LINK]);
+        assert_eq!(formats(&["--out", "out", LINK]), Some(Default::default()));
+        assert_eq!(out("step"), Some(Default::default()));
+        assert_eq!(
+            out("STEP, parasolid"),
+            Some(ShapeFormats { parasolid: true })
+        );
+        for bad in ["parasolid", "step,stl", "step,", ""] {
+            assert_eq!(out(bad), None, "{bad}");
+        }
+        let both = ["--out", "out", "--no-step", "--shape-formats", "step", LINK];
+        assert_eq!(formats(&both), None);
     }
     #[test]
     fn drawing_formats_always_include_pdf() {
@@ -1586,6 +1665,7 @@ mod tests {
                 folders_not_opened: 0,
                 not_saved: Default::default(),
                 empty_tabs: 0,
+                same_shape_tabs: 0,
             },
         ];
         let types = [

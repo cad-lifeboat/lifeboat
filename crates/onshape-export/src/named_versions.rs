@@ -1,5 +1,5 @@
-//! Named versions: the STEP files, drawings, and uploaded files of the versions a person named,
-//! saved after the current state of every document and before the histories. No histories of
+//! Named versions: the STEP files, drawings, studios, and uploaded files of the versions a person
+//! named, saved after the current state of every document and before the histories. No histories of
 //! versions: those requests have the slowest limits.
 //!
 //! Version files are never in the progress file, so renames and the check at the end of an export
@@ -33,9 +33,7 @@ const UNREADABLE: &str = "Onshape sent a list of versions that this app cannot r
 
 /// The list of what is in which version, beside the progress file.
 pub(crate) fn list_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".versions");
-    PathBuf::from(name)
+    Beside::Versions.path(state_file)
 }
 
 /// One version of one document.
@@ -96,12 +94,13 @@ impl Tab {
         json!({"id": self.element, "name": self.name, "elementType": self.kind, "dataType": self.data_type})
     }
 
-    /// Part Studios, assemblies, uploaded files, and then drawings.
+    /// Part Studios, assemblies, uploaded files, drawings, and then studios.
     fn order(&self) -> u8 {
         match self.kind.as_str() {
             "PARTSTUDIO" => 0,
             "ASSEMBLY" => 1,
             "BLOB" => 2,
+            kind if studios::is_studio_kind(kind) => 4,
             _ => 3,
         }
     }
@@ -150,7 +149,7 @@ pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
                         microversion: revision.clone(),
                         path: tab.file?,
                         size: tab.size,
-                        uploaded: tab.kind == "BLOB",
+                        uploaded: tab.kind == "BLOB" || studios::is_studio_kind(&tab.kind),
                     })
                 })
         })
@@ -246,6 +245,7 @@ struct Wanted {
     tabs: Option<HashSet<String>>,
 }
 
+#[derive(Clone)]
 enum Job {
     Document(usize),
     Version(usize, Version),
@@ -284,6 +284,8 @@ pub(crate) struct Saver {
     /// Lists of versions that the documents' details asked for already. The key is the host and the document.
     told: HashMap<(String, String), Vec<Version>>,
     jobs: VecDeque<Job>,
+    /// Kinds of tabs that a request limit ended for this run.
+    ended: Vec<Kind>,
     refused: InARow,
     begun: bool,
     /// Files this run saved.
@@ -358,15 +360,39 @@ impl Saver {
         self.jobs.push_back(Job::Document(place));
     }
 
-    pub(crate) fn pending(&self) -> bool {
-        !self.jobs.is_empty()
+    /// The first thing to do whose kind of request is not waiting: where it is, and the lane
+    /// that a limit on it puts aside.
+    pub(crate) fn next_open(&self, aside: &Aside, now: SystemTime) -> Option<(usize, Kind)> {
+        self.jobs.iter().enumerate().find_map(|(at, job)| {
+            let lane = match self.kind_of(job) {
+                // Drawings of versions share the limit of the other drawing translations.
+                Kind::VersionDrawings => Kind::DrawingFormats,
+                kind => kind,
+            };
+            aside.open(Some(lane), now).then_some((at, lane))
+        })
     }
 
-    /// Does the next thing: reads one list, or saves one tab. Only an error that ends the run is
-    /// returned.
-    pub(crate) fn step(&mut self, run: &mut Run<'_, '_, '_>) -> Result<(), String> {
+    /// What a job asks for: a limit on it ends only that.
+    fn kind_of(&self, job: &Job) -> Kind {
+        let Job::Tab(_, row, tab) = job else {
+            return Kind::Versions;
+        };
+        match self.rows[*row].tabs[*tab].kind.as_str() {
+            "PARTSTUDIO" => Kind::VersionPartStudios,
+            "ASSEMBLY" => Kind::VersionAssemblies,
+            "BLOB" => Kind::VersionFiles,
+            "FEATURESTUDIO" => Kind::FeatureStudios,
+            "VARIABLESTUDIO" => Kind::VariableStudios,
+            _ => Kind::VersionDrawings,
+        }
+    }
+
+    /// Does one thing that [`Saver::next_open`] gave: reads one list, or saves one tab. Only an error
+    /// that ends the run is returned.
+    pub(crate) fn step(&mut self, at: usize, run: &mut Run<'_, '_, '_>) -> Result<(), String> {
         run.f.check()?;
-        let Some(job) = self.jobs.pop_front() else {
+        let Some(job) = self.jobs.remove(at) else {
             return Ok(());
         };
         if !self.begun {
@@ -375,11 +401,13 @@ impl Saver {
                 text: "Now the named versions, without their histories.".into(),
             });
         }
-        match job {
+        let done = match job.clone() {
             Job::Document(place) => self.list_versions(run, place),
             Job::Version(place, version) => self.list_tabs(run, place, version),
             Job::Tab(place, row, tab) => self.save_tab(run, place, row, tab),
-        }
+        };
+        // Put aside for a limit: it keeps its place.
+        done.inspect_err(|_| self.jobs.insert(at.min(self.jobs.len()), job))
     }
 
     fn list_versions(&mut self, run: &mut Run<'_, '_, '_>, place: usize) -> Result<(), String> {
@@ -411,7 +439,14 @@ impl Saver {
                 let shown = format!("{name} (versions)");
                 let names = [shown.as_str(), "", &address];
                 let identity = (host.as_str(), document.as_str(), "versions");
-                self.failed(run, identity, names, &Value::Null, &e, started)
+                let failure = Failure {
+                    kind: Kind::Versions,
+                    identity,
+                    names,
+                    listing: &Value::Null,
+                    started,
+                };
+                self.failed(run, failure, &e)
             }
         }
     }
@@ -483,7 +518,14 @@ impl Saver {
                 let shown = shown_version(&name, &version.name);
                 let names = [shown.as_str(), "", &address];
                 let identity = (host.as_str(), document.as_str(), version.id.as_str());
-                self.failed(run, identity, names, &Value::Null, &e, started)
+                let failure = Failure {
+                    kind: Kind::Versions,
+                    identity,
+                    names,
+                    listing: &Value::Null,
+                    started,
+                };
+                self.failed(run, failure, &e)
             }
         }
     }
@@ -523,6 +565,10 @@ impl Saver {
             self.index(row, index);
             return self.store();
         }
+        let kind = self.kind_of(&Job::Tab(place, row, index));
+        if self.ended.contains(&kind) {
+            return Ok(());
+        }
         let link = Link {
             host: host.clone(),
             document_id: document.clone(),
@@ -554,7 +600,7 @@ impl Saver {
                         (tab.file, tab.size) = (Some(step.path.clone()), step.size);
                         resume::store(list, rows)
                     };
-                    bundle::save_shape(f, &link, mid, &stem, &listing, opts, &mut note)?
+                    bundle::save_shape(f, &link, mid, &stem, &listing, opts, &mut note, &mut None)?
                         .map(|step| step.path)
                 }
                 "ASSEMBLY" => assembly::save_as(f, &link, mid, &stem, &listing, opts)?,
@@ -564,6 +610,9 @@ impl Saver {
                         files::version_file_name(document, &version.name, &tab.name);
                     let extension = extension.as_deref();
                     Some(files::save_as(f, &link, mid, &stem, extension, &listing, opts)?.0)
+                }
+                kind if studios::is_studio_kind(kind) => {
+                    Some(studios::save_as(f, &link, mid, &stem, &listing, opts)?)
                 }
                 _ => Some(drawing::save_as(f, &link, mid, &stem, &listing, opts)?),
             };
@@ -611,7 +660,14 @@ impl Saver {
                 let address = address(&link, &tab.element);
                 let shown = shown_version(&name, &version.name);
                 let names = [shown.as_str(), tab.name.as_str(), &address];
-                self.failed(run, identity, names, &listing, &e, started)
+                let failure = Failure {
+                    kind,
+                    identity,
+                    names,
+                    listing: &listing,
+                    started,
+                };
+                self.failed(run, failure, &e)
             }
         }
     }
@@ -711,12 +767,29 @@ impl Saver {
     fn failed(
         &mut self,
         run: &mut Run<'_, '_, '_>,
-        identity: (&str, &str, &str),
-        names: [&str; 3],
-        listing: &Value,
+        failure: Failure<'_>,
         e: &str,
-        started: SystemTime,
     ) -> Result<(), String> {
+        let Failure {
+            kind,
+            identity,
+            names,
+            listing,
+            started,
+        } = failure;
+        // What a limit held back has not failed.
+        if let Some(message) = kinds::limit(kind, e) {
+            // A list that cannot be read ends the versions. A tab ends only its own kind.
+            if kind == Kind::Versions {
+                self.jobs.clear();
+            } else {
+                self.ended.push(kind);
+            }
+            (run.events)(Event::Step {
+                text: message.into(),
+            });
+            return Ok(());
+        }
         item_log(
             &mut run.log.borrow_mut(),
             run.clock,
@@ -747,6 +820,17 @@ impl Saver {
     }
 }
 
+/// What could not be asked for or saved.
+struct Failure<'a> {
+    kind: Kind,
+    /// For the log: the host, the document, and the tab (or the version).
+    identity: (&'a str, &'a str, &'a str),
+    /// What a person sees: the document, the tab, and the address.
+    names: [&'a str; 3],
+    listing: &'a Value,
+    started: SystemTime,
+}
+
 fn shown_version(document: &str, version: &str) -> String {
     format!("{document} (version {version})")
 }
@@ -758,7 +842,7 @@ fn attempt<T>(
     run: &mut Run<'_, '_, '_>,
     mut work: impl FnMut(&mut Run<'_, '_, '_>) -> Result<T, String>,
 ) -> Result<Result<T, String>, String> {
-    let mut waited_for_limit = false;
+    let mut waited_for_limit = std::mem::take(&mut run.f.waited_before);
     loop {
         let e = match work(run) {
             Ok(value) => return Ok(Ok(value)),
@@ -773,15 +857,19 @@ fn attempt<T>(
         if let Some(reason) = broken {
             return Err(if gone.is_some() { e } else { reason.to_owned() });
         }
-        if fetch::translation_limit(&e) && run.f.session_works()? {
-            if waited_for_limit || !run.opts.wait_for_allowance {
+        if fetch::translation_limit(&e) {
+            let wait = run.opts.wait_for_allowance;
+            if run.f.session_works()? && (waited_for_limit || !wait) {
                 return Ok(Err(fetch::item_limit(&e, waited_for_limit)));
             }
-            waited_for_limit = true;
-            run.f.wait_for_limit()?;
-            continue;
+            if wait {
+                waited_for_limit = true;
+                run.f.wait_for_limit()?;
+                continue;
+            }
         }
-        if fetch::ends_run(&e) {
+        // A limit ends only its own kind: see `failed`.
+        if kinds::limit(Kind::Versions, &e).is_none() && fetch::ends_run(&e) {
             return Err(e);
         }
         return Ok(Err(e));

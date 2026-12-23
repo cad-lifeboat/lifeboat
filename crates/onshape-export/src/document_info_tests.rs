@@ -104,7 +104,7 @@ impl Transport for Account {
             json!([
                 {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
                 {"id": "file", "name": "notes.txt", "elementType": "BLOB"},
-                {"id": "code", "name": "Helpers", "elementType": "FEATURESTUDIO"},
+                {"id": "code", "name": "Helpers", "elementType": "BILLOFMATERIALS"},
             ])
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})

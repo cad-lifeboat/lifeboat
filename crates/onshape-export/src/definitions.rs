@@ -51,11 +51,7 @@ fn key(item: &Item) -> Key {
 impl Definitions {
     /// A missing or damaged list is an empty one.
     pub(crate) fn load(state_file: Option<&Path>) -> Self {
-        let path = state_file.map(|state_file| {
-            let mut name = state_file.as_os_str().to_os_string();
-            name.push(".definitions");
-            PathBuf::from(name)
-        });
+        let path = state_file.map(|state_file| Beside::Definitions.path(state_file));
         let rows: Vec<Row> = path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
@@ -181,9 +177,9 @@ impl Definitions {
             bytes: None,
             note: Some(note),
         };
-        if error.starts_with(fetch::LIMIT_REACHED) {
+        if let Some(message) = kinds::limit(Kind::Definitions, &error) {
             self.failures_in_a_row = GIVE_UP_AFTER;
-            return Ok(later("Onshape's request limit is reached, so the remaining lists of parts and mates are left for a later run. The STEP files are saved.".into()));
+            return Ok(later(message.into()));
         }
         if fetch::ends_run(&error) {
             return Err(error);
@@ -233,7 +229,7 @@ pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
 }
 
 /// Answers that will be the same in a later run.
-fn would_not_give(error: &str) -> bool {
+pub(crate) fn would_not_give(error: &str) -> bool {
     error.starts_with(fetch::NOT_FOUND)
         || error.contains("refused access")
         || error.ends_with("(Onshape answered 410)")
@@ -289,7 +285,7 @@ fn add_saved_files(
 
 /// The saved file of a tab at one revision: a STEP file when there is one. It is named by its path
 /// below the output folder, written with "/".
-fn saved_file(
+pub(crate) fn saved_file(
     state: &resume::State,
     shapes: &resume::Shapes,
     [host, d, e, m]: [&str; 4],

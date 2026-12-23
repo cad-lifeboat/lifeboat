@@ -54,40 +54,18 @@ fn split_extension(name: &str) -> Option<(&str, &str)> {
 /// Keys of the names this export writes itself in the output folder, maybe only later.
 fn own_names(opts: &Options) -> Vec<String> {
     let state = opts.state_file.as_deref();
-    let journal = state.map(resume::journal);
-    let limits = state.map(limits::file);
-    let documents = state.map(document_info::record_file);
-    let names = state.map(summary_page::names_file);
-    let versions = state.map(named_versions::list_file);
-    let beside = [
-        ".definitions",
-        ".drawings",
-        ".empty",
-        ".folders",
-        ".lock",
-        ".recent",
-        ".shapes",
-    ]
-    .map(|suffix| {
-        state.map(|state| {
-            let mut name = state.as_os_str().to_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        })
-    });
+    let beside: Vec<PathBuf> = state
+        .into_iter()
+        .flat_map(|state| Beside::ALL.iter().map(move |file| file.path(state)))
+        .collect();
     [
         Some(Path::new("lifeboat-onshape.log")),
         Some(Path::new(run_log::FAILED_LIST)),
         state,
-        journal.as_deref(),
-        limits.as_deref(),
-        documents.as_deref(),
-        names.as_deref(),
-        versions.as_deref(),
     ]
     .into_iter()
-    .chain(beside.iter().map(Option::as_deref))
     .flatten()
+    .chain(beside.iter().map(PathBuf::as_path))
     .filter_map(Path::file_name)
     .map(|name| name_key::key(&name.to_string_lossy()))
     .collect()
@@ -238,21 +216,8 @@ mod own_names_tests {
         let mut opts = Options::new("profile".into(), "out".into());
         opts.state_file = Some("out/state.json".into());
         let own = own_names(&opts);
-        for suffix in [
-            "",
-            ".definitions",
-            ".documents",
-            ".drawings",
-            ".empty",
-            ".folders",
-            ".limits",
-            ".lock",
-            ".names",
-            ".recent",
-            ".rename",
-            ".shapes",
-            ".versions",
-        ] {
+        let suffixes = Beside::ALL.iter().map(|file| file.suffix());
+        for suffix in std::iter::once("").chain(suffixes) {
             let name = name_key::key(&format!("state.json{suffix}"));
             assert!(own.contains(&name), "{suffix}");
         }

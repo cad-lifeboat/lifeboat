@@ -442,7 +442,7 @@ impl<'a> Account<'a> {
                 }
             }
             _ => self.random.pick(&[
-                Kind::Other("FEATURESTUDIO", "feature_studio"),
+                Kind::Other("PUBLICATION", "publication"),
                 Kind::Other("BILLOFMATERIALS", "bill_of_materials"),
                 Kind::Other("APPLICATION", "application"),
             ]),

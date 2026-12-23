@@ -12,9 +12,11 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 mod assembly;
+mod beside;
 mod browser;
 mod bundle;
 mod choose;
+mod configurations;
 mod definitions;
 mod disk;
 mod document_info;
@@ -27,12 +29,19 @@ mod fetch;
 mod files;
 mod folders;
 mod history_savings;
+mod kinds;
 mod limits;
 mod links;
+mod moved;
+#[cfg(test)]
+mod moved_tests;
 mod name_key;
 mod named_versions;
 pub mod overview;
+mod parts;
 mod run_log;
+mod shape_formats;
+mod studios;
 mod summary_page;
 mod text;
 pub use text::join_list;
@@ -42,6 +51,7 @@ mod test_support;
 mod time;
 mod translation;
 mod verify;
+use beside::Beside;
 pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use choose::{
     list_documents, list_documents_with_transport, Choice, DocumentChoices, ListedDocument,
@@ -51,14 +61,20 @@ pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
+use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
+pub use shape_formats::ShapeFormats;
 pub use summary_page::find as summary_page_in;
 use time::utc_now;
+#[cfg(test)]
+use verify::verify;
 use verify::SideFile;
-pub use verify::{check_folder, verify, BadFile, Fault, FileList, FolderCheck, VerifyReport};
+pub use verify::{
+    check_folder, verify_folder, BadFile, Fault, FileList, FolderCheck, VerifyReport,
+};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -173,6 +189,10 @@ pub enum Event {
         /// Tabs with nothing in them. No STEP file is saved for them. Absent when none.
         #[serde(skip_serializing_if = "is_zero")]
         empty_tabs: usize,
+        /// Tabs whose configurations all came back with the default shape, so none was saved.
+        /// Absent when none.
+        #[serde(skip_serializing_if = "is_zero")]
+        same_shape_tabs: usize,
     },
 }
 fn is_zero(n: &usize) -> bool {
@@ -225,15 +245,24 @@ pub struct Options {
     /// Also save the list of parts and mates of each assembly, as JSON beside its STEP file. One
     /// more request for each assembly. Only with `save_step`.
     pub assembly_definitions: bool,
+    /// Also save the properties of all parts, and the parts list of each assembly, as CSV files
+    /// that a spreadsheet opens. At most one more request for each tab.
+    pub part_properties: bool,
     /// Save the STEP file of every Part Studio, and everything else that Onshape gives out quickly,
     /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
     /// with `save_step` and `wait_for_allowance`.
     pub shapes_first: bool,
+    /// Also save one STEP file for each configuration of a Part Studio or assembly, at most 50 for
+    /// each tab. Each is one more translation. Only with `save_step`.
+    pub configurations: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
     pub save_drawings: bool,
     /// Formats to save each drawing in beside PDF, one more translation each. Only with
     /// `save_drawings`.
     pub drawing_formats: DrawingFormats,
+    /// Formats to save each Part Studio and assembly in beside STEP, one more translation each.
+    /// Only with `save_step`.
+    pub shape_formats: ShapeFormats,
     /// Also save the workspaces of each document beside its default one. Only for [`export_all`]:
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
@@ -275,9 +304,12 @@ impl Options {
             window_geometry: None,
             save_step: true,
             assembly_definitions: false,
+            part_properties: false,
             shapes_first: false,
+            configurations: false,
             save_drawings: true,
             drawing_formats: DrawingFormats::default(),
+            shape_formats: ShapeFormats::default(),
             all_workspaces: false,
             document_info: false,
             documents: Choice::default(),
@@ -309,6 +341,8 @@ pub struct Summary {
     pub not_saved: BTreeMap<String, usize>,
     /// Tabs with nothing in them. They are not counted as saved or as failed.
     pub empty_tabs: usize,
+    /// Tabs whose configurations all came back with the default shape, so none was saved.
+    pub same_shape_tabs: usize,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -365,8 +399,12 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
         0 => String::new(),
         tabs => format!("empty_tabs={tabs};"),
     };
+    let same_shape = match summary.same_shape_tabs {
+        0 => String::new(),
+        tabs => format!("same_shape_tabs={tabs};"),
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{same_shape}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -505,6 +543,7 @@ fn export_in_browser(
             folders_not_opened: 0,
             not_saved: BTreeMap::new(),
             empty_tabs: 0,
+            same_shape_tabs: 0,
         });
     }
     result
@@ -640,9 +679,12 @@ fn export_source(
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
         assembly_definitions: opts.assembly_definitions,
+        part_properties: opts.part_properties,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
+        configurations: opts.configurations && opts.save_step,
         save_drawings: opts.save_drawings,
         drawing_formats: opts.drawing_formats,
+        shape_formats: opts.shape_formats,
         all_workspaces: opts.all_workspaces,
         document_info: opts.document_info,
         documents: opts.documents.clone(),
@@ -674,6 +716,15 @@ fn export_source(
     };
     let events: &dyn Fn(Event) = &noted;
     disk::check(&opts.out_dir, free_space, events, true)?;
+    // A backup folder that was moved or copied goes on with its own files.
+    if let Some(state_file) = opts.state_file.as_deref() {
+        if moved::follow(&opts.out_dir, state_file)? {
+            events(Event::Step {
+                text: "This folder was moved or copied. The export goes on with the files in it."
+                    .into(),
+            });
+        }
+    }
     // Before the run writes anything: a folder with saved files stays as it is.
     let sorted = folders::sorted(opts.folders, &opts.out_dir, opts.state_file.as_deref());
     let mut layout = folders::Layout::open(
@@ -687,11 +738,10 @@ fn export_source(
     if opts.shapes_first {
         report.borrow_mut().shapes_first();
     }
-    let recent = opts.state_file.as_deref().map(|state_file| {
-        let mut name = state_file.as_os_str().to_os_string();
-        name.push(".recent");
-        PathBuf::from(name)
-    });
+    let recent = opts
+        .state_file
+        .as_deref()
+        .map(|state_file| Beside::Recent.path(state_file));
     if let Some(lines) = recent
         .as_ref()
         .and_then(|path| std::fs::read(path).ok())
@@ -775,6 +825,7 @@ fn export_source(
     f.company_documents = opts.company_documents;
     f.listing = f.own_list;
     let mut about = document_info::Documents::new(opts);
+    let mut lists = parts::Lists::new(opts);
     // What is saved, also for the page written after the run.
     let mut state = resume::State::default();
     let mut empties = resume::Empties::default();
@@ -796,15 +847,30 @@ fn export_source(
         if let Some(text) = state.notice {
             events(Event::Step { text: text.into() });
         }
+        if let Some(state_file) = opts.state_file.as_deref() {
+            moved::leave_outside(&mut state, &opts.out_dir, state_file);
+        }
         resume::recover_all(&saved_in, &mut state);
         empties = resume::Empties::load(opts.state_file.as_deref());
         shapes = resume::Shapes::load(opts.state_file.as_deref());
         loaded = true;
         let mut definitions = definitions::Definitions::load(opts.state_file.as_deref());
         let mut told_histories = false;
+        let mut refused_studios = studios::Refused::default();
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
+        // Without STEP files there is nothing to put them beside.
+        let mut shapes_as = shape_formats::Formats::load(
+            opts.state_file.as_deref(),
+            if opts.save_step {
+                opts.shape_formats
+            } else {
+                ShapeFormats::default()
+            },
+        );
         let mut versions = named_versions::Saver::new(opts);
+        let mut configured =
+            configurations::Configurations::load(opts.state_file.as_deref(), opts.configurations);
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -962,6 +1028,7 @@ fn export_source(
         // Tabs saved once more by that check: host, document, state in the link, and tab.
         let mut redone: HashSet<[String; 4]> = HashSet::new();
         let mut not_repaired = 0;
+        let mut aside = Aside::default();
         let hosts = groups.len();
         for (n, (host, mut to_look)) in groups.into_iter().enumerate() {
             let last_host = n + 1 == hosts;
@@ -1293,7 +1360,14 @@ fn export_source(
                 } else if let Some(item) = found.failed_shapes.pop_front() {
                     second_try = true;
                     item
-                } else if let Some(job) = formats.pop() {
+                } else if let Some(item) = aside.studio(&mut found.studios, clock.now()) {
+                    item
+                } else if let Some(job) = aside
+                    .open(Some(Kind::DrawingFormats), clock.now())
+                    .then(|| formats.pop())
+                    .flatten()
+                {
+                    aside.begin(&mut f, Some(Kind::DrawingFormats));
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
                         opts,
@@ -1306,10 +1380,45 @@ fn export_source(
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
-                    formats.save(&mut lent, job)?;
+                    let saved = formats.save(&mut lent, job.clone());
+                    if aside.end(&mut f, Some(Kind::DrawingFormats), events) {
+                        formats.put_back(job);
+                        continue;
+                    }
+                    saved?;
                     show(true);
                     continue;
-                } else if let Some(item) = found.definitions.pop_front() {
+                } else if let Some(job) = aside
+                    .open(Some(Kind::ShapeFormats), clock.now())
+                    .then(|| shapes_as.pop())
+                    .flatten()
+                {
+                    aside.begin(&mut f, Some(Kind::ShapeFormats));
+                    let mut lent = drawing_formats::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        summary: &mut summary,
+                        own_limits: &mut own_limits,
+                        not_repaired: &mut not_repaired,
+                        host: &mut current_host,
+                    };
+                    let saved = shapes_as.save(&mut lent, job.clone());
+                    if aside.end(&mut f, Some(Kind::ShapeFormats), events) {
+                        shapes_as.put_back(job);
+                        continue;
+                    }
+                    saved?;
+                    show(true);
+                    continue;
+                } else if let Some(item) = aside
+                    .open(Some(Kind::Definitions), clock.now())
+                    .then(|| found.definitions.pop_front())
+                    .flatten()
+                {
                     let Some(step) = definitions.wanted(&item, &state) else {
                         continue;
                     };
@@ -1326,7 +1435,13 @@ fn export_source(
                         text: format!("Saving the list of parts of {tab_name}…"),
                     });
                     let started = clock.now();
-                    let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts)?;
+                    aside.begin(&mut f, Some(Kind::Definitions));
+                    let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts);
+                    if aside.end(&mut f, Some(Kind::Definitions), events) {
+                        found.definitions.push_front(item);
+                        continue;
+                    }
+                    let done = done?;
                     if let Some(done) = done {
                         if let Some(text) = done.note {
                             events(Event::Step { text });
@@ -1343,20 +1458,98 @@ fn export_source(
                     }
                     show(true);
                     continue;
-                } else if versions.pending() {
-                    disk::check(&opts.out_dir, free_space, events, false)?;
-                    versions.step(&mut named_versions::Run {
+                } else if let Some(item) = aside
+                    .open(Some(Kind::Parts), clock.now())
+                    .then(|| found.parts.pop_front())
+                    .flatten()
+                {
+                    if lists.wanted(&item, &state, &shapes)? {
+                        let link = &item.document.link;
+                        f.check()?;
+                        disk::check(&opts.out_dir, free_space, events, false)?;
+                        if link.host != current_host {
+                            f.use_host(&link.host)?;
+                            f.wait_for_sign_in(false)?;
+                            current_host.clone_from(&link.host);
+                        }
+                        let tab_name = item.tab["name"].as_str().unwrap_or("a tab");
+                        events(Event::Step {
+                            text: format!("Saving the part properties of {tab_name}…"),
+                        });
+                        let started = clock.now();
+                        aside.begin(&mut f, Some(Kind::Parts));
+                        let done = lists.ask(&mut f, &item, &state, &shapes);
+                        if aside.end(&mut f, Some(Kind::Parts), events) {
+                            found.parts.push_front(item);
+                            continue;
+                        }
+                        let done = done?;
+                        if let Some(text) = done.note {
+                            events(Event::Step { text });
+                        }
+                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        item_log(
+                            &mut log.borrow_mut(),
+                            clock,
+                            (&link.host, &link.document_id, eid),
+                            done.result,
+                            done.bytes,
+                            started,
+                        )?;
+                    }
+                    if found.parts.is_empty() {
+                        lists.flush(&mut f, &mut layout);
+                    }
+                    show(true);
+                    continue;
+                } else if let Some(item) = aside
+                    .open(Some(Kind::Configurations), clock.now())
+                    .then(|| configured.pop())
+                    .flatten()
+                {
+                    aside.begin(&mut f, Some(Kind::Configurations));
+                    let mut lent = configurations::Run {
                         f: &mut f,
                         opts,
                         events,
                         log: &log,
                         clock,
-                        summary: &mut summary,
-                        state: &mut state,
+                        free_space,
+                        own_limits: &mut own_limits,
+                        same_shape_tabs: &mut summary.same_shape_tabs,
+                        host: &mut current_host,
+                        state: &state,
                         shapes: &shapes,
-                        empties: &empties,
-                        layout: &mut layout,
-                    })?;
+                    };
+                    let saved = configured.save(&mut lent, item.clone());
+                    if aside.end(&mut f, Some(Kind::Configurations), events) {
+                        configured.put_back(item);
+                        continue;
+                    }
+                    saved?;
+                    show(true);
+                    continue;
+                } else if let Some((at, lane)) = versions.next_open(&aside, clock.now()) {
+                    disk::check(&opts.out_dir, free_space, events, false)?;
+                    aside.begin(&mut f, Some(lane));
+                    let stepped = versions.step(
+                        at,
+                        &mut named_versions::Run {
+                            f: &mut f,
+                            opts,
+                            events,
+                            log: &log,
+                            clock,
+                            summary: &mut summary,
+                            state: &mut state,
+                            shapes: &shapes,
+                            empties: &empties,
+                            layout: &mut layout,
+                        },
+                    );
+                    if !aside.end(&mut f, Some(lane), events) {
+                        stepped?;
+                    }
                     show(true);
                     continue;
                 } else if !histories_ordered && !found.histories.is_empty() {
@@ -1368,7 +1561,11 @@ fn export_source(
                         &mut report.borrow_mut(),
                     );
                     continue;
-                } else if let Some(item) = found.histories.pop_front() {
+                } else if let Some(item) = aside
+                    .open(None, clock.now())
+                    .then(|| found.histories.pop_front())
+                    .flatten()
+                {
                     history = true;
                     if !told_histories {
                         told_histories = true;
@@ -1380,6 +1577,8 @@ fn export_source(
                         });
                     }
                     item
+                } else if aside.wait(&mut f)? {
+                    continue;
                 } else {
                     // The last workspace often holds nothing new, so no item tells the total.
                     if searches > 0 {
@@ -1388,7 +1587,8 @@ fn export_source(
                             total: found.count,
                         });
                     }
-                    if !last_host || (kept.is_empty() && !formats.unchecked()) {
+                    let others = formats.unchecked() || shapes_as.unchecked();
+                    if !last_host || (kept.is_empty() && !others) {
                         break;
                     }
                     // All documents are through. Only local files are read here.
@@ -1530,6 +1730,7 @@ fn export_source(
                         host: &mut current_host,
                     };
                     formats.check(&mut lent)?;
+                    shapes_as.check(&mut lent)?;
                     if summary.not_right > 0 {
                         log.borrow_mut().append(&format!(
                             "{}\tcheck\tchecked={};not_right={};not_repaired={not_repaired}\n",
@@ -1548,7 +1749,7 @@ fn export_source(
                 let total = (last_host && to_look.is_empty()).then_some(found.count);
                 if !told_total && total.is_some_and(|total| total - done > 200) {
                     told_total = true;
-                    events(Event::Step { text: format!("Found {} Part Studios, assemblies, drawings, and uploaded files. Onshape limits how many requests an account can make per day; {}", found.count, if opts.wait_for_allowance { "a run this size may wait for Onshape and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
+                    events(Event::Step { text: format!("Found {} Part Studios, assemblies, drawings, Feature Studios, Variable Studios, and uploaded files. Onshape limits how many requests an account can make per day; {}", found.count, if opts.wait_for_allowance { "a run this size may wait for Onshape and carry on by itself." } else { "a run this size may stop partway and carry on in a later run." }) });
                 }
                 done += 1;
                 let Item {
@@ -1577,7 +1778,8 @@ fn export_source(
                     current_host.clone_from(&link.host);
                 }
                 let started = clock.now();
-                let uploaded = tab["elementType"] == "BLOB";
+                // A studio is recorded like an uploaded file: only its size is ever checked.
+                let uploaded = tab["elementType"] == "BLOB" || studios::is_studio(&tab);
                 let eid = tab["id"].as_str().unwrap_or("");
                 let identity = (link.host.as_str(), link.document_id.as_str(), eid);
                 let address = address(&link, eid);
@@ -1626,6 +1828,8 @@ fn export_source(
                         .get(&link.host, &link.document_id, eid, &mid)
                         .is_some();
                     let mut waited_for_limit = false;
+                    // The list of parts that comes with the shape.
+                    let mut listed = None;
                     let result = loop {
                         if known {
                             break Ok(false);
@@ -1648,7 +1852,16 @@ fn export_source(
                                     workspace,
                                     tab["name"].as_str().unwrap_or("Part Studio"),
                                 );
-                                bundle::save_shape(&mut f, &link, &mid, &stem, &tab, &at, &mut note)
+                                bundle::save_shape(
+                                    &mut f,
+                                    &link,
+                                    &mid,
+                                    &stem,
+                                    &tab,
+                                    &at,
+                                    &mut note,
+                                    &mut listed,
+                                )
                             });
                         let e = match result {
                             Ok(step) => {
@@ -1709,8 +1922,37 @@ fn export_source(
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
+                    if opts.part_properties && result.is_ok() {
+                        let document = Document {
+                            link: link.clone(),
+                            mid: mid.clone(),
+                            name: name.clone(),
+                            workspace: workspace.map(str::to_owned),
+                        };
+                        let item = Item {
+                            document,
+                            tab: tab.clone(),
+                        };
+                        if let Some(text) = &listed {
+                            lists.note_shape(&item, text, &state, &shapes)?;
+                        }
+                        found.parts.push_back(item);
+                    }
                     if result.is_ok() {
+                        configured.queue(&link, &mid, &name, &tab);
                         about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
+                        let step = shapes
+                            .get(&link.host, &link.document_id, eid, &mid)
+                            .and_then(|shape| shape.step.as_ref());
+                        if let Some(step) = step {
+                            shapes_as.queue(shape_formats::Job {
+                                link: link.clone(),
+                                mid: mid.clone(),
+                                document: shown_name.clone(),
+                                tab: tab.clone(),
+                                step: step.path.clone(),
+                            });
+                        }
                     }
                     report.borrow_mut().shape_done(
                         place,
@@ -1845,7 +2087,16 @@ fn export_source(
                     // What Onshape was preparing before a long wait may be gone after it: an item that
                     // fails across a wait gets one more try. So does one whose document changed.
                     let mut tried_again = false;
-                    let mut waited_for_limit = false;
+                    // Studios and histories can be put aside for their limits.
+                    let lane = if studios::is_studio(&tab) {
+                        Some(Some(studios::kind(&tab)))
+                    } else {
+                        history.then_some(None)
+                    };
+                    if let Some(lane) = lane {
+                        aside.begin(&mut f, lane);
+                    }
+                    let mut waited_for_limit = std::mem::take(&mut f.waited_before);
                     let mut holds_nothing = false;
                     let result = loop {
                         let waits = f.waits;
@@ -1862,6 +2113,15 @@ fn export_source(
                                 drawing::save(&mut f, &link, &mid, &name, workspace, &tab, at)
                                     .map(Some),
                             ),
+                            Ok(_) if studios::is_studio(&tab) => {
+                                let tab_name = tab["name"].as_str().unwrap_or("Studio");
+                                let stem = folders::stem(at.own_folder, &name, workspace, tab_name);
+                                Some(
+                                    refused_studios
+                                        .save(&mut f, &link, &mid, &stem, &tab, at)
+                                        .map(Some),
+                                )
+                            }
                             Ok(_) => None,
                         };
                         let result = if let Some(saved) = single {
@@ -1950,6 +2210,7 @@ fn export_source(
                                 continue;
                             }
                             if opts.wait_for_allowance
+                                && !studios::is_studio(&tab)
                                 && !fetch::ends_run(e)
                                 && disk::halt_reason(e).is_none()
                                 && disk::writable(&opts.out_dir)
@@ -1963,6 +2224,23 @@ fn export_source(
                         }
                         break result;
                     };
+                    if lane.is_some_and(|lane| aside.end(&mut f, lane, events)) {
+                        done -= 1;
+                        let workspace = workspace.map(str::to_owned);
+                        let document = Document {
+                            link,
+                            mid: listed_mid,
+                            name,
+                            workspace,
+                        };
+                        let queue = if history {
+                            &mut found.histories
+                        } else {
+                            &mut found.studios
+                        };
+                        queue.push_front(Item { document, tab });
+                        continue;
+                    }
                     match result {
                         Ok(None) => {
                             empties.add(&link.host, &link.document_id, eid, &mid)?;
@@ -2093,7 +2371,10 @@ fn export_source(
                             let mark = document_info::Mark::Failed(e.clone());
                             about.mark(&link, &listed_mid, eid, mark);
                             let reason = refusal_reason(&tab, &e);
-                            if refused_items.stops_run(&mut f, &e, &reason)? {
+                            // Studios are given up on by themselves: see `studios::Refused`.
+                            if !studios::is_studio(&tab)
+                                && refused_items.stops_run(&mut f, &e, &reason)?
+                            {
                                 let plain = refused_text(&e);
                                 halt_code = HaltCode::refusal(&e);
                                 summary.halted = Some(plain.clone());
@@ -2122,6 +2403,24 @@ fn export_source(
                         tab: tab.clone(),
                     });
                 }
+                if opts.part_properties
+                    && counted.is_some()
+                    && (tab["elementType"] == "PARTSTUDIO" || tab["elementType"] == "ASSEMBLY")
+                {
+                    let document = Document {
+                        link: link.clone(),
+                        mid: mid.clone(),
+                        name: name.clone(),
+                        workspace: workspace.map(str::to_owned),
+                    };
+                    found.parts.push_back(Item {
+                        document,
+                        tab: tab.clone(),
+                    });
+                }
+                if counted.is_some() {
+                    configured.queue(&link, &mid, &name, &tab);
+                }
                 if counted.is_some() && drawing::is_drawing(&tab) {
                     // The other formats get the name of the PDF.
                     let pdf = state
@@ -2138,6 +2437,28 @@ fn export_source(
                             tab: tab.clone(),
                             stem,
                             dir,
+                        });
+                    }
+                }
+                if counted.is_some() && !uploaded && !drawing::is_drawing(&tab) {
+                    // The STEP file of a Part Studio is beside its bundle; that of an assembly
+                    // is its record. One with only sketches has none.
+                    let step = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .and_then(|record| {
+                            let own = record.path.extension().is_some_and(|e| e == "step");
+                            record
+                                .step_path
+                                .clone()
+                                .or_else(|| own.then(|| record.path.clone()))
+                        });
+                    if let Some(step) = step {
+                        shapes_as.queue(shape_formats::Job {
+                            link: link.clone(),
+                            mid: mid.clone(),
+                            document: shown_name.clone(),
+                            tab: tab.clone(),
+                            step,
                         });
                     }
                 }
@@ -2166,6 +2487,7 @@ fn export_source(
     })();
     // Also after a run that ended early: what it saved is in the files. No requests.
     about.flush(&mut f);
+    lists.flush(&mut f, &mut layout);
     layout.tidy();
     summary.stopped = cancel.load(Ordering::Relaxed);
     if run.is_ok() && summary.halted.is_none() && !summary.stopped {
@@ -2274,6 +2596,7 @@ fn export_source(
         folders_not_opened: summary.folders_not_opened,
         not_saved: summary.not_saved.clone(),
         empty_tabs: summary.empty_tabs,
+        same_shape_tabs: summary.same_shape_tabs,
     });
     Ok(summary)
 }
@@ -2321,6 +2644,7 @@ fn shown_document(name: &str, workspace: Option<&str>) -> String {
         None => name.to_owned(),
     }
 }
+#[derive(Clone)]
 struct Item {
     document: Document,
     tab: Value,
@@ -2347,8 +2671,12 @@ struct Found {
     workspace_drawings: VecDeque<Item>,
     /// Part Studios whose shape was not saved at the first try: before the first history.
     failed_shapes: VecDeque<Item>,
+    /// Feature Studios and Variable Studios: after all shapes, drawings, and files.
+    studios: VecDeque<Item>,
     /// Saved assemblies whose list of parts may be missing: before the first history.
     definitions: VecDeque<Item>,
+    /// Saved tabs whose part properties may be missing: before the first history.
+    parts: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
     /// Tabs to export, finished ones included.
@@ -2436,6 +2764,8 @@ impl Found {
             _ if drawing::is_drawing(&item.tab) => "drawing",
             Some("ASSEMBLY") => "assembly",
             Some("BLOB") => "file",
+            Some("FEATURESTUDIO") => "feature_studio",
+            Some("VARIABLESTUDIO") => "variable_studio",
             _ => "part_studio",
         };
         let link = &item.document.link;
@@ -2458,6 +2788,8 @@ impl Found {
             } else {
                 self.drawings.push_back(item);
             }
+        } else if studios::is_studio(&item.tab) {
+            self.studios.push_back(item);
         } else {
             self.models.push_back(item);
         }
@@ -2625,7 +2957,11 @@ fn item_log(
     let result = if result.starts_with("summary ")
         || matches!(result, "saved" | "shape" | "empty" | "skipped" | "renamed")
         || matches!(result, "definition" | "no definition" | "definition later")
-    {
+        || matches!(result, "parts list" | "no parts list" | "parts list later")
+        || matches!(
+            result,
+            "configuration" | "same shape" | "no configuration" | "configuration later"
+        ) {
         result
     } else {
         "failed"
@@ -2713,6 +3049,7 @@ fn list_elements(
             ["PARTSTUDIO", "ASSEMBLY", "BLOB"]
                 .iter()
                 .any(|kind| t["elementType"] == *kind)
+                || studios::is_studio(t)
                 || drawing::is_drawing(t)
         });
     if let Some(e) = &link.element_id {
@@ -2726,7 +3063,7 @@ fn list_elements(
         }
         let selected: Vec<_> = all.into_iter().filter(|t| t["id"] == e.as_str()).collect();
         if selected.is_empty() {
-            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, drawing, or uploaded file tab instead.".into());
+            return Err("The selected tab cannot be exported. Copy a link to a Part Studio, assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab instead.".into());
         }
         return Ok((selected, Vec::new()));
     }
@@ -2961,6 +3298,8 @@ mod together_tests;
 
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod parts_tests;
 
 #[cfg(test)]
 mod all_documents_tests;
@@ -2972,12 +3311,16 @@ mod unattended_review_tests;
 mod drawing_formats_tests;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod shape_formats_tests;
 
 #[cfg(test)]
 mod files_tests;
 
 #[cfg(test)]
 mod combined_tests;
+#[cfg(test)]
+mod configurations_tests;
 
 #[cfg(test)]
 mod waiting_tests;
@@ -3118,6 +3461,8 @@ mod random_unattended_tests;
 mod right_now_tests;
 #[cfg(test)]
 mod shapes_tests;
+#[cfg(test)]
+mod studios_tests;
 #[cfg(test)]
 mod unattended_tests;
 

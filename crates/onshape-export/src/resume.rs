@@ -49,11 +49,7 @@ pub(crate) struct Empties {
 impl Empties {
     /// A missing or damaged list is an empty one: those tabs are asked for again.
     pub(crate) fn load(state_file: Option<&Path>) -> Self {
-        let path = state_file.map(|state_file| {
-            let mut name = state_file.as_os_str().to_os_string();
-            name.push(".empty");
-            PathBuf::from(name)
-        });
+        let path = state_file.map(|state_file| Beside::Empty.path(state_file));
         let tabs = path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
@@ -97,11 +93,7 @@ pub(crate) struct Shapes {
 impl Shapes {
     /// A missing or damaged list is an empty one: those shapes are asked for again.
     pub(crate) fn load(state_file: Option<&Path>) -> Self {
-        let path = state_file.map(|state_file| {
-            let mut name = state_file.as_os_str().to_os_string();
-            name.push(".shapes");
-            PathBuf::from(name)
-        });
+        let path = state_file.map(|state_file| Beside::Shapes.path(state_file));
         let rows: Vec<Shape> = path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())
@@ -264,14 +256,12 @@ impl State {
 // Keep the lock file in place so all processes continue locking the same inode.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".lock");
     std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(PathBuf::from(name))
+        .open(Beside::Lock.path(path))
 }
 /// Whether another export holds this progress file now. The export itself still takes the lock:
 /// this only refuses a second one before it starts.
@@ -316,9 +306,7 @@ pub(crate) struct Rename {
 }
 const RENAME_ERROR: &str = "Could not rename saved files. Close files using them and try again.";
 pub(crate) fn journal(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".rename");
-    PathBuf::from(name)
+    Beside::Rename.path(path)
 }
 fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
     for (old, new) in &plan.moves {
