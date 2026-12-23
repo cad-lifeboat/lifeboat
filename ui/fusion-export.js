@@ -1,0 +1,62 @@
+// Start a Fusion export from this page, and stop it. Fusion does the export; fusion-run.js
+// shows it, also after CAD Lifeboat was closed in the meantime.
+
+const FUSION_FOLDER_KEY = 'fusion-folder';
+try { $('f-folder').value = localStorage.getItem(FUSION_FOLDER_KEY) || ''; } catch (_) {}
+
+$('f-choose').addEventListener('click', async () => {
+  let folder;
+  try {
+    folder = await invoke('choose_folder', { start: $('f-folder').value || null, title: 'Choose where to save your Fusion designs' });
+  } catch (error) {
+    message($('f-export-message'), String(error), 'error');
+    return;
+  }
+  if (!folder) return;
+  $('f-folder').value = folder;
+  message($('f-export-message'), '');
+  try { localStorage.setItem(FUSION_FOLDER_KEY, folder); } catch (_) {}
+});
+
+$('f-start').addEventListener('click', async () => {
+  const button = $('f-start'), outputDir = $('f-folder').value;
+  if (button.disabled) return;
+  if (!outputDir) {
+    message($('f-export-message'), 'Choose a folder for the export, then click Start export.', 'error');
+    return;
+  }
+  button.disabled = true;
+  message($('f-export-message'), '');
+  setText('fv-message', '');
+  try {
+    await invoke('fusion_export_start', { outputDir });
+    await pollFusion();
+  } catch (error) {
+    message($('f-export-message'), String(error), 'error');
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$('fv-stop').addEventListener('click', async () => {
+  $('fv-stop').disabled = true;
+  let stopped;
+  try {
+    stopped = await invoke('fusion_export_stop');
+  } catch (error) {
+    setText('fv-message', String(error));
+    $('fv-stop').disabled = false;
+    return;
+  }
+  if (stopped?.withdrawn) {
+    // Fusion never took it: there is no export to show, and no result to wait for.
+    fusionMine = null;
+    fusionViewClose();
+    layoutPage();
+    $('fusion').querySelector('h1, h2').focus();
+    message($('f-export-message'), 'The export was not started.');
+    return;
+  }
+  if (fusionMine) fusionMine = { ...fusionMine, stopping: true };
+  fusionRun();
+});

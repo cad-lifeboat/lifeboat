@@ -95,6 +95,21 @@
         <div id="f-progress" class="progress" hidden><div class="bar" role="progressbar" aria-label="Installation progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text" aria-live="polite" aria-atomic="true"></span></div>
         <p id="f-call" role="status" aria-live="polite" hidden></p>
         <div id="f-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
+        <div id="f-export" class="panel form" hidden>
+          <h3>Export from here</h3>
+          <div class="field">
+            <label class="label" for="f-folder">Save into</label>
+            <span class="folder-row">
+              <input id="f-folder" type="text" placeholder="No folder chosen yet" readonly>
+              <button id="f-choose" type="button" aria-label="Change the Fusion save folder">Change…</button>
+            </span>
+          </div>
+          <p class="hint">You cannot use Fusion while it exports, and Fusion must stay signed in. Starting again with the same folder carries on.</p>
+          <div class="actions">
+            <button id="f-start" type="button">Start export</button>
+            <span id="f-export-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+          </div>
+        </div>
         <div id="f-done" role="status" aria-live="polite" aria-atomic="true" class="panel success" hidden></div>
         <div id="f-steps" class="panel steps" hidden>
           <h3 id="f-setup-title">Start the exporter in Fusion</h3>
@@ -125,6 +140,7 @@
               <button id="fv-report" class="calm" type="button" hidden>Open the report</button>
               <button id="fv-folder" type="button" hidden>Open the folder</button>
               <button id="fv-back" type="button" hidden>Back to setup</button>
+              <button id="fv-stop" type="button" hidden>Stop after this design</button>
               <button id="fv-copy" type="button">Copy troubleshooting details</button>
             </div>
             <p id="fv-hint" class="hint" hidden></p>
@@ -154,7 +170,7 @@
           <h3 id="fv-plan-title">The plan</h3>
           <ol id="fv-plan" class="r-list" aria-labelledby="fv-plan-title"></ol>
         </div>
-        <div id="fv-foot" class="r-foot"><span>You can leave this page or lock the screen. The export runs in Fusion, so keep Fusion open.</span></div>
+        <div id="fv-foot" class="r-foot"><span id="fv-foot-text">You can leave this page or lock the screen. The export runs in Fusion, so keep Fusion open.</span></div>
       </div>
     </section>
 
@@ -403,6 +419,7 @@
   </main>
   <script src="app.js"></script>
   <script src="fusion-run.js"></script>
+  <script src="fusion-export.js"></script>
   <script src="run.js"></script>
   <script src="choose.js"></script>
   <script src="check.js"></script>

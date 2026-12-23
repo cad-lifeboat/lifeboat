@@ -1,6 +1,6 @@
 // The page of a running Fusion export: the same view as run.js, with only what Fusion reports.
 // The add-in says whether it exports and, for an export another program asked for, how far it is.
-// Fusion is never told anything from here: the export starts and stops in Fusion.
+// Only an export started here gets a Stop button (fusion-export.js).
 
 // The export this page watches, or null when the setup page shows.
 let fusionSeen = null;
@@ -38,19 +38,25 @@ function fusionRun(now = Date.now()) {
   const on = agent?.state === 'running';
   // The add-in's file is being rewritten: nothing is known this time.
   if (on && !agent.busy && !agent.version) return;
-  const busy = on ? agent.busy : null;
+  // An export started here shows from the click on, before Fusion says that it is busy.
+  const busy = on && agent.busy ? agent.busy : fusionMine ? 'job' : null;
   // Progress files belong to jobs from other programs, not to the button in Fusion.
-  const job = busy === 'job' && fusionJob && !(now - Date.parse(fusionJob.updated) > 86400000) ? fusionJob : null;
+  let job = busy === 'job' && fusionJob && !(now - Date.parse(fusionJob.updated) > 86400000) ? fusionJob : null;
+  // While Fusion says nothing about a job, another program's progress is a leftover.
+  if (job && !job.mine && fusionMine && !(on && agent.busy)) job = null;
   let seen = fusionSeen;
   const started = !!busy && (!seen || seen.ended || !!(job?.started && seen.job?.started && job.started !== seen.job.started));
   if (started) {
     seen = fusionSeen = { since: now, busy, job: null, call: '', failed: 0, ended: false, lost: false, result: null, failures: null, history: [] };
-    fusionNote(seen, '●', 'Fusion is exporting', now);
+    fusionNote(seen, '●', fusionMine?.waiting && !job ? 'You started an export' : 'Fusion is exporting', now);
   }
   if (!seen) return;
   if (busy) {
     seen.busy = busy;
     seen.job = job || seen.job;
+    seen.mine = busy === 'job' && (seen.job ? !!seen.job.mine : !!fusionMine);
+    seen.waiting = seen.mine && !!fusionMine?.waiting && !job;
+    seen.stopping = seen.mine && !!fusionMine?.stopping;
     const failed = fusionCount(seen.job?.failed);
     if (failed !== '?' && failed > seen.failed) {
       fusionNote(seen, '!', plural(failed - seen.failed, 'item') + ' could not be saved', now);
@@ -66,7 +72,10 @@ function fusionRun(now = Date.now()) {
     fusionNote(seen, on ? '●' : '!', on ? 'The export is no longer running' : 'Fusion stopped answering', now);
   }
   // The last result may be from an older export: only one that ended after this one began counts.
-  if (seen.ended && !seen.result && fusionResult && Date.parse(fusionResult.finished) >= Date.parse(seen.job?.started)) {
+  // An export started here can end before it reports any progress: then count from when it
+  // was first seen.
+  const began = seen.job?.started ? Date.parse(seen.job.started) : seen.mine ? seen.since - 2000 : NaN;
+  if (seen.ended && !seen.result && fusionResult && Date.parse(fusionResult.finished) >= began) {
     seen.result = fusionResult;
     seen.lost = false;
     if (fusionOutcome(seen.result)[0]) fusionNote(seen, fusionClean(seen.result) ? '✓' : '!', fusionOutcome(seen.result)[0], now);
@@ -95,7 +104,14 @@ function fusionWords(seen, now) {
   if (!seen.ended) {
     const updated = Date.parse(seen.job?.updated);
     const slow = now - updated >= 300000 ? ' No news for a while. Fusion may be busy with one large design. Wait for it to finish.' : '';
-    return ['Fusion is exporting', (seen.busy === 'job'
+    if (seen.waiting) {
+      return ['Waiting for Fusion to start the export', seen.stopping ? 'Stopping.'
+        : 'Fusion takes it within a few seconds. If nothing happens, check that the add-in is switched on in Fusion.'];
+    }
+    return ['Fusion is exporting', (seen.mine
+      ? seen.stopping ? 'Stopping after this design. Saved files stay.'
+        : 'You started this export here. You cannot use Fusion until it ends, and Fusion must stay signed in.'
+      : seen.busy === 'job'
       ? 'Another program on this computer asked Fusion for this export.'
       : 'You started this export in Fusion. Its progress window there shows how far it is.') + slow];
   }
@@ -114,7 +130,7 @@ function renderFusionSeconds(now = Date.now()) {
   const fresh = fusionSteps.has(step?.step) && now >= stepSince && now - stepSince <= 86400000;
   const seconds = fusionAgent?.fusion_call?.seconds;
   let doing = '';
-  if (!seen.ended) {
+  if (!seen.ended && !seen.waiting) {
     if (fresh) doing = fusionSteps.get(step.step) + ': ' + running(stepSince, now);
     else if (seen.call && fusionNumber(seconds)) doing = 'Fusion has been ' + seen.call + ' for ' + plural(Math.floor(seconds / 60), 'minute');
     else {
@@ -157,6 +173,10 @@ function renderFusionView(now = Date.now()) {
   $('fv-folder').hidden = !(ended && result?.folder_available === true);
   $('fv-back').hidden = !ended;
   $('fv-foot').hidden = ended;
+  $('fv-stop').hidden = ended || !seen.mine;
+  $('fv-stop').disabled = !!seen.stopping;
+  setText('fv-stop', seen.waiting ? 'Cancel the export' : 'Stop after this design');
+  setText('fv-foot-text', 'You can leave this page' + (seen.mine ? ', close CAD Lifeboat,' : '') + ' or lock the screen. The export runs in Fusion, so keep Fusion open.');
   $('fv-hint').hidden = ended || seen.busy !== 'button';
   setText('fv-hint', 'To stop, use Cancel in Fusion’s progress window.');
 
