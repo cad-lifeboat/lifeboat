@@ -7,7 +7,7 @@
     older: 'Changed since it was saved', empty: 'Complete (empty, so no file)',
     not_saved: 'This kind is not saved', none: 'No tabs',
   };
-  const KINDS = { part_studio: 'Part Studio', assembly: 'Assembly', drawing: 'Drawing', file: 'File', document: 'Details', version: 'Version' };
+  const KINDS = { part_studio: 'Part Studio', assembly: 'Assembly', drawing: 'Drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'File', document: 'Details', version: 'Version' };
   const COLUMNS = [['d', 'Document'], ['t', 'Tab'], ['k', 'Kind'], ['s', 'State'], ['b', 'Size'], ['m', 'Saved'], ['f', 'Files']];
   const byId = id => document.getElementById(id);
   const make = (tag, text) => {

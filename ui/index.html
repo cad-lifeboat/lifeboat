@@ -60,7 +60,7 @@
         </button>
         <button class="card" id="go-onshape" type="button">
           <span class="card-title">Onshape</span>
-          <span class="card-text">Save your Onshape Part Studios, assemblies, drawings, and uploaded files through your browser. Sign in to Onshape to get started.</span>
+          <span class="card-text">Save your Onshape Part Studios, assemblies, drawings, Feature Studios, Variable Studios, and uploaded files through your browser. Sign in to Onshape to get started.</span>
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
@@ -184,7 +184,7 @@
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, and uploaded file in it.</span>
+          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in it.</span>
         </label>
         <details id="o-more" class="more">
           <summary>More options</summary>
@@ -227,7 +227,7 @@
               <option value="all">All of them</option>
             </select>
           </label>
-          <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, and uploaded files of your named versions, after everything as it is now. No feature histories of versions are saved: they use up Onshape’s slow limits. The extra files take longer and count against Onshape’s limits.</p>
+          <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, studios, and uploaded files of your named versions, after everything as it is now. No feature histories of versions are saved: they use up Onshape’s slow limits. The extra files take longer and count against Onshape’s limits.</p>
           <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
           <p id="o-folders-hint" class="hint">One folder for each document. With all documents you own, these are inside folders like yours in Onshape. Off for a folder that already has saved files; if you turn it on, only new files go into folders. Saved files never move.</p>
         </details>

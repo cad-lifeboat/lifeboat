@@ -8,7 +8,7 @@ CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two bu
   add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
   one step you do in Fusion yourself, and tells you when the add-in is on. The export itself runs
   inside Fusion. While it runs, the page shows in one view what Fusion reports about it.
-- **Onshape**: saves your Onshape Part Studios, assemblies, drawings, and uploaded files. It uses Chrome or Edge, with no API key.
+- **Onshape**: saves your Onshape Part Studios, assemblies, drawings, Feature Studios, Variable Studios, and uploaded files. It uses Chrome or Edge, with no API key.
   Sign in in the browser window CAD Lifeboat opens, including through your company’s single sign-on
   if needed.
   If you close its Onshape tab, it opens a new one and carries on; if you close the whole window, it opens the window again, or stops when **Carry on by itself** is off.
@@ -57,7 +57,7 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
-assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
 The other choices named below are under **More options**.
 Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
 workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
@@ -108,7 +108,7 @@ are not sure you may keep copies. If your company or school signs in at its own 
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume** starts the same export again and skips unchanged items already saved.
 - A full disk, or an output folder that disappears (a disconnected drive, for example) or cannot be written, stops the export. Finished files are kept.
-- `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, and uploaded file, with a
+- `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, studio, and uploaded file, with a
   short code instead of its name, and with its result. It has no names and no reasons, so you can share it.
 - Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in
   `lifeboat-onshape-failed.txt` in the output folder. It contains the names of your documents and tabs. The next export into
@@ -125,9 +125,13 @@ are not sure you may keep copies. If your company or school signs in at its own 
 - Each document's Part Studios, assemblies, and uploaded files are saved before the next document is looked at.
   Until all documents were looked at, the number of items is not known, and CAD Lifeboat shows only how many are done.
 - Drawings are exported last. Each one costs several requests of the daily allowance.
-- Uploaded files (PDFs, images, spreadsheets, and CAD files) are saved unchanged under their own names. Tabs of
-  other types (a feature studio or a variable studio, for example) are not saved: the end message and the log count them
-  per type. Assemblies and drawings you turned off are counted there too.
+- Uploaded files (PDFs, images, spreadsheets, and CAD files) are saved unchanged under their own names.
+- A Feature Studio is saved as `<document> - <tab>.fs`, with its code exactly as Onshape has it. A Variable Studio is
+  saved as `<document> - <tab>.variables.json`, with its variables. Both come after all shapes, drawings, and files, and
+  before the histories. An empty Feature Studio gives an empty file. If 5 of one kind in a row cannot be saved, the
+  others of that kind are listed as failed without being asked for, and the export goes on.
+- Tabs of other types (a bill of materials, for example) are not saved: the end message and the log count them per type.
+  Assemblies and drawings you turned off are counted there too.
 - An assembly's STEP or a drawing's PDF is waited for up to ten minutes. If one fails, check that you can open every document it uses.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.

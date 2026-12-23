@@ -285,7 +285,7 @@ function foundWords(view) {
   return found ? plural(found, 'document') + ' found so far' : 'Looking for your documents';
 }
 
-const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', file: 'file' };
+const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'file' };
 const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
