@@ -118,6 +118,8 @@ pub(crate) struct Formats {
     told: bool,
     /// Onshape's request limit was reached: no more are asked for in this run.
     limited: bool,
+    /// The check at the end is saving a damaged file again.
+    repairing: bool,
 }
 
 /// Refusals in a row for the same reason before the format is no longer asked for.
@@ -284,6 +286,16 @@ impl Formats {
             break Err(e);
         };
         match result {
+            // The document changed since its PDF or STEP file was saved: nothing is wrong, and a
+            // later run saves the new revision.
+            Err(e) if e.starts_with(bundle::CHANGED) && !self.repairing => {
+                (run.events)(Event::Step {
+                    text: format!(
+                        "{tab_name}: the document changed, so the Parasolid file is left for a later run."
+                    ),
+                });
+                Ok(false)
+            }
             Ok(files) => {
                 let size: u64 = files.iter().map(|file| file.size).sum();
                 for file in &files {
@@ -353,6 +365,7 @@ impl Formats {
     /// Look at the files of this run once more, and save one again when it is missing or damaged.
     /// No file is removed.
     pub(crate) fn check(&mut self, run: &mut Run<'_, '_, '_>) -> Result<(), String> {
+        self.repairing = true;
         for job in std::mem::take(&mut self.kept) {
             run.f.check()?;
             let (files, not_right) = self.row(&job).map_or((0, 0), |row| {

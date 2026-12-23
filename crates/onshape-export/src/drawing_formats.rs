@@ -161,6 +161,8 @@ pub(crate) struct Formats {
     told: bool,
     /// Onshape's request limit was reached: no more are asked for in this run.
     limited: bool,
+    /// The check at the end is saving a damaged file again.
+    repairing: bool,
 }
 
 /// Refusals in a row for the same reason before a format is no longer asked for.
@@ -323,6 +325,16 @@ impl Formats {
             break Err(e);
         };
         match result {
+            // The document changed since its PDF or STEP file was saved: nothing is wrong, and a
+            // later run saves the new revision.
+            Err(e) if e.starts_with(bundle::CHANGED) && !self.repairing => {
+                (run.events)(Event::Step {
+                    text: format!(
+                        "{tab_name}: the document changed, so the {upper} file is left for a later run."
+                    ),
+                });
+                Ok(false)
+            }
             Ok(files) => {
                 let size: u64 = files.iter().map(|file| file.size).sum();
                 for file in &files {
@@ -393,6 +405,7 @@ impl Formats {
     /// Look at the files of this run's drawings once more, and save a format again when one of
     /// its files is missing or has another size. No file is removed.
     pub(crate) fn check(&mut self, run: &mut Run<'_, '_, '_>) -> Result<(), String> {
+        self.repairing = true;
         for (job, format) in std::mem::take(&mut self.kept) {
             run.f.check()?;
             let (files, not_right) = self.row(&job, format).map_or((0, 0), |row| {

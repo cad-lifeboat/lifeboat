@@ -26,6 +26,9 @@ struct Fake {
     answer: Option<&'static str>,
     /// A file to remove when the Parasolid translation of this tab starts.
     remove: Option<(usize, PathBuf)>,
+    /// The document changes when a PARASOLID translation starts.
+    edit: bool,
+    edited: bool,
     /// Each translation asked for: tab and format.
     started: Vec<(usize, String)>,
 }
@@ -42,7 +45,8 @@ impl Transport for Fake {
         let text = if path == "/users/sessioninfo" {
             r#"{"name":"Test"}"#.to_owned()
         } else if path.ends_with("/currentmicroversion") {
-            json!({"microversion": "mid"}).to_string()
+            let mid = if self.edited { "later" } else { "mid" };
+            json!({"microversion": mid}).to_string()
         } else if path == format!("/documents/{DOC}") {
             json!({"name": "Doc"}).to_string()
         } else if path.ends_with("/elements") {
@@ -66,6 +70,7 @@ impl Transport for Fake {
                     status = 400;
                 }
             }
+            self.edited |= self.edit && format == "PARASOLID";
             self.started.push((n, format.clone()));
             json!({"requestState": "DONE", "resultExternalDataIds": [format]}).to_string()
         } else if path.contains("/externaldata/STEP") {
@@ -190,4 +195,22 @@ fn a_refused_or_wrong_answer_keeps_the_step_files() {
         assert!(verify(&dir.join("state.json")).unwrap().ok());
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn a_document_that_changed_before_its_parasolid_file_is_no_failure() {
+    let dir = tmp_dir("parasolid-changed");
+    let mut fake = Fake {
+        tabs: 1,
+        edit: true,
+        ..Fake::default()
+    };
+    let summary = run(&options(&dir, "step,parasolid"), &mut fake);
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert!(!dir.join("Doc - Tab 0.x_t").exists());
+    fake.edit = false;
+    let summary = run(&options(&dir, "step,parasolid"), &mut fake);
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert!(verify(&dir.join("state.json")).unwrap().ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }

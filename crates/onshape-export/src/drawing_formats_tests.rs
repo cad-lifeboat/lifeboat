@@ -31,6 +31,9 @@ struct Fake {
     two_dwg: bool,
     /// A file to remove when the translation of this drawing and format starts.
     remove: Option<(usize, &'static str, PathBuf)>,
+    /// The document changes when a DWG translation starts.
+    edit: bool,
+    edited: bool,
     /// Each translation asked for: drawing and format.
     started: Vec<(usize, String)>,
 }
@@ -47,7 +50,8 @@ impl Transport for Fake {
         let text = if path == "/users/sessioninfo" {
             r#"{"name":"Test"}"#.to_owned()
         } else if path.ends_with("/currentmicroversion") {
-            json!({"microversion": "mid"}).to_string()
+            let mid = if self.edited { "later" } else { "mid" };
+            json!({"microversion": mid}).to_string()
         } else if path == format!("/documents/{DOC}") {
             json!({"name": "Doc"}).to_string()
         } else if path.ends_with("/elements") {
@@ -70,6 +74,7 @@ impl Transport for Fake {
                 std::fs::remove_file(file).unwrap();
                 self.remove = None;
             }
+            self.edited |= self.edit && format == "DWG";
             self.started.push((n, format.clone()));
             let ids = if format == "DWG" && self.two_dwg {
                 vec![format!("{format}-a"), format!("{format}-b")]
@@ -317,4 +322,26 @@ fn a_file_is_known_by_its_first_bytes() {
     ] {
         assert_eq!(kind(other.as_bytes()), None, "{other:?}");
     }
+}
+
+#[test]
+fn a_document_that_changed_before_its_dwg_is_no_failure_and_a_later_run_saves_it() {
+    let dir = tmp_dir("formats-changed");
+    let mut fake = Fake {
+        drawings: 1,
+        edit: true,
+        ..Fake::default()
+    };
+    let (summary, events) = run(&options(&dir, "pdf,dwg"), &mut fake);
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Event::Error { .. } | Event::FailedItem { .. })));
+    assert!(!dir.join("Doc - Tab 0.dwg").exists());
+    fake.edit = false;
+    let (summary, _) = run(&options(&dir, "pdf,dwg"), &mut fake);
+    assert_eq!((summary.saved, summary.failed), (1, 0));
+    assert!(dir.join("Doc - Tab 0 (2).dwg").is_file() || dir.join("Doc - Tab 0.dwg").is_file());
+    assert!(verify(&dir.join("state.json")).unwrap().ok());
+    std::fs::remove_dir_all(dir).unwrap();
 }
