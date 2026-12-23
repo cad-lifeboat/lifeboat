@@ -53,6 +53,11 @@ pub fn unfinished(dir: &Path) -> Option<Value> {
     (value["links"].is_array() && value["outputDir"].is_string()).then_some(value)
 }
 
+/// The folder that export saves into.
+pub fn output_dir(dir: &Path) -> Option<PathBuf> {
+    Some(PathBuf::from(unfinished(dir)?["outputDir"].as_str()?))
+}
+
 /// Written beside the old file first: a power cut leaves one or the other.
 fn write(dir: &Path, value: &Value) {
     let _ = std::fs::create_dir_all(dir);
@@ -268,6 +273,7 @@ mod tests {
             (&json!(true), &json!(true))
         );
         assert_eq!(value["links"], json!(["a"]));
+        assert_eq!(output_dir(&dir), Some(PathBuf::from("/exports")));
         std::fs::write(dir.join(FILE), "{\"links\":").unwrap();
         assert!(unfinished(&dir).is_none());
         std::fs::remove_dir_all(dir).unwrap();

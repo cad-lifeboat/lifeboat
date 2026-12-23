@@ -372,7 +372,12 @@ pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>)
         return;
     }
     if let Ok(dir) = app.path().app_data_dir() {
-        unattended::forget(&dir);
+        // Another window of the app can be running it.
+        let in_use = unattended::output_dir(&dir)
+            .is_some_and(|out| onshape_export::progress_in_use(&out.join(STATE_FILE)));
+        if !in_use {
+            unattended::forget(&dir);
+        }
     }
 }
 
