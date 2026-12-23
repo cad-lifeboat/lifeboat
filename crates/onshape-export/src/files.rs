@@ -101,13 +101,8 @@ pub(crate) fn save_as(
         "Onshape did not identify the uploaded file. Open it in Onshape to check that it loads, then try again.",
     )?;
     let own = own_names(opts);
-    let path = loop {
-        let path = f.output_file(&opts.out_dir, stem, extension)?;
-        let key = name_key::key(&path.file_name().unwrap_or_default().to_string_lossy());
-        if !own.contains(&key) {
-            break path;
-        }
-    };
+    f.keep_names(&opts.out_dir, own)?;
+    let path = f.output_file(&opts.out_dir, stem, extension)?;
     let mut pending = PendingFile::new(&path).map_err(bundle::save_error)?;
     f.download(
         &format!(

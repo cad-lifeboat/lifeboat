@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import signal
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -19,6 +20,16 @@ requester = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(requester)
 EXAMPLES = [json.loads(block) for block in re.findall(
     r"```json\n(.*?)```", (ROOT / "docs/job-protocol.md").read_text(encoding="utf-8"), re.S)]
+
+
+def put(temporary, path):
+    """Give a finished file its name. Windows refuses that while somebody reads the old one."""
+    for _ in range(200):
+        try:
+            return temporary.replace(path)
+        except PermissionError:
+            time.sleep(0.02)
+    temporary.replace(path)
 
 
 class RequesterTests(unittest.TestCase):
@@ -71,7 +82,7 @@ class RequesterTests(unittest.TestCase):
                                 self.assertTrue((jobs / (job["id"] + ".cancel")).exists())
                             temp = jobs / ".status.tmp"
                             temp.write_text(json.dumps(status), encoding="utf-8")
-                            temp.replace(status_path)
+                            put(temp, status_path)
                         seen.append(job)
                         self.assertLessEqual(len(seen), 2, "requester failed to observe final status")
                     with patch.object(requester.signal, "signal", side_effect=install), \
