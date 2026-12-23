@@ -337,7 +337,9 @@ impl Formats {
                 run.summary.record_failure(&plain);
                 name_failure(&mut run.log.borrow_mut(), run.events, names, &plain);
                 (run.events)(Event::Error { plain });
-                if fetch::only_this_item(&e) {
+                // A translation that ends as FAILED counts like a refused request: it may be a
+                // format Onshape cannot make.
+                if fetch::only_this_item(&e) && !e.ends_with(fetch::TRANSLATION_FAILED) {
                     self.refused.remove(format);
                 } else {
                     let row = self.refused.entry(format).or_default();
@@ -393,9 +395,40 @@ impl Formats {
     }
 }
 
+/// What a file is, from its first bytes: its extension. None: not a drawing and not a ZIP, such
+/// as an error page.
+pub(crate) fn content(start: &[u8]) -> Option<&'static str> {
+    if start.starts_with(b"PK\x03\x04") {
+        Some("zip")
+    } else if start.starts_with(b"AC10") {
+        Some("dwg")
+    } else if start.starts_with(b"AutoCAD Binary DXF") || text_dxf(start) {
+        Some("dxf")
+    } else {
+        None
+    }
+}
+
+/// A DXF as text is pairs of a group code and a value, one to a line. After any comments (999)
+/// it opens with its first section.
+fn text_dxf(start: &[u8]) -> bool {
+    let start = start.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(start);
+    let mut lines = start.split(|&byte| byte == b'\n').map(<[u8]>::trim_ascii);
+    loop {
+        match lines.find(|line| !line.is_empty()) {
+            // The comment itself.
+            Some(b"999") => {
+                lines.next();
+            }
+            Some(b"0") => return lines.next() == Some(&b"SECTION"[..]),
+            _ => return false,
+        }
+    }
+}
+
 // POST /drawings/d/{did}/{w|v}/{wvid}/e/{eid}/translations, as for the PDF. What Onshape answers
-// for DWG and DXF is verified only during a real export, so the answer is read tolerantly: every
-// file it names is kept as it came, and a ZIP keeps its own extension.
+// for DWG and DXF is verified only during a real export, so every file it names is kept as it
+// came, if it begins like a DWG, a DXF, or a ZIP. Its extension follows what it is.
 fn translate(
     f: &mut Fetcher<'_>,
     opts: &Options,
@@ -449,28 +482,32 @@ fn translate(
         }
         let mut start = Vec::new();
         file.file().rewind().map_err(bundle::save_error)?;
+        // Enough for the comments a DXF may open with.
         file.file()
-            .take(4)
+            .take(65_536)
             .read_to_end(&mut start)
             .map_err(bundle::save_error)?;
-        pending.push((file, size, start == b"PK\x03\x04"));
+        let Some(kind) = content(&start) else {
+            return Err(format!(
+                "Onshape sent something that is not a {upper} file, so it was not saved."
+            ));
+        };
+        pending.push((file, size, kind));
     }
     bundle::still_at(f, link, &job.mid)?;
     f.check()?;
     let count = pending.len();
     let mut files = Vec::new();
-    for (n, (file, size, zip)) in pending.into_iter().enumerate() {
+    for (n, (file, size, kind)) in pending.into_iter().enumerate() {
         let mut stem = job.stem.clone();
         if count > 1 {
             stem = format!("{stem} - {} of {count}", n + 1);
         }
-        let extension = if zip {
+        // DWG and DXF files can come in a ZIP each, so its name says which this is.
+        if kind == "zip" {
             stem = format!("{stem} {upper}");
-            "zip"
-        } else {
-            format
-        };
-        let path = f.output_path(&opts.out_dir, &stem, extension)?;
+        }
+        let path = f.output_path(&opts.out_dir, &stem, kind)?;
         file.commit_new(&path).map_err(bundle::save_error)?;
         files.push(SavedFile { path, size });
     }

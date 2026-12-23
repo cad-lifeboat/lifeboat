@@ -23,6 +23,10 @@ struct Fake {
     drawings: usize,
     /// The request to start a DWG translation is refused.
     refuse_dwg: bool,
+    /// DWG translations end as FAILED, except that of this drawing.
+    fail_dwg_except: Option<usize>,
+    /// What downloads instead of a DWG.
+    dwg: Option<&'static str>,
     /// A DWG translation gives two results.
     two_dwg: bool,
     /// A file to remove when the translation of this drawing and format starts.
@@ -75,11 +79,15 @@ impl Transport for Fake {
             if format == "DWG" && self.refuse_dwg {
                 status = 400;
             }
-            json!({"requestState": "DONE", "resultExternalDataIds": ids}).to_string()
+            if format == "DWG" && self.fail_dwg_except.is_some_and(|ok| ok != n) {
+                json!({"requestState": "FAILED"}).to_string()
+            } else {
+                json!({"requestState": "DONE", "resultExternalDataIds": ids}).to_string()
+            }
         } else if path.contains("/externaldata/PDF") {
             PDF.into()
         } else if path.contains("/externaldata/DWG") {
-            DWG.into()
+            self.dwg.unwrap_or(DWG).into()
         } else if path.contains("/externaldata/DXF") {
             ZIP.into()
         } else {
@@ -234,4 +242,79 @@ fn the_check_at_the_end_saves_a_lost_file_again() {
     )));
     assert!(verify(&dir.join("state.json")).unwrap().ok());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn failed_translations_of_one_format_stop_after_five_in_a_row() {
+    let dir = tmp_dir("formats-failed");
+    // Four fail, one works and resets the count, then five fail: the last two are not asked for.
+    let mut fake = Fake {
+        drawings: 12,
+        fail_dwg_except: Some(4),
+        ..Fake::default()
+    };
+    let (summary, _) = run(&options(&dir, "pdf,dwg"), &mut fake);
+    let started = asked(&mut fake);
+    assert_eq!(started.iter().filter(|(_, f)| f == "PDF").count(), 12);
+    assert_eq!(started.iter().filter(|(_, f)| f == "DWG").count(), 10);
+    assert_eq!((summary.saved, summary.failed), (12, 9));
+    assert!(summary.halted.is_none());
+    assert!(dir.join("Doc - Tab 4.dwg").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_answer_that_is_no_drawing_is_not_saved() {
+    let dir = tmp_dir("formats-junk");
+    let mut fake = Fake {
+        drawings: 6,
+        dwg: Some(r#"{"message":"Not available"}"#),
+        ..Fake::default()
+    };
+    let (summary, events) = run(&options(&dir, "pdf,dwg"), &mut fake);
+    assert_eq!((summary.saved, summary.failed), (6, 5));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Event::FailedItem { reason, .. }
+        if reason.ends_with("not a DWG file, so it was not saved."))));
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names
+        .iter()
+        .any(|name| name.ends_with(".dwg") || name.contains(".tmp-")));
+    assert!(!dir.join("state.json.drawings").exists());
+
+    // The extension follows what came.
+    fake.dwg = Some(ZIP);
+    run(&options(&dir, "pdf,dwg"), &mut fake);
+    assert!(dir.join("Doc - Tab 0 DWG.zip").is_file());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_is_known_by_its_first_bytes() {
+    let kind = |bytes: &[u8]| drawing_formats::content(bytes);
+    assert_eq!(kind(b"AC1015\0\0"), Some("dwg"));
+    assert_eq!(kind(b"PK\x03\x04rest"), Some("zip"));
+    assert_eq!(kind(b"AutoCAD Binary DXF\r\n\x1a\0"), Some("dxf"));
+    for text in [
+        "0\nSECTION\n2\nHEADER\n",
+        "  0\r\nSECTION\r\n",
+        "\u{feff}999\r\nmade by a test\r\n999\r\n\r\n  0\r\nSECTION\r\n",
+    ] {
+        assert_eq!(kind(text.as_bytes()), Some("dxf"), "{text:?}");
+    }
+    for other in [
+        "",
+        "{\"message\":\"no\"}",
+        "<html></html>",
+        "%PDF-1.7",
+        "0\nEOF\n",
+        "999\nSECTION\n",
+        "SECTION",
+    ] {
+        assert_eq!(kind(other.as_bytes()), None, "{other:?}");
+    }
 }
