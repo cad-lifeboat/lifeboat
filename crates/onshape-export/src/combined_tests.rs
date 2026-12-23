@@ -1,5 +1,6 @@
 //! The account's document list with a folder, a drawing, and an uploaded file in one export: the
 //! request allowance running out between them, and the next run.
+use super::waiting_tests::{answer, id, limit};
 use super::*;
 use crate::test_support::tmp_dir;
 use std::cell::RefCell;
@@ -366,5 +367,353 @@ fn a_restart_while_the_documents_are_counted_loses_nothing() {
     let (summary, _) = unattended(&opts, &mut Account::default(), Arc::default());
     assert_eq!(counts(&summary), (3, 0, 0));
     assert_all_saved(&dir, 3);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// One document with every kind of tab, a named version of an older state, and one of the current.
+#[derive(Default)]
+struct Everything {
+    /// Every request, with what a translation was asked for.
+    asked: Vec<String>,
+    /// The choices of the assembly are refused for hours.
+    limit_choices: bool,
+}
+impl Everything {
+    fn take(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.asked)
+    }
+}
+impl Transport for Everything {
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        body: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        let body = body.unwrap_or_default();
+        let configured = body["configuration"].as_str();
+        let format = body["formatName"].as_str().unwrap_or("");
+        let what = if path.starts_with("/drawings/") {
+            format!(" {format}")
+        } else if configured.is_some() {
+            " configured".into()
+        } else {
+            String::new()
+        };
+        self.asked.push(format!("{path}{what}"));
+        if self.limit_choices && path.ends_with("/e/box/configuration") {
+            return limit(7200).unwrap();
+        }
+        let step = |size: u8| {
+            format!("ISO-10303-21;\nDATA;\n#1=CARTESIAN_POINT('',({size}.,0.,0.));\nENDSEC;\nEND-ISO-10303-21;\n")
+        };
+        let done = |id: &str| json!({"requestState": "DONE", "resultExternalDataIds": [id]});
+        let text = if path.ends_with("/externaldata/step") {
+            step(1)
+        } else if path.ends_with("/externaldata/large") {
+            step(2)
+        } else if path.ends_with("/externaldata/PDF") {
+            PDF.into()
+        } else if path.ends_with("/externaldata/DWG") {
+            "AC1032 sheet".into()
+        } else if path.starts_with("/blobelements/") {
+            UPLOADED.into()
+        } else {
+            let value = if path == "/users/sessioninfo" {
+                json!({"id": "me", "name": "Test"})
+            } else if path == "/documents" {
+                let item = json!({"id": id(1), "name": "Doc", "defaultWorkspace": {"id": id(2)}});
+                json!({"items": [item], "next": null})
+            } else if path == format!("/documents/{}", id(1)) {
+                json!({"name": "Doc", "createdAt": "2026-01-01T00:00:00.000+00:00", "owner": {"name": "Test"}})
+            } else if path.ends_with("/versions") {
+                json!([
+                    {"id": "v0", "name": "Start", "createdAt": "2026-01-01T00:00:00.000+00:00", "microversion": "m0"},
+                    {"id": "v1", "name": "V1", "createdAt": "2026-01-02T00:00:00.000+00:00", "microversion": "old"},
+                    {"id": "v2", "name": "V2", "createdAt": "2026-01-03T00:00:00.000+00:00", "microversion": "now"},
+                ])
+            } else if path.ends_with("/workspaces") {
+                json!([{"id": id(2), "name": "Main"}])
+            } else if path.ends_with("/currentmicroversion") {
+                json!({"microversion": "now"})
+            } else if path.ends_with("/elements") {
+                json!([
+                    {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
+                    {"id": "box", "name": "Box", "elementType": "ASSEMBLY"},
+                    {"id": "file", "name": "notes.txt", "elementType": "BLOB", "microversionId": "f1"},
+                    {"id": "sheet", "name": "Sheet", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
+                    {"id": "code", "name": "Helpers", "elementType": "FEATURESTUDIO"},
+                    {"id": "vars", "name": "Sizes", "elementType": "VARIABLESTUDIO"},
+                    {"id": "table", "name": "Table", "elementType": "BILLOFMATERIALS"},
+                ])
+            } else if path.ends_with("/configuration") {
+                json!({"configurationParameters": [{
+                    "btType": "BTMConfigurationParameterEnum-105", "parameterId": "size",
+                    "defaultValue": "small", "options": [
+                        {"option": "small", "optionName": "Small"},
+                        {"option": "large", "optionName": "Large"},
+                    ],
+                }]})
+            } else if path.starts_with("/drawings/") {
+                done(format)
+            } else if path.ends_with("/translations") || path.ends_with("/export/step") {
+                let large = configured.is_some_and(|c| c.contains("large"));
+                done(if large { "large" } else { "step" })
+            } else if path.ends_with("/bom") {
+                json!({"headers": [{"id": "n", "name": "Name"}],
+                    "rows": [{"headerIdToValue": {"n": "Bracket"}}]})
+            } else if path.starts_with("/assemblies/") {
+                json!({"rootAssembly": {"instances": []}})
+            } else if path.starts_with("/metadata/") {
+                json!({"items": [{"partId": "a",
+                    "properties": [{"name": "Supplier code", "value": "7"}]}]})
+            } else if path.starts_with("/parts/") {
+                json!([{"partId": "a", "name": "Bracket", "bodyType": "solid",
+                    "customProperties": {"x": "7"}}])
+            } else if path.starts_with("/featurestudios/") {
+                json!({"contents": "// helpers\n"})
+            } else if path.ends_with("/features") {
+                json!({"features": [{"featureType": "extrude", "featureId": "e"}]})
+            } else {
+                json!({})
+            };
+            value.to_string()
+        };
+        answer(200, text, None).unwrap()
+    }
+}
+
+fn everything(dir: &Path) -> Options {
+    let mut opts = Options::new(dir.join("profile"), dir.join("out"));
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("out/state.json"));
+    opts.wait_for_allowance = true;
+    opts.shapes_first = true;
+    opts.all_workspaces = true;
+    opts.company_documents = true;
+    opts.assembly_definitions = true;
+    opts.part_properties = true;
+    opts.configurations = true;
+    opts.document_info = true;
+    opts.drawing_formats = DrawingFormats::parse("pdf,dwg").unwrap();
+    opts.named_versions = NamedVersions::All;
+    opts.folders = Folders::Chosen(true);
+    opts
+}
+
+fn export(opts: &Options, account: &mut Everything) -> Summary {
+    export_all_with_transport(
+        opts,
+        &|_| {},
+        Arc::default(),
+        account,
+        &TestClock(RefCell::new(UNIX_EPOCH)),
+        &|_| true,
+    )
+    .unwrap()
+}
+
+/// Every file below `dir`, relative to it.
+fn tree(dir: &Path) -> Vec<PathBuf> {
+    let mut all = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                all.push(path.strip_prefix(dir).unwrap().to_path_buf());
+            }
+        }
+    }
+    all.sort();
+    all
+}
+
+/// The saved files: not the progress file and its lists, the logs, or the overview page.
+fn saved_in(dir: &Path) -> Vec<String> {
+    tree(dir)
+        .iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let own = name.starts_with("state.json")
+                || name.starts_with("lifeboat-")
+                || name == "index.html";
+            (!own).then_some(name)
+        })
+        .collect()
+}
+
+/// Requests that fetch an item or something about one.
+const ITEMS: [&str; 12] = [
+    "/export/step",
+    "/translations",
+    "/externaldata/",
+    "/blobelements/",
+    "/featurestudios/",
+    "/variables",
+    "/metadata/",
+    "/bom",
+    "/assemblies/",
+    "/configuration",
+    "/features",
+    "/v/v1/",
+];
+
+fn check(out: &Path, files: usize) {
+    let found = check_folder(out, "state.json", &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    assert_eq!(found.list, FileList::Read);
+    assert!(found.bad.is_empty(), "{:?}", found.bad);
+    assert_eq!((found.checked, found.not_checked), (files, 0));
+    assert!(verify(&out.join("state.json")).unwrap().ok());
+}
+
+#[test]
+fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() {
+    let dir = tmp_dir("combined-everything");
+    let out = dir.join("out");
+    let opts = everything(&dir);
+    let mut account = Everything::default();
+    let summary = export(&opts, &mut account);
+    assert!(summary.halted.is_none(), "{:?}", summary.halted);
+    // Six tabs now, and in the older version all but the uploaded file, which did not change.
+    assert_eq!((summary.saved, summary.failed), (11, 0));
+    assert_eq!((summary.empty_tabs, summary.same_shape_tabs), (0, 0));
+    assert_eq!(
+        summary.not_saved,
+        BTreeMap::from([("bill_of_materials".to_owned(), 1)])
+    );
+
+    let asked = account.take();
+    let at = |wanted: &dyn Fn(&str) -> bool| {
+        let all: Vec<usize> = (0..asked.len()).filter(|&n| wanted(&asked[n])).collect();
+        assert!(!all.is_empty(), "{asked:?}");
+        (all[0], all[all.len() - 1])
+    };
+    let current = |path: &str| path.contains("/w/") && !path.ends_with(" configured");
+    let order = [
+        // What is known to cost little: shapes, the drawing, the file, and the versions' names.
+        (
+            at(&|p| current(p) && p.ends_with("/export/step")).0,
+            [
+                at(&|p| current(p) && p.ends_with("/translations")).1,
+                at(&|p| p.ends_with(" PDF") && p.contains("/w/")).1,
+                at(&|p| p.starts_with("/blobelements/") && p.contains("/w/")).1,
+                at(&|p| p.ends_with("/versions")).0,
+            ]
+            .into_iter()
+            .max()
+            .unwrap(),
+        ),
+        at(&|p| {
+            let studio = p.starts_with("/featurestudios/") || p.ends_with("/variables");
+            studio && (p.contains("/m/now/e/code") || p.contains("/m/now/e/vars/"))
+        }),
+        at(&|p| p.ends_with(" DWG")),
+        at(&|p| p.starts_with("/assemblies/") && p.ends_with("/e/box")),
+        at(&|p| p.starts_with("/metadata/") || p.ends_with("/bom")),
+        at(&|p| p.ends_with(" configured")),
+        at(&|p| p.contains("/v/v1/")),
+        at(&|p| p.ends_with("/features")),
+    ];
+    for pair in order.windows(2) {
+        assert!(pair[0].1 < pair[1].0, "{order:?} {asked:?}");
+    }
+
+    let files = saved_in(&out);
+    for end in [
+        "Gear.onshape-bundle",
+        "Gear.step",
+        "Box.step",
+        "Box.assembly.json",
+        "notes.txt",
+        "Sheet.pdf",
+        "Sheet.dwg",
+        "Helpers.fs",
+        "Sizes.variables.json",
+        "Gear (Large).step",
+        "Box (Large).step",
+        "Box.bom.csv",
+        "parts.csv",
+        "document.json",
+        "V1 - Gear.step",
+        "V1 - Box.step",
+        "V1 - Sheet.pdf",
+        "V1 - Helpers.fs",
+        "V1 - Sizes.variables.json",
+    ] {
+        assert!(
+            files.iter().any(|name| name.ends_with(end)),
+            "{end}: {files:?}"
+        );
+    }
+    // Every file beside the progress file is in the one list of them.
+    for path in tree(&out) {
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if let Some(suffix) = name.strip_prefix("state.json") {
+            let known = Beside::ALL.iter().any(|file| file.suffix() == suffix);
+            assert!(suffix.is_empty() || known, "{name}");
+        }
+    }
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    for name in [
+        "Helpers.fs",
+        "(Large).step",
+        "Box.bom.csv",
+        "parts.csv",
+        "Sheet.dwg",
+    ] {
+        assert!(page.contains(name), "{name}");
+    }
+    check(&out, files.len());
+
+    let summary = export(&opts, &mut account);
+    assert_eq!((summary.saved, summary.failed), (0, 0));
+    let again = account.take();
+    for part in ITEMS {
+        assert!(!again.iter().any(|p| p.contains(part)), "{part}: {again:?}");
+    }
+    assert_eq!(saved_in(&out), files);
+
+    // Copied elsewhere, the folder is whole, and an export into it fetches nothing.
+    let copy = tmp_dir("combined-everything-copy");
+    for path in tree(&out) {
+        let target = copy.join("out").join(&path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(out.join(&path), target).unwrap();
+    }
+    std::fs::rename(&out, dir.join("gone")).unwrap();
+    let moved = copy.join("out");
+    check(&moved, files.len());
+    let summary = export(&everything(&copy), &mut account);
+    assert_eq!((summary.saved, summary.failed), (0, 0));
+    let again = account.take();
+    for part in ITEMS {
+        assert!(!again.iter().any(|p| p.contains(part)), "{part}: {again:?}");
+    }
+    assert_eq!(saved_in(&moved), files);
+    check(&moved, files.len());
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(copy).unwrap();
+}
+
+#[test]
+fn a_limit_on_the_configurations_holds_up_nothing_else() {
+    let dir = tmp_dir("combined-choices-limit");
+    let mut opts = everything(&dir);
+    opts.wait_for_allowance = false;
+    let mut account = Everything {
+        limit_choices: true,
+        ..Everything::default()
+    };
+    let summary = export(&opts, &mut account);
+    assert!(summary.halted.is_none(), "{:?}", summary.halted);
+    assert_eq!(summary.failed, 0);
+    let files = saved_in(&dir.join("out"));
+    assert!(!files.iter().any(|name| name.ends_with("Box (Large).step")));
+    assert!(files.iter().any(|name| name.ends_with("V1 - Box.step")));
     std::fs::remove_dir_all(dir).unwrap();
 }
