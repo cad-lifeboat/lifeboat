@@ -108,3 +108,53 @@ fn a_paused_export_shows_its_page() {
     );
     assert!(shown.get(), "no overview while the export was paused");
 }
+
+/// Onshape refuses one kind of request to an account that stays signed in. The person is asked to
+/// sign in once, not for every item.
+#[test]
+fn a_kind_that_is_refused_for_good_asks_to_sign_in_only_once() {
+    struct Refusing;
+    impl Transport for Refusing {
+        fn call(
+            &mut self,
+            _: &str,
+            path: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            let session = path == "/users/sessioninfo";
+            Ok(Response {
+                status: if session { 200 } else { 403 },
+                text: if session {
+                    r#"{"name":"Test"}"#.into()
+                } else {
+                    String::new()
+                },
+                retry_after: None,
+                remaining: None,
+            })
+        }
+    }
+    let mut transport = Refusing;
+    let clock = super::waiting_tests::TestClock::new();
+    let asked = Cell::new(0);
+    let events = |event: Event| {
+        if matches!(event, Event::SignInNeeded) {
+            asked.set(asked.get() + 1);
+        }
+    };
+    let mut f = Fetcher::new(
+        &mut transport,
+        &clock,
+        &events,
+        Arc::new(AtomicBool::new(false)),
+        Duration::ZERO,
+    );
+    for n in 0..5 {
+        let path = format!("/metadata/d/{n}/m/m/e/e/p");
+        let e = f.text("GET", &path, "", None).unwrap_err();
+        assert!(e.contains("refused access"), "{e}");
+    }
+    assert_eq!(asked.get(), 1);
+}

@@ -224,6 +224,8 @@ pub struct Fetcher<'a> {
     told_limits: Vec<overview::Limit>,
     /// Kinds of requests that Onshape refused without saying what is left or until when.
     refused: HashSet<String>,
+    /// Kinds of requests that Onshape refused to an account that is signed in.
+    no_access: HashSet<String>,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -288,6 +290,7 @@ impl<'a> Fetcher<'a> {
             now: Default::default(),
             told_limits: Vec::new(),
             refused: Default::default(),
+            no_access: Default::default(),
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -1158,10 +1161,16 @@ impl<'a> Fetcher<'a> {
                     .duration_since(signed_in)
                     .unwrap_or_default();
                 if sign_ins == 5 || sign_ins > 0 && since < MINUTE {
+                    self.no_access.insert(group);
                     return Err(refused_message(&self.account));
                 }
-                self.announce_sign_in();
-                self.wait_for_sign_in(true)?;
+                if self.no_access.contains(&group) {
+                    // Refused before while signed in: ask to sign in only when nobody is.
+                    self.wait_for_sign_in(false)?;
+                } else {
+                    self.announce_sign_in();
+                    self.wait_for_sign_in(true)?;
+                }
                 (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
             }
