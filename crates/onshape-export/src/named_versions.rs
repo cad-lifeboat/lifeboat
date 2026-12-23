@@ -45,7 +45,7 @@ pub(crate) struct Version {
     created: String,
     /// The revision of the document that the version holds.
     #[serde(default)]
-    microversion: String,
+    pub(crate) microversion: String,
 }
 
 /// One tab of a version, and where its file is.

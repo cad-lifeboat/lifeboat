@@ -406,6 +406,14 @@ impl Formats {
     }
 }
 
+/// What is asked for when a shape is translated to Parasolid.
+pub(crate) fn request() -> Value {
+    json!({
+        "formatName": "PARASOLID", "storeInDocument": false, "notifyUser": false,
+        "triggerAutoDownload": false, "grouping": true, "excludeHiddenEntities": false
+    })
+}
+
 // POST /partstudios/d/{did}/{w|v}/{wvid}/e/{eid}/translations, and the same for an assembly.
 // What Onshape answers for Parasolid is verified only during a real export, so every file it names
 // is kept as it came when it begins like Parasolid text or like a ZIP. Its extension follows that.
@@ -426,10 +434,7 @@ fn translate(f: &mut Fetcher<'_>, job: &Job) -> Result<Vec<SavedFile>, String> {
             job.element()
         ),
         "",
-        Some(json!({
-            "formatName": "PARASOLID", "storeInDocument": false, "notifyUser": false,
-            "triggerAutoDownload": false, "grouping": true, "excludeHiddenEntities": false
-        })),
+        Some(request()),
     )?;
     let done = f.translated(started)?;
     if done["requestState"] != "DONE" {

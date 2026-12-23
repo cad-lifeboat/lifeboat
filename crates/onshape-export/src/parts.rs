@@ -19,7 +19,7 @@ use std::{
 /// After this many refusals or failures in a row, no more are asked for in this run.
 const GIVE_UP_AFTER: usize = 5;
 /// Onshape is told not to make a parts list: the export only reads.
-const BOM_QUERY: &str = "indented=true&multiLevel=false&generateIfAbsent=false";
+pub(crate) const BOM_QUERY: &str = "indented=true&multiLevel=false&generateIfAbsent=false";
 /// Columns that every file of parts has, next to the name of each part.
 const STANDARD: [&str; 4] = ["Part number", "Description", "Revision", "Material"];
 

@@ -43,10 +43,11 @@ fn has_extension(path: &Path, wanted: &str) -> bool {
 
 /// Check the start and end of a STEP file without reading the middle.
 fn valid_step(path: &Path) -> bool {
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    drawing::ends(&mut file, 256).is_ok_and(|(head, tail)| {
+    std::fs::File::open(path).is_ok_and(|mut file| whole_step(&mut file))
+}
+
+pub(crate) fn whole_step(file: &mut std::fs::File) -> bool {
+    drawing::ends(file, 256).is_ok_and(|(head, tail)| {
         head.trim_ascii_start().starts_with(b"ISO-10303-21;")
             && tail.trim_ascii_end().ends_with(b"END-ISO-10303-21;")
     })

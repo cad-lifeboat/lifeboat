@@ -1360,7 +1360,7 @@ const SHORT: Duration = Duration::from_secs(300);
 /// Start of the error that hands a long wait back: see [`Fetcher::others_from`]. It never leaves
 /// the export.
 const ASIDE: &str = "ASIDE: ";
-const SESSION: &str = "/users/sessioninfo";
+pub(crate) const SESSION: &str = "/users/sessioninfo";
 /// The text of a status 0 answer when the browser could not load Onshape's page at all.
 pub(crate) const NOT_LOADED: &str = "page not loaded";
 /// Starts of the messages that end a run: the item in progress is not at fault.
@@ -1386,7 +1386,7 @@ pub(crate) fn payment_or_permission(error: &str) -> bool {
         || error.contains("refused access")
 }
 
-fn browser_gone(error: &str) -> bool {
+pub(crate) fn browser_gone(error: &str) -> bool {
     error.starts_with(WINDOW_CLOSED) || error.starts_with("The Onshape tab was closed")
 }
 

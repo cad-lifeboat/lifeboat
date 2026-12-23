@@ -1,0 +1,1 @@
+- **A check for maintainers**: before a release, a command can ask a real Onshape account once for each kind of answer that an export needs, and say which ones are not as expected. It only reads, and its report has no names, ids, or addresses from the account. Exports work as before.
