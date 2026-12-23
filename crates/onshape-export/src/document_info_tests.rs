@@ -5,15 +5,15 @@ use crate::test_support::tmp_dir;
 
 const DOCUMENTS: usize = 2;
 
-struct Account {
-    asked: Vec<String>,
+pub(super) struct Account {
+    pub(super) asked: Vec<String>,
     mid: &'static str,
     /// The list's entries say all there is to say about a document.
     whole_list: bool,
     versions_refused: bool,
 }
 impl Account {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             asked: Vec::new(),
             mid: "mid",
@@ -124,7 +124,11 @@ impl Transport for Account {
     }
 }
 
-fn run(dir: &Path, account: &mut Account, on: bool) -> Summary {
+pub(super) fn run(dir: &Path, account: &mut Account, on: bool) -> Summary {
+    run_with(dir, account, on, Folders::Unused)
+}
+
+pub(super) fn run_with(dir: &Path, account: &mut Account, on: bool, folders: Folders) -> Summary {
     account.asked.clear();
     let mut opts = Options::new(dir.join("profile"), dir.join("out"));
     opts.min_interval = Duration::ZERO;
@@ -132,6 +136,7 @@ fn run(dir: &Path, account: &mut Account, on: bool) -> Summary {
     opts.wait_for_allowance = true;
     opts.shapes_first = true;
     opts.document_info = on;
+    opts.folders = folders;
     let clock = TestClock::new();
     export_all_with_transport(&opts, &|_| {}, Arc::default(), account, &clock, &|_| true).unwrap()
 }
@@ -270,5 +275,22 @@ fn turned_off_it_asks_and_writes_nothing() {
     assert_eq!(account.count("/versions"), 0);
     assert!(document_files(&dir).is_empty());
     assert!(!dir.join("out/state.json.documents").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn with_folders_the_file_goes_into_the_folder_of_the_document() {
+    let dir = tmp_dir("document-info-folders");
+    let mut account = Account::new();
+    run_with(&dir, &mut account, true, Folders::Stored);
+    let inside = "Doc 0/Doc 0 - document.json";
+    assert_eq!(file(&dir, inside)["name"], "Doc 0");
+    assert!(document_files(&dir).is_empty());
+    // Changed in Onshape: the same file is replaced, where it is.
+    account.mid = "mid2";
+    run_with(&dir, &mut account, true, Folders::Stored);
+    assert_eq!(file(&dir, inside)["microversion"], "mid2");
+    assert!(!dir.join("out/Doc 0/Doc 0 - document (2).json").exists());
+    assert!(document_files(&dir).is_empty());
     std::fs::remove_dir_all(dir).unwrap();
 }

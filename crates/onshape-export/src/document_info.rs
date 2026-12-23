@@ -53,7 +53,7 @@ pub(crate) struct Seen<'a> {
 struct Row {
     host: String,
     document: String,
-    /// A file name in the output folder.
+    /// Relative to the output folder, with `/`.
     file: String,
     sha256: String,
 }
@@ -89,6 +89,9 @@ struct Doc {
     partial: bool,
     /// The file as we left it, when the person has not changed it.
     old: Option<Value>,
+    /// Where a new file goes, relative to the output folder: empty for that folder itself. None
+    /// when the folder of the document could not be made.
+    home: Option<String>,
 }
 
 #[derive(Default)]
@@ -157,6 +160,7 @@ impl Documents {
     pub(crate) fn look(
         &mut self,
         f: &mut Fetcher<'_>,
+        layout: &mut folders::Layout,
         local: &Local<'_>,
         seen: &Seen<'_>,
         answer: Value,
@@ -230,6 +234,16 @@ impl Documents {
             workspace = old["workspace"].clone();
         }
 
+        // The document's own folder, when files are sorted.
+        let home = match layout.document_dir(&key.0, &key.1, seen.name) {
+            Ok(None) => Some(String::new()),
+            Ok(Some(dir)) => dir
+                .strip_prefix(&self.out_dir)
+                .ok()
+                .and_then(Path::to_str)
+                .map(|dir| dir.replace(std::path::MAIN_SEPARATOR, "/")),
+            Err(_) => None,
+        };
         let place = self.docs.len();
         let first = old.is_none();
         self.places.insert(key.clone(), place);
@@ -245,6 +259,7 @@ impl Documents {
             tabs: Vec::new(),
             partial: false,
             old,
+            home,
         });
         self.add_tabs(local, seen);
         // A first file is written at once, so it is there also when the app is closed.
@@ -371,11 +386,20 @@ impl Documents {
     /// The file of an earlier run, when it is still as we left it.
     fn old_file(&self, (host, document): &(String, String)) -> Option<Value> {
         let row = self.row(host, document)?;
-        let bytes = std::fs::read(self.out_dir.join(plain_name(&row.file)?)).ok()?;
+        let bytes = std::fs::read(self.path_of(&row.file)?).ok()?;
         if digest(&bytes) != row.sha256 {
             return None;
         }
         serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Where a file of ours is. Only a name inside the output folder is followed.
+    fn path_of(&self, file: &str) -> Option<PathBuf> {
+        folders::inside(file).then(|| {
+            let mut path = self.out_dir.clone();
+            path.extend(file.split('/'));
+            path
+        })
     }
 
     fn content(&self, doc: &Doc) -> Value {
@@ -466,12 +490,13 @@ impl Documents {
         let stem = bundle::joined_name([doc.name.as_str(), "document"]);
         let sha256 = digest(&bytes);
         let ours = self.row(&host, &document).and_then(|row| {
-            let name = plain_name(&row.file)?.to_owned();
-            Some((name, row.sha256.clone()))
+            let path = self.path_of(&row.file)?;
+            Some((row.file.clone(), path, row.sha256.clone()))
         });
+        let home = doc.home.clone();
         let mut file = None;
-        if let Some((name, written)) = ours {
-            let path = self.out_dir.join(&name);
+        // A file of ours is updated where it is: nothing is moved.
+        if let Some((name, path, written)) = ours {
             match std::fs::read(&path) {
                 // Nothing new to say since we wrote it, also when the person has changed it.
                 Ok(_) if written == sha256 => return,
@@ -492,7 +517,12 @@ impl Documents {
         let file = match file {
             Some(file) => file,
             None => {
-                let Ok(path) = f.output_file(&self.out_dir, &stem, Some("json")) else {
+                let Some(home) = home else {
+                    return;
+                };
+                let mut dir = self.out_dir.clone();
+                dir.extend(home.split('/').filter(|part| !part.is_empty()));
+                let Ok(path) = f.output_file(&dir, &stem, Some("json")) else {
                     return;
                 };
                 let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -501,7 +531,11 @@ impl Documents {
                 if !write_new(&path, &bytes) {
                     return;
                 }
-                name.to_owned()
+                if home.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{home}/{name}")
+                }
             }
         };
         self.put_row(Row {
@@ -534,6 +568,25 @@ pub(crate) fn record_file(state: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The files of the list, each relative to the output folder. Only reads.
+pub(crate) fn saved_files(state_file: &Path) -> Vec<String> {
+    saved(state_file)
+        .into_values()
+        .filter(|file| folders::inside(file))
+        .collect()
+}
+
+/// The file of each document, by host and document id. Only reads.
+pub(crate) fn saved(state_file: &Path) -> BTreeMap<(String, String), String> {
+    let rows: Vec<Row> = std::fs::read(record_file(state_file))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    rows.into_iter()
+        .map(|row| ((row.host, row.document), row.file))
+        .collect()
+}
+
 fn write_new(path: &Path, bytes: &[u8]) -> bool {
     use std::io::Write;
     PendingFile::new(path)
@@ -542,11 +595,6 @@ fn write_new(path: &Path, bytes: &[u8]) -> bool {
             pending.commit_new(path)
         })
         .is_ok()
-}
-
-/// Only a name of a file in the output folder itself is followed.
-fn plain_name(name: &str) -> Option<&str> {
-    (Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))).then_some(name)
 }
 
 fn digest(bytes: &[u8]) -> String {

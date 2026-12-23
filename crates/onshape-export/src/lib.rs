@@ -1158,7 +1158,7 @@ fn export_source(
                                 workspace: workspace.as_deref(),
                                 tabs: &tabs,
                             };
-                            about.look(&mut f, &local, &seen, answer)?;
+                            about.look(&mut f, &mut layout, &local, &seen, answer)?;
                             let document = Document {
                                 link,
                                 mid,

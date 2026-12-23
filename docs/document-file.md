@@ -1,6 +1,6 @@
 # The file about each document
 
-An Onshape export saves one small JSON file for each document, `<document> - document.json`, beside the document's other files. It says what the document is. The files of the tabs hold the work itself.
+An Onshape export saves one small JSON file for each document, `<document> - document.json`, beside the document's other files. When files are sorted into folders, it is in the document's folder. A file that is already saved stays where it is. It says what the document is. The files of the tabs hold the work itself.
 
 ## What is in it
 
@@ -35,4 +35,4 @@ When the document changed, when a later export saved more of it, or when somethi
 
 Some changes, such as a new version, may leave the revision as it was. The file then shows them after the next change to the document.
 
-The progress file has a small list beside it (`<state>.documents`) with the name and checksum of each of these files. See [the state file guide](onshape-state.md).
+The progress file has a small list beside it (`<state>.documents`) with the name (relative to the output folder) and checksum of each of these files. See [the state file guide](onshape-state.md).

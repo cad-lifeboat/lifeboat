@@ -178,8 +178,22 @@ fn path_in(root: &Path, relative: &str) -> PathBuf {
     path
 }
 
+/// The folder of each document, by `host/document`, as the list beside the progress file has it.
+/// Only reads.
+pub(crate) fn document_folders_in(out_dir: &Path, state_file: &Path) -> BTreeMap<String, String> {
+    let stored = read(&list_path(out_dir, Some(state_file))).flatten();
+    let mut documents = stored.unwrap_or_default().documents;
+    documents.retain(|_, relative| inside(relative));
+    documents
+}
+
+/// The key of a document in the list of folders.
+pub(crate) fn document_key(host: &str, document: &str) -> String {
+    format!("{host}/{}", document.to_ascii_lowercase())
+}
+
 /// A stored folder must stay inside the output folder.
-fn inside(relative: &str) -> bool {
+pub(crate) fn inside(relative: &str) -> bool {
     relative
         .split('/')
         .all(|part| !matches!(part, "" | "." | "..") && !part.contains(['\\', ':']))
@@ -281,7 +295,7 @@ impl Layout {
 
     /// Whether this saved file is in the folder of its document.
     pub(crate) fn holds(&self, host: &str, document: &str, file: &Path) -> bool {
-        let key = format!("{host}/{}", document.to_ascii_lowercase());
+        let key = document_key(host, document);
         self.stored.documents.get(&key).is_some_and(|relative| {
             file.parent().is_some_and(|parent| {
                 parent != self.root && parent.ends_with(path_in(Path::new(""), relative))
@@ -297,13 +311,28 @@ impl Layout {
         document: &str,
         name: &str,
     ) -> Result<Cow<'a, Options>, String> {
-        if !self.stored.sorted {
+        let Some(folder) = self.document_dir(host, document, name)? else {
             return Ok(Cow::Borrowed(opts));
-        }
+        };
         let mut at = opts.clone();
-        at.out_dir = self.folder(host, &document.to_ascii_lowercase(), name)?;
+        at.out_dir = folder;
         at.own_folder = true;
         Ok(Cow::Owned(at))
+    }
+
+    /// The folder for the new files of a document, made if it is not there. None when this export
+    /// does not sort.
+    pub(crate) fn document_dir(
+        &mut self,
+        host: &str,
+        document: &str,
+        name: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        if !self.stored.sorted {
+            return Ok(None);
+        }
+        self.folder(host, &document.to_ascii_lowercase(), name)
+            .map(Some)
     }
 
     /// The folder of a document, made if it is not there.
