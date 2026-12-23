@@ -281,7 +281,7 @@ pub(crate) struct Saver {
     uploads: HashMap<[String; 4], (PathBuf, u64)>,
     wanted: Vec<Wanted>,
     wanted_places: HashMap<(String, String), usize>,
-    /// Lists of versions that the documents' details asked for already, by host and document.
+    /// Lists of versions that the documents' details asked for already. The key is the host and the document.
     told: HashMap<(String, String), Vec<Version>>,
     jobs: VecDeque<Job>,
     refused: InARow,

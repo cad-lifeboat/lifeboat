@@ -390,8 +390,8 @@ impl Documents {
             let Some(rows) = versions.as_array_mut() else {
                 return;
             };
-            match rows.iter_mut().find(|row| row["id"] == version.id.as_str()) {
-                Some(row) => row["files"] = files.into(),
+            match rows.iter().position(|row| row["id"] == version.id.as_str()) {
+                Some(n) => rows[n]["files"] = files.into(),
                 None => rows.push(json!({
                     "id": version.id,
                     "name": version.name,

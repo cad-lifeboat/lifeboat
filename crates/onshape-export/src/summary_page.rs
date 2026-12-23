@@ -386,7 +386,7 @@ impl Summaries {
             ];
             early.insert(key, shape);
         }
-        // Lists of parts and other drawing formats, by the tab and revision they belong to.
+        // Lists of parts and other drawing formats. The key is the tab and its revision.
         let beside = self.state_file.as_deref().map(|state_file| {
             let mut all = definitions::side_files(state_file);
             all.extend(drawing_formats::side_files(state_file));
@@ -528,7 +528,7 @@ impl Summaries {
                     f: Vec::new(),
                 });
             }
-            // The files of each saved version, also those that another tab or version names.
+            // The files of each saved version. Some are named after another tab or version.
             let own = versions
                 .iter()
                 .filter(|v| v.host == doc.host && v.document == doc.id);
