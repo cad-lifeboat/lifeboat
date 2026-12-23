@@ -159,7 +159,8 @@ fn run(dir: &Path, account: &mut Account<'_>, shapes_first: bool) -> Run {
     }
 }
 
-/// Every file is there once: a bundle for each Part Studio, with the STEP file that lies beside it.
+/// Every file is there once: the overview page, and a bundle for each Part Studio, with the STEP
+/// file that lies beside it.
 fn assert_complete(dir: &Path) {
     let mut names: Vec<_> = std::fs::read_dir(dir.join("out"))
         .unwrap()
@@ -167,7 +168,7 @@ fn assert_complete(dir: &Path) {
         .filter(|name| !name.starts_with("state.json") && !name.starts_with("lifeboat-"))
         .collect();
     names.sort();
-    let mut wanted = Vec::new();
+    let mut wanted = vec!["index.html".to_owned()];
     for n in 0..DOCUMENTS {
         for name in [
             "Gear.onshape-bundle",
