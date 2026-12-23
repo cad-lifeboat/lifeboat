@@ -29,6 +29,19 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--help`, `-h` | Prints the options, and what each exit code means. |
 | `--` | Ends options; all following arguments are links. |
 
+### Part properties and parts lists
+
+Each document gets `<document> - parts.csv`, one row for each part: tab, part name, part
+number, description, revision, material, other properties by their names, and the saved
+file. Each assembly gets `<assembly>.bom.csv`, its parts list (bill of materials) as
+Onshape gives it. A spreadsheet program opens them. A text that begins with `=`, `+`, `-`,
+or `@` gets a leading apostrophe, so that no spreadsheet runs it as a formula.
+
+What the saved parts of a Part Studio say costs no request. Properties of your own need one
+more request for each tab that has them, and each parts list needs one. These come after
+your shapes, drawings, and files, and before the histories. A refusal is no failure of the
+export, and after 5 in a row no more are asked for in that run. A file you changed is kept.
+
 Pass each export option at most once. Path options require a value. Help and version
 succeed anywhere before `--`, even when other options are invalid. If both are
 present, the first one wins. Links files must be readable text files containing

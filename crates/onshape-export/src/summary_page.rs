@@ -392,7 +392,26 @@ impl Summaries {
             all.extend(drawing_formats::side_files(state_file));
             all
         });
-        let beside = beside.unwrap_or_default();
+        let mut beside = beside.unwrap_or_default();
+        let csv = self.state_file.as_deref().map(parts::saved_files);
+        let mut part_files = HashMap::new();
+        for csv in csv.unwrap_or_default() {
+            let mut path = out_dir.to_path_buf();
+            path.extend(csv.file.split('/'));
+            let Some((element, microversion)) = csv.assembly else {
+                part_files.insert((csv.host, csv.document), path);
+                continue;
+            };
+            beside.push(verify::SideFile {
+                host: csv.host,
+                document: csv.document,
+                element,
+                microversion,
+                path,
+                size: 0,
+                uploaded: false,
+            });
+        }
         let mut more: HashMap<[&str; 4], Vec<&Path>> = HashMap::new();
         for file in &beside {
             let key = [
@@ -558,6 +577,22 @@ impl Summaries {
                     m: date,
                     f: links,
                 });
+            }
+            // The list of all parts of the document.
+            if let Some(path) = part_files.get(&(doc.host.clone(), doc.id.clone())) {
+                let mut links = Vec::new();
+                if let Some((bytes, date)) = files.add(path, false, &mut links) {
+                    rows.push(Row {
+                        d: name.clone(),
+                        t: "Part properties".into(),
+                        k: "document",
+                        s: "complete",
+                        r: None,
+                        b: bytes,
+                        m: date,
+                        f: links,
+                    });
+                }
             }
             // The file that says what the document is.
             if let Some(file) = details.get(&(doc.host.clone(), doc.id.clone())) {
@@ -747,6 +782,7 @@ const BODY: &str = r#"</style>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
 <li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>
+<li><b>.csv</b> is a table of parts: <b>parts.csv</b> lists the properties of all parts of a document, and <b>.bom.csv</b> is the parts list of an assembly. A spreadsheet program opens it.</li>
 <li><b>.dwg</b> and <b>.dxf</b> are drawings for working on further. Most 2D design programs open them. Some come in a ZIP file.</li>
 <li><b>document.json</b> says what a document is: its name, versions, tabs, and more. A text editor opens it.</li>
 <li>Other files are the ones you uploaded. They open with the program you made them for.</li>

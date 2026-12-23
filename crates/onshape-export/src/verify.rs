@@ -559,8 +559,15 @@ fn listed_targets(
             });
         }
     }
-    // The files about the documents: only their presence, since the person may add to them.
-    for name in document_info::saved_files(state_file) {
+    // The files about the documents and their parts: only their presence, since the person may
+    // change them.
+    let parts = parts::saved_files(state_file)
+        .into_iter()
+        .map(|csv| csv.file);
+    for name in document_info::saved_files(state_file)
+        .into_iter()
+        .chain(parts)
+    {
         let mut path = folder.to_path_buf();
         path.extend(name.split('/'));
         if seen.insert(path.clone()) {

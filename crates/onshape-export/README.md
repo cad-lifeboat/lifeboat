@@ -42,7 +42,7 @@ The id is the first eight lowercase hex characters of SHA-256 over UTF-8
 `host`, a zero byte, `document id`, a zero byte, and `element id`.
 It stays stable across revisions and renames; short hashes can collide.
 Names, raw ids, hosts, paths, and error replies are omitted.
-Outcomes are `saved`, `skipped` (already saved), `renamed`, and `failed`. The list of parts of an assembly has its own line: `definition` (saved), `no definition` (Onshape does not give it), or `definition later`.
+Outcomes are `saved`, `skipped` (already saved), `renamed`, and `failed`. The list of parts of an assembly has its own line: `definition` (saved), `no definition` (Onshape does not give it), or `definition later`. Part properties and parts lists that were asked for have `parts list`, `no parts list`, or `parts list later`.
 Bytes is the saved bundle size (or standalone assembly STEP, drawing PDF, or uploaded file size), excluding
 any STEP sidecar, and is `-` for other outcomes. Seconds has three decimal
 places and measures the item attempt including retries; document listing
