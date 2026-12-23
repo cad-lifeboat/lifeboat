@@ -1,6 +1,7 @@
 // No console window behind the app on Windows (release builds).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod check;
 mod onshape;
 mod unattended;
 
@@ -176,12 +177,14 @@ async fn fusion_install(
 
 /// Pick a folder; None when the person cancels.
 #[tauri::command]
-async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+async fn choose_folder(
+    app: AppHandle,
+    start: Option<String>,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app
-            .dialog()
-            .file()
-            .set_title("Choose where to save your designs");
+        let title = title.unwrap_or_else(|| "Choose where to save your designs".into());
+        let mut dialog = app.dialog().file().set_title(title);
         if let Some(start) = start.filter(|s| std::path::Path::new(s).is_dir()) {
             dialog = dialog.set_directory(start);
         }
@@ -251,6 +254,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .manage(onshape::OnshapeState::default())
+        .manage(check::CheckState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
             set_zoom,
@@ -275,6 +279,8 @@ fn main() {
             onshape::onshape_pause,
             onshape::onshape_show_browser,
             onshape::onshape_forget_sign_in,
+            check::onshape_check,
+            check::onshape_check_stop,
         ])
         .setup(|app| {
             onshape::start_job_watcher(app.handle().clone());

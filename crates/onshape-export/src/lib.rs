@@ -45,7 +45,7 @@ pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
 use time::utc_now;
-pub use verify::{verify, VerifyReport};
+pub use verify::{check_folder, verify, BadFile, Fault, FileList, FolderCheck, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]

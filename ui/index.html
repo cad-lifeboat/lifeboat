@@ -271,11 +271,30 @@
         </div>
       </div>
 
+      <div id="c-panel" class="panel">
+        <h3 id="c-title">Check a saved backup</h3>
+        <p class="hint">Looks at every saved file of a backup folder on this computer: that it is there, has its size, and opens. No sign-in is needed, and nothing is changed.</p>
+        <p id="c-folder" class="hint folder-full" hidden></p>
+        <div class="actions">
+          <button id="c-choose" type="button" aria-describedby="c-title">Choose a folder…</button>
+          <button id="c-stop" type="button" hidden>Stop</button>
+        </div>
+        <p id="c-progress" aria-live="off" hidden></p>
+        <p id="c-text" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
+        <p id="c-advice" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+        <ul id="c-list" class="saved failed" tabindex="0" aria-label="Files that are not right" hidden></ul>
+        <div class="actions">
+          <button id="c-again" type="button" hidden>Export again into this folder</button>
+        </div>
+        <p id="c-notes" class="hint" style="white-space: pre-line" hidden></p>
+      </div>
+
       <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg" role="status" aria-live="polite" aria-atomic="true"></span></p>
     </section>
   </main>
   <script src="app.js"></script>
   <script src="run.js"></script>
   <script src="choose.js"></script>
+  <script src="check.js"></script>
 </body>
 </html>

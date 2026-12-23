@@ -51,6 +51,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/run.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/check.js', 'utf8'), context);
   return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
 test('double submit starts one export', async () => {
@@ -1275,9 +1276,9 @@ test('Fusion damaged manifest offers repair through update and an unwritable fol
 
 test('Onshape state table shows the right buttons, at most one primary, visible focus, and failure guidance', async t => {
   const back = 'onshape[data-back]';
-  const form = [back, 'o-choose', 'o-pick', 'o-start', 'o-forget'];
-  const running = [back, 'o-stop', 'o-forget'];
-  const stopped = [back, 'o-resume', 'o-open', 'o-again', 'o-forget'];
+  const form = [back, 'o-choose', 'o-pick', 'o-start', 'c-choose', 'o-forget'];
+  const running = [back, 'o-stop', 'c-choose', 'o-forget'];
+  const stopped = [back, 'o-resume', 'o-open', 'o-again', 'c-choose', 'o-forget'];
   const rows = [
     { name: 'empty', buttons: form, primary: 'o-start' },
     { name: 'invalid links', error: 'Line 1 is not an Onshape document link. Open the document in Onshape and copy the address bar.', buttons: form, primary: 'o-start', next: /Open the document in Onshape and copy the address bar\./ },
@@ -1285,7 +1286,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
     { name: 'running', event: { type: 'progress', n: 1, total: 2 }, buttons: running },
     { name: 'paused', event: { type: 'paused', until: '2026-12-16T12:00:00Z' }, buttons: running, next: /CAD Lifeboat carries on by itself\./ },
     { name: 'stopped', event: { type: 'ended', state: 'canceled' }, buttons: stopped, primary: 'o-resume' },
-    { name: 'finished', event: { type: 'ended', state: 'done' }, buttons: [back, 'o-open', 'o-again', 'o-forget'] },
+    { name: 'finished', event: { type: 'ended', state: 'done' }, buttons: [back, 'o-open', 'o-again', 'c-choose', 'o-forget'] },
     { name: 'finished with failures', event: { type: 'ended', state: 'failed', message: 'Saved 1 Part Studio; 1 could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.' }, buttons: stopped, primary: 'o-resume', next: /Run it again to retry them\./ },
     { name: 'disk full', event: { type: 'ended', state: 'failed', message: 'The output disk is full. The export stopped; finished files are kept. Free some space or choose another folder, then run the export again.' }, buttons: stopped, primary: 'o-resume', next: /Free some space or choose another folder, then run the export again\./ },
     { name: 'browser missing', event: { type: 'ended', state: 'failed', message: 'Install Google Chrome, Microsoft Edge, or Chromium, then open this app again.' }, buttons: stopped, primary: 'o-resume', next: /Install Google Chrome, Microsoft Edge, or Chromium, then open this app again\./ },
@@ -1380,7 +1381,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_check_stop',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1527,7 +1528,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -2252,7 +2253,7 @@ test('no answer for 30 seconds is said, with the next try and its number', async
 });
 
 test('nothing slides, and nothing is promised for shortly', () => {
-  const code = css + ['app.js', 'run.js', 'index.html'].map(name => fs.readFileSync(__dirname + '/' + name, 'utf8')).join('');
+  const code = css + ['app.js', 'run.js', 'check.js', 'index.html'].map(name => fs.readFileSync(__dirname + '/' + name, 'utf8')).join('');
   assert.doesNotMatch(code, /indeterminate|slide|\bshortly\b/);
 });
 
@@ -2897,4 +2898,82 @@ test('5,000 documents are listed and searched', async () => {
   p.a.el('o-docs-search').value = 'part 4999';
   p.a.el('o-docs-search').input();
   assert.equal(p.a.el('o-docs-count').textContent, '5000 of 5000 documents chosen, 1 shown.');
+});
+
+// ---- check a saved backup (check.js) ----
+const REQUEST = { links: [], outputDir: '/backup', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
+const found = (over = {}) => ({ list: 'read', total: 3, checked: 3, bad: [], moved: false, rename_pending: false, stopped: false, not_checked: 0, folders_not_opened: 0, ...over });
+const gone = { file: 'Bracket - Part Studio 1.step', fault: 'missing', uploaded: false, replaced: true };
+const flipped = { file: 'a - b - c.onshape-bundle', fault: 'damaged', uploaded: false, replaced: false };
+
+async function checked(result, storage = new Map()) {
+  const calls = [];
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, plain(args || {})]);
+    if (cmd === 'choose_folder') return '/backup';
+    if (cmd === 'onshape_check') { if (result instanceof Error) throw result; return result; }
+    return {};
+  }, async () => () => {}, undefined, storage);
+  await a.run('eventsReady');
+  await a.el('c-choose').click();
+  return { a, calls, rows: () => a.el('c-list').textContent };
+}
+
+test('a check of a good folder says so and offers no export', async () => {
+  const { a, calls } = await checked(found());
+  assert.deepEqual(calls.find(([cmd]) => cmd === 'onshape_check')[1], { folder: '/backup' });
+  assert.equal(a.el('c-text').textContent, 'All 3 files are right.');
+  assert.equal(a.el('c-again').hidden, true);
+  assert.equal(a.el('c-advice').hidden, true);
+  assert.equal(a.el('c-list').hidden, true);
+  assert.equal(a.el('c-choose').disabled, false);
+  assert.equal(a.el('c-stop').hidden, true);
+  assert.ok(!calls.some(([cmd]) => cmd === 'onshape_start'));
+});
+
+test('export again is offered only with the last request of that folder, and sends it', async () => {
+  const none = await checked(found({ bad: [gone] }));
+  assert.match(none.a.el('c-text').textContent, /2 of 3 files are right\. 1 is missing\./);
+  assert.match(none.a.el('c-advice').textContent, /saves the missing ones.*Start an export/);
+  assert.equal(none.a.el('c-again').hidden, true);
+
+  const storage = new Map([['onshape-requests', JSON.stringify([{ ...REQUEST, outputDir: '/backup/' }])]]);
+  const known = await checked(found({ bad: [gone] }), storage);
+  assert.equal(known.a.el('c-again').hidden, false);
+  await known.a.el('c-again').click();
+  assert.deepEqual(known.calls.find(([cmd]) => cmd === 'onshape_start')[1], { ...REQUEST, outputDir: '/backup/' });
+});
+
+test('a moved folder, a folder without a list, and files an export keeps get no button', async () => {
+  const storage = () => new Map([['onshape-requests', JSON.stringify([REQUEST])]]);
+  for (const [result, advice] of [
+    [found({ bad: [gone], moved: true }), /put the folder back/],
+    [found({ bad: [flipped] }), /Move them out of the folder \(do not delete them\)/],
+    [found({ list: 'missing', bad: [{ ...flipped, replaced: false }] }), /into a new folder/],
+  ]) {
+    const { a } = await checked(result, storage());
+    assert.equal(a.el('c-again').hidden, true);
+    assert.match(a.el('c-advice').textContent, advice);
+    assert.doesNotMatch(a.el('c-advice').textContent, /saves the missing/);
+  }
+  const without = await checked(found({ list: 'missing', not_checked: 2 }));
+  assert.match(without.a.el('c-notes').textContent, /no list of saved files.*cannot tell whether a file is missing[\s\S]*2 other files were not checked/);
+});
+
+test('a file is named by document and tab only when the name can be read one way', () => {
+  const a = app();
+  assert.equal(a.run(`checkName(${JSON.stringify(gone)})`), 'Document “Bracket”, tab “Part Studio 1”, file Bracket - Part Studio 1.step');
+  assert.equal(a.run(`checkName(${JSON.stringify(flipped)})`), flipped.file);
+  assert.equal(a.run(`checkName(${JSON.stringify({ ...gone, uploaded: true })})`), gone.file);
+});
+
+test('a refused check shows why, and a started export is remembered for its folder', async () => {
+  const { a } = await checked(new Error('An export is using this folder.'));
+  assert.match(a.el('c-text').textContent, /^Error: An export is using this folder\./);
+  assert.equal(a.el('c-choose').disabled, false);
+
+  const storage = new Map();
+  const b = app(async () => ({}), undefined, undefined, storage);
+  await b.run(`startOnshape(${JSON.stringify(REQUEST)})`);
+  assert.deepEqual(JSON.parse(storage.get('onshape-requests')), [REQUEST]);
 });
