@@ -41,6 +41,13 @@ fn own_names(opts: &Options) -> Vec<String> {
     let limits = state.map(limits::file);
     let documents = state.map(document_info::record_file);
     let names = state.map(summary_page::names_file);
+    let beside = [".empty", ".folders", ".lock", ".recent", ".shapes"].map(|suffix| {
+        state.map(|state| {
+            let mut name = state.as_os_str().to_os_string();
+            name.push(suffix);
+            PathBuf::from(name)
+        })
+    });
     [
         Some(Path::new("lifeboat-onshape.log")),
         Some(Path::new(run_log::FAILED_LIST)),
@@ -51,6 +58,7 @@ fn own_names(opts: &Options) -> Vec<String> {
         names.as_deref(),
     ]
     .into_iter()
+    .chain(beside.iter().map(Option::as_deref))
     .flatten()
     .filter_map(Path::file_name)
     .map(|name| name_key::key(&name.to_string_lossy()))
@@ -177,5 +185,32 @@ mod workspace_name_tests {
         let (stem, extension) = file_name_in(&long, &format!("{long}.txt"));
         assert!(stem.contains("x - workspace x") && stem.len() <= 80);
         assert_eq!(extension.as_deref(), Some("txt"));
+    }
+}
+
+#[cfg(test)]
+mod own_names_tests {
+    use super::*;
+
+    #[test]
+    fn every_file_beside_the_progress_file_is_a_name_of_the_export() {
+        let mut opts = Options::new("profile".into(), "out".into());
+        opts.state_file = Some("out/state.json".into());
+        let own = own_names(&opts);
+        for suffix in [
+            "",
+            ".documents",
+            ".empty",
+            ".folders",
+            ".limits",
+            ".lock",
+            ".names",
+            ".recent",
+            ".rename",
+            ".shapes",
+        ] {
+            let name = name_key::key(&format!("state.json{suffix}"));
+            assert!(own.contains(&name), "{suffix}");
+        }
     }
 }
