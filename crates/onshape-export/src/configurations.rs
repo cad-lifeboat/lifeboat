@@ -25,6 +25,8 @@ const REQUEST: u32 = 1;
 /// more are asked for in this run: then it is most likely the answer and not the designs.
 const UNCHANGED_TABS: usize = 3;
 
+const LIMITED: &str = "Onshape's request limit is reached, so the remaining configurations are left for a later run. Your designs are saved.";
+
 /// Host, document, tab, and revision.
 type Key = [String; 4];
 
@@ -204,9 +206,7 @@ struct Tab {
 }
 
 fn side_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".configurations");
-    PathBuf::from(name)
+    Beside::Configurations.path(state_file)
 }
 
 /// A missing or damaged list is an empty one.
@@ -266,6 +266,8 @@ pub(crate) struct Configurations {
     waiting: VecDeque<Item>,
     /// Refused requests in a row.
     refused: usize,
+    /// Onshape's request limit was reached: no more are asked for in this run.
+    limited: bool,
     /// Tabs in a row where only the default shape came back.
     unchanged: usize,
     told: bool,
@@ -363,7 +365,7 @@ impl Configurations {
         let Some(default) = default_step(run.state, run.shapes, &key) else {
             return Ok(());
         };
-        if self.refused >= GIVE_UP_AFTER || self.unchanged >= UNCHANGED_TABS {
+        if self.limited || self.refused >= GIVE_UP_AFTER || self.unchanged >= UNCHANGED_TABS {
             return Ok(());
         }
         let link = &item.document.link;
@@ -443,6 +445,10 @@ impl Configurations {
         let mut failed_in_a_row = 0;
         let count = missing.len();
         for (n, (configuration, label)) in missing.into_iter().enumerate() {
+            if self.limited {
+                later = true;
+                break;
+            }
             if failed_in_a_row >= GIVE_UP_AFTER || self.refused >= GIVE_UP_AFTER {
                 later = true;
                 (run.events)(Event::Step {
@@ -537,10 +543,14 @@ impl Configurations {
                     let changed = e.starts_with(bundle::CHANGED);
                     self.refused += usize::from(!changed);
                     later = true;
-                    let note = format!(
-                        "{tab_name} ({label}): this configuration could not be saved this time. A later run tries again. {}",
-                        e.trim()
-                    );
+                    let note = if self.limited {
+                        LIMITED.to_owned()
+                    } else {
+                        format!(
+                            "{tab_name} ({label}): this configuration could not be saved this time. A later run tries again. {}",
+                            e.trim()
+                        )
+                    };
                     if changed {
                         (run.events)(Event::Step { text: note });
                         break;
@@ -677,6 +687,14 @@ impl Configurations {
                         Some(choices)
                     }
                     Err(e) if definitions::would_not_give(&e) => None,
+                    // A limit on these requests must not cost what comes after them.
+                    Err(e) if e.starts_with(fetch::LIMIT_REACHED) => {
+                        self.limited = true;
+                        (run.events)(Event::Step {
+                            text: LIMITED.to_owned(),
+                        });
+                        return Ok(false);
+                    }
                     Err(e) if fetch::ends_run(&e) => return Err(e),
                     _ => {
                         run.f.check()?;
@@ -740,6 +758,11 @@ impl Configurations {
                     run.f.wait_for_limit()?;
                     continue;
                 }
+            }
+            // A limit on these requests must not cost what comes after them.
+            if e.starts_with(fetch::LIMIT_REACHED) {
+                self.limited = true;
+                return Ok(Err(e));
             }
             if fetch::ends_run(&e) {
                 return Err(e);

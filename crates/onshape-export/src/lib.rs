@@ -1391,39 +1391,6 @@ fn export_source(
                     }
                     show(true);
                     continue;
-                } else if let Some(item) = configured.pop() {
-                    let mut lent = configurations::Run {
-                        f: &mut f,
-                        opts,
-                        events,
-                        log: &log,
-                        clock,
-                        free_space,
-                        own_limits: &mut own_limits,
-                        same_shape_tabs: &mut summary.same_shape_tabs,
-                        host: &mut current_host,
-                        state: &state,
-                        shapes: &shapes,
-                    };
-                    configured.save(&mut lent, item)?;
-                    show(true);
-                    continue;
-                } else if versions.pending() {
-                    disk::check(&opts.out_dir, free_space, events, false)?;
-                    versions.step(&mut named_versions::Run {
-                        f: &mut f,
-                        opts,
-                        events,
-                        log: &log,
-                        clock,
-                        summary: &mut summary,
-                        state: &mut state,
-                        shapes: &shapes,
-                        empties: &empties,
-                        layout: &mut layout,
-                    })?;
-                    show(true);
-                    continue;
                 } else if let Some(item) = found.parts.pop_front() {
                     if lists.wanted(&item, &state, &shapes)? {
                         let link = &item.document.link;
@@ -1456,6 +1423,39 @@ fn export_source(
                     if found.parts.is_empty() {
                         lists.flush(&mut f, &mut layout);
                     }
+                    show(true);
+                    continue;
+                } else if let Some(item) = configured.pop() {
+                    let mut lent = configurations::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        own_limits: &mut own_limits,
+                        same_shape_tabs: &mut summary.same_shape_tabs,
+                        host: &mut current_host,
+                        state: &state,
+                        shapes: &shapes,
+                    };
+                    configured.save(&mut lent, item)?;
+                    show(true);
+                    continue;
+                } else if versions.pending() {
+                    disk::check(&opts.out_dir, free_space, events, false)?;
+                    versions.step(&mut named_versions::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        summary: &mut summary,
+                        state: &mut state,
+                        shapes: &shapes,
+                        empties: &empties,
+                        layout: &mut layout,
+                    })?;
                     show(true);
                     continue;
                 } else if let Some(item) = found.histories.pop_front() {
