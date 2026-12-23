@@ -603,6 +603,14 @@ function extraShapes(list) {
   return list === 'step,parasolid' ? { shapeFormats: list } : {};
 }
 
+// The form shows what a resumed export was started with.
+function showBasics(r) {
+  $('o-step').checked = r.step !== false;
+  $('o-drawings').checked = r.drawings !== false;
+  $('o-wait').checked = r.waitForAllowance !== false;
+  $('o-pace').value = r.slow ? 'slow' : 'normal';
+}
+
 // The known fields of a request, or null when one is missing or has the wrong type.
 function checkedRequest(r) {
   if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
