@@ -1,0 +1,1 @@
+- **How far an export from the button in Fusion is**: the Fusion page now shows the items done, what could not be saved, the current step, and the time left also for an export started with the button in Fusion. This needs a version of the add-in that reports them; with an older one the page looks as before. Such an export can still be stopped only in Fusion.

@@ -1,5 +1,6 @@
 // The page of a running Fusion export: the same view as run.js, with only what Fusion reports.
-// The add-in says whether it exports and, for an export another program asked for, how far it is.
+// The add-in says whether it exports. A job file says how far an export is that a program asked for;
+// for the button in Fusion, newer add-ins say it in `agent.progress`.
 // Only an export started here gets a Stop button (fusion-export.js).
 
 // The export this page watches, or null when the setup page shows.
@@ -40,10 +41,13 @@ function fusionRun(now = Date.now()) {
   if (on && !agent.busy && !agent.version) return;
   // An export started here shows from the click on, before Fusion says that it is busy.
   const busy = on && agent.busy ? agent.busy : fusionMine ? 'job' : null;
+  // An export without a job file. It is there, maybe empty, whenever the add-in reports such exports.
+  const reported = on && agent.busy && fusionRecord(agent.progress) ? agent.progress : null;
   // Progress files belong to jobs from other programs, not to the button in Fusion.
   let job = busy === 'job' && fusionJob && !(now - Date.parse(fusionJob.updated) > 86400000) ? fusionJob : null;
   // While Fusion says nothing about a job, another program's progress is a leftover.
   if (job && !job.mine && fusionMine && !(on && agent.busy)) job = null;
+  if (reported) job = reported;
   let seen = fusionSeen;
   const started = !!busy && (!seen || seen.ended || !!(job?.started && seen.job?.started && job.started !== seen.job.started));
   if (started) {
@@ -53,6 +57,9 @@ function fusionRun(now = Date.now()) {
   if (!seen) return;
   if (busy) {
     seen.busy = busy;
+    // The counts of an export from the button do not belong to the one that comes after it.
+    if (seen.reported && !reported) { seen.job = null; seen.failed = 0; }
+    seen.reported = !!reported;
     seen.job = job || seen.job;
     seen.mine = busy === 'job' && (seen.job ? !!seen.job.mine : !!fusionMine);
     seen.waiting = seen.mine && !!fusionMine?.waiting && !job;
@@ -73,8 +80,8 @@ function fusionRun(now = Date.now()) {
   }
   // The last result may be from an older export: only one that ended after this one began counts.
   // An export started here can end before it reports any progress: then count from when it
-  // was first seen.
-  const began = seen.job?.started ? Date.parse(seen.job.started) : seen.mine ? seen.since - 2000 : NaN;
+  // was first seen. An export that the add-in reported itself never has a result here.
+  const began = seen.reported ? NaN : seen.job?.started ? Date.parse(seen.job.started) : seen.mine ? seen.since - 2000 : NaN;
   if (seen.ended && !seen.result && fusionResult && Date.parse(fusionResult.finished) >= began) {
     seen.result = fusionResult;
     seen.lost = false;
@@ -140,7 +147,7 @@ function renderFusionSeconds(now = Date.now()) {
   }
   $('fv-right-now').hidden = !doing;
   setText('fv-doing', doing);
-  const left = !seen.ended && fresh ? fusionMinutes(step.minutes_left) : '';
+  const left = seen.ended ? '' : fresh && fusionMinutes(step.minutes_left) || fusionMinutes(seen.job?.minutes_left);
   $('fv-next').hidden = !left;
   setText('fv-next', left);
   const updated = Date.parse(seen.job?.updated);
@@ -181,7 +188,8 @@ function renderFusionView(now = Date.now()) {
   setText('fv-hint', 'To stop, use Cancel in Fusion’s progress window.');
 
   const done = fusionCount(job?.done), total = fusionCount(job?.total);
-  const count = !ended && done !== '?' ? total !== '?' ? done + ' of ' + total + ' items done' : plural(done, 'item') + ' done' : '';
+  const known = done === '?' ? '' : total !== '?' ? done + ' of ' + total + ' items done' : plural(done, 'item') + ' done';
+  const count = ended ? '' : known;
   $('fv-count').hidden = !count;
   setText('fv-count', count);
   $('fv-bar').hidden = !count || !(total > 0);
@@ -193,9 +201,9 @@ function renderFusionView(now = Date.now()) {
     row.append(runNode('dt', '', name), runNode('dd', '', String(value)));
     return row;
   });
-  const note = ended ? rows.length ? '' : 'No counts for this export here.'
-    : count ? total === '?' ? 'The total is known once Fusion has listed everything.' : ''
-      : seen.busy === 'button' ? 'Fusion shows the counts in its own window. They are not reported here.' : 'No counts yet.';
+  const note = ended ? rows.length ? '' : seen.reported && known ? 'Last news before the end: ' + known + '. This is not the final count.' : 'No counts for this export here.'
+    : count ? total !== '?' ? '' : seen.reported ? 'Fusion has not reported a total.' : 'The total is known once Fusion has listed everything.'
+      : seen.busy === 'button' && !seen.reported ? 'Fusion shows the counts in its own window. They are not reported here.' : 'No counts yet.';
   $('fv-note').hidden = !note;
   setText('fv-note', note);
 

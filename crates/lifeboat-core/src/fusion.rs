@@ -9,6 +9,7 @@
 //! - Never replace the add-in while it is exporting; never install an older version over a newer.
 //! - Only the person can switch it on in Fusion; Lifeboat says how and watches for it.
 
+use crate::fusion_progress::ButtonProgress;
 use crate::version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -136,12 +137,28 @@ pub struct JobProgress {
 }
 
 /// Only known step codes and a recent timestamp leave the reader.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct JobStep {
     pub step: String,
     pub started: f64,
     /// A rough estimate for the designs still to export (Fusion Bulk Export after 0.7.0).
     pub minutes_left: Option<u64>,
+}
+
+/// What the add-in does for one design.
+pub(crate) fn is_design_step(step: &str) -> bool {
+    matches!(
+        step,
+        "references"
+            | "link_tree"
+            | "open"
+            | "inspect"
+            | "f3d"
+            | "step"
+            | "formats"
+            | "close"
+            | "thumbnail"
+    )
 }
 
 pub fn read_job_step(output: &Path) -> Option<JobStep> {
@@ -152,18 +169,7 @@ pub fn read_job_step(output: &Path) -> Option<JobStep> {
         minutes_left: value["minutes_left"].as_u64(),
     };
     progress.minutes_left = progress.minutes_left.filter(|m| (1..1_000_000).contains(m));
-    if !matches!(
-        progress.step.as_str(),
-        "references"
-            | "link_tree"
-            | "open"
-            | "inspect"
-            | "f3d"
-            | "step"
-            | "formats"
-            | "close"
-            | "thumbnail"
-    ) {
+    if !is_design_step(&progress.step) {
         return None;
     }
     let now = SystemTime::now()
@@ -346,6 +352,9 @@ pub enum Agent {
         busy: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         fusion_call: Option<FusionCall>,
+        /// How far an export is that has no job file. None when the add-in does not report it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<ButtonProgress>,
     },
 }
 
@@ -376,6 +385,7 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
             version: None,
             busy: None,
             fusion_call: None,
+            progress: None,
         };
     };
     let fresh = value
@@ -413,6 +423,7 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
                 ) && call.seconds.is_finite()
                     && call.seconds >= 0.0
             }),
+        progress: crate::fusion_progress::read(&value, now),
     }
 }
 
