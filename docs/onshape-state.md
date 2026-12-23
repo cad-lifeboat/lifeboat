@@ -23,6 +23,7 @@ Beside the state file, at the same path plus a suffix:
 | `<state>.shapes` | Part Studios of which only the STEP file is saved so far, with its path, size, and checksum. Used by an export that saves all shapes before the first history. A tab in the state file itself is always complete. Safe to delete: those STEP files are then asked for again and saved under a new name. |
 | `<state>.documents` | The [document files](document-file.md) that the export wrote: for each, its document, file name, and checksum. Safe to delete: those documents are then asked about again, and new files get new names. |
 | `<state>.recent` | The last 20 lines of "What happened", so that the window still shows them after a restart. It holds names of tabs. Safe to delete. |
+| `<state>.names` | The names of documents and tabs, their kinds, and why one failed, for the overview page (`index.html`). Written at the end of an export, and at most every 10 minutes during one. Safe to delete: the next export lists the names again. Files of documents it no longer lists show under their file names. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 
 Without a state file the exporter stores nothing and renames nothing. It still finds bundles already in the output folder (see "What is safe to delete").
@@ -98,6 +99,7 @@ Only while no export is running.
 | Item | Safe? | What happens |
 | --- | --- | --- |
 | `<state>.lock` | Yes | It is created again. |
+| `<state>.names` and `index.html` | Yes | The next export writes them again. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
 | The state file | Yes, but costly | Bundles in the output folder are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |

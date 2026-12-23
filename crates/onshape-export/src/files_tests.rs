@@ -126,11 +126,13 @@ fn saved_names(out: &Path) -> Vec<String> {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|name| {
             ![
+                "index.html",
                 "lifeboat-onshape.log",
                 FAILED_LIST,
                 "state.json",
                 "state.json.limits",
                 "state.json.lock",
+                "state.json.names",
                 "state.json.recent",
             ]
             .contains(&name.as_str())

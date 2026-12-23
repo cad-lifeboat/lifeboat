@@ -1,0 +1,675 @@
+//! The page in the output folder that lists what was exported: `index.html`. It is built from what
+//! the run saw and from the progress file. Names are not in the progress file, so they are kept in a
+//! list beside it, `<state>.names`. A page that cannot be written costs the export nothing.
+use super::*;
+
+/// In the first lines of every page written here. Only a page with it is ever replaced.
+const MARKER: &str = "<!-- cad-lifeboat export overview -->";
+/// How often the page is written while an export runs.
+const EVERY: Duration = Duration::from_secs(600);
+const STYLE: &str = include_str!("summary_page.css");
+const SCRIPT: &str = include_str!("summary_page.js");
+
+#[derive(Serialize, Deserialize, Default)]
+struct Doc {
+    host: String,
+    id: String,
+    name: String,
+    /// Its tabs were listed at least once.
+    #[serde(default)]
+    listed: bool,
+    #[serde(default)]
+    failed: Option<String>,
+    #[serde(default)]
+    tabs: Vec<Tab>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Tab {
+    /// The workspace or version in the link it was found through.
+    at: String,
+    element: String,
+    /// Set for a workspace beside the default one: its id and its name.
+    #[serde(default)]
+    workspace: Option<String>,
+    #[serde(default)]
+    workspace_name: Option<String>,
+    name: String,
+    kind: String,
+    /// The revision it was to be saved at.
+    revision: String,
+    /// A kind that is not saved, or saving it is turned off.
+    #[serde(default)]
+    left_out: bool,
+    #[serde(default)]
+    failed: Option<String>,
+    /// No longer in the document. It is shown only while it has saved files.
+    #[serde(default)]
+    gone: bool,
+}
+
+#[derive(Serialize)]
+struct Row<'a> {
+    /// Document, tab, kind, state, reason, size, date saved, and files.
+    d: String,
+    t: String,
+    k: &'a str,
+    s: &'static str,
+    r: Option<&'a str>,
+    b: u64,
+    m: String,
+    f: Vec<FileLink>,
+}
+
+#[derive(Serialize)]
+struct FileLink {
+    /// Relative to the page. None for a file outside the output folder.
+    h: Option<String>,
+    n: String,
+    /// Of an earlier version of the tab.
+    old: bool,
+}
+
+#[derive(Serialize)]
+struct Page<'a> {
+    written: String,
+    documents: usize,
+    files: usize,
+    bytes: u64,
+    rows: Vec<Row<'a>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Summaries {
+    /// Where the names are kept. None without a progress file.
+    path: Option<PathBuf>,
+    docs: Vec<Doc>,
+    documents: HashMap<[String; 2], usize>,
+    tabs: HashMap<[String; 4], usize>,
+    written: Option<Duration>,
+}
+
+/// Where the names are kept, beside the progress file.
+pub(crate) fn names_file(state_file: &Path) -> PathBuf {
+    let mut name = state_file.as_os_str().to_os_string();
+    name.push(".names");
+    PathBuf::from(name)
+}
+
+/// The names a page can have, in the order they are tried.
+fn page_names() -> impl Iterator<Item = String> {
+    ["index.html".to_owned(), "lifeboat-overview.html".to_owned()]
+        .into_iter()
+        .chain((2..20).map(|n| format!("lifeboat-overview ({n}).html")))
+}
+
+fn ours(path: &Path) -> bool {
+    use std::io::Read;
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let mut start = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| file.take(256).read_to_end(&mut start));
+    read.is_ok()
+        && start
+            .windows(MARKER.len())
+            .any(|window| window == MARKER.as_bytes())
+}
+
+/// The page in an output folder, when there is one.
+pub fn find(out_dir: &Path) -> Option<PathBuf> {
+    page_names()
+        .map(|name| out_dir.join(name))
+        .find(|path| ours(path))
+}
+
+/// What the address of a failed item holds: the host, the document, the `w` or `v` id, and the tab.
+fn parts(address: &str) -> Option<(&str, &str, Option<&str>, Option<&str>)> {
+    let (host, path) = address
+        .strip_prefix("https://")?
+        .split_once("/documents/")?;
+    let mut pieces = path.split('/');
+    let document = pieces.next().filter(|id| !id.is_empty())?;
+    let (mut at, mut element) = (None, None);
+    while let (Some(kind), Some(id)) = (pieces.next(), pieces.next()) {
+        match kind {
+            "e" => element = Some(id),
+            _ => at = Some(id),
+        }
+    }
+    Some((host, document, at, element))
+}
+
+impl Summaries {
+    /// A missing or damaged list is an empty one: the names come again with the next listing.
+    pub(crate) fn load(state_file: Option<&Path>) -> Self {
+        let path = state_file.map(names_file);
+        let docs: Vec<Doc> = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut summaries = Self {
+            path,
+            ..Self::default()
+        };
+        for doc in docs {
+            let (place, key) = (summaries.docs.len(), [doc.host.clone(), doc.id.clone()]);
+            for (n, tab) in doc.tabs.iter().enumerate() {
+                let key = [&doc.host, &doc.id, &tab.at, &tab.element].map(String::clone);
+                summaries.tabs.insert(key, n);
+            }
+            summaries.documents.insert(key, place);
+            summaries.docs.push(doc);
+        }
+        summaries
+    }
+
+    /// The place of a document. An empty name keeps the one that is known.
+    pub(crate) fn document(&mut self, host: &str, id: &str, name: &str) -> usize {
+        let next = self.docs.len();
+        let place = *self
+            .documents
+            .entry([host.to_owned(), id.to_owned()])
+            .or_insert(next);
+        if place == next {
+            self.docs.push(Doc {
+                host: host.into(),
+                id: id.into(),
+                ..Doc::default()
+            });
+        }
+        if !name.is_empty() {
+            self.docs[place].name = name.into();
+        }
+        place
+    }
+
+    /// The tabs of a document, as they were just listed: those to save and those of other kinds.
+    pub(crate) fn listed(
+        &mut self,
+        document: &Document,
+        (tabs, left_out): &(Vec<Value>, Vec<Value>),
+        opts: &Options,
+    ) {
+        let link = &document.link;
+        let place = self.document(&link.host, &link.document_id, &document.name);
+        let at = &link.workspace_or_version_id;
+        let doc = &mut self.docs[place];
+        doc.listed = true;
+        // What failed for another workspace of the document stays.
+        if document.workspace.is_none() {
+            doc.failed = None;
+        }
+        // A link to one tab says nothing about the others.
+        if link.element_id.is_none() {
+            for tab in &mut doc.tabs {
+                if &tab.at == at {
+                    tab.gone = true;
+                }
+            }
+        }
+        let all = tabs.iter().map(|tab| (tab, false));
+        for (tab, other) in all.chain(left_out.iter().map(|tab| (tab, true))) {
+            let element = tab["id"].as_str().unwrap_or("").to_owned();
+            let is_drawing = drawing::is_drawing(tab);
+            let kind = match tab["elementType"].as_str() {
+                _ if is_drawing => "drawing".to_owned(),
+                Some("PARTSTUDIO") => "part_studio".to_owned(),
+                Some("ASSEMBLY") => "assembly".to_owned(),
+                Some("BLOB") => "file".to_owned(),
+                _ => files::tab_type(tab),
+            };
+            let entry = Tab {
+                at: at.clone(),
+                element: element.clone(),
+                workspace: document.workspace.as_ref().map(|_| at.clone()),
+                workspace_name: document.workspace.clone(),
+                name: tab["name"].as_str().unwrap_or("Part Studio").to_owned(),
+                kind,
+                revision: document.mid.clone(),
+                left_out: other
+                    || (is_drawing && !opts.save_drawings)
+                    || (tab["elementType"] == "ASSEMBLY" && !opts.save_step),
+                failed: None,
+                gone: false,
+            };
+            let key = [
+                link.host.clone(),
+                link.document_id.clone(),
+                at.clone(),
+                element,
+            ];
+            let next = doc.tabs.len();
+            let n = *self.tabs.entry(key).or_insert(next);
+            if n == next {
+                doc.tabs.push(entry);
+            } else {
+                // A failure stays until the tab is tried again: after an edit in the middle of a
+                // run, a document is listed again.
+                let failed = doc.tabs[n].failed.take();
+                doc.tabs[n] = Tab { failed, ..entry };
+            }
+        }
+    }
+
+    fn tab(&mut self, host: &str, d: &str, at: &str, element: &str) -> Option<&mut Tab> {
+        let place = *self.documents.get(&[host, d].map(str::to_owned))?;
+        let n = *self.tabs.get(&[host, d, at, element].map(str::to_owned))?;
+        self.docs[place].tabs.get_mut(n)
+    }
+
+    /// A tab is being saved at this revision: what went wrong before no longer counts.
+    pub(crate) fn trying(&mut self, link: &Link, element: &str, revision: &str) {
+        let at = &link.workspace_or_version_id;
+        if let Some(tab) = self.tab(&link.host, &link.document_id, at, element) {
+            tab.failed = None;
+            tab.revision = revision.into();
+        }
+    }
+
+    /// The tab was done at this revision, which may be newer than the listed one.
+    pub(crate) fn done(&mut self, link: &Link, element: &str, revision: &str) {
+        let at = &link.workspace_or_version_id;
+        if let Some(tab) = self.tab(&link.host, &link.document_id, at, element) {
+            tab.revision = revision.into();
+        }
+    }
+
+    /// Takes over what was not saved, from the event that names it.
+    pub(crate) fn note(&mut self, event: &Event) {
+        let Event::FailedItem {
+            document,
+            reason,
+            link,
+            ..
+        } = event
+        else {
+            return;
+        };
+        let Some((host, id, at, element)) = parts(link) else {
+            return;
+        };
+        if let (Some(at), Some(element)) = (at, element) {
+            if let Some(tab) = self.tab(host, id, at, element) {
+                tab.failed = Some(reason.clone());
+                return;
+            }
+        }
+        let known = self.documents.contains_key(&[host, id].map(str::to_owned));
+        // Without a name of its own, the event gives the address.
+        let name = if known || document.starts_with("https://") {
+            ""
+        } else {
+            document
+        };
+        let place = self.document(host, id, name);
+        self.docs[place].failed = Some(reason.clone());
+    }
+
+    /// Whether ten minutes went by since the page was last written, or since the run began.
+    pub(crate) fn due(&mut self, now: Duration) -> bool {
+        let since = *self.written.get_or_insert(now);
+        let due = now.saturating_sub(since) >= EVERY;
+        if due {
+            self.written = Some(now);
+        }
+        due
+    }
+
+    /// Writes the names and the page. Neither failing stops anything.
+    pub(crate) fn write(
+        &self,
+        out_dir: &Path,
+        state: &resume::State,
+        shapes: &resume::Shapes,
+        empties: &resume::Empties,
+        now: SystemTime,
+    ) {
+        if !self.docs.is_empty() {
+            let _ = resume::store(self.path.as_deref(), &self.docs);
+        }
+        let page = self.page(out_dir, state, shapes, empties, now);
+        // An export that saved nothing yet leaves no page.
+        if page.files == 0 {
+            return;
+        }
+        let Ok(html) = render(&page) else {
+            return;
+        };
+        // An uploaded file is the person's, whatever it says.
+        let uploaded: HashSet<&Path> = state
+            .iter()
+            .filter(|record| record.uploaded)
+            .map(|record| record.path.as_path())
+            .collect();
+        let replaceable = |path: &Path| ours(path) && !uploaded.contains(path);
+        let paths = || page_names().map(|name| out_dir.join(name));
+        if let Some(path) = paths().find(|path| replaceable(path)) {
+            let _ = atomic_write(&path, html.as_bytes());
+        } else if let Some(path) = paths().find(|path| std::fs::symlink_metadata(path).is_err()) {
+            let _ = write_new(&path, html.as_bytes());
+        }
+    }
+
+    fn page<'a>(
+        &'a self,
+        out_dir: &Path,
+        state: &resume::State,
+        shapes: &resume::Shapes,
+        empties: &resume::Empties,
+        now: SystemTime,
+    ) -> Page<'a> {
+        let mut records: HashMap<[&str; 3], Vec<&resume::HostedRecord>> = HashMap::new();
+        for record in state.iter() {
+            let key = [
+                record.host.as_str(),
+                &record.document,
+                record.element.as_str(),
+            ];
+            records.entry(key).or_default().push(record);
+        }
+        let mut early: HashMap<[&str; 4], &resume::Shape> = HashMap::new();
+        for shape in shapes.rows() {
+            let key = [
+                shape.host.as_str(),
+                &shape.document,
+                &shape.element,
+                &shape.microversion,
+            ];
+            early.insert(key, shape);
+        }
+        let mut files = Files {
+            out_dir,
+            seen: HashMap::new(),
+        };
+        let mut used: HashSet<&Path> = HashSet::new();
+        let mut rows = Vec::new();
+        let mut documents = 0;
+        for doc in &self.docs {
+            let name = if doc.name.is_empty() {
+                format!("Document {}", doc.id)
+            } else {
+                doc.name.clone()
+            };
+            let before = rows.len();
+            for tab in &doc.tabs {
+                let key = [doc.host.as_str(), &doc.id, tab.element.as_str()];
+                let all = records.get(&key).map(Vec::as_slice).unwrap_or_default();
+                let now_saved = |r: &resume::HostedRecord| r.microversion == tab.revision;
+                // The newest first: the progress file is in the order of saving.
+                let current = all.iter().rev().filter(|r| now_saved(r));
+                let older = all
+                    .iter()
+                    .rev()
+                    .filter(|r| !now_saved(r) && r.workspace == tab.workspace);
+                let mut links = Vec::new();
+                let (mut bytes, mut date) = (0, String::new());
+                let (mut newest, mut earlier) = (false, false);
+                for (record, old) in current.map(|r| (r, false)).chain(older.map(|r| (r, true))) {
+                    used.insert(&record.path);
+                    for path in std::iter::once(&record.path).chain(&record.step_path) {
+                        if let Some(found) = files.add(path, old, &mut links) {
+                            bytes += found.0;
+                            date = date.max(found.1);
+                            newest |= !old;
+                            earlier |= old;
+                        }
+                    }
+                }
+                let shape = early.get(&[
+                    doc.host.as_str(),
+                    &doc.id,
+                    tab.element.as_str(),
+                    &tab.revision,
+                ]);
+                let mut shape_only = false;
+                if !newest {
+                    if let Some(step) = shape.and_then(|shape| shape.step.as_ref()) {
+                        used.insert(&step.path);
+                        if let Some(found) = files.add(&step.path, false, &mut links) {
+                            bytes += found.0;
+                            date = date.max(found.1);
+                            shape_only = true;
+                        }
+                    }
+                }
+                let status = if tab.left_out {
+                    "not_saved"
+                } else if tab.failed.is_some() {
+                    "failed"
+                } else if newest {
+                    "complete"
+                } else if empties.contains(&doc.host, &doc.id, &tab.element, &tab.revision) {
+                    "empty"
+                } else if shape_only {
+                    "shape"
+                } else if earlier {
+                    "older"
+                } else {
+                    "waiting"
+                };
+                if tab.gone && links.is_empty() {
+                    continue;
+                }
+                let tab_name = match &tab.workspace_name {
+                    Some(workspace) => format!("{} (workspace {workspace})", tab.name),
+                    None => tab.name.clone(),
+                };
+                rows.push(Row {
+                    d: name.clone(),
+                    t: tab_name,
+                    k: &tab.kind,
+                    s: status,
+                    r: tab.failed.as_deref(),
+                    b: bytes,
+                    m: date,
+                    f: links,
+                });
+            }
+            // The document itself: not listed, without tabs, or a part of it could not be listed.
+            if doc.failed.is_some() || rows.len() == before {
+                let status = match (&doc.failed, doc.listed) {
+                    (Some(_), _) => "failed",
+                    (None, true) => "none",
+                    (None, false) => "waiting",
+                };
+                rows.push(Row {
+                    d: name,
+                    t: String::new(),
+                    k: "",
+                    s: status,
+                    r: doc.failed.as_deref(),
+                    b: 0,
+                    m: String::new(),
+                    f: Vec::new(),
+                });
+            }
+            documents += 1;
+        }
+        // Files of earlier runs whose names were never kept here: named after the file.
+        let mut unnamed = HashSet::new();
+        for record in state.iter() {
+            if used.contains(record.path.as_path()) {
+                continue;
+            }
+            let mut links = Vec::new();
+            let (mut bytes, mut date) = (0, String::new());
+            for path in std::iter::once(&record.path).chain(&record.step_path) {
+                used.insert(path);
+                if let Some(found) = files.add(path, false, &mut links) {
+                    bytes += found.0;
+                    date = date.max(found.1);
+                }
+            }
+            if links.is_empty() {
+                continue;
+            }
+            let key = [record.host.clone(), record.document.clone()];
+            let name = match self.documents.get(&key) {
+                Some(&place) if !self.docs[place].name.is_empty() => self.docs[place].name.clone(),
+                _ => format!("Document {}", record.document),
+            };
+            if !self.documents.contains_key(&key) && unnamed.insert(key) {
+                documents += 1;
+            }
+            let stem = record.path.file_stem().unwrap_or_default();
+            rows.push(Row {
+                d: name,
+                t: stem.to_string_lossy().into_owned(),
+                k: "",
+                s: "complete",
+                r: None,
+                b: bytes,
+                m: date,
+                f: links,
+            });
+        }
+        let sizes = files.seen.values().flatten();
+        Page {
+            written: time::iso(now),
+            documents,
+            files: sizes.clone().count(),
+            bytes: sizes.map(|found| found.0).sum(),
+            rows,
+        }
+    }
+}
+
+/// The saved files looked at, each once: size and date, or None when it is not there.
+struct Files<'a> {
+    out_dir: &'a Path,
+    seen: HashMap<PathBuf, Option<(u64, String)>>,
+}
+
+impl Files<'_> {
+    fn add(&mut self, path: &Path, old: bool, links: &mut Vec<FileLink>) -> Option<(u64, String)> {
+        let found = self
+            .seen
+            .entry(path.to_path_buf())
+            .or_insert_with(|| {
+                let meta = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+                let date = meta.modified().map(time::iso).unwrap_or_default();
+                Some((meta.len(), date.chars().take(10).collect()))
+            })
+            .clone()?;
+        let link = FileLink {
+            h: relative(self.out_dir, path),
+            n: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            old,
+        };
+        // An assembly's record names its STEP file, which can be named twice.
+        if links
+            .iter()
+            .any(|other| other.h == link.h && other.n == link.n)
+        {
+            return None;
+        }
+        links.push(link);
+        Some(found)
+    }
+}
+
+/// The address of a file as seen from the page. It starts with "./", so that no name can be read as
+/// anything but a file beside the page.
+fn relative(out_dir: &Path, path: &Path) -> Option<String> {
+    let mut address = String::from(".");
+    for part in path.strip_prefix(out_dir).ok()?.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(name) => {
+                address.push('/');
+                for byte in name.to_string_lossy().bytes() {
+                    if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+                        address.push(char::from(byte));
+                    } else {
+                        address.push_str(&format!("%{byte:02X}"));
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(address)
+}
+
+fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut pending = PendingFile::new(path)?;
+    pending.file().write_all(data)?;
+    pending.commit_new(path)
+}
+
+fn render(page: &Page<'_>) -> serde_json::Result<String> {
+    // Inside a script element, only "<" can end it. The others are escaped for good measure.
+    let data = serde_json::to_string(page)?
+        .replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    Ok([
+        "<!DOCTYPE html>\n",
+        MARKER,
+        HEAD,
+        STYLE,
+        BODY,
+        &data,
+        "</script>\n<script>\n",
+        SCRIPT,
+        "</script>\n</body>\n</html>\n",
+    ]
+    .concat())
+}
+
+const HEAD: &str = r#"
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Export overview</title>
+<style>
+"#;
+
+const BODY: &str = r#"</style>
+</head>
+<body>
+<main>
+<h1>Export overview</h1>
+<p id="totals"></p>
+<details>
+<summary>What are these files, and how do I open them?</summary>
+<ul>
+<li><b>.step</b> is the shape of a part or an assembly. Most 3D design programs open it. Use Open or Import there.</li>
+<li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
+<li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
+<li>Other files are the ones you uploaded. They open with the program you made them for.</li>
+</ul>
+</details>
+<noscript><p>The list needs JavaScript. All saved files are in the same folder as this page.</p></noscript>
+<form id="tools" role="search">
+<label>Search <input id="search" type="search" autocomplete="off"></label>
+<label>Show <select id="filter"><option value="">Everything</option></select></label>
+</form>
+<p id="count" role="status" aria-live="polite"></p>
+<table>
+<caption class="hidden">Documents and their tabs</caption>
+<thead><tr id="columns"></tr></thead>
+<tbody id="rows"></tbody>
+</table>
+<nav aria-label="Pages">
+<button id="previous" type="button">Previous</button>
+<button id="next" type="button">Next</button>
+</nav>
+</main>
+<script id="data" type="application/json">
+"#;
+
+#[cfg(test)]
+#[path = "summary_page_tests.rs"]
+mod tests;

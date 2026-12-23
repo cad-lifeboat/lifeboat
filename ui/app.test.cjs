@@ -1531,7 +1531,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'fv-report', 'fv-folder', 'fv-back', 'fv-copy'],
-    onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -3160,4 +3160,77 @@ test('a quiet export goes on quietly after a restart, and Resume by a click does
   assert.equal(calls.find(c => c[0] === 'onshape_start')[1].quiet, true);
   send(a, { type: 'ended', state: 'failed', message: 'Please sign in to Onshape.' });
   assert.equal(a.run('lastRequest.quiet'), undefined);
+});
+
+test('a finished export offers the overview only when the page is there', async () => {
+  for (const there of [true, false]) {
+    const { a, calls, send, shown } = await running(async cmd => cmd === 'has_overview' ? there : {});
+    send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
+    assert.ok(!shown('r-overview'));
+    send({ type: 'ended', state: 'done' });
+    await new Promise(setImmediate);
+    assert.equal(!!shown('r-overview'), there);
+    if (!there) continue;
+    await a.el('r-overview').click();
+    assert.deepEqual(plain(calls.find(c => c[0] === 'open_overview')[1]), { path: '/exports' });
+  }
+});
+
+// The script of the overview page that the export writes, run on a small stand-in for a browser.
+function overview(rows) {
+  const nodes = new Map();
+  const node = tag => ({
+    tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
+    append(...more) { this.children.push(...more); },
+    replaceChildren(...more) { this.children = more; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    addEventListener(type, fn) { this[type] = fn; },
+  });
+  const el = id => {
+    if (!nodes.has(id)) nodes.set(id, node(id));
+    return nodes.get(id);
+  };
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows });
+  vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
+    { document: { getElementById: el, createElement: node }, Intl });
+  const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
+  const all = (n, tag) => typeof n === 'string' ? [] : [...(n.tag === tag ? [n] : []), ...n.children.flatMap(c => all(c, tag))];
+  const shownRows = () => el('rows').children;
+  return { el, shownRows, text, all, documents: () => shownRows().map(row => text(row.children[0])) };
+}
+const pageRow = (d, t, more = {}) => ({ d, t, k: 'part_studio', s: 'complete', r: null, b: 0, m: '', f: [], ...more });
+
+test('the overview page shows names as text and links only to files beside it', () => {
+  const page = overview([pageRow('</script><b>x</b>', 'javascript:alert(1)\u202e"', {
+    b: 1500,
+    f: [{ h: './a%20b.step', n: 'a b.step', old: false }, { h: 'javascript:alert(1)', n: 'javascript:alert(1)', old: true }],
+  })]);
+  const [row] = page.shownRows();
+  assert.equal(page.text(row.children[0]), '</script><b>x</b>');
+  assert.equal(row.children[0].children[0].tag, 'bdi');
+  assert.deepEqual(page.all(row, 'a').map(a => a.attrs.href), ['./a%20b.step']);
+  assert.match(page.text(row.children[6]), /javascript:alert\(1\) \(earlier version\)/);
+  assert.equal(page.text(row.children[4]), '1.5 KB');
+  assert.match(page.el('totals').textContent, /2 documents, 1 file, 1.5 KB/);
+});
+
+test('the overview page searches, filters, sorts, and pages through many rows', () => {
+  const rows = Array.from({ length: 20000 }, (_, n) => pageRow('Doc ' + n, 'Tab', n === 7 ? { s: 'failed', r: 'Refused.' } : {}));
+  const page = overview(rows);
+  assert.equal(page.shownRows().length, 200);
+  assert.equal(page.el('previous').disabled, true);
+  assert.deepEqual(page.documents().slice(0, 3), ['Doc 0', 'Doc 1', 'Doc 2']);
+  page.el('next').click();
+  assert.equal(page.documents()[0], 'Doc 200');
+  page.el('columns').children[0].children[0].click();
+  assert.equal(page.documents()[0], 'Doc 19999');
+  assert.equal(page.el('columns').children[0].attrs['aria-sort'], 'descending');
+  page.el('search').value = 'doc 1999 tab';
+  page.el('search').input();
+  assert.equal(page.shownRows().length, 12); // 1999, 11999, and 19990 to 19999
+  page.el('search').value = '';
+  page.el('filter').value = 'failed';
+  page.el('filter').change();
+  assert.deepEqual(page.documents(), ['Doc 7']);
+  assert.match(page.text(page.shownRows()[0].children[3]), /Failed: Refused\./);
 });

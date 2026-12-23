@@ -40,6 +40,7 @@ fn own_names(opts: &Options) -> Vec<String> {
     let journal = state.map(resume::journal);
     let limits = state.map(limits::file);
     let documents = state.map(document_info::record_file);
+    let names = state.map(summary_page::names_file);
     [
         Some(Path::new("lifeboat-onshape.log")),
         Some(Path::new(run_log::FAILED_LIST)),
@@ -47,6 +48,7 @@ fn own_names(opts: &Options) -> Vec<String> {
         journal.as_deref(),
         limits.as_deref(),
         documents.as_deref(),
+        names.as_deref(),
     ]
     .into_iter()
     .flatten()

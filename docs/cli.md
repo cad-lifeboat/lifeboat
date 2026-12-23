@@ -115,6 +115,17 @@ These still end it:
 - `--all` finds more than 2000 folders or more than 32 levels of them. Export with links then.
 - The export cannot start: another export uses the folder, or the folder or the saved progress cannot be read.
 
+## The overview page
+
+An export that saved at least one file writes `index.html` into the output folder. Open it in a web browser. It lists every
+document with its tabs: the kind, the state (complete, shape only, failed with the reason, or not saved yet), the size, the
+date saved, and links to the files. It has totals, search, and sorting. It needs no network.
+
+It is written at the end of an export, and at most every 10 minutes during one. A page that cannot be written does not fail
+the export. An `index.html` that the export did not write is never replaced: the page is then `lifeboat-overview.html`.
+
+**The page contains the names of your documents and tabs**: keep it on the computer.
+
 ## Items that failed
 
 `lifeboat-onshape-failed.txt` in the output folder lists each document and tab that could not be saved, with the reason and
