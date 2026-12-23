@@ -1,0 +1,1 @@
+- **The terminal command can keep you signed in to Onshape.** With `--keep-browser`, `onshape-export` leaves its browser window open at the end, and the next export uses it. Closing the window can end the sign-in.

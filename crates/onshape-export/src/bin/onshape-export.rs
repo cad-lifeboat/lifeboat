@@ -67,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -94,6 +94,8 @@ Exit codes: 0 done, 1 not everything was exported (a failed item, a folder that 
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
+--keep-browser leaves the browser window open at the end, and uses one that is already open.
+Closing it can end the sign-in, so the next export would ask for it again.
 --versions N|all also saves the named versions of each document, the newest N or all: their
 STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
 No histories of versions are saved: they use up Onshape's slow limits.
@@ -122,6 +124,8 @@ enum Command {
     Export {
         out: PathBuf,
         profile: Option<PathBuf>,
+        /// The browser window stays open, and one that is open is used.
+        keep_browser: bool,
         state: Option<PathBuf>,
         json: bool,
         save_step: bool,
@@ -187,6 +191,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut verify = None;
     let mut only_file = None;
     let mut wait_for_allowance = false;
+    let mut keep_browser = false;
     let mut all = false;
     let mut all_workspaces = false;
     let mut company_documents = false;
@@ -262,6 +267,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     .ok_or("--versions needs a number from 1, or all.")?;
             }
             "--wait-for-allowance" => wait_for_allowance = true,
+            "--keep-browser" if keep_browser => return Err("Pass --keep-browser only once.".into()),
+            "--keep-browser" => keep_browser = true,
             "--all" if all => return Err("Pass --all only once.".into()),
             "--all" => all = true,
             "--all-workspaces" if all_workspaces => {
@@ -311,6 +318,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || configurations
             || shape_formats.is_some()
             || wait_for_allowance
+            || keep_browser
             || all
             || all_workspaces
             || only_file.is_some()
@@ -379,6 +387,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     Ok(Command::Export {
         out,
         profile,
+        keep_browser,
         state,
         json,
         save_step,
@@ -434,18 +443,22 @@ fn prepare_output(out: &std::path::Path) -> Result<(), String> {
 /// The arguments of `--check-account OUT`, a command for maintainers: see `docs/account-check.md`.
 /// The help leaves it out. None: another command.
 fn check_account_args(args: &[String]) -> Result<Option<(Options, bool)>, String> {
-    const USE: &str = "Use --check-account DIR only with --with-history, --profile DIR, --state FILE, and --host NAME.onshape.com.";
+    const USE: &str = "Use --check-account DIR only with --with-history, --keep-browser, --profile DIR, --state FILE, and --host NAME.onshape.com.";
     let mut before_links = args.iter().take_while(|arg| arg.as_str() != "--");
     if !before_links.any(|arg| arg == "--check-account") {
         return Ok(None);
     }
     let (mut out, mut profile_dir, mut state, mut host) = (None, None, None, None);
-    let mut with_history = false;
+    let (mut with_history, mut keep_browser) = (false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--with-history" if !with_history => {
                 with_history = true;
+                continue;
+            }
+            "--keep-browser" if !keep_browser => {
+                keep_browser = true;
                 continue;
             }
             "--check-account" => &mut out,
@@ -474,6 +487,7 @@ fn check_account_args(args: &[String]) -> Result<Option<(Options, bool)>, String
     let mut opts = Options::new(profile_dir, out);
     opts.state_file = Some(state);
     opts.host = host;
+    opts.keep_browser_open = keep_browser;
     Ok(Some((opts, with_history)))
 }
 /// 0 when everything that is there is as expected, 130 when it was stopped, 1 otherwise.
@@ -698,6 +712,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let Command::Export {
         out,
         profile: prof,
+        keep_browser,
         state,
         json,
         save_step,
@@ -750,6 +765,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.host = host;
     opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
+    opts.keep_browser_open = keep_browser;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -1133,9 +1149,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!with_history && opts.out_dir.ends_with("out"));
+        assert!(!opts.keep_browser_open);
         assert_eq!(opts.state_file, Some(opts.out_dir.join(STATE_FILE)));
         let all = [
             "--with-history",
+            "--keep-browser",
             "--host",
             "acme.onshape.com",
             "--state",
@@ -1146,7 +1164,8 @@ mod tests {
             "out",
         ];
         let (opts, with_history) = check(&all).unwrap().unwrap();
-        assert!(with_history && opts.state_file.unwrap().ends_with("s"));
+        assert!(with_history && opts.keep_browser_open);
+        assert!(opts.state_file.unwrap().ends_with("s"));
         assert_eq!(opts.host.as_deref(), Some("acme.onshape.com"));
         for bad in [
             vec!["--check-account"],
@@ -1326,6 +1345,27 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_browser_stays_open_only_when_asked_for() {
+        for (values, kept) in [
+            (vec!["--out", "out", LINK], false),
+            (vec!["--out", "out", "--keep-browser", LINK], true),
+            (vec!["--out", "out", "--all", "--keep-browser"], true),
+        ] {
+            let Command::Export { keep_browser, .. } = args(&values).unwrap() else {
+                panic!("{values:?}")
+            };
+            assert_eq!(keep_browser, kept, "{values:?}");
+        }
+        for bad in [
+            vec!["--out", "out", "--keep-browser", "--keep-browser", LINK],
+            vec!["--verify", "out", "--keep-browser"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--keep-browser"));
     }
 
     #[test]
