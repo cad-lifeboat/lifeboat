@@ -391,7 +391,14 @@ impl Everything {
             Kind::Definitions => path.starts_with("/assemblies/") && path.ends_with("/e/box"),
             Kind::Parts => path.starts_with("/metadata/") || path.ends_with("/bom"),
             Kind::Configurations => path.ends_with("/e/box/configuration"),
-            Kind::Versions => path.contains("/v/v1/"),
+            Kind::VersionPartStudios => {
+                path.starts_with("/partstudios/") && path.contains("/v/v1/")
+            }
+            Kind::VersionAssemblies => path.starts_with("/assemblies/") && path.contains("/v/v1/"),
+            Kind::VersionDrawings => path.starts_with("/drawings/") && path.contains("/v/v1/"),
+            Kind::VersionFiles => path.starts_with("/blobelements/") && path.contains("/v/v1/"),
+            // The list of the older version's tabs.
+            Kind::Versions => path.ends_with("/m/old/elements"),
         }
     }
     fn take(&mut self) -> Vec<String> {
@@ -462,10 +469,11 @@ impl Transport for Everything {
             } else if path.ends_with("/currentmicroversion") {
                 json!({"microversion": "now"})
             } else if path.ends_with("/elements") {
+                let file = if path.contains("/m/old/") { "f0" } else { "f1" };
                 json!([
                     {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
                     {"id": "box", "name": "Box", "elementType": "ASSEMBLY"},
-                    {"id": "file", "name": "notes.txt", "elementType": "BLOB", "microversionId": "f1"},
+                    {"id": "file", "name": "notes.txt", "elementType": "BLOB", "microversionId": file},
                     {"id": "sheet", "name": "Sheet", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
                     {"id": "code", "name": "Helpers", "elementType": "FEATURESTUDIO"},
                     {"id": "vars", "name": "Sizes", "elementType": "VARIABLESTUDIO"},
@@ -605,8 +613,8 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
     let mut account = Everything::default();
     let summary = export(&opts, &mut account);
     assert!(summary.halted.is_none(), "{:?}", summary.halted);
-    // Six tabs now, and in the older version all but the uploaded file, which did not change.
-    assert_eq!((summary.saved, summary.failed), (11, 0));
+    // Six tabs now, and six in the older version.
+    assert_eq!((summary.saved, summary.failed), (12, 0));
     assert_eq!((summary.empty_tabs, summary.same_shape_tabs), (0, 0));
     assert_eq!(
         summary.not_saved,
@@ -673,6 +681,7 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
         "V1 - Sheet.pdf",
         "V1 - Helpers.fs",
         "V1 - Sizes.variables.json",
+        "V1 - notes.txt",
     ] {
         assert!(
             files.iter().any(|name| name.ends_with(end)),
@@ -731,17 +740,54 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
     std::fs::remove_dir_all(copy).unwrap();
 }
 
-/// A file of the current state that only this kind gives.
-fn file_of(kind: Kind) -> &'static str {
+/// One file or more of each kind.
+const OF_EVERY_KIND: [&str; 14] = [
+    "Helpers.fs",
+    "Sizes.variables.json",
+    "Sheet.dwg",
+    "Gear.x_t",
+    "Box.x_t",
+    "Box.assembly.json",
+    "Box.bom.csv",
+    "Box (Large).step",
+    "V1 - Gear.step",
+    "V1 - Box.step",
+    "V1 - Sheet.pdf",
+    "V1 - notes.txt",
+    "V1 - Helpers.fs",
+    "V1 - Sizes.variables.json",
+];
+
+/// Whether there is a file of this name, of the version only when the name says so.
+fn has(files: &[String], end: &str) -> bool {
+    let version = end.starts_with("V1 - ");
+    files
+        .iter()
+        .any(|name| name.ends_with(end) && name.contains("V1 - ") == version)
+}
+
+/// The files that a limit on `kind` keeps from an export that does not wait.
+fn lost_with(kind: Kind) -> &'static [&'static str] {
     match kind {
-        Kind::FeatureStudios => "Helpers.fs",
-        Kind::VariableStudios => "Sizes.variables.json",
-        Kind::DrawingFormats => "Sheet.dwg",
-        Kind::ShapeFormats => "Gear.x_t",
-        Kind::Definitions => "Box.assembly.json",
-        Kind::Parts => "Box.bom.csv",
-        Kind::Configurations => "Box (Large).step",
-        Kind::Versions => "V1 - Gear.step",
+        Kind::FeatureStudios => &["Helpers.fs", "V1 - Helpers.fs"],
+        Kind::VariableStudios => &["Sizes.variables.json", "V1 - Sizes.variables.json"],
+        Kind::DrawingFormats => &["Sheet.dwg"],
+        Kind::ShapeFormats => &["Gear.x_t", "Box.x_t"],
+        Kind::Definitions => &["Box.assembly.json"],
+        Kind::Parts => &["Box.bom.csv"],
+        Kind::Configurations => &["Box (Large).step"],
+        Kind::VersionPartStudios => &["V1 - Gear.step"],
+        Kind::VersionAssemblies => &["V1 - Box.step"],
+        Kind::VersionDrawings => &["V1 - Sheet.pdf"],
+        Kind::VersionFiles => &["V1 - notes.txt"],
+        Kind::Versions => &[
+            "V1 - Gear.step",
+            "V1 - Box.step",
+            "V1 - Sheet.pdf",
+            "V1 - notes.txt",
+            "V1 - Helpers.fs",
+            "V1 - Sizes.variables.json",
+        ],
     }
 }
 
@@ -783,15 +829,9 @@ fn without_waiting_a_limit_on_one_kind_ends_only_that_kind() {
         let studio = matches!(limited, Kind::FeatureStudios | Kind::VariableStudios);
         assert_eq!(summary.failed, usize::from(studio), "{limited:?}");
         let files = saved_in(&dir.join("out"));
-        let has = |end: &str| {
-            let version = end.starts_with("V1 - ");
-            files
-                .iter()
-                .any(|name| name.ends_with(end) && name.contains("V1 - ") == version)
-        };
-        for &kind in Kind::ALL {
-            let end = file_of(kind);
-            assert_eq!(has(end), kind != limited, "{limited:?} {end}: {files:?}");
+        for end in OF_EVERY_KIND {
+            let lost = lost_with(limited).contains(&end);
+            assert_eq!(has(&files, end), !lost, "{limited:?} {end}: {files:?}");
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -900,14 +940,11 @@ fn timed<'a>(
     )
     .unwrap();
     assert!(summary.halted.is_none(), "{limits:?}: {:?}", summary.halted);
-    assert_eq!((summary.saved, summary.failed), (11, 0), "{limits:?}");
+    // Also the older version is complete.
+    assert_eq!((summary.saved, summary.failed), (12, 0), "{limits:?}");
     let files = saved_in(&dir.join("out"));
-    for &kind in Kind::ALL {
-        let end = file_of(kind);
-        assert!(
-            files.iter().any(|name| name.ends_with(end)),
-            "{limits:?} {end}: {files:?}"
-        );
+    for end in OF_EVERY_KIND {
+        assert!(has(&files, end), "{limits:?} {end}: {files:?}");
     }
     assert_eq!(transport.early, 0, "{limits:?}");
     (transport, said.into_inner())

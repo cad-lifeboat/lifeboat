@@ -172,7 +172,7 @@ With `--wait-for-allowance` (the app has it on unless you switch it off), a limi
 document list, and refusals do not end the export:
 
 - A limit of more than five minutes on studios, other drawing formats, Parasolid files, `.assembly.json` lists, part
-  properties, configurations, or named versions: the rest of that one is put aside, everything else goes on, and the
+  properties, configurations, or named versions (each kind of tab by itself): the rest of that one is put aside, everything else goes on, and the
   export comes back to it when its wait is over. The histories are put aside the same way while one of these waits for
   less time. When nothing else is left, the export waits. When Onshape also refuses to say who is signed in, everything
   waits.

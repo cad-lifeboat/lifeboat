@@ -1527,22 +1527,25 @@ fn export_source(
                     saved?;
                     show(true);
                     continue;
-                } else if versions.pending() && aside.open(Some(Kind::Versions), clock.now()) {
+                } else if let Some((at, lane)) = versions.next_open(&aside, clock.now()) {
                     disk::check(&opts.out_dir, free_space, events, false)?;
-                    aside.begin(&mut f, Some(Kind::Versions));
-                    let stepped = versions.step(&mut named_versions::Run {
-                        f: &mut f,
-                        opts,
-                        events,
-                        log: &log,
-                        clock,
-                        summary: &mut summary,
-                        state: &mut state,
-                        shapes: &shapes,
-                        empties: &empties,
-                        layout: &mut layout,
-                    });
-                    if !aside.end(&mut f, Some(Kind::Versions), events) {
+                    aside.begin(&mut f, Some(lane));
+                    let stepped = versions.step(
+                        at,
+                        &mut named_versions::Run {
+                            f: &mut f,
+                            opts,
+                            events,
+                            log: &log,
+                            clock,
+                            summary: &mut summary,
+                            state: &mut state,
+                            shapes: &shapes,
+                            empties: &empties,
+                            layout: &mut layout,
+                        },
+                    );
+                    if !aside.end(&mut f, Some(lane), events) {
                         stepped?;
                     }
                     show(true);

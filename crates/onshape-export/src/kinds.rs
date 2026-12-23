@@ -41,11 +41,15 @@ macro_rules! kinds {
 kinds! {
     FeatureStudios => "Feature Studios", "Onshape's request limit for Feature Studios is reached. A later run tries again.",
     VariableStudios => "Variable Studios", "Onshape's request limit for Variable Studios is reached. A later run tries again.",
-    DrawingFormats => "the DWG and DXF files", "Onshape's request limit is reached, so the remaining DWG and DXF files are left for a later run. The PDFs are saved.",
+    DrawingFormats => "the drawing translations", "Onshape's request limit is reached, so the remaining DWG and DXF files are left for a later run. The PDFs are saved.",
     ShapeFormats => "the Parasolid files", "Onshape's request limit is reached, so the remaining Parasolid files are left for a later run. The STEP files are saved.",
     Definitions => "the lists of parts and mates", "Onshape's request limit is reached, so the remaining lists of parts and mates are left for a later run. The STEP files are saved.",
     Parts => "the part properties and parts lists", "Onshape's request limit is reached, so the remaining part properties and parts lists are left for a later run. Your designs are saved.",
     Configurations => "the configurations", "Onshape's request limit is reached, so the remaining configurations are left for a later run. Your designs are saved.",
+    VersionPartStudios => "the Part Studios of named versions", "Onshape's request limit is reached, so the remaining Part Studios of named versions are left for a later run. The current state is saved.",
+    VersionAssemblies => "the assemblies of named versions", "Onshape's request limit is reached, so the remaining assemblies of named versions are left for a later run. The current state is saved.",
+    VersionDrawings => "the drawings of named versions", "Onshape's request limit is reached, so the remaining drawings of named versions are left for a later run. The current state is saved.",
+    VersionFiles => "the files of named versions", "Onshape's request limit is reached, so the remaining uploaded files of named versions are left for a later run. The current state is saved.",
     Versions => "the named versions", "Onshape's request limit is reached, so the remaining named versions are left for a later run. The current state is saved.",
 }
 

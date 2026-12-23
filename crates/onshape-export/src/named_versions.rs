@@ -284,6 +284,8 @@ pub(crate) struct Saver {
     /// Lists of versions that the documents' details asked for already. The key is the host and the document.
     told: HashMap<(String, String), Vec<Version>>,
     jobs: VecDeque<Job>,
+    /// Kinds of tabs that a request limit ended for this run.
+    ended: Vec<Kind>,
     refused: InARow,
     begun: bool,
     /// Files this run saved.
@@ -358,15 +360,39 @@ impl Saver {
         self.jobs.push_back(Job::Document(place));
     }
 
-    pub(crate) fn pending(&self) -> bool {
-        !self.jobs.is_empty()
+    /// The first thing to do whose kind of request is not waiting: where it is, and the lane
+    /// that a limit on it puts aside.
+    pub(crate) fn next_open(&self, aside: &Aside, now: SystemTime) -> Option<(usize, Kind)> {
+        self.jobs.iter().enumerate().find_map(|(at, job)| {
+            let lane = match self.kind_of(job) {
+                // Drawings of versions share the limit of the other drawing translations.
+                Kind::VersionDrawings => Kind::DrawingFormats,
+                kind => kind,
+            };
+            aside.open(Some(lane), now).then_some((at, lane))
+        })
     }
 
-    /// Does the next thing: reads one list, or saves one tab. Only an error that ends the run is
-    /// returned.
-    pub(crate) fn step(&mut self, run: &mut Run<'_, '_, '_>) -> Result<(), String> {
+    /// What a job asks for: a limit on it ends only that.
+    fn kind_of(&self, job: &Job) -> Kind {
+        let Job::Tab(_, row, tab) = job else {
+            return Kind::Versions;
+        };
+        match self.rows[*row].tabs[*tab].kind.as_str() {
+            "PARTSTUDIO" => Kind::VersionPartStudios,
+            "ASSEMBLY" => Kind::VersionAssemblies,
+            "BLOB" => Kind::VersionFiles,
+            "FEATURESTUDIO" => Kind::FeatureStudios,
+            "VARIABLESTUDIO" => Kind::VariableStudios,
+            _ => Kind::VersionDrawings,
+        }
+    }
+
+    /// Does one thing that [`Saver::next_open`] gave: reads one list, or saves one tab. Only an error
+    /// that ends the run is returned.
+    pub(crate) fn step(&mut self, at: usize, run: &mut Run<'_, '_, '_>) -> Result<(), String> {
         run.f.check()?;
-        let Some(job) = self.jobs.pop_front() else {
+        let Some(job) = self.jobs.remove(at) else {
             return Ok(());
         };
         if !self.begun {
@@ -380,8 +406,8 @@ impl Saver {
             Job::Version(place, version) => self.list_tabs(run, place, version),
             Job::Tab(place, row, tab) => self.save_tab(run, place, row, tab),
         };
-        // Put aside for a limit: it is the next one again.
-        done.inspect_err(|_| self.jobs.push_front(job))
+        // Put aside for a limit: it keeps its place.
+        done.inspect_err(|_| self.jobs.insert(at.min(self.jobs.len()), job))
     }
 
     fn list_versions(&mut self, run: &mut Run<'_, '_, '_>, place: usize) -> Result<(), String> {
@@ -413,7 +439,15 @@ impl Saver {
                 let shown = format!("{name} (versions)");
                 let names = [shown.as_str(), "", &address];
                 let identity = (host.as_str(), document.as_str(), "versions");
-                self.failed(run, identity, names, &Value::Null, &e, started)
+                self.failed(
+                    run,
+                    Kind::Versions,
+                    identity,
+                    names,
+                    &Value::Null,
+                    &e,
+                    started,
+                )
             }
         }
     }
@@ -485,7 +519,15 @@ impl Saver {
                 let shown = shown_version(&name, &version.name);
                 let names = [shown.as_str(), "", &address];
                 let identity = (host.as_str(), document.as_str(), version.id.as_str());
-                self.failed(run, identity, names, &Value::Null, &e, started)
+                self.failed(
+                    run,
+                    Kind::Versions,
+                    identity,
+                    names,
+                    &Value::Null,
+                    &e,
+                    started,
+                )
             }
         }
     }
@@ -524,6 +566,10 @@ impl Saver {
         if self.saved_before(run, row, index) {
             self.index(row, index);
             return self.store();
+        }
+        let kind = self.kind_of(&Job::Tab(place, row, index));
+        if self.ended.contains(&kind) {
+            return Ok(());
         }
         let link = Link {
             host: host.clone(),
@@ -616,7 +662,7 @@ impl Saver {
                 let address = address(&link, &tab.element);
                 let shown = shown_version(&name, &version.name);
                 let names = [shown.as_str(), tab.name.as_str(), &address];
-                self.failed(run, identity, names, &listing, &e, started)
+                self.failed(run, kind, identity, names, &listing, &e, started)
             }
         }
     }
@@ -716,6 +762,7 @@ impl Saver {
     fn failed(
         &mut self,
         run: &mut Run<'_, '_, '_>,
+        kind: Kind,
         identity: (&str, &str, &str),
         names: [&str; 3],
         listing: &Value,
@@ -723,8 +770,13 @@ impl Saver {
         started: SystemTime,
     ) -> Result<(), String> {
         // What a limit held back has not failed.
-        if let Some(message) = kinds::limit(Kind::Versions, e) {
-            self.jobs.clear();
+        if let Some(message) = kinds::limit(kind, e) {
+            // A list that cannot be read ends the versions. A tab ends only its own kind.
+            if kind == Kind::Versions {
+                self.jobs.clear();
+            } else {
+                self.ended.push(kind);
+            }
             (run.events)(Event::Step {
                 text: message.into(),
             });
@@ -797,7 +849,7 @@ fn attempt<T>(
                 continue;
             }
         }
-        // A limit ends only the versions: see `failed`.
+        // A limit ends only its own kind: see `failed`.
         if kinds::limit(Kind::Versions, &e).is_none() && fetch::ends_run(&e) {
             return Err(e);
         }
