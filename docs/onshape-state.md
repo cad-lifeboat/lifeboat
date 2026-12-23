@@ -23,6 +23,7 @@ Beside the state file, at the same path plus a suffix:
 | `<state>.shapes` | Part Studios of which only the STEP file is saved so far, with its path, size, and checksum. Used by an export that saves all shapes before the first history. A tab in the state file itself is always complete. Safe to delete: those STEP files are then asked for again and saved under a new name. |
 | `<state>.documents` | The [document files](document-file.md) that the export wrote: for each, its document, file name, and checksum. Safe to delete: those documents are then asked about again, and new files get new names. |
 | `<state>.folders` | Whether new files are sorted into folders. It also lists the folder of each document and Onshape folder, relative to the output folder. Kept in the output folder, as `.onshape-export-state.json.folders`, when there is no state file. It holds names. Older versions ignore it and save new files straight into the output folder. Deleting it makes the next run treat the folder as flat, and documents in folders lose their place. |
+| `<state>.definitions` | Which assemblies have their `.assembly.json` file, with its path and size, and which Onshape does not give one for. Safe to delete: a file still beside its STEP file is found again, and the others are asked for again. |
 | `<state>.recent` | The last 20 lines of "What happened", so that the window still shows them after a restart. It holds names of tabs. Safe to delete. |
 | `<state>.names` | The names of documents and tabs, their kinds, and why one failed, for the overview page (`index.html`). Written at the end of an export, and at most every 10 minutes during one. Safe to delete: the next export lists the names again. Files of documents it no longer lists show under their file names. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
@@ -105,6 +106,7 @@ Only while no export is running.
 | The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
 | `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
+| `.assembly.json` | Yes | It is asked for again by the next run, without another STEP export. |
 | `.onshape-bundle`, `.step`, `.pdf`, and uploaded files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
 | The output folder itself | No | See below. |
 

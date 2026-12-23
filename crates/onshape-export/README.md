@@ -1,6 +1,6 @@
 # Onshape export
 
-Saves Part Studios as .onshape-bundle files and matching STEP files, assemblies as one STEP file containing the placed parts, drawings as PDF, and uploaded files unchanged. Uses installed Chrome or Edge.
+Saves Part Studios as .onshape-bundle files and matching STEP files, assemblies as one STEP file containing the placed parts with a JSON list of parts and mates beside it, drawings as PDF, and uploaded files unchanged. Uses installed Chrome or Edge.
 
 Construct `Options::new(profile_dir, out_dir)` and call `export` on a worker thread. `export_all` takes no links: it lists the documents the signed-in account owns on `cad.onshape.com`, reads the folders in that list too, emits `Listed` with counts, and asks its `confirm` callback before it exports them. Set `state_file` to retain progress. The synchronous callback receives serializable `Event` values. Set the shared atomic cancellation flag to stop. Request spacing defaults to two seconds. Pass a dedicated application data profile folder. Sign in directly in the browser; the password never passes through the library. `delete_profile` refuses while the browser is open.
 
@@ -14,7 +14,7 @@ Run `onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step
 
 Run offline tests with `cargo test -p onshape-export`.
 
-Assemblies produce only `<document name> - <assembly tab name>.step`, with the same safe filenames and numbered collision suffixes. They are skipped when STEP output is off, with one "Skipping assemblies: STEP files are turned off." Step event. Failed assembly translations emit Error and allow other tabs to finish. Resume records assembly files by document, element, and microversion; an existing file needs no export requests (normal session and document discovery still run).
+Assemblies produce only `<document name> - <assembly tab name>.step`, with the same safe filenames and numbered collision suffixes. They are skipped when STEP output is off, with one "Skipping assemblies: STEP files are turned off." Step event. Beside it, `<name>.assembly.json` holds the list of parts and mates that Onshape gives for the assembly (`Options::assembly_definitions`; on in the app and the command): `document` (host, id, and revision), `element`, `stepFile`, and `definition`, which is Onshape's answer with instances, occurrences (with their positions), sub-assemblies, mates (with their features and connectors), and patterns. Each instance names its document, tab, and revision. When that tab is saved in the folder at that revision, `savedFile` names the file (the file holds the tab's default configuration; `configuration` says which one the assembly uses). It costs one request per assembly, after all shapes, drawings, and files, and before the histories. It is never a failure: when Onshape does not give it, a Step event says so, and it is not asked for again. Otherwise, a later run adds it without another STEP export. After 5 in a row that could not be saved, a run asks for no more. Which ones are done is kept in `<state>.definitions`. Failed assembly translations emit Error and allow other tabs to finish. Resume records assembly files by document, element, and microversion; an existing file needs no export requests (normal session and document discovery still run).
 
 With `Options::document_info` (on in the app and the command), each document also gets [a file that says what it is](../../docs/document-file.md), for up to two more requests per new or changed document.
 
@@ -38,7 +38,7 @@ The id is the first eight lowercase hex characters of SHA-256 over UTF-8
 `host`, a zero byte, `document id`, a zero byte, and `element id`.
 It stays stable across revisions and renames; short hashes can collide.
 Names, raw ids, hosts, paths, and error replies are omitted.
-Outcomes are `saved`, `skipped` (already saved), `renamed`, and `failed`.
+Outcomes are `saved`, `skipped` (already saved), `renamed`, and `failed`. The list of parts of an assembly has its own line: `definition` (saved), `no definition` (Onshape does not give it), or `definition later`.
 Bytes is the saved bundle size (or standalone assembly STEP, drawing PDF, or uploaded file size), excluding
 any STEP sidecar, and is `-` for other outcomes. Seconds has three decimal
 places and measures the item attempt including retries; document listing
