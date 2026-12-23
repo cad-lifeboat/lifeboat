@@ -1,0 +1,1 @@
+- **What each document is**: an Onshape export now also saves a small file for each document, `<document> - document.json`, with its description, owner, dates, labels, versions, and tabs, and which tabs were saved. It costs up to two requests for each new or changed document.

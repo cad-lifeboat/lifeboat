@@ -475,6 +475,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.save_step = save_step;
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
+    opts.document_info = true;
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
