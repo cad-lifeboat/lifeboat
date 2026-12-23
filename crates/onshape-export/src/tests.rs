@@ -394,6 +394,8 @@ fn event_json_contract() {
         (
             Event::Listed {
                 documents: 1,
+                company: None,
+                host: None,
                 not_owned: 0,
                 trashed: 0,
                 folders: 0,
