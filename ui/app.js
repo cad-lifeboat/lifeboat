@@ -570,6 +570,7 @@ function checkedRequest(r) {
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
+    ...(['3', 'all'].includes(r.versions) ? { versions: r.versions } : {}),
   };
 }
 
@@ -658,6 +659,7 @@ $('unfinished-dismiss').addEventListener('click', async () => {
 // Only they can have their other workspaces saved: a link names its workspace.
 $('o-all').checked = false;
 $('o-workspaces').checked = false;
+$('o-versions').value = '';
 function updateScope() {
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
@@ -706,6 +708,7 @@ $('o-form').addEventListener('submit', (e) => {
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
+    ...($('o-versions').value ? { versions: $('o-versions').value } : {}),
   });
 });
 
@@ -1053,6 +1056,7 @@ const eventsReady = listen('onshape-event', payload => {
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...(history.request.all_documents ? { allDocuments: true } : {}),
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
+      ...(history.request.versions ? { versions: history.request.versions } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -1082,6 +1086,7 @@ $('o-again').addEventListener('click', () => {
   $('o-links').value = '';
   $('o-all').checked = false;
   $('o-workspaces').checked = false;
+  $('o-versions').value = '';
   updateScope();
   runPanelShown = false;
   renderUnfinished();

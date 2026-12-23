@@ -22,6 +22,7 @@ mod files;
 mod limits;
 mod links;
 mod name_key;
+mod named_versions;
 pub mod overview;
 mod run_log;
 mod text;
@@ -37,6 +38,7 @@ pub use documents::not_opened_text;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
+pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
 use time::utc_now;
@@ -192,6 +194,10 @@ pub struct Options {
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
     pub all_workspaces: bool,
+    /// Also save the STEP files, drawings, and uploaded files of named versions, after the current
+    /// state of all documents and before the histories. No histories of versions. Costs one request
+    /// for each document, one for each version that is new, and what its tabs need.
+    pub named_versions: NamedVersions,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -212,6 +218,7 @@ impl Options {
             shapes_first: false,
             save_drawings: true,
             all_workspaces: false,
+            named_versions: NamedVersions::None,
             browser_cleanup: None,
         }
     }
@@ -559,6 +566,7 @@ fn export_source(
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
+        named_versions: opts.named_versions,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -672,6 +680,7 @@ fn export_source(
         let mut empties = resume::Empties::load(opts.state_file.as_deref());
         let mut shapes = resume::Shapes::load(opts.state_file.as_deref());
         let mut told_histories = false;
+        let mut versions = named_versions::Saver::new(opts);
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1011,6 +1020,7 @@ fn export_source(
                                 refused_documents.clear();
                             }
                             revisions.insert(document_key(&link), (mid.clone(), waits));
+                            versions.want(&link, &name);
                             let document = Document {
                                 link,
                                 mid,
@@ -1090,6 +1100,21 @@ fn export_source(
                 } else if let Some(item) = found.failed_shapes.pop_front() {
                     second_try = true;
                     item
+                } else if versions.pending() {
+                    disk::check(&opts.out_dir, free_space, events, false)?;
+                    versions.step(&mut named_versions::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        summary: &mut summary,
+                        state: &mut state,
+                        shapes: &shapes,
+                        empties: &empties,
+                    })?;
+                    show(true);
+                    continue;
                 } else if let Some(item) = found.histories.pop_front() {
                     history = true;
                     if !told_histories {
@@ -1269,8 +1294,10 @@ fn export_source(
                 let workspace = workspace.as_deref();
                 let shown_name = shown_document(&name, workspace);
                 let listed_mid = mid.clone();
-                f.total_items =
-                    total.map(|total| total.saturating_sub(summary.skipped + summary.renamed));
+                // Files of named versions are saved ones too, beside the tabs found.
+                f.total_items = total.map(|total| {
+                    total.saturating_sub(summary.skipped + summary.renamed) + versions.saved
+                });
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 // Only a tab saved again after the check can be of another host.
@@ -1341,9 +1368,13 @@ fn export_source(
                         };
                         let mut note =
                             |step: &resume::StepFile| shapes.add(row(Some(step.clone())));
-                        let result = bundle::save_shape(
-                            &mut f, &link, &mid, &name, workspace, &tab, opts, &mut note,
+                        let stem = bundle::tab_file_stem(
+                            &name,
+                            workspace,
+                            tab["name"].as_str().unwrap_or("Part Studio"),
                         );
+                        let result =
+                            bundle::save_shape(&mut f, &link, &mid, &stem, &tab, opts, &mut note);
                         let e = match result {
                             Ok(step) => {
                                 match &step {
@@ -2551,6 +2582,9 @@ mod tests;
 
 #[cfg(test)]
 mod hosts_tests;
+
+#[cfg(test)]
+mod named_versions_tests;
 
 #[cfg(test)]
 mod empty_assembly_tests;

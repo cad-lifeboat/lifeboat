@@ -362,6 +362,7 @@ impl Job {
             wait_for_allowance: false,
             all_documents: false,
             all_workspaces: false,
+            versions: None,
         }
     }
 }
@@ -855,6 +856,9 @@ pub struct Request {
     /// Also the workspaces beside the default one of each document. Only with `all_documents`: a
     /// link names its workspace.
     pub all_workspaces: bool,
+    /// Named versions to save too: a number for the newest ones, or "all". Only the window asks
+    /// for this.
+    pub versions: Option<String>,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

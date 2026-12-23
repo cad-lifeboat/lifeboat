@@ -269,6 +269,21 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
             }
         }
     }
+    // Files of named versions are listed beside the progress file, not in it.
+    for (path, size, uploaded) in named_versions::listed_files(&state_file) {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        report.checked += 1;
+        match problem(&path, Some(size), uploaded) {
+            None => {}
+            Some(Problem::Missing) => report.missing += 1,
+            Some(Problem::Changed) => report.changed += 1,
+            Some(Problem::Bundle) => report.bad_bundles += 1,
+            Some(Problem::Step) => report.bad_step += 1,
+            Some(Problem::Pdf) => report.bad_pdf += 1,
+        }
+    }
     Ok(report)
 }
 

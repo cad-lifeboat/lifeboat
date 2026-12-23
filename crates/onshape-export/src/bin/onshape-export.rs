@@ -1,7 +1,7 @@
 //! `--json` writes one JSON object per stdout line, tagged by `type` with snake_case
 //! event names. `paused.until` is UTC in `YYYY-MM-DDTHH:MM:SSZ` format, for example
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
-use onshape_export::{Event, Options};
+use onshape_export::{Event, NamedVersions, Options};
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -66,7 +66,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--versions N|all] [--all [--all-workspaces] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -87,6 +87,9 @@ Exit codes: 0 done, 1 not everything was exported (a failed item, a folder that 
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
+--versions N|all also saves the named versions of each document, the newest N or all: their
+STEP files, drawings, and uploaded files, after everything current, and before the histories.
+No histories of versions are saved: they use up Onshape's slow limits.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
@@ -112,6 +115,7 @@ enum Command {
         all: bool,
         /// With `all`: also the workspaces beside the default one of each document.
         all_workspaces: bool,
+        named_versions: NamedVersions,
         links: Vec<String>,
     },
 }
@@ -159,6 +163,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut all_workspaces = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
+    let mut named_versions = NamedVersions::None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
         match arg.as_str() {
@@ -190,6 +195,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     return Err(format!("Pass {a} only once."));
                 }
             }
+            "--versions" if named_versions != NamedVersions::None => {
+                return Err("Pass --versions only once.".into())
+            }
+            "--versions" => {
+                named_versions = args
+                    .next()
+                    .and_then(|value| NamedVersions::parse(&value))
+                    .ok_or("--versions needs a number from 1, or all.")?;
+            }
             "--wait-for-allowance" => wait_for_allowance = true,
             "--all" if all => return Err("Pass --all only once.".into()),
             "--all" => all = true,
@@ -217,6 +231,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || wait_for_allowance
             || all
             || all_workspaces
+            || named_versions != NamedVersions::None
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -263,6 +278,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         wait_for_allowance,
         all,
         all_workspaces,
+        named_versions,
         links,
     })
 }
@@ -453,6 +469,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         wait_for_allowance,
         all,
         all_workspaces,
+        named_versions,
         links,
     } = command
     else {
@@ -475,6 +492,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.save_step = save_step;
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
+    opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
@@ -886,6 +904,31 @@ mod tests {
                 ..
             }
         ));
+    }
+    #[test]
+    fn named_versions_are_opt_in() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export { named_versions, .. } => named_versions,
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--out", "out", LINK]), NamedVersions::None);
+        assert_eq!(
+            export(&["--versions", "3", "--out", "out", LINK]),
+            NamedVersions::Last(3)
+        );
+        assert_eq!(
+            export(&["--versions", "all", "--out", "out", LINK]),
+            NamedVersions::All
+        );
+        for bad in [
+            vec!["--out", "out", LINK, "--versions"],
+            vec!["--versions", "0", "--out", "out", LINK],
+            vec!["--versions", "all", "--versions", "1", "--out", "out", LINK],
+            vec!["--verify", "out", "--versions", "all"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--versions N|all"));
     }
     #[test]
     fn allowance_waiting_is_opt_in() {

@@ -19,6 +19,7 @@ fn record(request: &Request) -> Value {
         "waitForAllowance": request.wait_for_allowance,
         "allDocuments": request.all_documents,
         "allWorkspaces": request.all_workspaces,
+        "versions": request.versions,
         "paused": false,
     })
 }
@@ -292,13 +293,14 @@ mod tests {
             wait_for_allowance: true,
             all_documents: true,
             all_workspaces: true,
+            versions: Some("3".into()),
         };
         write(&dir, &record(&request));
         assert_eq!(
             unfinished(&dir).unwrap(),
             json!({"links": [], "outputDir": "/exports/chosen", "step": false,
                 "drawings": false, "slow": true, "waitForAllowance": true,
-                "allDocuments": true, "allWorkspaces": true,
+                "allDocuments": true, "allWorkspaces": true, "versions": "3",
                 "paused": false})
         );
         std::fs::remove_dir_all(dir).unwrap();

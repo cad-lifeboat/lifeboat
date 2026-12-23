@@ -126,6 +126,11 @@ impl Exporter for Library {
         options.save_step = request.step;
         options.save_drawings = request.drawings;
         options.all_workspaces = request.all_workspaces;
+        options.named_versions = request
+            .versions
+            .as_deref()
+            .and_then(onshape_export::NamedVersions::parse)
+            .unwrap_or_default();
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
@@ -398,6 +403,7 @@ pub fn onshape_start(
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
     all_workspaces: Option<bool>,
+    versions: Option<String>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -441,6 +447,7 @@ pub fn onshape_start(
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
         all_workspaces: all_documents && all_workspaces.unwrap_or(false),
+        versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     let unfinished = app.path().app_data_dir().ok();
@@ -833,6 +840,7 @@ mod tests {
             wait_for_allowance: true,
             all_documents: false,
             all_workspaces: false,
+            versions: None,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -989,6 +997,7 @@ mod tests {
             wait_for_allowance: true,
             all_documents: false,
             all_workspaces: false,
+            versions: None,
         };
         assert_eq!(
             started_event(&request),

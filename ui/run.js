@@ -577,6 +577,8 @@ async function resumeUnfinished(tries = 60) {
   $('o-links').value = request.links.join('\n');
   $('o-all').checked = !!request.allDocuments;
   $('o-workspaces').checked = !!request.allWorkspaces;
+  const versions = request.versions;
+  $('o-versions').value = versions || '';
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');

@@ -209,7 +209,20 @@ pub(crate) fn save(
 ) -> Result<Option<PathBuf>, String> {
     let tab_name = tab["name"].as_str().unwrap_or("Assembly");
     let stem = bundle::tab_file_stem(name, workspace, tab_name);
-    let path = f.output_path(&opts.out_dir, &stem, "step")?;
+    save_as(f, link, mid, &stem, tab, opts)
+}
+
+/// The same under a given file name, without its extension.
+pub(crate) fn save_as(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+    stem: &str,
+    tab: &Value,
+    opts: &Options,
+) -> Result<Option<PathBuf>, String> {
+    let tab_name = tab["name"].as_str().unwrap_or("Assembly");
+    let path = f.output_path(&opts.out_dir, stem, "step")?;
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the STEP file: {e}"))?;
     translate(f, link, tab["id"].as_str().unwrap_or(""), pending.file())
