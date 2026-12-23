@@ -14,6 +14,16 @@ SCRIPT = Path(__file__).resolve().parents[3] / "docs/examples/request-export.py"
 LINK = "https://cad.onshape.com/documents/0123456789abcdef01234567/w/89abcdef0123456789abcdef"
 
 
+def put(temporary, path):
+    """Give a finished file its name. Windows refuses that while somebody reads the old one."""
+    for _ in range(200):
+        try:
+            return temporary.replace(path)
+        except PermissionError:
+            time.sleep(0.02)
+    temporary.replace(path)
+
+
 class RequesterProtocol(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -79,7 +89,7 @@ class RequesterProtocol(unittest.TestCase):
                  "saved": [], "future_field": True, "reason": "future_reason"}
         temporary = self.jobs / ".status.tmp"
         temporary.write_text(json.dumps(value), encoding="utf-8")
-        temporary.replace(path)
+        put(temporary, path)
 
     def test_final_states_and_progress_without_queued(self):
         for state, code in [("done", 0), ("failed", 1), ("canceled", 130)]:
@@ -139,7 +149,7 @@ class RequesterProtocol(unittest.TestCase):
                  "resume_at": "2030-01-01T00:00:00Z", "saved": []}
         temporary = self.jobs / ".status.tmp"
         temporary.write_text(json.dumps(value), encoding="utf-8")
-        temporary.replace(path)
+        put(temporary, path)
         output, error = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 1, error)
         self.assertIn("after 2030-01-01T00:00:00Z", output)
