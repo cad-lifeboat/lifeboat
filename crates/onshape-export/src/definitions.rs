@@ -265,7 +265,8 @@ fn add_saved_files(
     }
 }
 
-/// The name of the saved file of a tab at one revision: a STEP file when there is one.
+/// The name of the saved file of a tab at one revision, below the output folder and with "/": a
+/// STEP file when there is one.
 fn saved_file(
     state: &resume::State,
     shapes: &resume::Shapes,
@@ -291,6 +292,9 @@ fn saved_file(
         .chain(shape)
         .chain(bundles)
         .find(|path| path.is_file())?;
-    let name = path.strip_prefix(out_dir).ok()?;
-    Some(name.to_string_lossy().into_owned())
+    // Windows knows two forms of the same path, and an earlier version may have noted the other one.
+    let path = output_folder(&path).ok()?;
+    let name = path.strip_prefix(output_folder(out_dir).ok()?).ok()?;
+    let parts: Vec<_> = name.iter().map(|part| part.to_string_lossy()).collect();
+    Some(parts.join("/"))
 }
