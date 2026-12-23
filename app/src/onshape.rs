@@ -152,6 +152,9 @@ impl Exporter for Library {
             dwg: request.drawing_dwg,
             dxf: request.drawing_dxf,
         };
+        options.shape_formats = onshape_export::ShapeFormats {
+            parasolid: request.shape_parasolid,
+        };
         options.all_workspaces = request.all_workspaces;
         options.document_info = true;
         options.documents = onshape_export::Choice {
@@ -488,6 +491,7 @@ pub fn onshape_start(
     step: bool,
     drawings: Option<bool>,
     drawing_formats: Option<String>,
+    shape_formats: Option<String>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
@@ -518,6 +522,10 @@ pub fn onshape_start(
         Some(list) if drawings.unwrap_or(true) => onshape_export::DrawingFormats::parse(&list)?,
         _ => Default::default(),
     };
+    let shapes = match shape_formats {
+        Some(list) if step => onshape_export::ShapeFormats::parse(&list)?,
+        _ => Default::default(),
+    };
     let request = Request {
         documents,
         output_dir,
@@ -525,6 +533,7 @@ pub fn onshape_start(
         drawings: drawings.unwrap_or(true),
         drawing_dwg: formats.dwg,
         drawing_dxf: formats.dxf,
+        shape_parasolid: shapes.parasolid,
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
@@ -921,6 +930,7 @@ mod tests {
             drawings: true,
             drawing_dwg: true,
             drawing_dxf: false,
+            shape_parasolid: true,
             slow: false,
             wait_for_allowance: true,
             all_documents: true,
@@ -939,6 +949,7 @@ mod tests {
         assert_eq!(window["companyDocuments"], true);
         assert_eq!(window["address"], "acme.onshape.com");
         assert_eq!(window["drawingFormats"], "pdf,dwg");
+        assert_eq!(window["shapeFormats"], "step,parasolid");
         assert_eq!(window["versions"], "all");
     }
 
@@ -1056,6 +1067,7 @@ mod tests {
             drawings: true,
             drawing_dwg: false,
             drawing_dxf: false,
+            shape_parasolid: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: false,
@@ -1220,6 +1232,7 @@ mod tests {
             drawings: true,
             drawing_dwg: false,
             drawing_dxf: false,
+            shape_parasolid: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: false,

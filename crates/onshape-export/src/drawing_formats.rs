@@ -41,13 +41,13 @@ impl DrawingFormats {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct SavedFile {
-    path: PathBuf,
-    size: u64,
+pub(crate) struct SavedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
 }
 
 impl SavedFile {
-    fn there(&self) -> bool {
+    pub(crate) fn there(&self) -> bool {
         std::fs::metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() == self.size)
     }
 }

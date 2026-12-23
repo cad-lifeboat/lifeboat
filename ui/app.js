@@ -533,6 +533,10 @@ $('o-drawing-formats').value = 'pdf';
 $('o-drawings').addEventListener('change', () => {
   $('o-drawing-formats').disabled = !$('o-drawings').checked;
 });
+$('o-shape-formats').value = 'step';
+$('o-step').addEventListener('change', () => {
+  $('o-shape-formats').disabled = !$('o-step').checked;
+});
 $('o-wait').checked = true;
 try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
 $('o-wait').addEventListener('change', () => {
@@ -586,6 +590,11 @@ function extraFormats(list) {
   return ['pdf,dwg', 'pdf,dxf', 'pdf,dwg,dxf'].includes(list) ? { drawingFormats: list } : {};
 }
 
+// Shape formats beside STEP, as a request names them; nothing when it is STEP only.
+function extraShapes(list) {
+  return list === 'step,parasolid' ? { shapeFormats: list } : {};
+}
+
 // The known fields of a request, or null when one is missing or has the wrong type.
 function checkedRequest(r) {
   if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
@@ -597,6 +606,7 @@ function checkedRequest(r) {
     links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...extraFormats(r.drawingFormats),
+    ...extraShapes(r.shapeFormats),
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
@@ -793,6 +803,7 @@ function formRequest(all) {
     step: $('o-step').checked,
     drawings: $('o-drawings').checked,
     ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
+    ...($('o-step').checked ? extraShapes($('o-shape-formats').value) : {}),
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
@@ -1165,6 +1176,7 @@ const eventsReady = listen('onshape-event', payload => {
       drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...extraFormats(['pdf', history.request.drawing_dwg && 'dwg', history.request.drawing_dxf && 'dxf'].filter(Boolean).join(',')),
+      ...extraShapes(history.request.shape_parasolid ? 'step,parasolid' : ''),
       ...(history.request.all_documents ? { allDocuments: true } : {}),
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
       ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),

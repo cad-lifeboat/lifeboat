@@ -1031,7 +1031,7 @@ test('controls have names and preserve native tab order', () => {
     assert.ok(/aria-label="[^"]+"/.test(match[1]) || match[2].replace(/<[^>]*>/g, '').trim());
   }
   assert.match(html, /for="o-folder"/);
-  for (const id of ['o-links', 'o-pace', 'o-step', 'o-drawings', 'o-drawing-formats']) {
+  for (const id of ['o-links', 'o-pace', 'o-step', 'o-shape-formats', 'o-drawings', 'o-drawing-formats']) {
     assert.ok(new RegExp('<label[^>]*>[\\s\\S]*?id="' + id + '"[\\s\\S]*?<\\/label>').test(html), id);
   }
   assert.doesNotMatch(html, /tabindex="[1-9]/);
@@ -1756,6 +1756,37 @@ test('drawing formats beside PDF are sent, and restored, only when chosen', asyn
   });
   await restored.run('eventsReady');
   assert.equal(restored.run('lastRequest.drawingFormats'), 'pdf,dxf');
+});
+
+test('Parasolid beside STEP is sent, and restored, only when chosen', async () => {
+  for (const [step, value, sent] of [[true, 'step,parasolid', 'step,parasolid'], [true, 'step', undefined], [false, 'step,parasolid', undefined]]) {
+    const requests = [];
+    const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+    a.el('o-folder').value = '/out';
+    a.el('o-links').value = 'https://a';
+    a.el('o-wait').checked = true;
+    a.el('o-drawings').checked = true;
+    a.el('o-step').checked = step;
+    a.el('o-shape-formats').value = value;
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    assert.equal(requests[0].shapeFormats, sent);
+    assert.equal(a.run(`checkedRequest(${JSON.stringify(requests[0])}).shapeFormats`), sent);
+  }
+
+  const restored = app(undefined, undefined, {
+    request: { documents: ['https://a'], output_dir: '/out', step: true, drawings: true, shape_parasolid: true, slow: false, wait_for_allowance: true },
+    events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+  });
+  await restored.run('eventsReady');
+  assert.equal(restored.run('lastRequest.shapeFormats'), 'step,parasolid');
+
+  const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, shapeFormats: 'step,parasolid' };
+  const b = app(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
+  await b.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(b.el('o-shape-formats').value, 'step,parasolid');
 });
 
 test('all documents and drawings are sent together and restored together', async () => {
@@ -3433,5 +3464,5 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
-  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
+  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-shape-formats', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
 });

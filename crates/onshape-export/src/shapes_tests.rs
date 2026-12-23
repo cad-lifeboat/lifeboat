@@ -22,6 +22,8 @@ struct Account<'a> {
     /// The app is closed at this history.
     closed_at: Option<usize>,
     cancel: Arc<AtomicBool>,
+    /// Also ask for Parasolid.
+    parasolid: bool,
 }
 impl<'a> Account<'a> {
     fn new(clock: &'a TestClock) -> Self {
@@ -34,6 +36,7 @@ impl<'a> Account<'a> {
             given: 0,
             closed_at: None,
             cancel: Arc::default(),
+            parasolid: false,
         }
     }
     fn count(&self, part: &str) -> usize {
@@ -111,6 +114,8 @@ impl Transport for Account<'_> {
             json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
+        } else if path.ends_with("/translations") && path.starts_with("/partstudios/") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["x_t"]})
         } else if path.starts_with("/drawings/") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["pdf"]})
         } else {
@@ -120,6 +125,8 @@ impl Transport for Account<'_> {
             "notes".to_owned()
         } else if path.ends_with("/externaldata/step") {
             "ISO-10303-21;\nEND-ISO-10303-21;\n".to_owned()
+        } else if path.ends_with("/externaldata/x_t") {
+            "**ABCDEFG**\n".to_owned()
         } else if path.contains("/externaldata/") {
             "%PDF-1.7\nsheet\n%%EOF\n".to_owned()
         } else {
@@ -141,6 +148,7 @@ fn run(dir: &Path, account: &mut Account<'_>, shapes_first: bool) -> Run {
     opts.state_file = Some(dir.join("out/state.json"));
     opts.wait_for_allowance = true;
     opts.shapes_first = shapes_first;
+    opts.shape_formats.parasolid = account.parasolid;
     let (saved, views) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let events = |event: Event| match event {
         Event::Saved { path } => saved.borrow_mut().push(path),
@@ -189,6 +197,31 @@ fn assert_complete(dir: &Path) {
     }
     wanted.sort();
     assert_eq!(names, wanted);
+}
+
+#[test]
+fn parasolid_follows_every_step_file_and_precedes_the_histories() {
+    let dir = tmp_dir("shapes-parasolid");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.parasolid = true;
+    let run = run(&dir, &mut account, true);
+    assert_eq!(run.summary.failed, 0);
+    let at = |end: &str| {
+        let asked = account.asked.iter().enumerate();
+        asked
+            .filter(|(_, path)| path.ends_with(end))
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let (steps, parasolid) = (at("/export/step"), at("/translations"));
+    assert_eq!(parasolid.len(), DOCUMENTS);
+    assert!(steps.iter().max() < parasolid.iter().min());
+    assert!(parasolid.iter().max() < at("/features").iter().min());
+    for n in 0..DOCUMENTS {
+        assert!(dir.join(format!("out/Doc {n} - Gear.x_t")).is_file());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

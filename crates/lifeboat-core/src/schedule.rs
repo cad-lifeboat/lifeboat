@@ -63,6 +63,8 @@ pub struct Backup {
     #[serde(default)]
     pub drawing_dxf: bool,
     #[serde(default)]
+    pub shape_parasolid: bool,
+    #[serde(default)]
     pub versions: Option<String>,
     /// When the next backup is due.
     pub next: u64,
@@ -180,6 +182,7 @@ impl Backup {
             address: request.address.clone(),
             drawing_dwg: request.drawing_dwg,
             drawing_dxf: request.drawing_dxf,
+            shape_parasolid: request.shape_parasolid,
             versions: request.versions.clone(),
             next: next_after(every, now),
             last: Some(Last { at: now, outcome }),
@@ -194,6 +197,7 @@ impl Backup {
             drawings: self.drawings,
             drawing_dwg: self.drawing_dwg,
             drawing_dxf: self.drawing_dxf,
+            shape_parasolid: self.shape_parasolid,
             slow: self.slow,
             wait_for_allowance: self.wait_for_allowance,
             all_documents: true,
@@ -265,6 +269,7 @@ mod tests {
             drawings: true,
             drawing_dwg: true,
             drawing_dxf: true,
+            shape_parasolid: true,
             slow: true,
             wait_for_allowance: true,
             all_documents: true,
@@ -379,6 +384,7 @@ mod tests {
             "address",
             "drawing_dwg",
             "drawing_dxf",
+            "shape_parasolid",
             "versions",
         ] {
             value.as_object_mut().unwrap().remove(key);
@@ -390,6 +396,7 @@ mod tests {
         assert!(older.request().skip_documents.is_empty() && older.address.is_none());
         let older = older.request();
         assert!(!older.drawing_dwg && !older.drawing_dxf && older.versions.is_none());
+        assert!(!older.shape_parasolid);
 
         // A file of an app with more fields is read; a damaged one or another version means off.
         let mut value = serde_json::to_value(&backup).unwrap();

@@ -300,7 +300,7 @@ fn verify_reports_counts_and_exit_codes() {
     assert_eq!(ok.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(ok.stdout).unwrap(),
-        "Verified: 1 checked, 0 missing, 0 changed, 0 bad bundles, 0 bad STEP, 0 bad PDF\n"
+        "Verified: 1 checked, 0 missing, 0 changed, 0 bad bundles, 0 bad STEP, 0 bad PDF, 0 bad Parasolid\n"
     );
     std::fs::write(
         &state,
@@ -316,6 +316,7 @@ fn verify_reports_counts_and_exit_codes() {
     assert_eq!(event["checked"], 2);
     assert_eq!(event["bad_step"], 1);
     assert_eq!(event["bad_pdf"], 0);
+    assert_eq!(event["bad_parasolid"], 0);
     assert_eq!(event["missing"], 0);
     assert_eq!(event["exit_code"], 1);
     // No state file: an error, still one finished object in JSON.
