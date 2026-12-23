@@ -2,6 +2,7 @@
 //! name the files where they were first saved. They are made to name the files in this folder, by
 //! the rules of the folder check, so that nothing is fetched again and nothing in the first folder
 //! is read, renamed, or written.
+use super::beside::Paths;
 use super::*;
 use std::collections::HashMap;
 
@@ -31,12 +32,6 @@ fn goes_with(folder: &Path, state_file: &Path) -> bool {
     state_file
         .parent()
         .is_some_and(|parent| verify::same_folder(parent, folder))
-}
-
-fn beside(state_file: &Path, suffix: &str) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(suffix);
-    PathBuf::from(name)
 }
 
 fn read(path: &Path) -> Option<Value> {
@@ -171,8 +166,11 @@ pub(crate) fn follow(folder: &Path, state_file: &Path) -> Result<bool, String> {
             changed = true;
         }
     }
-    let lists = [".shapes", ".definitions", ".drawings", ".versions"]
-        .map(|suffix| beside(state_file, suffix));
+    // Lists that name files below the folder need no rewrite.
+    let lists = Beside::ALL
+        .iter()
+        .filter(|list| list.paths() == Paths::Full && **list != Beside::Rename)
+        .map(|list| list.path(state_file));
     for list in std::iter::once(state_file.to_path_buf()).chain(lists) {
         if let Some(mut value) = read(&list) {
             if replace(&mut value, &paths) {

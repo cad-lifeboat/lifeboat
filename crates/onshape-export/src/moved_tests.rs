@@ -159,7 +159,13 @@ fn every_list_of_a_copy_names_its_own_files() {
     let bytes = bundle::zip(&[("manifest.json".to_owned(), b"{}".to_vec())]);
     let path = |name: &str| text(&first.join(name));
     std::fs::write(first.join("old.onshape-bundle"), &bytes).unwrap();
-    for name in ["shape.step", "list.json", "sheet.dwg", "v1.step"] {
+    for name in [
+        "shape.step",
+        "list.json",
+        "sheet.dwg",
+        "v1.step",
+        "large.step",
+    ] {
         std::fs::write(first.join(name), STEP).unwrap();
     }
     let record = |name: &str| {
@@ -195,6 +201,12 @@ fn every_list_of_a_copy_names_its_own_files() {
             "tabs": [{"element": "p", "name": "P", "kind": "PARTSTUDIO", "file": path("v1.step"),
                 "size": STEP.len()}]}]),
     );
+    write(
+        &first.join("state.json.configurations"),
+        &json!([{"tab": ["cad.onshape.com", "d", "c", "m"], "choices": null,
+            "rows": [{"configuration": "size=large", "outcome": "saved",
+                "file": [path("large.step"), STEP.len()], "shape": "x"}]}]),
+    );
     copy(&first, &second);
     let before = snapshot(&first);
 
@@ -215,7 +227,7 @@ fn every_list_of_a_copy_names_its_own_files() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].path, second.join("new.onshape-bundle"));
     assert!(records[0].path.is_file());
-    assert_eq!(counts(&second), (5, 0, 0));
+    assert_eq!(counts(&second), (6, 0, 0));
     assert_eq!(snapshot(&first), before);
     std::fs::remove_dir_all(first).unwrap();
     std::fs::remove_dir_all(second).unwrap();

@@ -220,14 +220,12 @@ pub(crate) struct SideFile {
     pub uploaded: bool,
 }
 
-/// The lists of parts, the drawings in other formats, the other configurations, and the files of
-/// named versions.
+/// Every file that a list beside the progress file names with its size.
 pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
-    let mut files = definitions::side_files(state_file);
-    files.extend(drawing_formats::side_files(state_file));
-    files.extend(configurations::side_files(state_file));
-    files.extend(named_versions::side_files(state_file));
-    files
+    Beside::ALL
+        .iter()
+        .flat_map(|list| list.files(state_file))
+        .collect()
 }
 
 /// One file a progress file lists.
@@ -554,13 +552,7 @@ fn listed_targets(
     }
     // The files about the documents and their parts: only their presence, since the person may
     // change them.
-    let parts = parts::saved_files(state_file)
-        .into_iter()
-        .map(|csv| csv.file);
-    for name in document_info::saved_files(state_file)
-        .into_iter()
-        .chain(parts)
-    {
+    for name in Beside::ALL.iter().flat_map(|list| list.names(state_file)) {
         let mut path = folder.to_path_buf();
         path.extend(name.split('/'));
         if seen.insert(path.clone()) {

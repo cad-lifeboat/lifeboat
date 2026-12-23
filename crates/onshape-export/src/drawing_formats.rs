@@ -75,9 +75,7 @@ impl Row {
 }
 
 fn side_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".drawings");
-    PathBuf::from(name)
+    Beside::Drawings.path(state_file)
 }
 
 /// A missing or damaged list is an empty one: those files are asked for again.

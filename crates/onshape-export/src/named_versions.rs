@@ -33,9 +33,7 @@ const UNREADABLE: &str = "Onshape sent a list of versions that this app cannot r
 
 /// The list of what is in which version, beside the progress file.
 pub(crate) fn list_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".versions");
-    PathBuf::from(name)
+    Beside::Versions.path(state_file)
 }
 
 /// One version of one document.

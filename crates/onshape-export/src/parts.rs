@@ -120,9 +120,7 @@ pub(crate) struct Lists {
 }
 
 fn side_path(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".parts");
-    PathBuf::from(name)
+    Beside::Parts.path(state_file)
 }
 
 impl Lists {

@@ -12,6 +12,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 mod assembly;
+mod beside;
 mod browser;
 mod bundle;
 mod choose;
@@ -47,6 +48,7 @@ mod test_support;
 mod time;
 mod translation;
 mod verify;
+use beside::Beside;
 pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use choose::{
     list_documents, list_documents_with_transport, Choice, DocumentChoices, ListedDocument,
@@ -726,11 +728,10 @@ fn export_source(
     if opts.shapes_first {
         report.borrow_mut().shapes_first();
     }
-    let recent = opts.state_file.as_deref().map(|state_file| {
-        let mut name = state_file.as_os_str().to_os_string();
-        name.push(".recent");
-        PathBuf::from(name)
-    });
+    let recent = opts
+        .state_file
+        .as_deref()
+        .map(|state_file| Beside::Recent.path(state_file));
     if let Some(lines) = recent
         .as_ref()
         .and_then(|path| std::fs::read(path).ok())

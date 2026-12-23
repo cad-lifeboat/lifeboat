@@ -96,9 +96,7 @@ fn state_path(out_dir: &Path, state_file: Option<&Path>) -> PathBuf {
 }
 
 fn list_path(out_dir: &Path, state_file: Option<&Path>) -> PathBuf {
-    let mut name = state_path(out_dir, state_file).into_os_string();
-    name.push(".folders");
-    PathBuf::from(name)
+    Beside::Folders.path(&state_path(out_dir, state_file))
 }
 
 /// None: there is no such file. Some(None): it cannot be read.

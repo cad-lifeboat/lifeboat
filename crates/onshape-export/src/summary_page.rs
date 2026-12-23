@@ -93,9 +93,7 @@ pub(crate) struct Summaries {
 
 /// Where the names are kept, beside the progress file.
 pub(crate) fn names_file(state_file: &Path) -> PathBuf {
-    let mut name = state_file.as_os_str().to_os_string();
-    name.push(".names");
-    PathBuf::from(name)
+    Beside::Names.path(state_file)
 }
 
 /// The names a page can have, in the order they are tried.
@@ -388,11 +386,13 @@ impl Summaries {
         }
         // Lists of parts, other drawing formats, and other configurations. The key is the tab and
         // its revision.
+        // Version files have rows of their own.
         let beside = self.state_file.as_deref().map(|state_file| {
-            let mut all = definitions::side_files(state_file);
-            all.extend(drawing_formats::side_files(state_file));
-            all.extend(configurations::side_files(state_file));
-            all
+            let lists = Beside::ALL.iter();
+            lists
+                .filter(|list| **list != Beside::Versions)
+                .flat_map(|list| list.files(state_file))
+                .collect::<Vec<_>>()
         });
         let mut beside = beside.unwrap_or_default();
         let csv = self.state_file.as_deref().map(parts::saved_files);

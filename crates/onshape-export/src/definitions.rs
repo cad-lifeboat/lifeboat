@@ -51,11 +51,7 @@ fn key(item: &Item) -> Key {
 impl Definitions {
     /// A missing or damaged list is an empty one.
     pub(crate) fn load(state_file: Option<&Path>) -> Self {
-        let path = state_file.map(|state_file| {
-            let mut name = state_file.as_os_str().to_os_string();
-            name.push(".definitions");
-            PathBuf::from(name)
-        });
+        let path = state_file.map(|state_file| Beside::Definitions.path(state_file));
         let rows: Vec<Row> = path
             .as_ref()
             .and_then(|path| std::fs::read(path).ok())

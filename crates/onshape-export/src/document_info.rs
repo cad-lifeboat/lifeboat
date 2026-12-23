@@ -624,9 +624,7 @@ fn same_tab(a: &Value, b: &Value) -> bool {
 
 /// The list of our own document files, beside the progress file.
 pub(crate) fn record_file(state: &Path) -> PathBuf {
-    let mut name = state.as_os_str().to_os_string();
-    name.push(".documents");
-    PathBuf::from(name)
+    Beside::Documents.path(state)
 }
 
 /// The files of the list, each relative to the output folder. Only reads.
