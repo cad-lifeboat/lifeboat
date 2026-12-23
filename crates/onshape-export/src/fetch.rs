@@ -784,6 +784,15 @@ impl<'a> Fetcher<'a> {
     ) -> Result<PathBuf, String> {
         Ok(self.names(dir)?.output_file(stem, extension))
     }
+    /// Names (as keys) that no saved file in this folder ever gets.
+    pub(crate) fn keep_names(
+        &mut self,
+        dir: &Path,
+        keys: impl IntoIterator<Item = String>,
+    ) -> Result<(), String> {
+        self.names(dir)?.keep(keys);
+        Ok(())
+    }
     fn names(&mut self, dir: &Path) -> Result<&mut bundle::OutputNames, String> {
         if !self.output_names.contains_key(dir) {
             let names = bundle::OutputNames::new(dir)?;
