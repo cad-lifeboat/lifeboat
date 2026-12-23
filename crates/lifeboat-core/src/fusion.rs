@@ -354,7 +354,7 @@ pub enum Agent {
         fusion_call: Option<FusionCall>,
         /// How far an export is that has no job file. None when the add-in does not report it.
         #[serde(skip_serializing_if = "Option::is_none")]
-        progress: Option<ButtonProgress>,
+        progress: Option<Box<ButtonProgress>>,
     },
 }
 
@@ -423,7 +423,7 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
                 ) && call.seconds.is_finite()
                     && call.seconds >= 0.0
             }),
-        progress: crate::fusion_progress::read(&value, now),
+        progress: crate::fusion_progress::read(&value, now).map(Box::new),
     }
 }
 
