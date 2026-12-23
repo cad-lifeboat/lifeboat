@@ -837,6 +837,7 @@ pub(crate) fn launch_tracked(
         Duration::from_secs(120),
         cleanup,
         geometry,
+        stays,
     )
 }
 
@@ -860,7 +861,7 @@ pub(crate) fn launch_executable(
     headless: bool,
     timeout: Duration,
 ) -> Result<Browser, String> {
-    launch_executable_tracked(profile, exe, headless, timeout, None, None)
+    launch_executable_tracked(profile, exe, headless, timeout, None, None, false)
 }
 
 fn launch_executable_tracked(
@@ -870,6 +871,7 @@ fn launch_executable_tracked(
     timeout: Duration,
     cleanup: Option<Arc<BrowserCleanup>>,
     geometry: Option<WindowGeometry>,
+    stays: bool,
 ) -> Result<Browser, String> {
     prepare_profile(profile)?;
     // Serialize launch and emergency stop so a quit during startup cannot miss the process.
@@ -1665,7 +1667,8 @@ mod launch_tests {
             true,
             Duration::from_secs(2),
             Some(cleanup.clone()),
-            None
+            None,
+            false
         )
         .is_err());
         assert!(cleanup.state.lock().unwrap().process.is_none());
