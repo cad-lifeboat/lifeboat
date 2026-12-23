@@ -10,6 +10,8 @@ struct Account {
     name: &'static str,
     /// Every STEP export of the Part Studio of a version is refused.
     refuse_version_shapes: bool,
+    /// The list of versions is refused this many times.
+    refuse_lists: usize,
 }
 
 fn account() -> Account {
@@ -51,6 +53,10 @@ impl Transport for Account {
         if self.refuse_version_shapes && path.contains("/v/v1/") && path.ends_with("/export/step") {
             return answer(400, String::new(), None).unwrap();
         }
+        if path.ends_with("/versions") && self.refuse_lists > 0 {
+            self.refuse_lists -= 1;
+            return answer(404, String::new(), None).unwrap();
+        }
         let value = if path == "/users/sessioninfo" {
             json!({"id": "me", "name": "Test"})
         } else if path == "/documents" {
@@ -89,12 +95,17 @@ impl Transport for Account {
 }
 
 fn run(dir: &Path, account: &mut Account, which: NamedVersions) -> Summary {
+    run_with(dir, account, which, false)
+}
+
+fn run_with(dir: &Path, account: &mut Account, which: NamedVersions, details: bool) -> Summary {
     let mut opts = Options::new(dir.join("profile"), dir.join("out"));
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(dir.join("out/state.json"));
     opts.wait_for_allowance = true;
     opts.shapes_first = true;
     opts.named_versions = which;
+    opts.document_info = details;
     let clock = TestClock::new();
     account.asked.clear();
     export_all_with_transport(&opts, &|_| {}, Arc::default(), account, &clock, &|_| true).unwrap()
@@ -216,6 +227,29 @@ fn a_version_tab_that_fails_costs_nothing_else_and_is_tried_again() {
     let summary = run(&dir, &mut account, NamedVersions::All);
     assert_eq!((summary.saved, summary.failed), (1, 0));
     assert!(names(&dir).iter().any(|n| n.starts_with("Doc - V1 - Gear")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_list_of_versions_is_asked_for_once_for_the_details_and_the_versions() {
+    let lists = |account: &Account| {
+        let asked = account.asked.iter();
+        asked.filter(|p| p.ends_with("/versions")).count()
+    };
+    let dir = tmp_dir("versions-once");
+    let mut once = account();
+    let summary = run_with(&dir, &mut once, NamedVersions::All, true);
+    assert_eq!((summary.saved, summary.failed), (7, 0));
+    assert_eq!(lists(&once), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Without an answer for the details, the versions ask themselves.
+    let dir = tmp_dir("versions-own-list");
+    let mut refused = account();
+    refused.refuse_lists = 1;
+    let summary = run_with(&dir, &mut refused, NamedVersions::All, true);
+    assert_eq!((summary.saved, summary.failed), (7, 0));
+    assert_eq!(lists(&refused), 2);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

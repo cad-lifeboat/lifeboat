@@ -1198,7 +1198,8 @@ fn export_source(
                                 workspace: workspace.as_deref(),
                                 tabs: &tabs,
                             };
-                            about.look(&mut f, &mut layout, &local, &seen, answer)?;
+                            let listed = about.look(&mut f, &mut layout, &local, &seen, answer)?;
+                            versions.listed(&link, listed);
                             versions.want(&link, &name);
                             let document = Document {
                                 link,

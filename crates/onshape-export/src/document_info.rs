@@ -156,7 +156,8 @@ impl Documents {
     }
 
     /// Takes in the tabs of a document. The first look at one asks for what it is: at most the
-    /// document and its versions. Only an error that ends the run is returned.
+    /// document and its versions. The answer with the versions is returned when this look asked
+    /// for it, so that it is not asked for twice. Only an error that ends the run is an error.
     pub(crate) fn look(
         &mut self,
         f: &mut Fetcher<'_>,
@@ -164,14 +165,14 @@ impl Documents {
         local: &Local<'_>,
         seen: &Seen<'_>,
         answer: Value,
-    ) -> Result<(), String> {
+    ) -> Result<Option<Value>, String> {
         if !self.enabled {
-            return Ok(());
+            return Ok(None);
         }
         let key = (seen.link.host.clone(), seen.link.document_id.clone());
         if self.places.contains_key(&key) {
             self.add_tabs(local, seen);
-            return Ok(());
+            return Ok(None);
         }
         let old = self.old_file(&key);
         let current = old.as_ref().filter(|old| old["microversion"] == seen.mid);
@@ -205,6 +206,7 @@ impl Documents {
         let about = about.or_else(|| old.as_ref().map(kept)).unwrap_or_default();
 
         let mut versions = None;
+        let mut listed = None;
         if let Some(old) = current.filter(|old| !lacks(old, "versions")) {
             versions = Some(old["versions"].clone());
         } else {
@@ -214,6 +216,7 @@ impl Documents {
                     if versions.is_none() {
                         missing.push(gap("versions", UNREADABLE));
                     }
+                    listed = Some(rows);
                 }
                 Err(e) => missing.push(gap("versions", &e)),
             }
@@ -266,7 +269,7 @@ impl Documents {
         if first {
             self.write(f, place);
         }
-        Ok(())
+        Ok(listed)
     }
 
     /// Takes in tabs of a document that was looked at before, without a request.

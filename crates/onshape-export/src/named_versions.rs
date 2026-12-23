@@ -222,6 +222,8 @@ pub(crate) struct Saver {
     uploads: HashMap<[String; 4], (PathBuf, u64)>,
     wanted: Vec<Wanted>,
     wanted_places: HashMap<(String, String), usize>,
+    /// Lists of versions that the documents' details asked for already, by host and document.
+    told: HashMap<(String, String), Vec<Version>>,
     jobs: VecDeque<Job>,
     refused: InARow,
     begun: bool,
@@ -253,6 +255,18 @@ impl Saver {
             }
         }
         saver
+    }
+
+    /// Takes in the answer with the versions of a document that its details asked for. Without
+    /// one, or when it cannot be read, the list is asked for again in its turn.
+    pub(crate) fn listed(&mut self, link: &Link, answer: Option<Value>) {
+        if self.which == NamedVersions::None {
+            return;
+        }
+        if let Some(versions) = answer.and_then(|answer| chosen(&answer, self.which)) {
+            let key = (link.host.clone(), link.document_id.clone());
+            self.told.insert(key, versions);
+        }
     }
 
     /// Takes in a document whose tabs were listed. A link to a version or a microversion asks for
@@ -313,6 +327,10 @@ impl Saver {
         let wanted = &self.wanted[place];
         let (name, document) = (wanted.name.clone(), wanted.document.clone());
         let host = wanted.host.clone();
+        if let Some(versions) = self.told.remove(&(host.clone(), document.clone())) {
+            self.queue_versions(place, versions);
+            return Ok(());
+        }
         (run.events)(Event::Step {
             text: format!("Reading the versions of {name}…"),
         });
@@ -326,9 +344,7 @@ impl Saver {
         match answer {
             Ok(versions) => {
                 self.refused.clear();
-                for version in versions.into_iter().rev() {
-                    self.jobs.push_front(Job::Version(place, version));
-                }
+                self.queue_versions(place, versions);
                 Ok(())
             }
             Err(e) => {
@@ -338,6 +354,13 @@ impl Saver {
                 let identity = (host.as_str(), document.as_str(), "versions");
                 self.failed(run, identity, names, &Value::Null, &e, started)
             }
+        }
+    }
+
+    /// Puts the versions of a document before everything else, in their order.
+    fn queue_versions(&mut self, place: usize, versions: Vec<Version>) {
+        for version in versions.into_iter().rev() {
+            self.jobs.push_front(Job::Version(place, version));
         }
     }
 
