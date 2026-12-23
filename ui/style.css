@@ -139,17 +139,30 @@ textarea { resize: vertical; }
 .hint { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
 .check { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
 .more { margin-bottom: 12px; }
-.more summary { cursor: pointer; margin-bottom: 12px; }
+.more > summary { cursor: pointer; margin-bottom: 12px; }
 .more .changed { color: var(--muted); font-size: 13px; }
 .more[open] .changed { display: none; }
-.group { border: 0; border-top: 1px solid var(--line); margin: 0 0 8px; padding: 0; min-width: 0; }
-.group legend { padding: 0 8px 0 0; font-weight: 650; }
-.group legend + * { margin-top: 8px; }
-.group .hint { margin-bottom: 14px; }
+.group .hint { margin-bottom: 12px; }
+.group > .hint:last-child, .group > .why:last-child { margin-bottom: 0; }
 .group .check:has(+ .hint) { margin-bottom: 0; }
 .group .field:has(+ .hint) { margin-bottom: 0; }
 .group .field > .hint { margin-bottom: 0; }
-.group select { display: block; margin-top: 4px; }
+.pair input[type=text] { flex: 1 1 0; min-width: 0; }
+/* A checkbox or a name with its menu beside it. */
+.pair { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.pair > * { flex: 0 0 auto; }
+.pair .check { margin: 0; }
+.pair select { flex: 0 1 auto; min-width: 0; text-overflow: ellipsis; }
+.pair + .check { margin-top: 12px; }
+/* One line says what an option does; "more" opens the rest. */
+.why { margin: 4px 0 12px; font-size: 13px; }
+.group .check:has(+ .why) { margin-bottom: 0; }
+.why summary { display: block; cursor: pointer; list-style: none; }
+.why summary::-webkit-details-marker { display: none; }
+.why .hint { display: inline; }
+.why summary::after { content: 'more'; margin-left: 4px; color: var(--navy); font-size: 13px; text-decoration: underline; }
+.why[open] summary::after { content: 'less'; }
+.why > p.hint { display: block; margin: 2px 0 0; }
 
 .paused { background: var(--warn-bg); color: var(--warn); padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-weight: 550; }
 .step-text { color: var(--muted); margin: 0 0 8px; min-height: 1.5em; }
@@ -181,7 +194,8 @@ h1:focus-visible, h2:focus-visible, h3:focus-visible { outline: none; }
 
 /* Control boundaries remain visible in both themes. */
 .actions button, .folder-row button, input[type=text], textarea, select { border-color: var(--control-border); }
-select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; }
+select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 8px; font: inherit; padding: 8px 34px 8px 10px; appearance: none; -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-size: 6px 6px; background-position: right 17px center, right 11px center; background-repeat: no-repeat; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type=checkbox] { accent-color: var(--navy); }
 @media (prefers-reduced-motion: reduce) {
@@ -203,8 +217,8 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .run-page .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
 .run-page .screen-head h2 { margin: 0; font-size: 18px; }
 :is(#o-view, #f-view) { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "now" "middle" "right" "left" "foot"; }
-:is(#o-view, #f-view) .panel { margin: 0; padding: 14px 16px; }
-:is(#o-view, #f-view) h3 { font-size: 15px; }
+:is(#o-view, #f-view, #o-form) .panel { margin: 0; padding: 14px 16px; }
+:is(#o-view, #f-view, #o-form) h3 { font-size: 15px; }
 .r-now { grid-area: now; }
 .r-middle { grid-area: middle; }
 .r-right { grid-area: right; }
@@ -215,7 +229,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-now { display: grid; gap: 14px 24px; border-radius: 14px; padding: 16px 20px; background: var(--info-bg); border-left: 8px solid var(--navy); overflow-wrap: anywhere; }
 .r-now > div { min-width: 0; }
 .r-now p { margin: 0; }
-:is(#o-view, #f-view) .r-now h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
+:is(#o-view, #f-view) .r-now h3, .r-now.o-band h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
 .r-now.is-waiting, .r-now.is-paused, .r-now.is-stopped, .r-now.some-failed, .r-now.is-sign_in { background: var(--warn-bg); border-color: var(--warn); }
 .r-now.is-sign_in { box-shadow: 0 0 0 2px var(--warn); }
 .r-now.is-finished:not(.some-failed) { background: var(--ok-bg); border-color: var(--ok); }
@@ -233,6 +247,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .is-waiting .r-right-now .label { display: none; }
 .r-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .r-buttons button { min-height: 42px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
+.r-buttons button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
 .r-buttons button.calm { background: var(--navy); color: var(--panel); border-color: var(--navy); font-weight: 600; padding: 8px 16px; }
 .r-controls .hint { margin: 0; line-height: 1.4; }
 
@@ -349,3 +364,59 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 #f-view .r-all h3:first-child { margin-top: 0; }
 #fv-counts { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 #f-view #fv-failures { min-height: 90px; }
+
+/* The start page of Onshape: the band and the grid of a running export. The band with Start stays in sight.
+   The classes come from layoutPage() and options.js, so that older browser engines lay it out too. */
+.o-band { position: sticky; top: 0; z-index: 2; margin-bottom: 14px; }
+.o-band .message { white-space: pre-line; }
+.o-band .message:not(:empty) { margin-bottom: 8px; }
+.o-grid, .start-page #o-form { display: contents; }
+#page:not(.options-open) .o-card { display: none; }
+.o-first .more { margin: 0; }
+.o-first .more:not([open]) > summary { margin: 0; }
+.start-page { max-width: none; padding: 14px 24px 12px; }
+.start-page #onshape .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
+.start-page #onshape .screen-head h2 { margin: 0; font-size: 18px; }
+.start-page .o-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-bottom: 14px; }
+.start-page .o-grid > *, .start-page #o-form > * { grid-column: 1 / -1; margin: 0; }
+.start-page #onshape .fine { margin: 0; }
+.start-page #c-panel { padding: 14px 16px; }
+.start-page #c-panel h3 { font-size: 15px; }
+.start-page #c-panel .actions { margin-bottom: 0; }
+.start-page #c-panel .message:empty { display: none; }
+/* What gets the focus must not be under the band. */
+.start-page .o-grid button, .start-page .o-grid input, .start-page .o-grid select, .start-page .o-grid textarea, .start-page .o-grid summary { scroll-margin-top: 170px; }
+@media (min-width: 640px) {
+  .start-page .o-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
+  .start-page.options-open #o-form > .o-first { grid-column: 1; grid-row: span 2; }
+  .start-page.options-open #o-form > .o-card { grid-column: 2; }
+}
+@media (min-width: 960px) {
+  .start-page .o-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .start-page #o-form > .o-first { grid-column: span 2; }
+  .start-page .o-grid > #c-panel { grid-column: 3; }
+  .start-page.options-open #o-form > #o-files-card { grid-column: 2; grid-row: span 2; }
+  .start-page.options-open #o-form > #o-pace-card { grid-column: 3; }
+}
+/* On a smaller window the band keeps only what matters. */
+.o-narrow { display: none; }
+@media (max-width: 959px) {
+  .o-band .hint { display: none; }
+  .o-first .o-narrow { display: block; margin: 12px 0 0; }
+}
+@media (min-width: 640px) and (max-width: 959px) {
+  .o-band { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .o-band .r-controls { grid-column: auto; max-width: 180px; }
+}
+@media (max-width: 639px) {
+  .o-band { gap: 8px; padding: 12px 16px; }
+  #o-band-what { display: none; }
+}
+/* While the options scroll by, only the title and Start stay (shrinkBand in options.js). */
+@media (max-width: 959px), (max-height: 860px) {
+  .o-band.scrolled { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 0; padding: 8px 16px; }
+  .o-band.scrolled #o-band-title { font-size: 18px; margin: 0; }
+  .o-band.scrolled #o-band-what, .o-band.scrolled .r-live, .o-band.scrolled .hint { display: none; }
+  .o-band.scrolled .r-controls { grid-column: auto; max-width: 220px; }
+  .o-band.scrolled .r-buttons { margin: 0; }
+}

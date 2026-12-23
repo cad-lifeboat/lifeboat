@@ -63,13 +63,13 @@ Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY`
 `Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
 assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
-The other choices named below are under **More options**, in four groups (documents, files, folders, and pace).
+The other choices named below are under **More options**: more documents in the first card. The cards **Which files** and **Folders and pace** open beside it.
 When it is closed, it names the choices that differ from the default. A choice that
-does not apply is hidden and keeps its value. **Also save every configuration** follows the lists and checkboxes of a
+does not apply is hidden and keeps its value. **Every configuration** follows the lists and checkboxes of a
 configuration; number and text inputs stay at their defaults. If you add Parasolid, DWG, or DXF later, only the
 missing files are made for what is already saved.
 Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
-workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
+workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces (branches)** to
 save its other workspaces (branches) too. That costs one more request for each document, two for each other workspace, and
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
 Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
@@ -81,7 +81,7 @@ name and use **Uncheck all** or **Check shown**. **Most recently changed first**
 documents changed. Then click **Export N documents**. **Resume** keeps your choice, also after a restart, and documents
 made later count as checked. The app reads the list once to show it and once more when the export starts.
 
-Under **More options**, check **Also documents owned by my company or school that I can open** to save those too; ask your company first if you
+Check **Also documents my company or school owns** under **More options** to save those too; ask your company first if you
 are not sure you may keep copies. If your company or school signs in at its own address, type it in **Onshape address**
 (like `name.onshape.com`).
 

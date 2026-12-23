@@ -29,7 +29,7 @@ async function openPicker() {
   $('o-docs-list').replaceChildren();
   $('o-docs-cancel').textContent = 'Cancel';
   message($('o-docs-status'), 'Opening Onshape in the browser…');
-  $('o-form').hidden = true;
+  showStart(false);
   $('o-docs').hidden = false;
   $('o-docs-title').focus();
   try {
@@ -124,7 +124,7 @@ function hidePicker() {
   picking = null;
   $('o-docs').hidden = true;
   $('o-docs-list').replaceChildren();
-  $('o-form').hidden = false;
+  showStart(true);
 }
 
 function checkShown(checked) {

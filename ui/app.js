@@ -755,7 +755,6 @@ function updateScope() {
   $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
-  $('o-owned').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
   refreshOptions();
 }
@@ -815,7 +814,7 @@ $('o-choose').addEventListener('click', async () => {
 });
 
 // An error about the links goes away as soon as they are edited.
-$('o-links').addEventListener('input', () => message($('o-message'), ''));
+$('o-links').addEventListener('input', () => { message($('o-message'), ''); refreshOptions(); });
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -859,7 +858,7 @@ async function startOnshape(request, fromLine = false) {
     onshapeRunning = false;
     runPanelShown = false;
     $('o-run').hidden = true;
-    $('o-form').hidden = false;
+    showStart(true);
     renderUnfinished();
     if (fromLine && shownUnfinished) {
       message($('unfinished-message'), e?.message || String(e), true);
@@ -903,7 +902,7 @@ function beginRun(job) {
   onshapeListed = null;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
-  $('o-form').hidden = true;
+  showStart(false);
   $('o-docs').hidden = true;
   $('o-run').hidden = false;
   $('o-result-title').hidden = true;
@@ -1244,7 +1243,7 @@ $('o-resume').addEventListener('click', () => { if (lastRequest) startOnshape(la
 $('o-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
 $('o-again').addEventListener('click', () => {
   $('o-run').hidden = true;
-  $('o-form').hidden = false;
+  showStart(true);
   $('o-links').value = '';
   $('o-all').checked = false;
   $('o-workspaces').checked = false;

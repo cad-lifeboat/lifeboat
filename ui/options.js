@@ -25,8 +25,12 @@ function changedOptions() {
 }
 
 function updateOptions() {
-  $('o-step-field').hidden = !$('o-step').checked;
-  $('o-drawings-field').hidden = !$('o-drawings').checked;
+  const step = $('o-step').checked, drawings = $('o-drawings').checked;
+  for (const id of ['o-step-field', 'o-shape-formats', 'o-shape-formats-hint']) $(id).hidden = !step;
+  for (const id of ['o-drawing-formats', 'o-drawing-formats-hint']) $(id).hidden = !drawings;
+  // Without the menu beside it, the name says what the checkbox saves.
+  $('o-step-name').textContent = step ? 'Shapes as' : 'Shapes as STEP files';
+  $('o-drawings-name').textContent = drawings ? 'Drawings as' : 'Drawings as PDF files';
   const names = changedOptions();
   $('o-more-changed').textContent = names.length ? ': ' + names.length + ' changed (' + names.join(', ') + ')' : '';
   showOwned();
@@ -63,21 +67,37 @@ function roughTime(documents) {
   const hours = documents * STUDIOS * STEP_SECONDS / 3600;
   const shapes = hours < 1 ? about(Math.max(5, Math.ceil(hours * 12) * 5), 'minute') : hours < 36 ? about(Math.round(hours), 'hour') : about(Math.round(hours / 24), 'day');
   const days = documents * STUDIOS / HISTORIES_A_DAY;
-  if (days <= 1) return 'roughly ' + shapes;
+  if (days <= 1) return $('o-step').checked ? 'roughly ' + shapes : 'less than an hour';
   const histories = about(Math.ceil(days), 'day') + ' for all feature histories';
   // Without carrying on after a break, the export ends at Onshape's limit.
   if (!$('o-wait').checked) return $('o-step').checked ? 'roughly ' + shapes + ' for all shapes' : 'more than one export, because Onshape asks for a break';
   return 'roughly ' + ($('o-step').checked ? shapes + ' for all shapes, and ' : '') + histories;
 }
 
-const ownedHint = 'Choose documents counts them after you sign in, says roughly how long they take, and lets you pick fewer.';
+const listed = items => items.length > 2 ? items.slice(0, -1).join(', ') + ', and ' + items[items.length - 1] : items.join(' and ');
+
+// The band at the top: what will be saved, how many documents, and roughly how long it takes.
 function showOwned() {
-  const request = formRequest(true);
-  const known = readOwned(request);
-  const day = known && new Date(known.at).toLocaleDateString([], { month: 'long', day: 'numeric' });
-  $('o-owned').textContent = (known
-    ? known.documents + (known.documents === 1 ? ' document' : ' documents') + (request.companyDocuments ? ' with those of your company or school' : '') + ', counted ' + day + ': ' + roughTime(known.documents) + '. To pick fewer, use Choose documents.'
-    : ownedHint) + ' To paste links instead, uncheck this.';
+  const all = $('o-all').checked, request = formRequest(all);
+  const links = all ? 0 : new Set(request.links.map(link => link.trim()).filter(Boolean)).size;
+  const formats = { 'pdf,dwg': 'PDF and DWG', 'pdf,dxf': 'PDF and DXF', 'pdf,dwg,dxf': 'PDF, DWG, and DXF' }[request.drawingFormats] || 'PDF';
+  $('o-band-title').textContent = all ? 'Save all your documents' : 'Save documents by link';
+  const files = ['feature histories', request.step && 'STEP files', request.step && request.shapeFormats && 'Parasolid files', request.drawings && 'drawings as ' + formats, 'studios', 'uploaded files'].filter(Boolean);
+  const more = [request.companyDocuments && 'company documents', request.allWorkspaces && 'other workspaces', request.versions && 'named versions', request.configurations && 'every configuration'].filter(Boolean);
+  $('o-band-what').textContent = 'You get ' + listed(files) + '.' + (more.length ? ' Also ' + listed(more) + '.' : '');
+  const known = all && readOwned(request);
+  const count = (n, what) => n + ' ' + what + (n === 1 ? '' : 's');
+  const upper = text => text[0].toUpperCase() + text.slice(1);
+  if (known) {
+    $('o-count').textContent = count(known.documents, 'document');
+    $('o-owned').textContent = upper(roughTime(known.documents)) + '. Counted ' + new Date(known.at).toLocaleDateString([], { month: 'long', day: 'numeric' }) + (request.companyDocuments ? ', with those of your company or school' : '') + '.';
+  } else if (all) {
+    $('o-count').textContent = 'Counted after you sign in';
+    $('o-owned').textContent = 'A large account can take several days. Choose documents shows the number and a rough time before you start.';
+  } else {
+    $('o-count').textContent = links ? count(links, 'link') : 'No links yet';
+    $('o-owned').textContent = links ? upper(roughTime(links)) + '.' : 'Paste one or more below, or check All documents I own.';
+  }
 }
 
 // Somebody who has not exported from Onshape yet most likely wants everything. Later the page opens
@@ -89,5 +109,27 @@ function firstChoice() {
 firstChoice();
 
 // Changes by the person arrive here from every option; the scripts call updateOptions() for theirs.
-$('o-more').addEventListener('change', updateOptions);
-$('o-more').addEventListener('input', updateOptions);
+for (const id of ['o-more', 'o-files-card', 'o-pace-card']) {
+  $(id).addEventListener('change', updateOptions);
+  $(id).addEventListener('input', updateOptions);
+}
+
+// The other cards stand beside the first one while More options is open.
+$('o-more').addEventListener('toggle', () => $('page').classList.toggle('options-open', $('o-more').open));
+
+// While the options scroll by on a small window, the band shrinks to its title and Start (style.css).
+// The space it gives up stays below it, so that nothing on the page jumps.
+function shrinkBand() {
+  const band = $('o-band'), scrolled = band.getBoundingClientRect().top <= 0 && window.scrollY > 0;
+  if (scrolled === band.classList.contains('scrolled')) return;
+  band.style.marginBottom = '';
+  const full = band.offsetHeight;
+  band.classList.toggle('scrolled', scrolled);
+  if (scrolled) band.style.marginBottom = 14 + full - band.offsetHeight + 'px';
+}
+window.addEventListener('scroll', shrinkBand, { passive: true });
+window.addEventListener('resize', () => {
+  $('o-band').classList.remove('scrolled');
+  $('o-band').style.marginBottom = '';
+  shrinkBand();
+});
