@@ -620,6 +620,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.state_file = state;
     opts.save_step = save_step;
     opts.assembly_definitions = true;
+    opts.part_properties = true;
     opts.save_drawings = save_drawings;
     opts.drawing_formats = drawing_formats;
     opts.all_workspaces = all_workspaces;

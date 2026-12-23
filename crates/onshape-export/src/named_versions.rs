@@ -554,7 +554,7 @@ impl Saver {
                         (tab.file, tab.size) = (Some(step.path.clone()), step.size);
                         resume::store(list, rows)
                     };
-                    bundle::save_shape(f, &link, mid, &stem, &listing, opts, &mut note)?
+                    bundle::save_shape(f, &link, mid, &stem, &listing, opts, &mut note, &mut None)?
                         .map(|step| step.path)
                 }
                 "ASSEMBLY" => assembly::save_as(f, &link, mid, &stem, &listing, opts)?,

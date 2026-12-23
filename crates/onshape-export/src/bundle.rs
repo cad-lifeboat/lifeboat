@@ -337,6 +337,7 @@ fn measure(f: &Fetcher<'_>, file: &mut std::fs::File) -> Result<(u64, u32), Stri
 /// Saves only the STEP file of a Part Studio. None of its requests is of a kind that takes hours to
 /// come back, so all shapes of an account can be saved before the first history. `note` keeps where
 /// the file goes. `stem`: the name of the file without its extension.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_shape(
     f: &mut Fetcher<'_>,
     link: &Link,
@@ -345,6 +346,7 @@ pub(crate) fn save_shape(
     tab_row: &Value,
     opts: &Options,
     note: &mut dyn FnMut(&resume::StepFile) -> Result<(), String>,
+    listed_parts: &mut Option<String>,
 ) -> Result<Option<resume::StepFile>, String> {
     let did = &link.document_id;
     let eid = tab_row["id"]
@@ -363,6 +365,7 @@ pub(crate) fn save_shape(
             .ok()
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
     });
+    listed_parts.clone_from(&parts);
     if no_parts {
         return Ok(None);
     }

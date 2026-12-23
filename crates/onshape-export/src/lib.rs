@@ -31,6 +31,7 @@ mod links;
 mod name_key;
 mod named_versions;
 pub mod overview;
+mod parts;
 mod run_log;
 mod summary_page;
 mod text;
@@ -224,6 +225,9 @@ pub struct Options {
     /// Also save the list of parts and mates of each assembly, as JSON beside its STEP file. One
     /// more request for each assembly. Only with `save_step`.
     pub assembly_definitions: bool,
+    /// Also save the properties of all parts, and the parts list of each assembly, as CSV files
+    /// that a spreadsheet opens. At most one more request for each tab.
+    pub part_properties: bool,
     /// Save the STEP file of every Part Studio, and everything else that Onshape gives out quickly,
     /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
     /// with `save_step` and `wait_for_allowance`.
@@ -274,6 +278,7 @@ impl Options {
             window_geometry: None,
             save_step: true,
             assembly_definitions: false,
+            part_properties: false,
             shapes_first: false,
             save_drawings: true,
             drawing_formats: DrawingFormats::default(),
@@ -639,6 +644,7 @@ fn export_source(
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
         assembly_definitions: opts.assembly_definitions,
+        part_properties: opts.part_properties,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         drawing_formats: opts.drawing_formats,
@@ -774,6 +780,7 @@ fn export_source(
     f.company_documents = opts.company_documents;
     f.listing = f.own_list;
     let mut about = document_info::Documents::new(opts);
+    let mut lists = parts::Lists::new(opts);
     // What is saved, also for the page written after the run.
     let mut state = resume::State::default();
     let mut empties = resume::Empties::default();
@@ -1357,6 +1364,40 @@ fn export_source(
                     })?;
                     show(true);
                     continue;
+                } else if let Some(item) = found.parts.pop_front() {
+                    if lists.wanted(&item, &state, &shapes)? {
+                        let link = &item.document.link;
+                        f.check()?;
+                        disk::check(&opts.out_dir, free_space, events, false)?;
+                        if link.host != current_host {
+                            f.use_host(&link.host)?;
+                            f.wait_for_sign_in(false)?;
+                            current_host.clone_from(&link.host);
+                        }
+                        let tab_name = item.tab["name"].as_str().unwrap_or("a tab");
+                        events(Event::Step {
+                            text: format!("Saving the part properties of {tab_name}…"),
+                        });
+                        let started = clock.now();
+                        let done = lists.ask(&mut f, &item, &state, &shapes)?;
+                        if let Some(text) = done.note {
+                            events(Event::Step { text });
+                        }
+                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        item_log(
+                            &mut log.borrow_mut(),
+                            clock,
+                            (&link.host, &link.document_id, eid),
+                            done.result,
+                            done.bytes,
+                            started,
+                        )?;
+                    }
+                    if found.parts.is_empty() {
+                        lists.flush(&mut f, &mut layout);
+                    }
+                    show(true);
+                    continue;
                 } else if let Some(item) = found.histories.pop_front() {
                     history = true;
                     if !told_histories {
@@ -1615,6 +1656,8 @@ fn export_source(
                         .get(&link.host, &link.document_id, eid, &mid)
                         .is_some();
                     let mut waited_for_limit = false;
+                    // The list of parts that comes with the shape.
+                    let mut listed = None;
                     let result = loop {
                         if known {
                             break Ok(false);
@@ -1637,7 +1680,16 @@ fn export_source(
                                     workspace,
                                     tab["name"].as_str().unwrap_or("Part Studio"),
                                 );
-                                bundle::save_shape(&mut f, &link, &mid, &stem, &tab, &at, &mut note)
+                                bundle::save_shape(
+                                    &mut f,
+                                    &link,
+                                    &mid,
+                                    &stem,
+                                    &tab,
+                                    &at,
+                                    &mut note,
+                                    &mut listed,
+                                )
                             });
                         let e = match result {
                             Ok(step) => {
@@ -1698,6 +1750,22 @@ fn export_source(
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
+                    if opts.part_properties && result.is_ok() {
+                        let document = Document {
+                            link: link.clone(),
+                            mid: mid.clone(),
+                            name: name.clone(),
+                            workspace: workspace.map(str::to_owned),
+                        };
+                        let item = Item {
+                            document,
+                            tab: tab.clone(),
+                        };
+                        if let Some(text) = &listed {
+                            lists.note_shape(&item, text, &state, &shapes)?;
+                        }
+                        found.parts.push_back(item);
+                    }
                     if result.is_ok() {
                         about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
                     }
@@ -2104,6 +2172,21 @@ fn export_source(
                         tab: tab.clone(),
                     });
                 }
+                if opts.part_properties
+                    && counted.is_some()
+                    && (tab["elementType"] == "PARTSTUDIO" || tab["elementType"] == "ASSEMBLY")
+                {
+                    let document = Document {
+                        link: link.clone(),
+                        mid: mid.clone(),
+                        name: name.clone(),
+                        workspace: workspace.map(str::to_owned),
+                    };
+                    found.parts.push_back(Item {
+                        document,
+                        tab: tab.clone(),
+                    });
+                }
                 if counted.is_some() && drawing::is_drawing(&tab) {
                     // The other formats get the name of the PDF.
                     let pdf = state
@@ -2148,6 +2231,7 @@ fn export_source(
     })();
     // Also after a run that ended early: what it saved is in the files. No requests.
     about.flush(&mut f);
+    lists.flush(&mut f, &mut layout);
     layout.tidy();
     summary.stopped = cancel.load(Ordering::Relaxed);
     if run.is_ok() && summary.halted.is_none() && !summary.stopped {
@@ -2331,6 +2415,8 @@ struct Found {
     failed_shapes: VecDeque<Item>,
     /// Saved assemblies whose list of parts may be missing: before the first history.
     definitions: VecDeque<Item>,
+    /// Saved tabs whose part properties may be missing: before the first history.
+    parts: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
     /// Tabs to export, finished ones included.
@@ -2605,6 +2691,7 @@ fn item_log(
     let result = if result.starts_with("summary ")
         || matches!(result, "saved" | "shape" | "empty" | "skipped" | "renamed")
         || matches!(result, "definition" | "no definition" | "definition later")
+        || matches!(result, "parts list" | "no parts list" | "parts list later")
     {
         result
     } else {
@@ -2941,6 +3028,8 @@ mod together_tests;
 
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod parts_tests;
 
 #[cfg(test)]
 mod all_documents_tests;

@@ -147,6 +147,7 @@ impl Exporter for Library {
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
         options.assembly_definitions = true;
+        options.part_properties = true;
         options.save_drawings = request.drawings;
         options.drawing_formats = onshape_export::DrawingFormats {
             dwg: request.drawing_dwg,

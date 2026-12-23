@@ -65,6 +65,7 @@ fn own_names(opts: &Options) -> Vec<String> {
         ".empty",
         ".folders",
         ".lock",
+        ".parts",
         ".recent",
         ".shapes",
     ]
@@ -248,6 +249,7 @@ mod own_names_tests {
             ".limits",
             ".lock",
             ".names",
+            ".parts",
             ".recent",
             ".rename",
             ".shapes",
