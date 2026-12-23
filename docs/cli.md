@@ -11,10 +11,10 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--links-file FILE` | Reads the links from a file, one per line. |
 | `--all` | Exports every document the signed-in account owns, instead of links. |
 | `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
-| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. |
+| `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
-| `--no-step` | Leaves out the separate STEP copies and assemblies. |
+| `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |

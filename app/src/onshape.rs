@@ -124,6 +124,7 @@ impl Exporter for Library {
         }
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.assembly_definitions = true;
         options.save_drawings = request.drawings;
         options.all_workspaces = request.all_workspaces;
         options.wait_for_allowance = request.wait_for_allowance;

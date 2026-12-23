@@ -14,6 +14,7 @@ use std::{
 mod assembly;
 mod browser;
 mod bundle;
+mod definitions;
 mod disk;
 mod documents;
 mod drawing;
@@ -182,6 +183,9 @@ pub struct Options {
     pub hold_file: Option<PathBuf>,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
+    /// Also save the list of parts and mates of each assembly, as JSON beside its STEP file. One
+    /// more request for each assembly. Only with `save_step`.
+    pub assembly_definitions: bool,
     /// Save the STEP file of every Part Studio, and everything else that Onshape gives out quickly,
     /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
     /// with `save_step` and `wait_for_allowance`.
@@ -209,6 +213,7 @@ impl Options {
             hold_file: None,
             window_geometry: None,
             save_step: true,
+            assembly_definitions: false,
             shapes_first: false,
             save_drawings: true,
             all_workspaces: false,
@@ -556,6 +561,7 @@ fn export_source(
         hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
+        assembly_definitions: opts.assembly_definitions,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
@@ -671,6 +677,7 @@ fn export_source(
         resume::recover(&opts.out_dir, &mut state);
         let mut empties = resume::Empties::load(opts.state_file.as_deref());
         let mut shapes = resume::Shapes::load(opts.state_file.as_deref());
+        let mut definitions = definitions::Definitions::load(opts.state_file.as_deref());
         let mut told_histories = false;
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
@@ -1090,6 +1097,40 @@ fn export_source(
                 } else if let Some(item) = found.failed_shapes.pop_front() {
                     second_try = true;
                     item
+                } else if let Some(item) = found.definitions.pop_front() {
+                    let Some(step) = definitions.wanted(&item, &state) else {
+                        continue;
+                    };
+                    let link = &item.document.link;
+                    f.check()?;
+                    disk::check(&opts.out_dir, free_space, events, false)?;
+                    if link.host != current_host {
+                        f.use_host(&link.host)?;
+                        f.wait_for_sign_in(false)?;
+                        current_host.clone_from(&link.host);
+                    }
+                    let tab_name = item.tab["name"].as_str().unwrap_or("the assembly");
+                    events(Event::Step {
+                        text: format!("Saving the list of parts of {tab_name}…"),
+                    });
+                    let started = clock.now();
+                    let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts)?;
+                    if let Some(done) = done {
+                        if let Some(text) = done.note {
+                            events(Event::Step { text });
+                        }
+                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        item_log(
+                            &mut log.borrow_mut(),
+                            clock,
+                            (&link.host, &link.document_id, eid),
+                            done.result,
+                            done.bytes,
+                            started,
+                        )?;
+                    }
+                    show(true);
+                    continue;
                 } else if let Some(item) = found.histories.pop_front() {
                     history = true;
                     if !told_histories {
@@ -1760,6 +1801,22 @@ fn export_source(
                         }
                     }
                 }
+                // An assembly with its STEP file, also one saved by an earlier version.
+                if opts.assembly_definitions
+                    && counted.is_some()
+                    && tab["elementType"] == "ASSEMBLY"
+                {
+                    let document = Document {
+                        link: link.clone(),
+                        mid: mid.clone(),
+                        name: name.clone(),
+                        workspace: workspace.map(str::to_owned),
+                    };
+                    found.definitions.push_back(Item {
+                        document,
+                        tab: tab.clone(),
+                    });
+                }
                 if let Some(counted) = counted {
                     let document = Document {
                         link: link.clone(),
@@ -1954,6 +2011,8 @@ struct Found {
     workspace_drawings: VecDeque<Item>,
     /// Part Studios whose shape was not saved at the first try: before the first history.
     failed_shapes: VecDeque<Item>,
+    /// Saved assemblies whose list of parts may be missing: before the first history.
+    definitions: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
     /// Tabs to export, finished ones included.
@@ -2227,6 +2286,7 @@ fn item_log(
     // and fixed states.
     let result = if result.starts_with("summary ")
         || matches!(result, "saved" | "shape" | "empty" | "skipped" | "renamed")
+        || matches!(result, "definition" | "no definition" | "definition later")
     {
         result
     } else {
@@ -2554,6 +2614,9 @@ mod hosts_tests;
 
 #[cfg(test)]
 mod empty_assembly_tests;
+
+#[cfg(test)]
+mod definitions_tests;
 
 #[cfg(test)]
 mod all_documents_tests;

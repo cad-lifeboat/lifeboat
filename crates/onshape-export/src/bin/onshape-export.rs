@@ -473,6 +473,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     );
     opts.state_file = state;
     opts.save_step = save_step;
+    opts.assembly_definitions = true;
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
     opts.wait_for_allowance = wait_for_allowance;
