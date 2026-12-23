@@ -64,8 +64,10 @@ function limitWords(view) {
   return 'Onshape lets us ' + limitOf(limit.kind)[1](limit.highest) + ', then it needs a break' + longest + '.';
 }
 
-function renderLimits(limits, now = Date.now()) {
+function renderLimits(limits, view, now = Date.now()) {
   const known = limits.filter(l => l.waiting || l.left != null);
+  const nextTry = view.state === 'waiting' && view.wait.kind === 'onshape' && !isNaN(new Date(view.wait.until || NaN)) ? view.wait.until : null;
+  const waitingFor = known.filter(l => l.waiting).length;
   const used = known.filter(l => l.waiting || !l.left || !l.highest || l.left < l.highest);
   const share = l => l.waiting || !l.left ? 0 : l.highest ? l.left / l.highest : 1;
   used.sort((a, b) => share(a) - share(b));
@@ -81,7 +83,9 @@ function renderLimits(limits, now = Date.now()) {
       meter.append(fill);
       row.append(meter);
     }
-    const back = l.back_at ? (empty ? 'Back' : 'More') + (l.back_at > now ? ' at about ' + waitUntil(l.back_at) : ' any minute now') : empty ? 'Back later; not known when yet' : '';
+    // The next try at the top and the time here are the same one.
+    const next = l.waiting && nextTry && (!l.back_at || waitingFor === 1) ? 'Next try at ' + waitUntil(nextTry) : '';
+    const back = next ? next : l.back_at ? (empty ? 'Back' : 'More') + (l.back_at > now ? ' at about ' + waitUntil(l.back_at) : ' any minute now') : empty ? 'Back later; not known when yet' : '';
     if (back) row.append(runNode('span', 'back', back));
     return row;
   }));
@@ -193,7 +197,10 @@ function rightNow(view, now, at) {
   const busy = now && !now.answered && !now.retry_at;
   if (view.state === 'paused' && !busy) return 'Paused by you' + (view.pausedAt ? ' since ' + waitUntil(view.pausedAt) + ', ' + running(view.pausedAt, at) + ' so far' : '');
   if (view.step === 'check') return 'Reading the saved files on this computer' + (view.check ? ': tab ' + view.check.n + ' of ' + view.check.total : '');
-  if (!now) return view.step === 'sign_in' ? 'Opening the browser window' : 'Getting ready';
+  if (!now) {
+    const name = view.part?.name || view.document?.name;
+    return view.step === 'sign_in' ? 'Opening the browser window' : view.step === 'save' && name ? 'Saving ' + name : 'Getting ready';
+  }
   // `attempt` is the try that runs or just failed; the next one is told.
   const next = now.attempts > now.attempt ? ' (try ' + (now.attempt + 1) + ' of ' + now.attempts + ')' : '';
   const inTime = until => { const s = Math.ceil((until - at) / 1000); return s > 0 ? 'in ' + span(s) : 'now'; };
@@ -217,6 +224,7 @@ function setText(id, text) { if ($(id).textContent !== text) $(id).textContent =
 function renderSeconds(at = Date.now()) {
   const view = shownRun();
   if (!view) return;
+  fitList(); // The window may have changed its size.
   const doing = rightNow(view, runNow, at);
   $('r-right-now').hidden = !doing;
   setText('r-doing', doing);
@@ -333,6 +341,18 @@ function followList() {
   $('r-follow').hidden = listFollows || !row || !!row.hidden;
 }
 
+// As many whole rows as there is room for: the last one is never cut through.
+let listRoom = '';
+function fitList() {
+  const list = $('r-list'), first = listRows.find(r => !r.row.hidden)?.row;
+  const room = [$('r-all').clientHeight, list.offsetTop, listRows.length, first?.offsetHeight].join('/');
+  if (!first?.offsetHeight || room === listRoom) return;
+  list.style.maxHeight = '';
+  const height = list.clientHeight;
+  if (list.scrollHeight > height) list.style.maxHeight = Math.max(1, Math.floor(height / first.offsetHeight)) * first.offsetHeight + 'px';
+  listRoom = [$('r-all').clientHeight, list.offsetTop, listRows.length, first.offsetHeight].join('/');
+}
+
 function renderList(view) {
   const documents = view.documents || [];
   const failed = documents.filter(d => d.state === 'failed').length;
@@ -353,6 +373,7 @@ function renderList(view) {
     const hide = !!only && r.state !== 'failed';
     if (r.row.hidden !== hide) r.row.hidden = hide;
   }
+  fitList();
   followList();
 }
 
@@ -408,7 +429,7 @@ function renderRun(view) {
   $('r-open').hidden = signIn;
   if (!signIn) $('r-browser-hint').hidden = true;
   renderHistory(view.history || []);
-  renderLimits(ended ? [] : view.limits || []);
+  renderLimits(ended ? [] : view.limits || [], view);
 
   const at = view.document;
   const counting = view.step === 'count';
@@ -427,11 +448,16 @@ function renderRun(view) {
   // The bar moves only by what is saved, and shows nothing while the documents are still being looked for.
   const saved = view.saved + view.skipped;
   $('r-all').querySelector('.progress').hidden = counting || view.step === 'sign_in' || !total;
-  // In the first round the bar is that of the shapes; the documents are complete only after the second.
   const shapes = !ended && view.shapes;
   const first = shapes && !shapes.done;
-  const far = first ? shapes.saved : saved;
-  if (total) setProgress($('r-all'), far, total, Math.floor(100 * far / total) + (first ? '% of the shapes saved' : '% saved'));
+  // Both are shown while there are two rounds, and 100% only when nothing is missing.
+  const percent = n => (n >= total ? 100 : Math.min(99, Math.round(100 * n / total))) + '%';
+  $('r-all').classList.toggle('two', !!shapes);
+  $('r-all-history').hidden = !shapes || $('r-all').querySelector('.progress').hidden;
+  if (total && shapes) {
+    setProgress($('r-all'), shapes.saved, total, 'Shapes ' + percent(shapes.saved));
+    setProgress($('r-all-history'), saved, total, 'Histories ' + percent(saved));
+  } else if (total) setProgress($('r-all'), saved, total, percent(saved) + ' saved');
   const count = n => n + ' of ' + total + ' saved';
   setText('r-saved', count(saved));
   setText('r-saved-name', shapes ? 'History' : 'Complete');
