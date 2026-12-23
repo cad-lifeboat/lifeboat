@@ -1,0 +1,1 @@
+- You can now check a copy of your backup on another drive or computer with `onshape-export --verify`. It does the same check as **Check a saved backup** in the app, so it also finds a bundle whose contents changed. And an export into a copied folder goes on from where it was: files that are there are not fetched again, and the first folder is not changed.

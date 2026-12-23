@@ -199,7 +199,7 @@ documents and tabs**, as its first line says: keep it on the computer. `lifeboat
 ## The check at the end
 
 When every document is through, and you have not stopped the export, it checks the files of the tabs it saved
-or found already saved, with the rules of `--verify` below. It reads only files on your computer. A tab with a
+or found already saved, with the rules of `--verify` below (but without the checksums inside bundles). It reads only files on your computer. A tab with a
 missing or damaged file is taken out of the saved progress and exported once more, with the usual waits and
 limits. If its file is still not right, the tab is listed as a failure. No file is deleted: a damaged one stays,
 and the new copy gets a number added to its name. A missing STEP file beside a good `.onshape-bundle` is written
@@ -208,13 +208,13 @@ again from the bundle, without asking Onshape.
 ## Checking a folder
 
 `onshape-export --verify DIR [--state FILE] [--json]` reads the state file (by default the app's
-`.onshape-export-state.json` inside `DIR`) and checks every file it records, without changing anything
-or opening a browser:
-
+`.onshape-export-state.json` inside `DIR`) and the lists beside it, and checks every file they name, without
+changing anything or opening a browser. It is the same check as the app's **Check a saved backup**, so both say the
+same about the same folder:
 - each `.onshape-bundle` has an intact end record and zip directory;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
 - each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
-- no recorded file is missing;
+- no listed file is missing;
 - each bundle, assembly STEP file, drawing PDF, and uploaded file has the same size as when it was saved. So does each
   DWG, DXF, or ZIP file of a drawing; its size is the only check.
   This is the only check for uploaded files (PDFs, images, and so on), whatever their name says, and for the `.fs` and
@@ -232,10 +232,16 @@ If an export was interrupted while renaming a saved pair, a `.rename` plan sits 
 calling it missing, and sets `rename_pending` to `true` (in plain mode it prints one sentence on
 stderr). Run the export again to finish the rename. A damaged plan is ignored.
 
-The app's **Check a saved backup** uses the same checks. It also compares the contents of each bundle with their
-checksums, checks the files in the chosen folder also when that folder was moved or copied, and works without a
-state file. It finds files in the folders that `<state>.folders` lists, and also asks for the document files to be
-there.
+The files are looked up in `DIR` and in the folders that `<state>.folders` lists. This works for a folder that was
+moved or copied to another drive or computer too. A file outside of `DIR` is never taken for one of the backup: not a path
+that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
+compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
+
+The app's check also works without a state file. The command does not.
+
+An export into a moved or copied folder goes on from where it was, when the state file is in that folder. It first
+makes the lists beside the state file name the files in this folder. Files that are there are not fetched again, a
+file that did not come along is, and nothing in the first folder is changed.
 
 ## JSON output
 

@@ -283,6 +283,47 @@ fn failed_downloads_leave_nothing_and_are_fetched_next_time() {
 }
 
 #[test]
+fn a_copied_folder_goes_on_without_a_download() {
+    let (first, copy) = (tests::dir(), tests::dir());
+    let files = || {
+        vec![
+            ("part.step", Answer::Bytes(b"a step".to_vec())),
+            ("manual.pdf", Answer::Bytes(b"manual".to_vec())),
+        ]
+    };
+    let mut server = Server::new(files());
+    run(&[link()], &options(&first), &mut server);
+    for name in saved_names(&first)
+        .iter()
+        .map(String::as_str)
+        .chain(["state.json"])
+    {
+        std::fs::copy(first.join(name), copy.join(name)).unwrap();
+    }
+    let kept = std::fs::read(first.join("state.json")).unwrap();
+    let mut server = Server::new(files());
+    let (summary, _) = run(&[link()], &options(&copy), &mut server);
+    assert_eq!((summary.saved, summary.skipped, summary.failed), (0, 2, 0));
+    assert!(server.downloads.is_empty());
+    // The list names the files of the copy now, and nothing in the first folder changed.
+    for record in resume::load(Some(&copy.join("state.json"))).unwrap().iter() {
+        // Windows knows two forms of a path.
+        assert!(below_folder(&record.path, &copy).is_some_and(|name| !name.contains('/')));
+    }
+    assert_eq!(std::fs::read(first.join("state.json")).unwrap(), kept);
+    assert_eq!(saved_names(&first), ["manual.pdf", "part.step"]);
+    // A file that did not come along is fetched into the copy, though the first folder has it.
+    std::fs::remove_file(copy.join("manual.pdf")).unwrap();
+    std::fs::write(copy.join("state.json"), &kept).unwrap();
+    let (summary, _) = run(&[link()], &options(&copy), &mut server);
+    assert_eq!((summary.saved, summary.skipped), (1, 1));
+    assert_eq!(server.downloads.len(), 1);
+    assert_eq!(std::fs::read(copy.join("manual.pdf")).unwrap(), b"manual");
+    std::fs::remove_dir_all(first).unwrap();
+    std::fs::remove_dir_all(copy).unwrap();
+}
+
+#[test]
 fn verify_checks_size_but_never_the_contents_of_uploaded_files() {
     let out = tests::dir();
     let opts = options(&out);
