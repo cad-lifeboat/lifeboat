@@ -3,6 +3,7 @@
 pub mod fusion;
 pub mod fusion_failures;
 pub mod jobs;
+pub mod schedule;
 pub mod version;
 
 /// A remembered output must still exist: recreating it could write onto a mount point

@@ -18,6 +18,31 @@
         <span id="unfinished-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
     </div>
+    <!-- "Keep this backup up to date": offered after an export of all documents, and its dates. -->
+    <div id="backup" class="panel info" role="region" aria-label="Backup" hidden>
+      <div id="backup-offer" hidden>
+        <p><b>Keep this backup up to date.</b> CAD Lifeboat saves what is new or changed into the same folder with the same options. It must be running for that, so it opens when you log in.</p>
+        <div class="actions">
+          <label for="backup-every">How often</label>
+          <select id="backup-every">
+            <option value="day">Every day</option>
+            <option value="week" selected>Every week</option>
+            <option value="month">Every month</option>
+          </select>
+          <button id="backup-on" type="button">Keep it up to date</button>
+          <button id="backup-not-now" type="button">Not now</button>
+        </div>
+      </div>
+      <div id="backup-on-state" hidden>
+        <p id="backup-text" role="status" aria-live="polite" aria-atomic="true" style="white-space: pre-line"></p>
+        <div class="actions">
+          <button id="backup-now" type="button" aria-describedby="backup-text">Back up now</button>
+          <button id="backup-off" type="button" aria-describedby="backup-text">Switch off</button>
+        </div>
+      </div>
+      <p id="backup-damaged" role="status" hidden>The backup settings could not be read, so the backup is off. To switch it on again, finish an export of all documents you own.</p>
+      <span id="backup-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+    </div>
     <!-- Home -->
     <section id="home" class="screen">
       <header class="brand">
@@ -348,5 +373,6 @@
   <script src="run.js"></script>
   <script src="choose.js"></script>
   <script src="check.js"></script>
+  <script src="backup.js"></script>
 </body>
 </html>

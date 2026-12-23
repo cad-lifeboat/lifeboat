@@ -1,6 +1,7 @@
 // No console window behind the app on Windows (release builds).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod check;
 mod onshape;
 mod unattended;
@@ -295,9 +296,14 @@ fn main() {
             onshape::onshape_forget_sign_in,
             check::onshape_check,
             check::onshape_check_stop,
+            backup::backup_status,
+            backup::backup_on,
+            backup::backup_off,
+            backup::backup_now,
         ])
         .setup(|app| {
             onshape::start_job_watcher(app.handle().clone());
+            backup::start_timer(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -1,0 +1,173 @@
+//! "Keep this backup up to date": once the date has come and the app runs, all documents are
+//! exported again into the same folder with the same options. The dates are in
+//! `lifeboat_core::schedule`; the export itself is the window's own, so only changed and new
+//! documents are fetched.
+use crate::{onshape, unattended};
+use lifeboat_core::jobs::{self, Request};
+use lifeboat_core::schedule::{self, Backup, Every, Last, Outcome, Stored};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Manager};
+
+/// The window, the timer, and the end of an export all change the settings.
+static SETTINGS: Mutex<()> = Mutex::new(());
+
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app.path().app_data_dir().map_err(|e| e.to_string())
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Change the backup that is switched on, and save it when `change` says so. None when off.
+fn update(dir: &Path, change: impl FnOnce(&mut Backup) -> bool) -> Option<Backup> {
+    let _settings = SETTINGS.lock().unwrap();
+    let Stored::On(mut backup) = schedule::load(dir) else {
+        return None;
+    };
+    if change(&mut backup) {
+        let _ = schedule::save(dir, &backup);
+    }
+    Some(backup)
+}
+
+/// An export started. It is the backup when it saves all documents into the backup's folder.
+pub fn began(dir: &Path, request: &Request) {
+    update(dir, |backup| {
+        let covers = backup.covers(request);
+        if covers {
+            backup.begin(now());
+        }
+        covers
+    });
+}
+
+/// An export ended.
+pub fn ended(dir: &Path, request: &Request, outcome: Outcome) {
+    update(dir, |backup| {
+        let covers = backup.covers(request);
+        if covers {
+            backup.note(outcome, now());
+        }
+        covers
+    });
+}
+
+/// What the window shows.
+#[derive(Serialize)]
+pub struct View {
+    /// `off`, `on`, or `damaged`: the settings cannot be read, so the backup is off.
+    state: &'static str,
+    every: Option<Every>,
+    /// Seconds since 1970; the window shows them in the person's time zone.
+    next: Option<u64>,
+    last: Option<Last>,
+    output_dir: Option<String>,
+    folder_missing: bool,
+    /// The export that just finished is one of this backup, so there is nothing to offer.
+    covers_finished: bool,
+}
+
+#[tauri::command]
+pub fn backup_status(app: AppHandle) -> Result<View, String> {
+    let dir = data_dir(&app)?;
+    let backup = update(&dir, |backup| backup.correct(now()));
+    let state = match &backup {
+        Some(_) => "on",
+        None if schedule::load(&dir) == Stored::Damaged => "damaged",
+        None => "off",
+    };
+    let covers_finished = onshape::finished_export(&app)
+        .zip(backup.as_ref())
+        .is_some_and(|((request, _), backup)| backup.covers(&request));
+    Ok(View {
+        covers_finished,
+        state,
+        every: backup.as_ref().map(|b| b.every),
+        next: backup.as_ref().map(|b| b.next),
+        last: backup.as_ref().and_then(|b| b.last),
+        folder_missing: backup.as_ref().is_some_and(|b| !b.output_dir.is_dir()),
+        output_dir: backup.map(|b| b.output_dir.display().to_string()),
+    })
+}
+
+/// Keep the export that just finished up to date.
+#[tauri::command]
+pub fn backup_on(app: AppHandle, every: Every) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let backup = onshape::finished_export(&app)
+        .and_then(|(request, outcome)| Backup::after(&request, every, outcome, now()))
+        .ok_or("Finish an export of all documents you own first.")?;
+    {
+        let _settings = SETTINGS.lock().unwrap();
+        schedule::save(&dir, &backup)
+            .map_err(|e| format!("The backup could not be switched on. ({e})"))?;
+    }
+    unattended::update_login(&dir);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn backup_off(app: AppHandle) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    {
+        let _settings = SETTINGS.lock().unwrap();
+        schedule::remove(&dir)
+            .map_err(|e| format!("The backup could not be switched off. ({e})"))?;
+    }
+    unattended::update_login(&dir);
+    Ok(())
+}
+
+/// The person is there: the browser window is shown, so they can sign in.
+#[tauri::command]
+pub fn backup_now(app: AppHandle) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    let Stored::On(backup) = schedule::load(&dir) else {
+        return Err("The backup is switched off.".into());
+    };
+    onshape::start_export(&app, backup.request(), false, true)
+}
+
+/// Looks every 30 seconds whether the backup is due. The wall clock is read each time, so a date
+/// that passed while the computer slept is seen after it wakes.
+pub fn start_timer(app: AppHandle) {
+    if let Ok(dir) = data_dir(&app) {
+        // The app may have moved since it was switched on, and damaged settings mean off.
+        if schedule::load(&dir) != Stored::Off {
+            unattended::update_login(&dir);
+        }
+    }
+    std::thread::spawn(move || {
+        // First the window goes on with an export that was running when the app closed.
+        std::thread::sleep(Duration::from_secs(60));
+        while !onshape::quitting(&app) {
+            start_when_due(&app);
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    });
+}
+
+fn start_when_due(app: &AppHandle) {
+    let Ok(dir) = data_dir(app) else {
+        return;
+    };
+    let Some(backup) = update(&dir, |backup| backup.correct(now())) else {
+        return;
+    };
+    // An unfinished export goes first, and so does a job of another program.
+    let waiting_job =
+        lifeboat_core::fusion::home_dir().is_some_and(|home| !jobs::pending(&home).is_empty());
+    if !backup.due(now()) || waiting_job || unattended::unfinished(&dir).is_some() {
+        return;
+    }
+    // Refused while another export runs, or while the folder's drive is not there. The date stays
+    // due, so the next look tries again.
+    let _ = onshape::start_export(app, backup.request(), true, true);
+}
