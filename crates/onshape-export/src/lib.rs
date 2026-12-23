@@ -15,6 +15,7 @@ mod assembly;
 mod browser;
 mod bundle;
 mod disk;
+mod document_info;
 mod documents;
 mod drawing;
 mod fetch;
@@ -192,6 +193,9 @@ pub struct Options {
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
     pub all_workspaces: bool,
+    /// Save what each document is (name, versions, tabs, and more) in a small file of its own.
+    /// Costs up to two requests for each new or changed document.
+    pub document_info: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -212,6 +216,7 @@ impl Options {
             shapes_first: false,
             save_drawings: true,
             all_workspaces: false,
+            document_info: false,
             browser_cleanup: None,
         }
     }
@@ -559,6 +564,7 @@ fn export_source(
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
+        document_info: opts.document_info,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -657,6 +663,7 @@ fn export_source(
     f.hold_file = opts.hold_file.clone();
     f.own_list = matches!(source, Source::Owned(_));
     f.listing = f.own_list;
+    let mut about = document_info::Documents::new(opts);
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -722,6 +729,7 @@ fn export_source(
                 // After the default workspace of every document.
                 let mut others = Vec::new();
                 for document in list.documents {
+                    about.keep(&document.id, &document.entry);
                     if opts.all_workspaces {
                         others.push(Look::ForWorkspaces {
                             document: document.id.clone(),
@@ -830,6 +838,21 @@ fn export_source(
                 if let Some(document) = edited.take() {
                     match list_elements(&mut f, &document.link, &document.mid) {
                         Ok(tabs) => {
+                            let local = document_info::Local {
+                                state: &state,
+                                shapes: &shapes,
+                                empties: &empties,
+                            };
+                            about.add_tabs(
+                                &local,
+                                &document_info::Seen {
+                                    link: &document.link,
+                                    mid: &document.mid,
+                                    name: &document.name,
+                                    workspace: document.workspace.as_deref(),
+                                    tabs: &tabs,
+                                },
+                            );
                             found.add(&document, tabs, opts, events, &mut summary.not_saved)
                         }
                         Err(e) => {
@@ -982,17 +1005,19 @@ fn export_source(
                             return Err(reason.clone());
                         }
                         let mid = current_revision(&mut f, &link)?;
+                        // The answer about the document, when this had to ask for its name.
+                        let mut answer = Value::Null;
                         let name = match known_name {
                             Some(name) => name,
-                            None => f.json(
-                                "GET",
-                                &format!("/documents/{}", link.document_id),
-                                "",
-                                None,
-                            )?["name"]
-                                .as_str()
-                                .unwrap_or("onshape")
-                                .to_owned(),
+                            None => {
+                                answer = f.json(
+                                    "GET",
+                                    &format!("/documents/{}", link.document_id),
+                                    "",
+                                    None,
+                                )?;
+                                answer["name"].as_str().unwrap_or("onshape").to_owned()
+                            }
                         };
                         let tabs = list_elements(&mut f, &link, &mid)?;
                         if !opts.save_drawings
@@ -1001,16 +1026,29 @@ fn export_source(
                         {
                             return Err("The selected tab is a drawing, and saving drawings is turned off. Turn it on, or copy a link to a Part Studio, assembly, or uploaded file tab.".into());
                         }
-                        Ok((mid, name, tabs))
+                        Ok((mid, name, tabs, answer))
                     })();
                     match listed {
-                        Ok((mid, name, tabs)) => {
+                        Ok((mid, name, tabs, answer)) => {
                             if workspace.is_some() {
                                 refused_workspaces.clear();
                             } else {
                                 refused_documents.clear();
                             }
                             revisions.insert(document_key(&link), (mid.clone(), waits));
+                            let local = document_info::Local {
+                                state: &state,
+                                shapes: &shapes,
+                                empties: &empties,
+                            };
+                            let seen = document_info::Seen {
+                                link: &link,
+                                mid: &mid,
+                                name: &name,
+                                workspace: workspace.as_deref(),
+                                tabs: &tabs,
+                            };
+                            about.look(&mut f, &local, &seen, answer)?;
                             let document = Document {
                                 link,
                                 mid,
@@ -1094,6 +1132,7 @@ fn export_source(
                     history = true;
                     if !told_histories {
                         told_histories = true;
+                        about.flush(&mut f);
                         report.borrow_mut().histories(clock.monotonic());
                         show(false);
                         events(Event::Step {
@@ -1208,6 +1247,8 @@ fn export_source(
                             "A saved file was damaged, also after saving it again."
                         };
                         not_repaired += 1;
+                        let mark = document_info::Mark::Failed(reason.into());
+                        about.mark(link, &item.document.mid, eid, mark);
                         summary.failed += 1;
                         summary.record_failure(reason);
                         report
@@ -1403,6 +1444,9 @@ fn export_source(
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
+                    if result.is_ok() {
+                        about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
+                    }
                     report.borrow_mut().shape_done(
                         place,
                         &shown_tab(&link, eid),
@@ -1471,6 +1515,8 @@ fn export_source(
                             summary.record_failure(&e);
                             name_failure(&mut log.borrow_mut(), events, names, &e);
                             report.borrow_mut().item_done(Err(&e), clock.monotonic());
+                            let mark = document_info::Mark::Failed(e.clone());
+                            about.mark(&link, &listed_mid, eid, mark);
                             events(Event::Error { plain: e });
                             continue;
                         }
@@ -1514,6 +1560,7 @@ fn export_source(
                         started,
                     )?;
                     summary.skipped += 1;
+                    about.mark(&link, &listed_mid, eid, document_info::Mark::Empty);
                     refused_items.clear();
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
                 } else {
@@ -1635,6 +1682,7 @@ fn export_source(
                     match result {
                         Ok(None) => {
                             empties.add(&link.host, &link.document_id, eid, &mid)?;
+                            about.mark(&link, &listed_mid, eid, document_info::Mark::Empty);
                             found.settle(&link, eid, &listed_mid, Some(&mid));
                             own_limits = 0;
                             // Done, with nothing to write.
@@ -1747,6 +1795,8 @@ fn export_source(
                             summary.record_failure(&e);
                             report.borrow_mut().item_done(Err(&e), clock.monotonic());
                             name_failure(&mut log.borrow_mut(), events, names, &e);
+                            let mark = document_info::Mark::Failed(e.clone());
+                            about.mark(&link, &listed_mid, eid, mark);
                             let reason = refusal_reason(&tab, &e);
                             if refused_items.stops_run(&mut f, &e, &reason)? {
                                 let plain = refused_text(&e);
@@ -1761,6 +1811,7 @@ fn export_source(
                     }
                 }
                 if let Some(counted) = counted {
+                    about.mark(&link, &listed_mid, eid, document_info::Mark::Saved);
                     let document = Document {
                         link: link.clone(),
                         mid: mid.clone(),
@@ -1782,6 +1833,8 @@ fn export_source(
         }
         Ok(())
     })();
+    // Also after a run that ended early: what it saved is in the files. No requests.
+    about.flush(&mut f);
     summary.stopped = cancel.load(Ordering::Relaxed);
     if run.is_ok() && summary.halted.is_none() && !summary.stopped {
         report.borrow_mut().finish();
@@ -2552,6 +2605,8 @@ mod tests;
 #[cfg(test)]
 mod hosts_tests;
 
+#[cfg(test)]
+mod document_info_tests;
 #[cfg(test)]
 mod empty_assembly_tests;
 

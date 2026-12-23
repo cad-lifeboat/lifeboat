@@ -6,6 +6,8 @@ fields in a supported schema. Additive optional fields may keep this identifier;
 removing fields, changing types or meanings, or changing required layout needs a
 new schema identifier. This is the compatibility policy for future changes.
 
+An export also saves one file about each document, beside the bundles: see [the file about each document](document-file.md).
+
 ## Archive layout
 
 Entries use UTF-8 names and ZIP method 0 (stored, without compression). There

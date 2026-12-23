@@ -126,6 +126,7 @@ impl Exporter for Library {
         options.save_step = request.step;
         options.save_drawings = request.drawings;
         options.all_workspaces = request.all_workspaces;
+        options.document_info = true;
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);

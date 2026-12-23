@@ -21,6 +21,7 @@ Beside the state file, at the same path plus a suffix:
 | `<state>.rename` | The rename journal. It exists only while a rename is in progress or was interrupted. See below. |
 | `<state>.limits` | What was seen of Onshape's limits: for each kind of request the numbers left, the planned next look, and how long waits took. It holds no names. Written only once a kind falls below half. Safe to delete: the next run learns again. |
 | `<state>.shapes` | Part Studios of which only the STEP file is saved so far, with its path, size, and checksum. Used by an export that saves all shapes before the first history. A tab in the state file itself is always complete. Safe to delete: those STEP files are then asked for again and saved under a new name. |
+| `<state>.documents` | The [document files](document-file.md) that the export wrote: for each, its document, file name, and checksum. Safe to delete: those documents are then asked about again, and new files get new names. |
 | `<state>.recent` | The last 20 lines of "What happened", so that the window still shows them after a restart. It holds names of tabs. Safe to delete. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 

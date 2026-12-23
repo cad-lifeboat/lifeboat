@@ -60,7 +60,8 @@ assembly, drawing, or uploaded file tab selects just that tab. Remove the `/e/â€
 Or check **All documents I own** to export every document your account owns on `cad.onshape.com`, folders included. The
 workspace Onshape opens by default is saved of each document. Check **Also save the other workspaces of each document** to
 save its other workspaces (branches) too. That costs one more request for each document, two for each other workspace, and
-what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted. The app
+what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
+Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
 starts as soon as it has counted your documents. A large account can take several days of
 Onshape's daily allowance.
 
