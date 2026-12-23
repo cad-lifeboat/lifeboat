@@ -13,7 +13,8 @@ function checkName(bad) {
   const base = bad.file.split(/[\\/]/).pop();
   const stem = base.replace(/\.(onshape-bundle|step|pdf)$/i, '');
   const parts = stem.replace(/ \(\d+\)$/, '').split(' - ');
-  if (bad.uploaded || stem === base || parts.length !== 2) return bad.file;
+  // In a document's own folder, the file name leaves the document's name out.
+  if (bad.uploaded || stem === base || base !== bad.file || parts.length !== 2) return bad.file;
   return 'Document “' + parts[0] + '”, tab “' + parts[1] + '”, file ' + bad.file;
 }
 

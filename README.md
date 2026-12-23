@@ -136,6 +136,7 @@ reads the folder on your computer only: no sign-in, no browser, and nothing is c
 - With the folder's `.onshape-export-state.json`, it checks every file on that list. The file must be there and have its
   saved size. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must begin and end
   properly, and a PDF must have its header and ending. Your own uploaded files are checked for presence and size only.
+  Files in folders are looked up in their folders, and the `document.json` files must be there too.
 - Without that list, it looks at how every `.onshape-bundle`, `.step`, and `.pdf` file in the folder is built. It cannot
   tell whether a file is missing.
 - The result names what is missing or damaged. When you last exported into that folder from this computer, **Export again

@@ -365,27 +365,61 @@ fn recorded_name(path: &Path) -> String {
         .to_owned()
 }
 
-/// Whether a recorded file belongs to another folder than the one being checked.
-fn elsewhere(path: &Path, folder: &Path) -> bool {
-    let Some(parent) = path.parent() else {
-        return true;
-    };
-    if parent == folder {
-        return false;
+/// Whether two paths name one folder.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+/// Where a recorded file belongs below the folder it was saved into (empty: in that folder
+/// itself), and whether that was another folder than the one being checked. `sorted` is the folder
+/// that the list of folders names for its document.
+fn below(recorded: &Path, folder: &Path, sorted: Option<&str>) -> (PathBuf, bool) {
+    if let Some(parent) = recorded.parent() {
+        if same_folder(parent, folder) {
+            return (PathBuf::new(), false);
+        }
+        if let Ok(inner) = parent.strip_prefix(folder) {
+            return (inner.to_path_buf(), false);
+        }
     }
-    match (std::fs::canonicalize(parent), std::fs::canonicalize(folder)) {
-        (Ok(parent), Ok(folder)) => parent != folder,
-        _ => true,
+    // Also a path written on another system.
+    let text = recorded.to_string_lossy().replace('\\', "/");
+    let parent = text.rsplit_once('/').map_or("", |(parent, _)| parent);
+    let base = sorted.and_then(|sorted| {
+        let base = parent.strip_suffix(sorted)?.strip_suffix('/')?;
+        Some((sorted, base))
+    });
+    match base {
+        Some((sorted, base)) => {
+            let mut inner = PathBuf::new();
+            inner.extend(sorted.split('/'));
+            (inner, !same_folder(Path::new(base), folder))
+        }
+        None => (PathBuf::new(), true),
     }
 }
 
-/// Where a listed file is in the chosen folder: under its own name, or under the other one of an
-/// interrupted rename. Never the recorded folder, which can hold another copy.
-fn place(recorded: &Path, folder: &Path, plan: Option<&resume::Rename>) -> PathBuf {
+/// Where a listed file is in the chosen folder, `inner` folders down: under its own name, or under
+/// the other one of an interrupted rename. Never the recorded folder, which can hold another copy.
+fn place(recorded: &Path, folder: &Path, inner: &Path, plan: Option<&resume::Rename>) -> PathBuf {
     let name = recorded_name(recorded);
-    let path = folder.join(&name);
+    let top = folder.join(&name);
+    let dir = folder.join(inner);
+    let path = if inner.as_os_str().is_empty() {
+        top.clone()
+    } else {
+        dir.join(&name)
+    };
     if std::fs::metadata(&path).is_ok() {
         return path;
+    }
+    // Saved straight into a folder that happens to be named like the one of its document.
+    if top != path && top.is_file() {
+        return top;
     }
     plan.and_then(|plan| {
         plan.moves.iter().find_map(|(old, new)| {
@@ -397,7 +431,7 @@ fn place(recorded: &Path, folder: &Path, plan: Option<&resume::Rename>) -> PathB
             } else {
                 return None;
             };
-            Some(folder.join(other)).filter(|other| other.is_file())
+            Some(dir.join(other)).filter(|other| other.is_file())
         })
     })
     .unwrap_or(path)
@@ -414,9 +448,24 @@ fn listed_targets(
     check.rename_pending = plan.is_some();
     let mut targets = Vec::new();
     let mut seen = HashSet::new();
+    let sorted = folders::document_folders_in(folder, state_file);
+    let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    let host = |row: &Value| text(row, "host").unwrap_or_else(|| "cad.onshape.com".into());
+    // The document of each listed file.
+    let mut documents: HashMap<String, String> = HashMap::new();
+    for row in rows {
+        let document = text(row, "document").unwrap_or_default();
+        let key = folders::document_key(&host(row), &document);
+        for path in [text(row, "path"), text(row, "step_path")] {
+            documents.extend(path.map(|path| (path, key.clone())));
+        }
+    }
     for file in listed(rows)? {
-        check.moved |= elsewhere(&file.path, folder);
-        let path = place(&file.path, folder, plan.as_ref());
+        let document = documents.get(file.path.to_string_lossy().as_ref());
+        let own = document.and_then(|key| sorted.get(key));
+        let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
+        check.moved |= moved;
+        let path = place(&file.path, folder, &inner, plan.as_ref());
         if seen.insert(path.clone()) {
             targets.push(Target {
                 path,
@@ -427,12 +476,11 @@ fn listed_targets(
         }
     }
     // A tab in the progress file is complete. Its entry in the list of shapes may be out of date.
-    let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     let complete: HashSet<_> = rows
         .iter()
         .map(|row| {
             (
-                text(row, "host").unwrap_or_else(|| "cad.onshape.com".into()),
+                host(row),
                 text(row, "document"),
                 text(row, "element"),
                 text(row, "microversion"),
@@ -449,14 +497,29 @@ fn listed_targets(
         let Some(step) = shape.step.as_ref().filter(|_| !complete.contains(&key)) else {
             continue;
         };
-        check.moved |= elsewhere(&step.path, folder);
-        let path = place(&step.path, folder, plan.as_ref());
+        let own = sorted.get(&folders::document_key(&shape.host, &shape.document));
+        let (inner, moved) = below(&step.path, folder, own.map(String::as_str));
+        check.moved |= moved;
+        let path = place(&step.path, folder, &inner, plan.as_ref());
         if seen.insert(path.clone()) {
             targets.push(Target {
                 path,
                 size: Some(step.size),
                 uploaded: false,
                 shape: true,
+            });
+        }
+    }
+    // The files about the documents: only their presence, since the person may add to them.
+    for name in document_info::saved_files(state_file) {
+        let mut path = folder.to_path_buf();
+        path.extend(name.split('/'));
+        if seen.insert(path.clone()) {
+            targets.push(Target {
+                path,
+                size: None,
+                uploaded: false,
+                shape: false,
             });
         }
     }
@@ -643,6 +706,50 @@ mod tests {
             }
         );
         assert!(report.ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sorted_files_are_found_in_their_folders_also_after_a_move() {
+        let dir = tmp_dir("check-sorted");
+        let out = dir.join("out");
+        let inside = out.join("Bracket").join("Part.step");
+        // Saved before folders, in an output folder named like a document's folder.
+        let flat = out.join("Old - Part.step");
+        std::fs::create_dir_all(inside.parent().unwrap()).unwrap();
+        for file in [&inside, &flat] {
+            std::fs::write(file, "ISO-10303-21;\nEND-ISO-10303-21;").unwrap();
+        }
+        let mut old = row(&flat, None, None);
+        old["document"] = json!("old");
+        state(&out, vec![row(&inside, None, None), old]);
+        std::fs::write(
+            out.join("state.json.folders"),
+            json!({"sorted": true, "documents": {
+                "cad.onshape.com/d": "Bracket",
+                "cad.onshape.com/old": "out",
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let check =
+            |dir: &Path| check_folder(dir, "state.json", &AtomicBool::new(false), &mut |_, _| {});
+        let found = check(&out).unwrap();
+        assert_eq!((found.checked, found.moved), (2, false));
+        assert!(found.bad.is_empty(), "{:?}", found.bad);
+        let moved = dir.join("copy");
+        std::fs::rename(&out, &moved).unwrap();
+        let found = check(&moved).unwrap();
+        assert_eq!((found.checked, found.moved), (2, true));
+        assert!(found.bad.is_empty(), "{:?}", found.bad);
+        std::fs::remove_file(moved.join("Bracket").join("Part.step")).unwrap();
+        let found = check(&moved).unwrap();
+        assert_eq!(found.bad.len(), 1);
+        assert_eq!(found.bad[0].fault, Fault::Missing);
+        assert_eq!(
+            Path::new(&found.bad[0].file),
+            Path::new("Bracket").join("Part.step")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

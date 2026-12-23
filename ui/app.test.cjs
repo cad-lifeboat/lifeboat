@@ -2995,6 +2995,8 @@ test('a file is named by document and tab only when the name can be read one way
   const a = app();
   assert.equal(a.run(`checkName(${JSON.stringify(gone)})`), 'Document “Bracket”, tab “Part Studio 1”, file Bracket - Part Studio 1.step');
   assert.equal(a.run(`checkName(${JSON.stringify(flipped)})`), flipped.file);
+  const inFolder = { ...gone, file: 'Bracket/workspace b - Part Studio 1.step' };
+  assert.equal(a.run(`checkName(${JSON.stringify(inFolder)})`), inFolder.file);
   assert.equal(a.run(`checkName(${JSON.stringify({ ...gone, uploaded: true })})`), gone.file);
 });
 

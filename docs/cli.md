@@ -195,7 +195,8 @@ stderr). Run the export again to finish the rename. A damaged plan is ignored.
 
 The app's **Check a saved backup** uses the same checks. It also compares the contents of each bundle with their
 checksums, checks the files in the chosen folder also when that folder was moved or copied, and works without a
-state file.
+state file. It finds files in the folders that `<state>.folders` lists, and also asks for the document files to be
+there.
 
 ## JSON output
 
