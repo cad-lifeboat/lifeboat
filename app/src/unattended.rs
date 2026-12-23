@@ -34,6 +34,13 @@ fn record(request: &Request) -> Value {
     if let Some(address) = &request.address {
         record["address"] = json!(address);
     }
+    let formats: Vec<&str> = [(request.drawing_dwg, "dwg"), (request.drawing_dxf, "dxf")]
+        .into_iter()
+        .filter_map(|(wanted, name)| wanted.then_some(name))
+        .collect();
+    if !formats.is_empty() {
+        record["drawingFormats"] = json!(format!("pdf,{}", formats.join(",")));
+    }
     record
 }
 
@@ -312,6 +319,8 @@ mod tests {
             output_dir: PathBuf::from("/exports/chosen"),
             step: false,
             drawings: false,
+            drawing_dwg: false,
+            drawing_dxf: false,
             slow: true,
             wait_for_allowance: true,
             all_documents: true,

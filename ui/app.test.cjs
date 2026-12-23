@@ -974,7 +974,7 @@ test('controls have names and preserve native tab order', () => {
     assert.ok(/aria-label="[^"]+"/.test(match[1]) || match[2].replace(/<[^>]*>/g, '').trim());
   }
   assert.match(html, /for="o-folder"/);
-  for (const id of ['o-links', 'o-pace', 'o-step', 'o-drawings']) {
+  for (const id of ['o-links', 'o-pace', 'o-step', 'o-drawings', 'o-drawing-formats']) {
     assert.ok(new RegExp('<label[^>]*>[\\s\\S]*?id="' + id + '"[\\s\\S]*?<\\/label>').test(html), id);
   }
   assert.doesNotMatch(html, /tabindex="[1-9]/);
@@ -1663,6 +1663,42 @@ test('one end message has the counts, the tabs left out, and the folders not ope
   a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");
   a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0, renamed:0, not_saved:{drawing:1, feature_studio:2}}); handleEvent({type:'ended', state:'done'})");
   assert.equal(a.el('o-step-text').textContent, '3 saved, 0 failed, 0 already saved. Not saved: 1 drawing tab and 2 feature studio tabs. Open the folder to see your files or choose Export more. 1 folder could not be opened, so documents in it may be missing. Export those documents with their links.');
+});
+
+test('drawing formats beside PDF are sent, and restored, only when chosen', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  a.el('o-folder').value = '/out';
+  a.el('o-links').value = 'https://a';
+  a.el('o-step').checked = true;
+  a.el('o-wait').checked = true;
+  a.el('o-drawings').checked = true;
+  a.el('o-drawing-formats').value = 'pdf,dwg,dxf';
+  a.el('o-form').submit({ preventDefault() {} });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(requests[0].drawingFormats, 'pdf,dwg,dxf');
+  assert.equal(a.run(`checkedRequest(${JSON.stringify(requests[0])}).drawingFormats`), 'pdf,dwg,dxf');
+
+  for (const [drawings, value] of [[true, 'pdf'], [false, 'pdf,dwg']]) {
+    const other = [];
+    const b = app(async (cmd, args) => { if (cmd === 'onshape_start') other.push(plain(args)); return {}; });
+    b.el('o-folder').value = '/out';
+    b.el('o-links').value = 'https://a';
+    b.el('o-drawings').checked = drawings;
+    b.el('o-drawing-formats').value = value;
+    b.el('o-form').submit({ preventDefault() {} });
+    await b.run('eventsReady');
+    await new Promise(setImmediate);
+    assert.equal('drawingFormats' in other[0], false);
+  }
+
+  const restored = app(undefined, undefined, {
+    request: { documents: ['https://a'], output_dir: '/out', step: true, drawings: true, drawing_dwg: false, drawing_dxf: true, slow: false, wait_for_allowance: true },
+    events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+  });
+  await restored.run('eventsReady');
+  assert.equal(restored.run('lastRequest.drawingFormats'), 'pdf,dxf');
 });
 
 test('all documents and drawings are sent together and restored together', async () => {
@@ -3340,5 +3376,5 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
-  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-folders']);
+  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-drawing-formats', 'o-folders']);
 });

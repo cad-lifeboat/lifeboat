@@ -50,7 +50,7 @@ const LIMITS = {
   sketches: ['Sketches', n => 'read the sketches of about ' + n + ' Part Studios'],
   step: ['STEP files', n => 'make about ' + n + ' STEP files'],
   assembly: ['Assemblies', n => 'read about ' + n + ' assemblies'],
-  drawing: ['Drawings', n => 'make the PDFs of about ' + n + ' drawings'],
+  drawing: ['Drawings', n => 'make about ' + n + ' drawing files'],
   other: ['Everything else', n => 'read about ' + n + ' other things'],
 };
 const limitOf = kind => LIMITS[kind] || LIMITS.other;
@@ -157,6 +157,7 @@ function running(since, now) {
 function doingWords(now, view) {
   const document = view.document?.name;
   const part = now.name || view.part?.name || document;
+  const drawing = now.name || view.part?.name ? 'the drawing ' + (now.name || view.part.name) : 'a drawing';
   const of = (what, name) => what + (name ? ' of ' + name : '');
   switch (now.doing) {
     case 'sign_in': return ['Checking your sign-in to Onshape'];
@@ -169,8 +170,9 @@ function doingWords(now, view) {
     case 'load_step': return [of('Downloading the STEP file', part)];
     case 'make_assembly': return ['the STEP file of the assembly' + (part ? ' ' + part : ''), true];
     case 'load_assembly': return ['Downloading the STEP file of the assembly' + (part ? ' ' + part : '')];
-    case 'make_drawing': return ['the PDF of the drawing' + (part ? ' ' + part : ''), true];
-    case 'load_drawing': return ['Downloading the PDF of the drawing' + (part ? ' ' + part : '')];
+    // A drawing's further formats follow later, without a part of their own to name.
+    case 'make_drawing': return ['a file of ' + drawing, true];
+    case 'load_drawing': return ['Downloading a file of ' + drawing];
     case 'file': return ['Downloading the file' + (part ? ' ' + part : '')];
     default: return ['Working with Onshape'];
   }

@@ -148,6 +148,10 @@ impl Exporter for Library {
         options.save_step = request.step;
         options.assembly_definitions = true;
         options.save_drawings = request.drawings;
+        options.drawing_formats = onshape_export::DrawingFormats {
+            dwg: request.drawing_dwg,
+            dxf: request.drawing_dxf,
+        };
         options.all_workspaces = request.all_workspaces;
         options.document_info = true;
         options.documents = onshape_export::Choice {
@@ -497,6 +501,7 @@ pub fn onshape_start(
     output_dir: String,
     step: bool,
     drawings: Option<bool>,
+    drawing_formats: Option<String>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
@@ -522,11 +527,17 @@ pub fn onshape_start(
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
+    let formats = match drawing_formats {
+        Some(list) if drawings.unwrap_or(true) => onshape_export::DrawingFormats::parse(&list)?,
+        _ => Default::default(),
+    };
     let request = Request {
         documents,
         output_dir,
         step,
         drawings: drawings.unwrap_or(true),
+        drawing_dwg: formats.dwg,
+        drawing_dxf: formats.dxf,
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
@@ -920,6 +931,8 @@ mod tests {
             output_dir: PathBuf::from("exports"),
             step: true,
             drawings: true,
+            drawing_dwg: false,
+            drawing_dxf: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: true,
@@ -1050,6 +1063,8 @@ mod tests {
             output_dir: PathBuf::from("exports"),
             step: true,
             drawings: true,
+            drawing_dwg: false,
+            drawing_dxf: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: false,
@@ -1211,6 +1226,8 @@ mod tests {
             output_dir: PathBuf::from("exports"),
             step: true,
             drawings: true,
+            drawing_dwg: false,
+            drawing_dxf: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: false,

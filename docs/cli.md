@@ -21,6 +21,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
+| `--drawing-formats LIST` | Also saves each drawing as DWG, DXF, or both: `pdf,dwg`, `pdf,dxf`, or `pdf,dwg,dxf`. The list always includes `pdf`. Each extra format is one more translation per drawing. They are asked for after all PDFs, models, and files, and before the histories. A drawing already saved as PDF gets only the missing formats. A format Onshape refuses is listed as a failed item, and the PDF stays; after 5 refusals in a row for the same reason that format is left for the next run. A failed translation counts toward the 5 like a refused request. A file is saved only if it begins like a DWG, a DXF, or a ZIP, and its extension follows that. A ZIP from Onshape is kept whole, as `<name> DWG.zip` or `<name> DXF.zip`. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
 | `--version`, `-V` | Prints the version. |
@@ -178,7 +179,8 @@ or opening a browser:
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
 - each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
 - no recorded file is missing;
-- each bundle, assembly STEP file, drawing PDF, and uploaded file has the same size as when it was saved.
+- each bundle, assembly STEP file, drawing PDF, and uploaded file has the same size as when it was saved. So does each
+  DWG, DXF, or ZIP file of a drawing; its size is the only check.
   This is the only check for uploaded files (PDFs, images, and so on), whatever their name says.
 
 This finds cut-off STEP files. No size is recorded for a STEP file beside a bundle, so damage in the middle of one is not found.

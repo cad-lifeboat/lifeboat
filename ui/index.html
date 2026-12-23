@@ -210,7 +210,16 @@
           <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
           <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list. Closing the app is safe. An export that was running goes on when you open it again.</p>
           <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
-          <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
+          <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
+          <label class="field">Drawings as
+            <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">
+              <option value="pdf" selected>PDF</option>
+              <option value="pdf,dwg">PDF and DWG</option>
+              <option value="pdf,dxf">PDF and DXF</option>
+              <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
+            </select>
+          </label>
+          <p id="o-drawing-formats-hint" class="hint">DWG and DXF are for working on a drawing further. Each extra format is one more translation per drawing, from your daily allowance. A drawing already saved as PDF gets only the missing formats.</p>
           <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
           <p id="o-folders-hint" class="hint">One folder for each document. With all documents you own, these are inside folders like yours in Onshape. Off for a folder that already has saved files; if you turn it on, only new files go into folders. Saved files never move.</p>
         </details>
