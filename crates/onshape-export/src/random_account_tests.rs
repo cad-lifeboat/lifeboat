@@ -1191,7 +1191,7 @@ impl Folder {
                 let step = record.step_path.as_deref().map(file_key);
                 file_key(&record.path) == file_key(&path) || step == Some(file_key(&path))
             };
-            if shapes.contains(&file_key(&path)) && !state.iter().any(recorded) {
+            if shapes.contains(&file_key(&path)) && !state.iter().any(|record| recorded(record)) {
                 continue;
             }
             let bytes = std::fs::read(&path).unwrap();

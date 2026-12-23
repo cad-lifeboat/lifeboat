@@ -297,21 +297,139 @@ fn an_export_begun_without_it_goes_on_with_shapes_first() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Reads the progress of a real export from a copy of its folder, whose files are still where the
-/// progress says. Nothing is written.
-#[test]
-#[ignore = "needs LIFEBOAT_TEST_STATE, a copy of a progress file"]
-fn a_real_progress_file_is_read_completely() {
-    let path = PathBuf::from(std::env::var_os("LIFEBOAT_TEST_STATE").unwrap());
-    let rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    let state = resume::load(Some(&path)).unwrap();
-    assert!(state.notice.is_none());
-    assert_eq!(state.len(), rows.len());
-    for row in &rows {
-        let part = |name: &str| row[name].as_str().unwrap();
-        let host = row["host"].as_str().unwrap_or("cad.onshape.com");
-        let (d, e, m) = (part("document"), part("element"), part("microversion"));
-        assert!(resume::saved_host(&state, host, d, e, m));
+/// The account that a progress file describes, with one more Part Studio in its first document.
+struct Saved {
+    /// Document, its revision, and its tabs.
+    documents: Vec<(String, String, Vec<Value>)>,
+    asked: Vec<String>,
+}
+impl Transport for Saved {
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let result = self.call("GET", path, "", None, true);
+        write_download(&result, output);
+        result
     }
-    println!("{} saved tabs", rows.len());
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.asked.push(path.to_owned());
+        let document = self.documents.iter().find(|(id, ..)| path.contains(id));
+        let value = if path == "/users/sessioninfo" {
+            json!({"id": "me", "name": "Test"})
+        } else if path == "/documents" {
+            let items: Vec<Value> = self
+                .documents
+                .iter()
+                .enumerate()
+                .map(|(n, (id, ..))| json!({"id": id, "name": format!("Doc {n}"), "defaultWorkspace": {"id": id}}))
+                .collect();
+            json!({"items": items, "next": null})
+        } else if path.ends_with("/currentmicroversion") {
+            json!({"microversion": document.unwrap().1})
+        } else if path.ends_with("/elements") {
+            Value::Array(document.unwrap().2.clone())
+        } else if path.ends_with("/features") {
+            json!({"features": [{"featureType": "extrude", "featureId": "e"}]})
+        } else if path.ends_with("/export/step") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
+        } else {
+            json!({})
+        };
+        let text = if path.ends_with("/externaldata/step") {
+            "ISO-10303-21;\nEND-ISO-10303-21;\n".to_owned()
+        } else {
+            value.to_string()
+        };
+        answer(200, text, None).unwrap()
+    }
+}
+
+/// Goes on with a copy of a real export. The records must point into the copy: files are renamed.
+#[test]
+#[ignore = "needs LIFEBOAT_TEST_COPY, a copy of an output folder"]
+fn a_copy_of_a_real_export_goes_on_and_fetches_nothing_again() {
+    let dir = PathBuf::from(std::env::var_os("LIFEBOAT_TEST_COPY").unwrap());
+    let state = dir.join(".onshape-export-state.json");
+    let read =
+        || -> Vec<Value> { serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap() };
+    let rows = read();
+    let mut documents: Vec<(String, String, Vec<Value>)> = Vec::new();
+    let mut tabs = 0;
+    // The last revision of a document comes last.
+    for row in rows.iter().rev() {
+        let part = |name: &str| row[name].as_str().unwrap().to_owned();
+        assert!(Path::new(&part("path")).starts_with(&dir), "not a copy");
+        let (id, mid, element) = (part("document"), part("microversion"), part("element"));
+        let place = documents.iter().position(|(d, ..)| *d == id);
+        let place = place.unwrap_or_else(|| {
+            documents.push((id, mid.clone(), Vec::new()));
+            documents.len() - 1
+        });
+        let path = part("path");
+        let mut tab = json!({"id": element, "name": element, "elementType": "PARTSTUDIO"});
+        if row["uploaded"] == true {
+            tab["elementType"] = json!("BLOB");
+        } else if path.ends_with(".step") {
+            tab["elementType"] = json!("ASSEMBLY");
+        } else if path.ends_with(".pdf") {
+            tab["elementType"] = json!("APPLICATION");
+            tab["dataType"] = json!("onshape-app/drawing");
+        }
+        if documents[place].1 == mid {
+            documents[place].2.push(tab);
+            tabs += 1;
+        }
+    }
+    documents[0]
+        .2
+        .push(json!({"id": "added", "name": "Added", "elementType": "PARTSTUDIO"}));
+    let count = documents.len();
+    let mut server = Saved {
+        documents,
+        asked: Vec::new(),
+    };
+    let mut opts = Options::new(dir.join("profile"), dir.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(state.clone());
+    opts.wait_for_allowance = true;
+    opts.shapes_first = true;
+    let clock = TestClock::new();
+    let view = RefCell::new(None);
+    let events = |event: Event| {
+        if let Event::Overview(overview) = event {
+            *view.borrow_mut() = Some(*overview);
+        }
+    };
+    let cancel = Arc::default();
+    let s =
+        export_all_with_transport(&opts, &events, cancel, &mut server, &clock, &|_| true).unwrap();
+    let asked = |part: &str| server.asked.iter().filter(|p| p.contains(part)).count();
+    println!(
+        "{} records, {count} documents, {tabs} tabs: {} saved, {} skipped, {} renamed, {} failed",
+        rows.len(),
+        s.saved,
+        s.skipped,
+        s.renamed,
+        s.failed
+    );
+    assert_eq!((s.saved, s.failed), (1, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    assert_eq!(read().len(), rows.len() + 1);
+    // Only the added tab was asked for.
+    let kinds = ["/export/step", "/features", "/sketches", "/externaldata/"];
+    assert_eq!(kinds.map(asked), [1; 4]);
+    let kinds = ["/drawings/", "/assemblies/", "/blobelements/"];
+    assert_eq!(kinds.map(asked), [0; 3]);
+    let view = view.into_inner().unwrap();
+    assert_eq!(view.saved + view.skipped, count);
 }
