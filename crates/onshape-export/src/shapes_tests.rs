@@ -450,8 +450,15 @@ fn a_copy_of_a_real_export_goes_on_and_fetches_nothing_again() {
     assert!(s.halted.is_none(), "{:?}", s.halted);
     assert_eq!(read().len(), rows.len() + 1);
     // Only the added tab was asked for.
-    let kinds = ["/export/step", "/features", "/sketches", "/externaldata/"];
+    let kinds = [
+        "/export/step",
+        "/featurescript",
+        "/sketches",
+        "/externaldata/",
+    ];
     assert_eq!(kinds.map(asked), [1; 4]);
+    let features = server.asked.iter().filter(|p| p.ends_with("/features"));
+    assert_eq!(features.count(), 1);
     let kinds = ["/drawings/", "/assemblies/", "/blobelements/"];
     assert_eq!(kinds.map(asked), [0; 3]);
     let view = view.into_inner().unwrap();
