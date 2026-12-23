@@ -3056,6 +3056,9 @@ test('a running Fusion export shows in one view what is known, and at its end wh
   assert.deepEqual(a.el('fv-counts').children.map(row => row.children.map(part => part.textContent).join(' ')), ['Designs saved 477', 'Not saved 3']);
   assert.equal(a.el('fv-failures').children[0].children[1].textContent, 'Clip');
   assert.match(text('fv-failures-note'), /first 1 of 3/);
+  // Nothing runs any more, and an end with failures gets no check mark.
+  assert.ok(!shown('fv-foot'));
+  assert.equal(a.el('fv-history').children[0].children[0].textContent, '!');
 });
 
 test('an export from the button in Fusion claims no counts, and an older result is not its end', () => {

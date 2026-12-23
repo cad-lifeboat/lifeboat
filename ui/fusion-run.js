@@ -26,6 +26,11 @@ function fusionRows(id, items, build) {
   list.replaceChildren(...items.map(build));
 }
 
+// Whether an export ended with everything saved.
+function fusionClean(result) {
+  return result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0);
+}
+
 // Takes what app.js read last. `now` is for tests.
 function fusionRun(now = Date.now()) {
   if ($('fusion').hidden) return;
@@ -64,7 +69,7 @@ function fusionRun(now = Date.now()) {
   if (seen.ended && !seen.result && fusionResult && Date.parse(fusionResult.finished) >= Date.parse(seen.job?.started)) {
     seen.result = fusionResult;
     seen.lost = false;
-    if (fusionOutcome(seen.result)[0]) fusionNote(seen, seen.result.state === 'done' ? '✓' : '!', fusionOutcome(seen.result)[0], now);
+    if (fusionOutcome(seen.result)[0]) fusionNote(seen, fusionClean(seen.result) ? '✓' : '!', fusionOutcome(seen.result)[0], now);
     if (seen.result.counts?.failed > 0) fusionReadFailures(seen);
   }
   const opened = $('f-view').hidden || started;
@@ -142,7 +147,7 @@ function renderFusionView(now = Date.now()) {
   if (!seen) return;
   const { ended, result, job } = seen;
   const [headline, why] = fusionWords(seen, now);
-  const clean = ended && result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0);
+  const clean = ended && fusionClean(result);
   $('fv-now').className = 'r-now is-' + (!ended ? 'running' : clean ? 'finished' : 'stopped');
   setText('fv-headline', headline);
   setText('fv-why', why);
@@ -151,6 +156,7 @@ function renderFusionView(now = Date.now()) {
   $('fv-report').hidden = !report;
   $('fv-folder').hidden = !(ended && result?.folder_available === true);
   $('fv-back').hidden = !ended;
+  $('fv-foot').hidden = ended;
   $('fv-hint').hidden = ended || seen.busy !== 'button';
   setText('fv-hint', 'To stop, use Cancel in Fusion’s progress window.');
 
