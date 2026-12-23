@@ -530,11 +530,11 @@ impl Lists {
                         return;
                     }
                     Ok(there) if there == bytes => return self.note_file(key, name, sha256),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                        if write_new(&path, bytes) {
-                            self.note_file(key, name, sha256);
-                            return;
-                        }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::NotFound && write_new(&path, bytes) =>
+                    {
+                        self.note_file(key, name, sha256);
+                        return;
                     }
                     _ => {}
                 }
