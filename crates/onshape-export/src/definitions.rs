@@ -265,8 +265,8 @@ fn add_saved_files(
     }
 }
 
-/// The name of the saved file of a tab at one revision, below the output folder and with "/": a
-/// STEP file when there is one.
+/// The path of the saved file of a tab at one revision, from the output folder on. It is written
+/// with "/". A STEP file when there is one.
 fn saved_file(
     state: &resume::State,
     shapes: &resume::Shapes,
