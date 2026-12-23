@@ -106,6 +106,19 @@ fn fusion_result() -> Result<Option<fusion::JobResult>, String> {
     Ok(fusion::latest_job_result(&home()?))
 }
 
+/// What the last finished export could not save, from the list in its folder. Read once at the
+/// end; a large list takes a moment, so it runs off the window's thread.
+#[tauri::command]
+async fn fusion_failures() -> Result<Option<lifeboat_core::fusion_failures::Failures>, String> {
+    let home = home()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        fusion::latest_job_result(&home)
+            .and_then(|result| lifeboat_core::fusion_failures::read(&result))
+    })
+    .await
+    .map_err(failed)
+}
+
 #[tauri::command]
 fn fusion_open_output(report: bool) -> Result<(), String> {
     let result = fusion::latest_job_result(&home()?)
@@ -257,6 +270,7 @@ fn main() {
             fusion_status,
             fusion_agent,
             fusion_result,
+            fusion_failures,
             fusion_open_output,
             fusion_job_progress,
             fusion_install,

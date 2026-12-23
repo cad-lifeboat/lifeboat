@@ -28,6 +28,9 @@ pub struct JobResult {
     pub result_path: Option<PathBuf>,
     #[serde(default)]
     pub state: Option<String>,
+    /// When the job ended, from its status file.
+    #[serde(default)]
+    pub finished: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -79,6 +82,7 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         };
         value["state"] = status["state"].clone();
         value["reason"] = status["reason"].clone();
+        value["finished"] = status["finished"].as_str().into();
         let mut result: JobResult = serde_json::from_value(value).ok()?;
         result.result_path = Some(PathBuf::from(path));
         result.folder_available = finished_output_path(&result, false).is_ok();
@@ -125,6 +129,7 @@ pub struct JobProgress {
     pub total: Option<u64>,
     pub failed: Option<u64>,
     pub updated: Option<String>,
+    pub started: Option<String>,
     pub step: Option<JobStep>,
 }
 
@@ -196,6 +201,10 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
                 total: status["progress"]["total"].as_u64(),
                 failed: status["counts"]["failed"].as_u64(),
                 updated: updated.map(str::to_owned),
+                started: status["started"]
+                    .as_str()
+                    .filter(|s| parse_utc(s).is_some())
+                    .map(str::to_owned),
                 step: None,
             },
         ));

@@ -525,7 +525,7 @@ function endOfRun(state, message) {
 
 // Only this page is wide.
 function layoutPage() {
-  $('page').classList.toggle('run-page', !$('onshape').hidden && !$('o-view').hidden);
+  $('page').classList.toggle('run-page', !$('onshape').hidden && !$('o-view').hidden || !$('fusion').hidden && fusionViewShown());
   // A hidden list forgets where it was.
   followList();
 }

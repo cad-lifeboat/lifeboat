@@ -50,6 +50,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
     setInterval: () => 1, clearInterval, console,
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/fusion-run.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/run.js', 'utf8'), context);
   return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
@@ -1184,9 +1185,9 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
     { name: 'add-in missing', status: {}, buttons: [back, copy, install], primary: install },
     { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install], primary: install },
     { name: 'newer', status: { installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy], primary: null },
-    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: 'job' } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, copy], primary: null },
+    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: 'job' } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, 'fv-copy'], primary: null },
     { name: 'not started', status: { ...ready, agent: { state: 'not_running' } }, setup: true, buttons: [back, copy], primary: null },
-    ...['button', 'job'].map(busy => ({ name: 'busy with ' + busy, status: { ...ready, agent: { state: 'running', busy } }, live: /Wait for the export to finish/, setup: false, buttons: [back, copy], primary: null })),
+    ...['button', 'job'].map(busy => ({ name: 'busy with ' + busy, status: { ...ready, agent: { state: 'running', busy } }, live: /Wait for the export to finish/, setup: false, buttons: [back, 'fv-copy'], primary: null })),
     { name: 'finished with failures', status: ready, result: { state: 'done', counts: { failed: 2 }, report_available: true, folder_available: true }, guidance: /finished with failures.*Export again to retry/s, buttons: [back, copy, report, folder], primary: report },
     { name: 'stopped for memory', status: ready, result: { state: 'failed', stopped_code: 'memory', report_available: true }, guidance: /Restart Fusion/, buttons: [back, copy, report], primary: report },
     { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
@@ -1216,8 +1217,10 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
       a.el(id).hidden = /\bhidden\b/.test(attrs);
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
-      a.el(id).closest = () => a.el('fusion').hidden || a.el('fusion-main').hidden ? {} : null;
+      const panel = id.startsWith('fv-') ? 'f-view' : 'fusion-main';
+      a.el(id).closest = () => a.el('fusion').hidden || a.el(panel).hidden ? {} : null;
     }
+    a.el('f-view').hidden = true;
     const visible = id => !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => assert.ok(visible(a.active()), 'focused control must be visible');
     a.run("show('fusion')");
@@ -1526,7 +1529,7 @@ test('Fusion call line follows the optional agent field for every call kind', as
 test('every screen has a heading focus target and buttons in reading order', () => {
   const expected = {
     home: ['go-fusion', 'go-onshape'],
-    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
+    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'fv-report', 'fv-folder', 'fv-back', 'fv-copy'],
     onshape: ['back', 'o-choose', 'o-start', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
@@ -2753,4 +2756,68 @@ test('Dismiss also stops what would start the export at the next login', async (
   const a = await reopened(new Map([[UNFINISHED, record()]]), async cmd => { used.push(cmd); return {}; });
   await a.el('unfinished-dismiss').click();
   assert.equal(used.filter(cmd => cmd === 'onshape_forget_unfinished').length, 1);
+});
+
+// ---- the page of a running Fusion export (fusion-run.js) ----
+const FT = Date.parse('2026-11-23T09:30:00Z');
+function fusionPage() {
+  const a = app();
+  a.el('fusion').hidden = false;
+  a.el('f-view').hidden = true;
+  const step = (agent, job, result, now = FT) => {
+    Object.assign(a.context, { agent, job, result, now });
+    a.run(`renderAgent(agent); renderFusionJob(job, now); renderFusionResult(result); fusionRun(now)`);
+  };
+  return { a, step, text: id => a.el(id).textContent, shown: id => !a.el(id).hidden };
+}
+const fvBusy = busy => ({ state: 'running', version: '0.8.0', busy });
+const JOB = { done: 120, total: 480, failed: 0, started: '2026-11-23T09:00:00Z', updated: '2026-11-23T09:29:50Z',
+  step: { step: 'step', started: FT / 1000 - 65, minutes_left: 125 } };
+const DONE = { state: 'done', finished: '2026-11-23T10:00:00Z', report_available: true, folder_available: true,
+  counts: { exported: 470, up_to_date: 7, failed: 3, skipped: 0 } };
+
+test('a running Fusion export shows in one view what is known, and at its end what was saved', async () => {
+  const { a, step, text, shown } = fusionPage();
+  step({ state: 'running', version: '0.8.0', busy: null }, null, null);
+  assert.ok(!shown('f-view') && shown('fusion-main'));
+  step(fvBusy('job'), JOB, null);
+  assert.ok(shown('f-view') && !shown('fusion-main'));
+  assert.equal(a.active(), 'fv-headline');
+  assert.equal(text('fv-headline'), 'Fusion is exporting');
+  assert.equal(text('fv-count'), '120 of 480 items done');
+  assert.equal(text('fv-doing'), 'Writing the STEP: 1 minute 5 seconds');
+  assert.equal(text('fv-next'), 'Time left: about 2 h 05 min.');
+  assert.ok(!shown('fv-back') && !shown('fv-report') && !shown('fv-hint') && !shown('fv-counts'));
+  // The add-in's file is being rewritten: the page stays as it is.
+  step({ state: 'running', version: null, busy: null }, JOB, null);
+  assert.equal(text('fv-headline'), 'Fusion is exporting');
+  step(fvBusy('job'), { ...JOB, failed: 3 }, null);
+  assert.match(a.el('fv-history').children[0].children[1].textContent, /3 items could not be saved/);
+
+  a.context.failures = { finished: DONE.finished, total: 3, items: [{ name: 'Clip', reason: 'No solid' }] };
+  a.context.window.__TAURI__.core.invoke = async cmd => cmd === 'fusion_failures' ? a.context.failures : {};
+  step({ state: 'running', version: '0.8.0', busy: null }, null, DONE);
+  await new Promise(setImmediate);
+  assert.equal(text('fv-headline'), 'The export finished with failures.');
+  assert.ok(shown('fv-back') && shown('fv-report') && shown('fv-folder') && !shown('fv-right-now'));
+  assert.deepEqual(a.el('fv-counts').children.map(row => row.children.map(part => part.textContent).join(' ')), ['Designs saved 477', 'Not saved 3']);
+  assert.equal(a.el('fv-failures').children[0].children[1].textContent, 'Clip');
+  assert.match(text('fv-failures-note'), /first 1 of 3/);
+});
+
+test('an export from the button in Fusion claims no counts, and an older result is not its end', () => {
+  const { a, step, text, shown } = fusionPage();
+  // A job file left by a crash says nothing about the button's export.
+  step(fvBusy('button'), JOB, null);
+  assert.ok(!shown('fv-count') && !shown('fv-bar') && !shown('fv-next') && shown('fv-hint'));
+  assert.match(text('fv-note'), /not reported here/);
+  assert.equal(text('fv-doing'), 'Exporting, seen here for 0 seconds');
+  step({ state: 'running', version: '0.8.0', busy: null }, null, DONE);
+  assert.equal(text('fv-headline'), 'Fusion is no longer exporting');
+  assert.ok(!shown('fv-report') && !shown('fv-counts') && !shown('fv-failures'));
+  step(fvBusy('button'), null, null);
+  step({ state: 'not_running' }, null, null);
+  assert.equal(text('fv-headline'), 'Fusion stopped answering');
+  a.run("show('home')");
+  assert.ok(!shown('f-view') && shown('fusion-main'));
 });
