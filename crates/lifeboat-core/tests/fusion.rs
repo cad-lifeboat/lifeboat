@@ -1538,3 +1538,162 @@ fn offering_a_new_builtin_does_not_replace_the_installed_addin() {
     );
     assert!(!d.previous.exists());
 }
+
+/// The agent file of an add-in that reports `progress`, as its docs show it.
+fn reporting_agent() -> serde_json::Value {
+    serde_json::json!({
+        "protocol": 1, "version": "0.9.0", "pid": 1, "updated": "2026-11-23T09:33:20+00:00",
+        "busy": "button", "job": null, "features": ["export", "button_progress"],
+        "progress": {
+            "done": 11, "total": 40, "current_number": 12, "failed": 1,
+            "step": "step", "step_started": "2026-11-23T09:33:12+00:00", "minutes_left": 25,
+            "started": "2026-11-23T09:12:40+00:00", "updated": "2026-11-23T09:33:12+00:00"
+        }
+    })
+}
+
+/// The agent as the page gets it.
+fn agent_seen(value: &serde_json::Value) -> serde_json::Value {
+    let d = dirs();
+    let agents = d.home.join(".cad-export/agents");
+    fs::create_dir_all(&agents).unwrap();
+    fs::write(agents.join("fusion-bulk-export.json"), value.to_string()).unwrap();
+    let now = parse_utc("2026-11-23T09:33:22Z").unwrap();
+    serde_json::to_value(agent_at(&d.home, now, &|_| true)).unwrap()
+}
+
+#[test]
+fn agent_reports_how_far_an_export_from_the_button_is() {
+    let started = parse_utc("2026-11-23T09:33:12Z")
+        .unwrap()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let expected = serde_json::json!({
+        "done": 11, "total": 40, "failed": 1,
+        "started": "2026-11-23T09:12:40+00:00", "updated": "2026-11-23T09:33:12+00:00",
+        "step": {"step": "step", "started": started, "minutes_left": null}, "minutes_left": 25
+    });
+    let mut value = reporting_agent();
+    assert_eq!(agent_seen(&value)["progress"], expected);
+    // An autorun.json job is a job without an id.
+    value["busy"] = "job".into();
+    assert_eq!(agent_seen(&value)["progress"], expected);
+    // A job with an id reports in its status file, and without an export there is nothing.
+    value["job"] = "some-job".into();
+    assert!(agent_seen(&value).get("progress").is_none());
+    value["job"] = serde_json::Value::Null;
+    value["busy"] = serde_json::Value::Null;
+    assert!(agent_seen(&value).get("progress").is_none());
+    // An add-in that does not list the feature reads as before.
+    let mut old = reporting_agent();
+    old["features"] = serde_json::json!(["export"]);
+    assert_eq!(
+        agent_seen(&old),
+        serde_json::json!({"state": "running", "version": "0.9.0", "busy": "button"})
+    );
+}
+
+#[test]
+fn a_bad_part_of_the_progress_counts_as_not_reported_and_breaks_nothing_else() {
+    use serde_json::json;
+    let good = agent_seen(&reporting_agent());
+    // (the part of the file, its bad values, the part the page gets)
+    let cases = [
+        (
+            "done",
+            vec![
+                json!(null),
+                json!("11"),
+                json!(-1),
+                json!(1.5),
+                json!(1e300),
+                json!([]),
+            ],
+            "done",
+        ),
+        // 10 is below `done`.
+        (
+            "total",
+            vec![
+                json!(null),
+                json!("40"),
+                json!(-1),
+                json!(10),
+                json!(1e300),
+                json!({}),
+            ],
+            "total",
+        ),
+        (
+            "failed",
+            vec![json!(null), json!(true), json!(-1), json!(u64::MAX)],
+            "failed",
+        ),
+        (
+            "started",
+            vec![
+                json!(null),
+                json!(5),
+                json!("soon"),
+                json!("2099-01-01T00:00:00Z"),
+            ],
+            "started",
+        ),
+        (
+            "updated",
+            vec![
+                json!(null),
+                json!(5),
+                json!(""),
+                json!("2099-01-01T00:00:00Z"),
+            ],
+            "updated",
+        ),
+        (
+            "step",
+            vec![json!(null), json!(3), json!("a new step"), json!(["open"])],
+            "step",
+        ),
+        (
+            "step_started",
+            vec![
+                json!(null),
+                json!(5),
+                json!("2026-11-21T09:33:12Z"),
+                json!("2099-01-01T00:00:00Z"),
+            ],
+            "step",
+        ),
+        (
+            "minutes_left",
+            vec![json!(null), json!("25"), json!(0), json!(-3), json!(1e300)],
+            "minutes_left",
+        ),
+    ];
+    for (key, bad, part) in cases {
+        for value in bad.into_iter().map(Some).chain([None]) {
+            let mut file = reporting_agent();
+            let progress = file["progress"].as_object_mut().unwrap();
+            match &value {
+                Some(value) => progress.insert(key.into(), value.clone()),
+                None => progress.remove(key),
+            };
+            let mut expected = good.clone();
+            expected["progress"][part] = json!(null);
+            assert_eq!(agent_seen(&file), expected, "{key}: {value:?}");
+        }
+    }
+    // Nothing usable: the add-in still counts as one that reports, with nothing known yet.
+    for progress in [json!(null), json!([]), json!("x"), json!(7), json!({})] {
+        let mut file = reporting_agent();
+        file["progress"] = progress;
+        let seen = agent_seen(&file);
+        assert_eq!(seen["busy"], "button");
+        let parts = seen["progress"].as_object().unwrap();
+        assert!(parts.values().all(|part| part.is_null()), "{parts:?}");
+    }
+    let mut file = reporting_agent();
+    file["progress"]["minutes_left"] = json!(2.2);
+    assert_eq!(agent_seen(&file)["progress"]["minutes_left"], 3);
+}

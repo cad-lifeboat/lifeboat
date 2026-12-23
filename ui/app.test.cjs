@@ -3251,6 +3251,80 @@ test('an export from the button in Fusion claims no counts, and an older result 
   assert.ok(!shown('f-view') && shown('fusion-main'));
 });
 
+// What a newer add-in reports about an export from the button, as the app's side passes it on.
+const PRESSED = { done: 11, total: 40, failed: 0, started: '2026-11-23T09:12:40+00:00', updated: '2026-11-23T09:29:50+00:00',
+  step: { step: 'f3d', started: FT / 1000 - 65, minutes_left: null }, minutes_left: 25 };
+const pressed = (over = {}, busy = 'button') => ({ ...fvBusy(busy), progress: { ...PRESSED, ...over } });
+
+test('an export from the button shows the counts, the step, and the time left that the add-in reports', () => {
+  const { a, step, text, shown } = fusionPage();
+  // A job file left by a crash does not get in the way.
+  step(pressed(), JOB, null);
+  assert.equal(text('fv-count'), '11 of 40 items done');
+  assert.ok(shown('fv-bar') && !shown('fv-note') && !shown('fv-counts'));
+  assert.equal(text('fv-doing'), 'Writing the .f3d: 1 minute 5 seconds');
+  assert.equal(text('fv-next'), 'Time left: about 25 minutes.');
+  assert.equal(text('fv-last'), 'Last news from Fusion: 10 seconds ago');
+  // It can be stopped only in Fusion.
+  assert.ok(!shown('fv-stop') && shown('fv-hint'));
+  assert.match(text('fv-hint'), /Cancel in Fusion/);
+  step(pressed({ failed: 2, step: null }), null, null);
+  assert.deepEqual(a.el('fv-counts').children.map(row => row.children.map(part => part.textContent).join(' ')), ['Not saved 2']);
+  assert.match(a.el('fv-history').children[0].children[1].textContent, /2 items could not be saved/);
+  assert.equal(text('fv-doing'), 'Exporting for 17 minutes 20 seconds');
+  assert.equal(text('fv-next'), 'Time left: about 25 minutes.');
+  for (const [code, words] of [['listing', 'Listing the designs'], ['tool_libraries', 'Saving the tool libraries'], ['f3z', 'Building the .f3z files']]) {
+    step(pressed({ step: { step: code, started: FT / 1000 - 5, minutes_left: null } }), null, null);
+    assert.equal(text('fv-doing'), words + ': 5 seconds');
+  }
+});
+
+test('an export from the button without a total has no bar, and without counts promises none', () => {
+  const { step, text, shown } = fusionPage();
+  step(pressed({ total: null, minutes_left: null }), null, null);
+  assert.equal(text('fv-count'), '11 items done');
+  assert.ok(!shown('fv-bar') && !shown('fv-next'));
+  assert.equal(text('fv-note'), 'Fusion has not reported a total.');
+  const nothing = Object.fromEntries(Object.keys(PRESSED).map(key => [key, null]));
+  step(pressed(nothing), null, null);
+  assert.ok(!shown('fv-count') && !shown('fv-last') && !shown('fv-counts'));
+  assert.equal(text('fv-note'), 'No counts yet.');
+});
+
+test('old news of an export from the button says that Fusion may be busy', () => {
+  const { step, text } = fusionPage();
+  step(pressed(), null, null, FT + 289000);
+  assert.doesNotMatch(text('fv-why'), /No news/);
+  step(pressed(), null, null, FT + 290000);
+  assert.match(text('fv-why'), /No news for a while\. Fusion may be busy with one large design\./);
+  assert.equal(text('fv-last'), 'Last news from Fusion: 5 minutes ago');
+});
+
+test('the last counts of an export from the button are not shown as its result', () => {
+  for (const [agent, headline] of [[{ state: 'running', version: '0.8.0', busy: null }, 'Fusion is no longer exporting'],
+    [{ state: 'not_running' }, 'Fusion stopped answering']]) {
+    const { step, text, shown } = fusionPage();
+    step(pressed({ done: 40 }), null, null);
+    // The result of a job that ended later belongs to that job.
+    step(agent, null, DONE);
+    assert.equal(text('fv-headline'), headline);
+    assert.ok(!shown('fv-count') && !shown('fv-bar') && !shown('fv-counts') && !shown('fv-next') && !shown('fv-right-now') && !shown('fv-report'));
+    assert.equal(text('fv-note'), 'Last news before the end: 40 of 40 items done. This is not the final count.');
+  }
+});
+
+test('an export from the command line gets no Stop, and its counts do not stay for the next one', () => {
+  const { a, step, text, shown } = fusionPage();
+  a.run('fusionMine = { waiting: true, stopping: false }');
+  step(pressed({}, 'job'), null, null);
+  assert.equal(text('fv-count'), '11 of 40 items done');
+  assert.ok(!shown('fv-stop') && !shown('fv-hint'));
+  // It ends, and the export started here is next.
+  step({ state: 'running', version: '0.8.0', busy: null }, null, null);
+  assert.equal(text('fv-headline'), 'Waiting for Fusion to start the export');
+  assert.ok(!shown('fv-count') && shown('fv-stop'));
+});
+
 // "Keep this backup up to date".
 const NEXT = Date.UTC(2099, 11, 28, 12) / 1000;
 const backupDay = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });

@@ -3,6 +3,7 @@
 pub mod fusion;
 pub mod fusion_export;
 pub mod fusion_failures;
+pub mod fusion_progress;
 pub mod jobs;
 pub mod schedule;
 pub mod version;

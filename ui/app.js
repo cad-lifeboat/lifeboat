@@ -327,11 +327,13 @@ async function pollFusion(restart = false) {
   fusionRun();
 }
 
-// What the add-in writes while it exports one design.
+// What the add-in writes while it exports.
 const fusionSteps = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
   ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
   ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
-  ['thumbnail', 'Saving the thumbnail']]);
+  ['thumbnail', 'Saving the thumbnail'],
+  // Only for an export started with the button in Fusion:
+  ['listing', 'Listing the designs'], ['tool_libraries', 'Saving the tool libraries'], ['f3z', 'Building the .f3z files']]);
 const fusionCalls = { open: 'opening a design', export: 'exporting a design', close: 'closing a design',
   listing: 'listing folders', references: 'reading links between designs' };
 function fusionMinutes(left) {
