@@ -126,6 +126,11 @@ impl Exporter for Library {
         options.save_step = request.step;
         options.save_drawings = request.drawings;
         options.all_workspaces = request.all_workspaces;
+        options.documents = onshape_export::Choice {
+            only: None,
+            skip: request.skip_documents.iter().cloned().collect(),
+            newest_first: request.newest_first,
+        };
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
@@ -383,8 +388,8 @@ pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>)
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
-/// all_documents exports everything the account owns instead of the links. all_workspaces counts
-/// only with all_documents.
+/// all_documents exports everything the account owns instead of the links. all_workspaces,
+/// skip_documents (the ids of documents left unchecked), and newest_first count only with it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
@@ -398,6 +403,8 @@ pub fn onshape_start(
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
     all_workspaces: Option<bool>,
+    skip_documents: Option<Vec<String>>,
+    newest_first: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -441,6 +448,8 @@ pub fn onshape_start(
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
         all_workspaces: all_documents && all_workspaces.unwrap_or(false),
+        skip_documents: skip_documents.filter(|_| all_documents).unwrap_or_default(),
+        newest_first: all_documents && newest_first.unwrap_or(false),
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     let unfinished = app.path().app_data_dir().ok();
@@ -736,6 +745,10 @@ pub fn request_exit(app: &AppHandle) -> bool {
     true
 }
 
+/// The list of documents to choose from.
+#[path = "onshape_list.rs"]
+pub mod list;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +846,8 @@ mod tests {
             wait_for_allowance: true,
             all_documents: false,
             all_workspaces: false,
+            skip_documents: Vec::new(),
+            newest_first: false,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -989,6 +1004,8 @@ mod tests {
             wait_for_allowance: true,
             all_documents: false,
             all_workspaces: false,
+            skip_documents: Vec::new(),
+            newest_first: false,
         };
         assert_eq!(
             started_event(&request),

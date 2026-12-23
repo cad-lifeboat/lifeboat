@@ -362,6 +362,8 @@ impl Job {
             wait_for_allowance: false,
             all_documents: false,
             all_workspaces: false,
+            skip_documents: Vec::new(),
+            newest_first: false,
         }
     }
 }
@@ -855,6 +857,10 @@ pub struct Request {
     /// Also the workspaces beside the default one of each document. Only with `all_documents`: a
     /// link names its workspace.
     pub all_workspaces: bool,
+    /// Ids of documents the person left unchecked. Only with `all_documents`.
+    pub skip_documents: Vec<String>,
+    /// The most recently changed documents first. Only with `all_documents`.
+    pub newest_first: bool,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

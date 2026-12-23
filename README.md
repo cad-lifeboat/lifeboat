@@ -63,6 +63,11 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted. The app
 starts as soon as it has counted your documents. A large account can take several days of
 Onshape's daily allowance.
+To save only some documents, or some of them first, click **Choose documents** beside **All documents I own**. After the
+sign-in the app lists your documents and saves nothing yet. All are checked. Uncheck the ones to leave out, or search by
+name and use **Uncheck all** or **Check shown**. **Most recently changed first** is there when the list says when
+documents changed. Then click **Export N documents**. **Resume** keeps your choice, also after a restart, and documents
+made later count as checked. The app reads the list once to show it and once more when the export starts.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.

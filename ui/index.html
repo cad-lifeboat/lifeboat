@@ -100,7 +100,10 @@
           </span>
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
-        <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
+        <div class="check-row">
+          <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
+          <button id="o-pick" type="button">Choose documents</button>
+        </div>
         <p id="o-all-hint" class="hint" hidden>Saves everything your account owns on cad.onshape.com; no links needed. A large account can take several days, because Onshape limits how much it gives out each day. After Start there is nothing more to click: the export begins once your documents are counted. The workspace Onshape opens by default is saved of each document; its other workspaces (branches) are saved only when you check the box below. Tabs of other types are not saved. Documents a company owns are left out: paste their links instead.</p>
         <div id="o-workspaces-field" hidden>
           <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
@@ -127,6 +130,28 @@
         </div>
         <p class="hint">CAD Lifeboat opens Chrome or Edge in a window of its own. Sign in to Onshape there the first time; your password goes only to Onshape.</p>
       </form>
+
+      <div id="o-docs" class="panel" role="region" aria-labelledby="o-docs-title" hidden>
+        <h3 id="o-docs-title" tabindex="-1">Choose documents</h3>
+        <p id="o-docs-status" role="status" aria-live="polite" aria-atomic="true"></p>
+        <div id="o-docs-body" hidden>
+          <label class="field">
+            <span class="label">Search by name</span>
+            <input id="o-docs-search" type="search" autocomplete="off" spellcheck="false">
+          </label>
+          <div class="actions">
+            <button id="o-docs-check" type="button">Check all</button>
+            <button id="o-docs-uncheck" type="button">Uncheck all</button>
+          </div>
+          <label id="o-docs-newest-field" class="check" hidden><input id="o-docs-newest" type="checkbox"> Most recently changed first</label>
+          <ul id="o-docs-list" aria-label="Your documents"></ul>
+          <p id="o-docs-count" role="status" aria-live="polite" aria-atomic="true"></p>
+        </div>
+        <div class="actions">
+          <button id="o-docs-export" class="primary" type="button" hidden>Export</button>
+          <button id="o-docs-cancel" type="button">Cancel</button>
+        </div>
+      </div>
 
       <div id="o-view" hidden>
         <div id="r-now" class="r-now">
@@ -251,5 +276,6 @@
   </main>
   <script src="app.js"></script>
   <script src="run.js"></script>
+  <script src="choose.js"></script>
 </body>
 </html>

@@ -19,6 +19,8 @@ fn record(request: &Request) -> Value {
         "waitForAllowance": request.wait_for_allowance,
         "allDocuments": request.all_documents,
         "allWorkspaces": request.all_workspaces,
+        "skipDocuments": request.skip_documents,
+        "newestFirst": request.newest_first,
         "paused": false,
     })
 }
@@ -292,6 +294,8 @@ mod tests {
             wait_for_allowance: true,
             all_documents: true,
             all_workspaces: true,
+            skip_documents: vec!["0123456789abcdef01234567".into()],
+            newest_first: true,
         };
         write(&dir, &record(&request));
         assert_eq!(
@@ -299,6 +303,7 @@ mod tests {
             json!({"links": [], "outputDir": "/exports/chosen", "step": false,
                 "drawings": false, "slow": true, "waitForAllowance": true,
                 "allDocuments": true, "allWorkspaces": true,
+                "skipDocuments": ["0123456789abcdef01234567"], "newestFirst": true,
                 "paused": false})
         );
         std::fs::remove_dir_all(dir).unwrap();

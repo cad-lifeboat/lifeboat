@@ -16,6 +16,8 @@ pub(crate) struct OwnedDocument {
     pub(crate) name: String,
     /// The document's main workspace, or None when the list named none that can be used.
     pub(crate) link: Option<Link>,
+    /// When it was last changed, if the list says so.
+    pub(crate) modified: Option<String>,
 }
 
 /// Start of the message when the other workspaces of a document could not be listed; also how
@@ -380,6 +382,7 @@ fn read_page(
             name: item["name"].as_str().unwrap_or("onshape").to_owned(),
             id,
             link,
+            modified: item["modifiedAt"].as_str().map(str::to_owned),
         });
     }
     Ok(())

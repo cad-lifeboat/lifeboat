@@ -14,6 +14,7 @@ use std::{
 mod assembly;
 mod browser;
 mod bundle;
+mod choose;
 mod disk;
 mod documents;
 mod drawing;
@@ -33,6 +34,9 @@ mod time;
 mod translation;
 mod verify;
 pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
+pub use choose::{
+    list_documents, list_documents_with_transport, Choice, DocumentChoices, ListedDocument,
+};
 pub use documents::not_opened_text;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
@@ -192,6 +196,8 @@ pub struct Options {
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
     pub all_workspaces: bool,
+    /// The documents to take, and their order. Only for [`export_all`].
+    pub documents: Choice,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -212,6 +218,7 @@ impl Options {
             shapes_first: false,
             save_drawings: true,
             all_workspaces: false,
+            documents: Choice::default(),
             browser_cleanup: None,
         }
     }
@@ -398,24 +405,7 @@ fn export_in_browser(
     cancel: Arc<AtomicBool>,
 ) -> Result<Summary, String> {
     let result: Result<Summary, String> = (|| {
-        std::fs::create_dir_all(&opts.profile_dir)
-            .map_err(|_| "Could not create the sign-in folder.")?;
-        let p = std::fs::canonicalize(&opts.profile_dir)
-            .map_err(|_| "Could not open the sign-in folder.")?;
-        {
-            let mut ps = PROFILES.lock().unwrap();
-            if ps.contains(&p) || !opts.keep_browser_open && browser_running(&p) {
-                return Err("Close the browser using this sign-in folder and try again.".into());
-            }
-            ps.push(p.clone());
-        }
-        struct Guard(PathBuf);
-        impl Drop for Guard {
-            fn drop(&mut self) {
-                PROFILES.lock().unwrap().retain(|p| p != &self.0);
-            }
-        }
-        let _guard = Guard(p);
+        let _profile = claim_profile(opts)?;
         events(Event::Step {
             text: "Opening Onshape in the browser…".into(),
         });
@@ -444,6 +434,25 @@ fn export_in_browser(
         });
     }
     result
+}
+/// Holds the sign-in folder for one use of the browser in this program.
+struct ProfileClaim(PathBuf);
+impl Drop for ProfileClaim {
+    fn drop(&mut self) {
+        PROFILES.lock().unwrap().retain(|p| p != &self.0);
+    }
+}
+fn claim_profile(opts: &Options) -> Result<ProfileClaim, String> {
+    std::fs::create_dir_all(&opts.profile_dir)
+        .map_err(|_| "Could not create the sign-in folder.")?;
+    let p = std::fs::canonicalize(&opts.profile_dir)
+        .map_err(|_| "Could not open the sign-in folder.")?;
+    let mut ps = PROFILES.lock().unwrap();
+    if ps.contains(&p) || !opts.keep_browser_open && browser_running(&p) {
+        return Err("Close the browser using this sign-in folder and try again.".into());
+    }
+    ps.push(p.clone());
+    Ok(ProfileClaim(p))
 }
 /// The browser window for a run. With waiting on, a window that does not open is tried again for
 /// an hour, unless there is no browser to open.
@@ -559,6 +568,7 @@ fn export_source(
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
+        documents: opts.documents.clone(),
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -688,7 +698,7 @@ fn export_source(
                 events(Event::Step {
                     text: "Reading the list of your documents…".into(),
                 });
-                let list = match documents::list_owned(&mut f, events) {
+                let mut list = match documents::list_owned(&mut f, events) {
                     Ok(list) => list,
                     Err(e) if e.starts_with(documents::LIST_CUT_OFF) => {
                         halt_code = HaltCode::ListIncomplete;
@@ -707,11 +717,34 @@ fn export_source(
                 });
                 f.listing = false;
                 summary.folders_not_opened = list.folders_not_opened;
-                if list.documents.is_empty() || !confirm(list.documents.len()) {
+                let missing = opts.documents.apply(&mut list.documents);
+                if !opts.documents.takes_all() {
+                    events(Event::Step {
+                        text: format!("Chosen documents to export: {}", list.documents.len()),
+                    });
+                }
+                let none = list.documents.is_empty();
+                if none && missing.is_empty() || !none && !confirm(list.documents.len()) {
                     return Ok(());
                 }
                 f.check()?;
                 log.borrow().forget_failed_items();
+                for id in &missing {
+                    let e = "The list of your documents has no document with this id. Export it with its link.";
+                    item_log(
+                        &mut log.borrow_mut(),
+                        clock,
+                        (documents::LIST_HOST, id, ""),
+                        "failed",
+                        None,
+                        clock.now(),
+                    )?;
+                    summary.failed += 1;
+                    summary.record_failure(e);
+                    let address = format!("https://{}/documents/{id}", documents::LIST_HOST);
+                    name_failure(&mut log.borrow_mut(), events, [id, "", &address], e);
+                    events(Event::Error { plain: e.into() });
+                }
                 for document in &list.documents {
                     report
                         .borrow_mut()
