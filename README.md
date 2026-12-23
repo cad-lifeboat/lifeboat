@@ -147,12 +147,12 @@ itself. It fetches only what is new or changed.
 
 - The app must be running. While the backup is switched on, CAD Lifeboat opens when you log in.
 - A date that passed while the computer was off is made up once, at the next start.
-- A backup that starts by itself runs its browser without a window. If your Onshape sign-in has ended, you get a
-  notification **Please sign in to Onshape**, and no window opens. Click **Back up now** to sign in. Otherwise CAD
-  Lifeboat looks again at the next date.
+- A backup that starts by itself uses the same browser window as any export. The window can stay in the background, and
+  keeping it open keeps your Onshape sign-in. If the sign-in has ended, the backup ends, and you get a notification
+  **Please sign in to Onshape**. Click **Back up now** to sign in. Otherwise CAD Lifeboat looks again at the next date.
 - A backup never starts while another export runs, while a job from another program waits, or while an earlier export
   is unfinished.
-- The page shows the next date and how the last backup ended. **Back up now** starts one with a browser window.
+- The page shows the next date and how the last backup ended. **Back up now** starts one at once.
   **Switch off** ends it. Saved files stay.
 
 ### During a Fusion export

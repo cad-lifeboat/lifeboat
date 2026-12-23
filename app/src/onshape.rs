@@ -80,8 +80,8 @@ pub fn available() -> bool {
 struct Library {
     pace: Option<Arc<AtomicU64>>,
     pause: Arc<AtomicBool>,
-    /// A backup that started by itself shows no browser window. Set to true when it ended because
-    /// the person has to sign in.
+    /// Set for a backup that started by itself: nobody waits at the browser window. Set to true when
+    /// it ended because the person has to sign in.
     quiet: Option<Arc<AtomicBool>>,
     app: AppHandle,
     profile_dir: PathBuf,
@@ -134,7 +134,6 @@ impl Exporter for Library {
             onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
         options.window_geometry = window_geometry(&self.app);
         options.browser_cleanup = Some(self.browser.clone());
-        options.headless = self.quiet.is_some();
         // Closed only by the person, or when the app quits: closing it can end the sign-in.
         options.keep_browser_open = true;
         options.pause = Some(self.pause.clone());
@@ -163,7 +162,7 @@ impl Exporter for Library {
         let _awake = unattended::Awake::new();
         let started = Instant::now();
         let forward = |event: onshape_export::Event| {
-            // Nobody is there and there is no window: end, and ask the person to come.
+            // Nobody is there to sign in: end, and ask the person to come.
             if matches!(event, onshape_export::Event::SignInNeeded) {
                 if let Some(signed_out) = &self.quiet {
                     signed_out.store(true, Ordering::SeqCst);
@@ -510,7 +509,7 @@ pub fn onshape_start(
     start_export(&app, request, quiet.unwrap_or(false), false)
 }
 
-/// The one way an export of the window starts, also for a backup. `quiet` shows no browser window.
+/// The one way an export of the window starts, also for a backup. `quiet`: it started by itself.
 /// `announce` tells the window what was started, when it did not ask for it itself.
 pub fn start_export(
     app: &AppHandle,
