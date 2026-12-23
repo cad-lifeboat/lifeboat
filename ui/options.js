@@ -83,7 +83,7 @@ function showOwned() {
 // Somebody who has not exported from Onshape yet most likely wants everything. Later the page opens
 // for links, as before: an earlier choice of some documents must not become all of them.
 function firstChoice() {
-  if (storedRequests().length || readUnfinished()) $('o-all').checked = false;
+  $('o-all').checked = !storedRequests().length && !readUnfinished();
   updateScope();
 }
 firstChoice();

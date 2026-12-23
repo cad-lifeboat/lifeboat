@@ -737,6 +737,8 @@ test('Start is disabled when Onshape export is unavailable or already running', 
 test('submit sends links split by line, the folder and the STEP choice', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-links').value = 'https://a\r\nhttps://b\nhttps://c';
   a.el('o-folder').value = '/out';
   a.el('o-step').checked = true;
@@ -754,6 +756,8 @@ test('submit sends links split by line, the folder and the STEP choice', async (
 test('All documents I own replaces the links, shows its note, and leaves link requests unchanged', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   const submit = async () => {
     a.el('o-form').submit({ preventDefault() {} });
     await a.run('eventsReady');
@@ -936,6 +940,8 @@ test('folders that could not be opened are named once at the end, whatever the r
 test('links box preserves blank lines and spaces for backend line numbers', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-links').value = ' \r\n  https://company.onshape.com/documents/a/w/b?view=1#tab  \n\nhttps://example.com/';
   a.el('o-folder').value = '/out';
   a.el('o-form').submit({ preventDefault() {} });
@@ -3437,6 +3443,8 @@ test('company documents and another address are chosen only with all documents',
   const requests = [];
   const storage = new Map();
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; }, undefined, undefined, storage);
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents owned by my company or school that I can open/);
   assert.match(html, /id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies, /);
   assert.doesNotMatch(html, /id="o-company"[^>]*checked/);
@@ -3544,6 +3552,8 @@ test('the closed More options names what differs from the default', () => {
 
 test('options of all documents count only with all documents, and keep their values', () => {
   const { a, changed } = startForm();
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-company').checked = true;
   a.el('o-address').value = ' name.onshape.com ';
   a.el('o-workspaces').checked = true;
@@ -3716,15 +3726,8 @@ test('exports of another program and of the button in Fusion get no Stop', async
 });
 
 test('all documents are checked for somebody who has not exported yet, and only for them', async () => {
-  assert.match(html, /<input id="o-all" type="checkbox"[^>]* checked>/);
   assert.match(html, /<p id="o-owned" class="hint" hidden>Choose documents counts them after you sign in/);
-  // The fake page starts unchecked, so the box is checked as in the HTML and the script decides again.
-  const opens = (storage) => {
-    const { a } = startForm(undefined, storage);
-    a.el('o-all').checked = true;
-    a.run('firstChoice()');
-    return a;
-  };
+  const opens = storage => startForm(undefined, storage).a; // As the scripts leave it.
   const first = opens(new Map());
   assert.equal(first.el('o-all').checked, true);
   assert.equal(first.el('o-links-field').hidden, true);
