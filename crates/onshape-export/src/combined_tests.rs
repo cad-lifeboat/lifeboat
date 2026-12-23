@@ -946,6 +946,11 @@ fn timed<'a>(
     for end in OF_EVERY_KIND {
         assert!(has(&files, end), "{limits:?} {end}: {files:?}");
     }
+    // What was put aside gets the name it would have had at once.
+    assert!(
+        !files.iter().any(|name| name.contains(" (2)")),
+        "{limits:?}: {files:?}"
+    );
     assert_eq!(transport.early, 0, "{limits:?}");
     (transport, said.into_inner())
 }

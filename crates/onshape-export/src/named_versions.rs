@@ -439,15 +439,14 @@ impl Saver {
                 let shown = format!("{name} (versions)");
                 let names = [shown.as_str(), "", &address];
                 let identity = (host.as_str(), document.as_str(), "versions");
-                self.failed(
-                    run,
-                    Kind::Versions,
+                let failure = Failure {
+                    kind: Kind::Versions,
                     identity,
                     names,
-                    &Value::Null,
-                    &e,
+                    listing: &Value::Null,
                     started,
-                )
+                };
+                self.failed(run, failure, &e)
             }
         }
     }
@@ -519,15 +518,14 @@ impl Saver {
                 let shown = shown_version(&name, &version.name);
                 let names = [shown.as_str(), "", &address];
                 let identity = (host.as_str(), document.as_str(), version.id.as_str());
-                self.failed(
-                    run,
-                    Kind::Versions,
+                let failure = Failure {
+                    kind: Kind::Versions,
                     identity,
                     names,
-                    &Value::Null,
-                    &e,
+                    listing: &Value::Null,
                     started,
-                )
+                };
+                self.failed(run, failure, &e)
             }
         }
     }
@@ -662,7 +660,14 @@ impl Saver {
                 let address = address(&link, &tab.element);
                 let shown = shown_version(&name, &version.name);
                 let names = [shown.as_str(), tab.name.as_str(), &address];
-                self.failed(run, kind, identity, names, &listing, &e, started)
+                let failure = Failure {
+                    kind,
+                    identity,
+                    names,
+                    listing: &listing,
+                    started,
+                };
+                self.failed(run, failure, &e)
             }
         }
     }
@@ -762,13 +767,16 @@ impl Saver {
     fn failed(
         &mut self,
         run: &mut Run<'_, '_, '_>,
-        kind: Kind,
-        identity: (&str, &str, &str),
-        names: [&str; 3],
-        listing: &Value,
+        failure: Failure<'_>,
         e: &str,
-        started: SystemTime,
     ) -> Result<(), String> {
+        let Failure {
+            kind,
+            identity,
+            names,
+            listing,
+            started,
+        } = failure;
         // What a limit held back has not failed.
         if let Some(message) = kinds::limit(kind, e) {
             // A list that cannot be read ends the versions. A tab ends only its own kind.
@@ -810,6 +818,17 @@ impl Saver {
         }
         Ok(())
     }
+}
+
+/// What could not be asked for or saved.
+struct Failure<'a> {
+    kind: Kind,
+    /// For the log: the host, the document, and the tab (or the version).
+    identity: (&'a str, &'a str, &'a str),
+    /// What a person sees: the document, the tab, and the address.
+    names: [&'a str; 3],
+    listing: &'a Value,
+    started: SystemTime,
 }
 
 fn shown_version(document: &str, version: &str) -> String {

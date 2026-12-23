@@ -786,7 +786,10 @@ impl<'a> Fetcher<'a> {
             let names = bundle::OutputNames::new(dir)?;
             self.output_names.insert(dir.to_path_buf(), names);
         }
-        Ok(self.output_names.get_mut(dir).unwrap())
+        let names = self.output_names.get_mut(dir).unwrap();
+        // One file is written after the other, so an earlier name without a file is not in use.
+        names.give_back();
+        Ok(names)
     }
     /// The Onshape address requests go to.
     pub(crate) fn host(&self) -> &str {
