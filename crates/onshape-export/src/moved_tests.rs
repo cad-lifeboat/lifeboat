@@ -168,6 +168,8 @@ fn every_list_of_a_copy_names_its_own_files() {
     ] {
         std::fs::write(first.join(name), STEP).unwrap();
     }
+    let parasolid = "**ABCDEFGHIJKLMNOPQRSTUVWXYZ**\n";
+    std::fs::write(first.join("shape.x_t"), parasolid).unwrap();
     let record = |name: &str| {
         json!({"document": "d", "element": "e", "microversion": "m", "path": path(name),
             "file_size": bytes.len()})
@@ -193,6 +195,12 @@ fn every_list_of_a_copy_names_its_own_files() {
         &first.join("state.json.drawings"),
         &json!([{"host": "cad.onshape.com", "document": "d", "element": "w", "microversion": "m",
             "format": "DWG", "files": [{"path": path("sheet.dwg"), "size": STEP.len()}]}]),
+    );
+    write(
+        &first.join("state.json.formats"),
+        &json!([{"host": "cad.onshape.com", "document": "d", "element": "s", "microversion": "m",
+            "format": "parasolid",
+            "files": [{"path": path("shape.x_t"), "size": parasolid.len()}]}]),
     );
     write(
         &first.join("state.json.versions"),
@@ -227,7 +235,7 @@ fn every_list_of_a_copy_names_its_own_files() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].path, second.join("new.onshape-bundle"));
     assert!(records[0].path.is_file());
-    assert_eq!(counts(&second), (6, 0, 0));
+    assert_eq!(counts(&second), (7, 0, 0));
     assert_eq!(snapshot(&first), before);
     std::fs::remove_dir_all(first).unwrap();
     std::fs::remove_dir_all(second).unwrap();

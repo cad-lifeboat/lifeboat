@@ -65,9 +65,10 @@ impl OutputNames {
 
     pub(crate) fn output_path(&mut self, stem: &str, extension: &str) -> PathBuf {
         // A bundle and its STEP share a stem, so they are reserved together, including when a
-        // later save fails. A drawing's files stand alone and may have a model's name.
+        // later save fails. A drawing's files and a Parasolid file stand alone and may have a
+        // model's name.
         let alone = [extension];
-        let reserved: &[&str] = if matches!(extension, "pdf" | "dwg" | "dxf" | "zip") {
+        let reserved: &[&str] = if matches!(extension, "pdf" | "dwg" | "dxf" | "x_t" | "zip") {
             &alone
         } else {
             &["onshape-bundle", "step"]

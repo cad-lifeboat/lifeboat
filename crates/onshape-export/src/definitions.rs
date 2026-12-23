@@ -177,9 +177,9 @@ impl Definitions {
             bytes: None,
             note: Some(note),
         };
-        if error.starts_with(fetch::LIMIT_REACHED) {
+        if let Some(message) = kinds::limit(Kind::Definitions, &error) {
             self.failures_in_a_row = GIVE_UP_AFTER;
-            return Ok(later("Onshape's request limit is reached, so the remaining lists of parts and mates are left for a later run. The STEP files are saved.".into()));
+            return Ok(later(message.into()));
         }
         if fetch::ends_run(&error) {
             return Err(error);

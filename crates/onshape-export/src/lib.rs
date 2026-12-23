@@ -28,6 +28,7 @@ pub use empty::empty_tabs_text;
 mod fetch;
 mod files;
 mod folders;
+mod kinds;
 mod limits;
 mod links;
 mod moved;
@@ -38,6 +39,7 @@ mod named_versions;
 pub mod overview;
 mod parts;
 mod run_log;
+mod shape_formats;
 mod studios;
 mod summary_page;
 mod text;
@@ -58,10 +60,12 @@ pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
+use kinds::Kind;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
+pub use shape_formats::ShapeFormats;
 pub use summary_page::find as summary_page_in;
 use time::utc_now;
 #[cfg(test)]
@@ -255,6 +259,9 @@ pub struct Options {
     /// Formats to save each drawing in beside PDF, one more translation each. Only with
     /// `save_drawings`.
     pub drawing_formats: DrawingFormats,
+    /// Formats to save each Part Studio and assembly in beside STEP, one more translation each.
+    /// Only with `save_step`.
+    pub shape_formats: ShapeFormats,
     /// Also save the workspaces of each document beside its default one. Only for [`export_all`]:
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
@@ -301,6 +308,7 @@ impl Options {
             configurations: false,
             save_drawings: true,
             drawing_formats: DrawingFormats::default(),
+            shape_formats: ShapeFormats::default(),
             all_workspaces: false,
             document_info: false,
             documents: Choice::default(),
@@ -675,6 +683,7 @@ fn export_source(
         configurations: opts.configurations && opts.save_step,
         save_drawings: opts.save_drawings,
         drawing_formats: opts.drawing_formats,
+        shape_formats: opts.shape_formats,
         all_workspaces: opts.all_workspaces,
         document_info: opts.document_info,
         documents: opts.documents.clone(),
@@ -849,6 +858,15 @@ fn export_source(
         let mut refused_studios = studios::Refused::default();
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
+        // Without STEP files there is nothing to put them beside.
+        let mut shapes_as = shape_formats::Formats::load(
+            opts.state_file.as_deref(),
+            if opts.save_step {
+                opts.shape_formats
+            } else {
+                ShapeFormats::default()
+            },
+        );
         let mut versions = named_versions::Saver::new(opts);
         let mut configured =
             configurations::Configurations::load(opts.state_file.as_deref(), opts.configurations);
@@ -1357,6 +1375,22 @@ fn export_source(
                     formats.save(&mut lent, job)?;
                     show(true);
                     continue;
+                } else if let Some(job) = shapes_as.pop() {
+                    let mut lent = drawing_formats::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        summary: &mut summary,
+                        own_limits: &mut own_limits,
+                        not_repaired: &mut not_repaired,
+                        host: &mut current_host,
+                    };
+                    shapes_as.save(&mut lent, job)?;
+                    show(true);
+                    continue;
                 } else if let Some(item) = found.definitions.pop_front() {
                     let Some(step) = definitions.wanted(&item, &state) else {
                         continue;
@@ -1478,7 +1512,8 @@ fn export_source(
                             total: found.count,
                         });
                     }
-                    if !last_host || (kept.is_empty() && !formats.unchecked()) {
+                    let others = formats.unchecked() || shapes_as.unchecked();
+                    if !last_host || (kept.is_empty() && !others) {
                         break;
                     }
                     // All documents are through. Only local files are read here.
@@ -1620,6 +1655,7 @@ fn export_source(
                         host: &mut current_host,
                     };
                     formats.check(&mut lent)?;
+                    shapes_as.check(&mut lent)?;
                     if summary.not_right > 0 {
                         log.borrow_mut().append(&format!(
                             "{}\tcheck\tchecked={};not_right={};not_repaired={not_repaired}\n",
@@ -1830,6 +1866,18 @@ fn export_source(
                     if result.is_ok() {
                         configured.queue(&link, &mid, &name, &tab);
                         about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
+                        let step = shapes
+                            .get(&link.host, &link.document_id, eid, &mid)
+                            .and_then(|shape| shape.step.as_ref());
+                        if let Some(step) = step {
+                            shapes_as.queue(shape_formats::Job {
+                                link: link.clone(),
+                                mid: mid.clone(),
+                                document: shown_name.clone(),
+                                tab: tab.clone(),
+                                step: step.path.clone(),
+                            });
+                        }
                     }
                     report.borrow_mut().shape_done(
                         place,
@@ -2281,6 +2329,28 @@ fn export_source(
                             tab: tab.clone(),
                             stem,
                             dir,
+                        });
+                    }
+                }
+                if counted.is_some() && !uploaded && !drawing::is_drawing(&tab) {
+                    // The STEP file of a Part Studio is beside its bundle; that of an assembly
+                    // is its record. One with only sketches has none.
+                    let step = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .and_then(|record| {
+                            let own = record.path.extension().is_some_and(|e| e == "step");
+                            record
+                                .step_path
+                                .clone()
+                                .or_else(|| own.then(|| record.path.clone()))
+                        });
+                    if let Some(step) = step {
+                        shapes_as.queue(shape_formats::Job {
+                            link: link.clone(),
+                            mid: mid.clone(),
+                            document: shown_name.clone(),
+                            tab: tab.clone(),
+                            step,
                         });
                     }
                 }
@@ -3130,6 +3200,8 @@ mod unattended_review_tests;
 mod drawing_formats_tests;
 #[cfg(test)]
 mod drawing_tests;
+#[cfg(test)]
+mod shape_formats_tests;
 
 #[cfg(test)]
 mod files_tests;

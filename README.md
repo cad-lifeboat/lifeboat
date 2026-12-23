@@ -15,7 +15,7 @@ CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two bu
   If you close its Onshape tab, it opens a new one and carries on; if you close the whole window, it opens the window again, or stops when **Carry on by itself** is off.
   Each Part Studio becomes one `.onshape-bundle` file, with a `.step` beside it unless it has no
   parts (only sketches, or nothing). Assemblies save as `.step`, with a `.assembly.json` file that lists their parts and mates. Part numbers, materials, and other part properties, and the parts list of each assembly, are saved as `.csv` files. You can turn off separate STEP
-  files; this skips assemblies. Drawings save as `.pdf`, unless you turn that off, and also as
+  files; this skips assemblies. You can also save each shape as Parasolid (`.x_t`). Drawings save as `.pdf`, unless you turn that off, and also as
   DWG or DXF if you choose so.
 
 CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them.

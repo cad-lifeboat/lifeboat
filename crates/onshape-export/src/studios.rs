@@ -50,11 +50,10 @@ impl Refused {
             Err(error) => error,
         };
         // How strictly Onshape limits these is not known. A limit of theirs ends only them.
-        if error.starts_with(fetch::LIMIT_REACHED) {
+        let limited = [Kind::FeatureStudios, Kind::VariableStudios][kind];
+        if let Some(message) = kinds::limit(limited, &error) {
             self.0[kind] = GIVE_UP_AFTER;
-            return Err(format!(
-                "Onshape's request limit for {what} is reached. A later run tries again."
-            ));
+            return Err(message.into());
         }
         if !fetch::ends_run(&error) {
             self.0[kind] += 1;

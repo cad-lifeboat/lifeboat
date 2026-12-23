@@ -782,6 +782,7 @@ const BODY: &str = r#"</style>
 <ul>
 <li><b>.step</b> is the shape of a part or an assembly. Most 3D design programs open it. Use Open or Import there.</li>
 <li><b>(…).step</b>, with names in parentheses, is the shape of one configuration of a part or an assembly.</li>
+<li><b>.x_t</b> is the same shape as Parasolid, the form Onshape keeps it in. Many 3D design programs open it.</li>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
 <li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>

@@ -22,7 +22,8 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
-| `--configurations` | Also saves one STEP file for each configuration of a Part Studio or assembly, named `<document> - <tab> (<option names>).step`. The choices come from the lists and checkboxes of the configuration. A number or text input has no list, so its default value is used, and the export says so. At most 50 configurations per tab count, the default one included; the rest are counted and named in a message. Each file is one more translation. They come after all current shapes, drawings, and files, and before the histories, and are listed in `<state>.configurations`. A file is kept only when its points, radii, colors, or numbers of faces differ from the default STEP file and from the other configurations saved for that tab; otherwise the export says that Onshape gave the same shape. A configuration Onshape cannot build is named in a message and is not a failed item. When every configuration of a tab comes back with the default shape, Onshape may not have taken the choice: the export says so once, counts the tab in `same_shape_tabs`, and asks again only with a version of the program that asks in another way. After 3 such tabs in a row it asks for no more configurations in that run. Not with `--no-step`. |
+| `--configurations` | Also saves one STEP file for each configuration of a Part Studio or assembly, named `<document> - <tab> (<option names>).step`. The choices come from the lists and checkboxes of the configuration. A number or text input has no list, so its default value is used, and the export says so. At most 50 configurations per tab count, the default one included; the rest are counted and named in a message. Each file is one more translation. They come after all current shapes, drawings, and files, and before the histories, and are listed in `<state>.configurations`. A file is kept only when its points, radii, colors, or numbers of faces differ from the default STEP file and from the other configurations saved for that tab; otherwise the export says that Onshape gave the same shape. A configuration Onshape cannot build is named in a message and is not a failed item. Configurations are saved as STEP only, also with `--shape-formats step,parasolid`. When every configuration of a tab comes back with the default shape, Onshape may not have taken the choice: the export says so once, counts the tab in `same_shape_tabs`, and asks again only with a version of the program that asks in another way. After 3 such tabs in a row it asks for no more configurations in that run. Not with `--no-step`. |
+| `--shape-formats LIST` | Also saves each Part Studio and assembly as Parasolid (`.x_t`): `step,parasolid`. The list always includes `step`, so it cannot be used with `--no-step`. Each file is one more translation. They are asked for after all STEP files, drawings, and uploaded files, and before the histories. A shape already saved as STEP gets only the Parasolid file. A file Onshape refuses is listed as a failed item, and the STEP file stays; after 5 refusals in a row for the same reason the format is left for the next run. A file is saved only if it begins like Parasolid text or a ZIP; a ZIP is kept whole, as `<name> Parasolid.zip`. Named versions are saved as STEP only. |
 | `--drawing-formats LIST` | Also saves each drawing as DWG, DXF, or both: `pdf,dwg`, `pdf,dxf`, or `pdf,dwg,dxf`. The list always includes `pdf`. Each extra format is one more translation per drawing. They are asked for after all PDFs, models, and files, and before the histories. A drawing already saved as PDF gets only the missing formats. A format Onshape refuses is listed as a failed item, and the PDF stays; after 5 refusals in a row for the same reason that format is left for the next run. A failed translation counts toward the 5 like a refused request. A file is saved only if it begins like a DWG, a DXF, or a ZIP, and its extension follows that. A ZIP from Onshape is kept whole, as `<name> DWG.zip` or `<name> DXF.zip`. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
@@ -93,9 +94,10 @@ exports them. It cannot be combined with links or `--links-file`.
   run ends early. A large account can take several days of Onshape's daily allowance: use `--wait-for-allowance` for one.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
 - What can cost more than is known comes after all current shapes, drawings, and files, in this order: Feature
-  Studios and Variable Studios, other drawing formats, `.assembly.json` lists, part properties with parts lists,
-  configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are still
-  asked for.
+  Studios and Variable Studios, other drawing formats, Parasolid files, `.assembly.json` lists, part properties with
+  parts lists, configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are
+  still asked for. Without `--wait-for-allowance`, a request limit on one of them ends only that one, with a message,
+  and the export goes on. A later run gets the rest.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
   The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
 
@@ -225,12 +227,13 @@ same about the same folder:
   DWG, DXF, or ZIP file of a drawing; its size is the only check.
   This is the only check for uploaded files (PDFs, images, and so on), whatever their name says, and for the `.fs` and
   `.variables.json` files of studios.
+- each Parasolid (`.x_t`) file begins with the header of a Parasolid text file.
 
 This finds cut-off STEP files. No size is recorded for a STEP file beside a bundle, so damage in the middle of one is not found.
 
-It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF`.
+It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF, X bad Parasolid`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step`, `bad_pdf`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `bad_pdf`, `bad_parasolid`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
 
 If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.

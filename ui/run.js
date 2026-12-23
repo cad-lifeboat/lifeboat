@@ -609,6 +609,8 @@ async function resumeUnfinished(tries = 60) {
   const formats = request.drawingFormats;
   $('o-drawing-formats').value = formats || 'pdf';
   $('o-configurations').checked = !!request.configurations;
+  const shapes = request.shapeFormats;
+  $('o-shape-formats').value = shapes || 'step';
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');

@@ -44,6 +44,8 @@ beside! {
     Shapes => ".shapes", Full;
     Definitions => ".definitions", Full;
     Drawings => ".drawings", Full;
+    // Parasolid files of shapes.
+    Formats => ".formats", Full;
     Configurations => ".configurations", Full;
     Versions => ".versions", Full;
     // Lines, each a JSON document of its own.
@@ -73,6 +75,7 @@ impl Beside {
         match self {
             Self::Definitions => definitions::side_files(state_file),
             Self::Drawings => drawing_formats::side_files(state_file),
+            Self::Formats => shape_formats::side_files(state_file),
             Self::Configurations => configurations::side_files(state_file),
             Self::Versions => named_versions::side_files(state_file),
             Self::Shapes
@@ -100,6 +103,7 @@ impl Beside {
             Self::Shapes
             | Self::Definitions
             | Self::Drawings
+            | Self::Formats
             | Self::Configurations
             | Self::Versions
             | Self::Folders

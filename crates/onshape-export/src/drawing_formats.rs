@@ -41,13 +41,13 @@ impl DrawingFormats {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct SavedFile {
-    path: PathBuf,
-    size: u64,
+pub(crate) struct SavedFile {
+    pub(crate) path: PathBuf,
+    pub(crate) size: u64,
 }
 
 impl SavedFile {
-    fn there(&self) -> bool {
+    pub(crate) fn there(&self) -> bool {
         std::fs::metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() == self.size)
     }
 }
@@ -159,6 +159,8 @@ pub(crate) struct Formats {
     /// The last refusal of each format, and how often in a row it came.
     refused: HashMap<&'static str, (String, usize)>,
     told: bool,
+    /// Onshape's request limit was reached: no more are asked for in this run.
+    limited: bool,
 }
 
 /// Refusals in a row for the same reason before a format is no longer asked for.
@@ -214,10 +216,11 @@ impl Formats {
     pub(crate) fn save(&mut self, run: &mut Run<'_, '_, '_>, job: Job) -> Result<(), String> {
         for format in self.wanted.names() {
             if !self.saved(&job, format) {
-                let given_up = self
-                    .refused
-                    .get(format)
-                    .is_some_and(|(_, count)| *count >= REFUSALS);
+                let given_up = self.limited
+                    || self
+                        .refused
+                        .get(format)
+                        .is_some_and(|(_, count)| *count >= REFUSALS);
                 if given_up || !self.save_one(run, &job, format)? {
                     continue;
                 }
@@ -227,7 +230,8 @@ impl Formats {
         Ok(())
     }
 
-    /// Ask for one format. False: it failed, and is listed with its reason. An error ends the run.
+    /// Ask for one format. False: it failed, and is listed with its reason, or a
+    /// request limit ended this kind. An error ends the run.
     fn save_one(
         &mut self,
         run: &mut Run<'_, '_, '_>,
@@ -289,6 +293,13 @@ impl Formats {
                     run.f.wait_for_limit()?;
                     continue;
                 }
+            }
+            if let Some(message) = kinds::limit(Kind::DrawingFormats, &e) {
+                self.limited = true;
+                (run.events)(Event::Step {
+                    text: message.into(),
+                });
+                return Ok(false);
             }
             if fetch::ends_run(&e) {
                 return Err(e);
@@ -386,10 +397,15 @@ impl Formats {
             if !run.opts.out_dir.is_dir() {
                 return Err(disk::UNAVAILABLE.into());
             }
-            if !self.save_one(run, &job, format)? {
+            if !self.limited && !self.save_one(run, &job, format)? && !self.limited {
+                // It failed, and is listed with its reason.
                 *run.not_repaired += 1;
-            } else if !self.saved(&job, format) {
-                let reason = "A saved file was missing or damaged, also after saving it again.";
+            } else if self.limited || !self.saved(&job, format) {
+                let reason = if self.limited {
+                    "A saved file was missing or damaged, and Onshape's request limit kept it from being saved again."
+                } else {
+                    "A saved file was missing or damaged, also after saving it again."
+                };
                 *run.not_repaired += 1;
                 run.summary.failed += 1;
                 run.summary.record_failure(reason);

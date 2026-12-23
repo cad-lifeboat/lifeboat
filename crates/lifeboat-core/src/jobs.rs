@@ -361,6 +361,7 @@ impl Job {
             drawing_dwg: false,
             drawing_dxf: false,
             configurations: false,
+            shape_parasolid: false,
             slow: self.slow,
             wait_for_allowance: false,
             all_documents: false,
@@ -860,6 +861,8 @@ pub struct Request {
     pub drawing_dxf: bool,
     /// Also one STEP file for each configuration. Only the window asks for this.
     pub configurations: bool,
+    /// With `step`: also each Part Studio and assembly as Parasolid. Only the window asks for this.
+    pub shape_parasolid: bool,
     /// Wait longer between requests to Onshape (6 s instead of 2 s).
     pub slow: bool,
     pub wait_for_allowance: bool,

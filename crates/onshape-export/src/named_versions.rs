@@ -719,6 +719,14 @@ impl Saver {
         e: &str,
         started: SystemTime,
     ) -> Result<(), String> {
+        // What a limit held back has not failed.
+        if let Some(message) = kinds::limit(Kind::Versions, e) {
+            self.jobs.clear();
+            (run.events)(Event::Step {
+                text: message.into(),
+            });
+            return Ok(());
+        }
         item_log(
             &mut run.log.borrow_mut(),
             run.clock,
@@ -775,15 +783,19 @@ fn attempt<T>(
         if let Some(reason) = broken {
             return Err(if gone.is_some() { e } else { reason.to_owned() });
         }
-        if fetch::translation_limit(&e) && run.f.session_works()? {
-            if waited_for_limit || !run.opts.wait_for_allowance {
+        if fetch::translation_limit(&e) {
+            let wait = run.opts.wait_for_allowance;
+            if run.f.session_works()? && (waited_for_limit || !wait) {
                 return Ok(Err(fetch::item_limit(&e, waited_for_limit)));
             }
-            waited_for_limit = true;
-            run.f.wait_for_limit()?;
-            continue;
+            if wait {
+                waited_for_limit = true;
+                run.f.wait_for_limit()?;
+                continue;
+            }
         }
-        if fetch::ends_run(&e) {
+        // A limit ends only the versions: see `failed`.
+        if kinds::limit(Kind::Versions, &e).is_none() && fetch::ends_run(&e) {
             return Err(e);
         }
         return Ok(Err(e));

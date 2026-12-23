@@ -375,8 +375,8 @@ fn a_restart_while_the_documents_are_counted_loses_nothing() {
 struct Everything {
     /// Every request, with what a translation was asked for.
     asked: Vec<String>,
-    /// The choices of the assembly are refused for hours.
-    limit_choices: bool,
+    /// The requests of this kind are refused for hours.
+    limited: Option<Kind>,
 }
 impl Everything {
     fn take(&mut self) -> Vec<String> {
@@ -395,15 +395,31 @@ impl Transport for Everything {
         let body = body.unwrap_or_default();
         let configured = body["configuration"].as_str();
         let format = body["formatName"].as_str().unwrap_or("");
+        let parasolid = format == "PARASOLID";
         let what = if path.starts_with("/drawings/") {
             format!(" {format}")
+        } else if parasolid {
+            " parasolid".into()
         } else if configured.is_some() {
             " configured".into()
         } else {
             String::new()
         };
         self.asked.push(format!("{path}{what}"));
-        if self.limit_choices && path.ends_with("/e/box/configuration") {
+        // Those of the current state, but for the versions.
+        let hit = self.limited.is_some_and(|kind| match kind {
+            Kind::FeatureStudios => {
+                path.starts_with("/featurestudios/") && path.contains("/m/now/")
+            }
+            Kind::VariableStudios => path.contains("/m/now/") && path.ends_with("/variables"),
+            Kind::DrawingFormats => format == "DWG",
+            Kind::ShapeFormats => parasolid,
+            Kind::Definitions => path.starts_with("/assemblies/") && path.ends_with("/e/box"),
+            Kind::Parts => path.starts_with("/metadata/") || path.ends_with("/bom"),
+            Kind::Configurations => path.ends_with("/e/box/configuration"),
+            Kind::Versions => path.contains("/v/v1/"),
+        });
+        if hit {
             return limit(7200).unwrap();
         }
         let step = |size: u8| {
@@ -416,6 +432,8 @@ impl Transport for Everything {
             step(2)
         } else if path.ends_with("/externaldata/PDF") {
             PDF.into()
+        } else if path.ends_with("/externaldata/para") {
+            "**ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz**\nbody".into()
         } else if path.ends_with("/externaldata/DWG") {
             "AC1032 sheet".into()
         } else if path.starts_with("/blobelements/") {
@@ -458,6 +476,8 @@ impl Transport for Everything {
                 }]})
             } else if path.starts_with("/drawings/") {
                 done(format)
+            } else if parasolid {
+                done("para")
             } else if path.ends_with("/translations") || path.ends_with("/export/step") {
                 let large = configured.is_some_and(|c| c.contains("large"));
                 done(if large { "large" } else { "step" })
@@ -498,6 +518,7 @@ fn everything(dir: &Path) -> Options {
     opts.configurations = true;
     opts.document_info = true;
     opts.drawing_formats = DrawingFormats::parse("pdf,dwg").unwrap();
+    opts.shape_formats = ShapeFormats::parse("step,parasolid").unwrap();
     opts.named_versions = NamedVersions::All;
     opts.folders = Folders::Chosen(true);
     opts
@@ -613,6 +634,7 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
             studio && (p.contains("/m/now/e/code") || p.contains("/m/now/e/vars/"))
         }),
         at(&|p| p.ends_with(" DWG")),
+        at(&|p| p.ends_with(" parasolid")),
         at(&|p| p.starts_with("/assemblies/") && p.ends_with("/e/box")),
         at(&|p| p.starts_with("/metadata/") || p.ends_with("/bom")),
         at(&|p| p.ends_with(" configured")),
@@ -632,6 +654,8 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
         "notes.txt",
         "Sheet.pdf",
         "Sheet.dwg",
+        "Gear.x_t",
+        "Box.x_t",
         "Helpers.fs",
         "Sizes.variables.json",
         "Gear (Large).step",
@@ -665,6 +689,8 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
         "Box.bom.csv",
         "parts.csv",
         "Sheet.dwg",
+        "Gear.x_t",
+        "Box.x_t",
     ] {
         assert!(page.contains(name), "{name}");
     }
@@ -700,20 +726,68 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
     std::fs::remove_dir_all(copy).unwrap();
 }
 
+/// A file of the current state that only this kind gives.
+fn file_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::FeatureStudios => "Helpers.fs",
+        Kind::VariableStudios => "Sizes.variables.json",
+        Kind::DrawingFormats => "Sheet.dwg",
+        Kind::ShapeFormats => "Gear.x_t",
+        Kind::Definitions => "Box.assembly.json",
+        Kind::Parts => "Box.bom.csv",
+        Kind::Configurations => "Box (Large).step",
+        Kind::Versions => "V1 - Gear.step",
+    }
+}
+
 #[test]
-fn a_limit_on_the_configurations_holds_up_nothing_else() {
-    let dir = tmp_dir("combined-choices-limit");
-    let mut opts = everything(&dir);
-    opts.wait_for_allowance = false;
-    let mut account = Everything {
-        limit_choices: true,
-        ..Everything::default()
-    };
-    let summary = export(&opts, &mut account);
-    assert!(summary.halted.is_none(), "{:?}", summary.halted);
-    assert_eq!(summary.failed, 0);
-    let files = saved_in(&dir.join("out"));
-    assert!(!files.iter().any(|name| name.ends_with("Box (Large).step")));
-    assert!(files.iter().any(|name| name.ends_with("V1 - Box.step")));
-    std::fs::remove_dir_all(dir).unwrap();
+fn without_waiting_a_limit_on_one_kind_ends_only_that_kind() {
+    for (n, &limited) in Kind::ALL.iter().enumerate() {
+        let dir = tmp_dir(&format!("combined-limit-{n}"));
+        let mut opts = everything(&dir);
+        opts.wait_for_allowance = false;
+        let mut account = Everything {
+            limited: Some(limited),
+            ..Everything::default()
+        };
+        let said = RefCell::new(Vec::new());
+        let summary = export_all_with_transport(
+            &opts,
+            &|event| match event {
+                Event::Step { text } => said.borrow_mut().push(text),
+                Event::Error { plain } => said.borrow_mut().push(plain),
+                _ => {}
+            },
+            Arc::default(),
+            &mut account,
+            &TestClock(RefCell::new(UNIX_EPOCH)),
+            &|_| true,
+        )
+        .unwrap();
+        assert!(
+            summary.halted.is_none(),
+            "{limited:?}: {:?}",
+            summary.halted
+        );
+        let said = said.into_inner();
+        assert!(
+            said.iter().any(|text| text == limited.message()),
+            "{limited:?}: {said:?}"
+        );
+        // A studio is a tab of the export, so it is listed as not saved.
+        let studio = matches!(limited, Kind::FeatureStudios | Kind::VariableStudios);
+        assert_eq!(summary.failed, usize::from(studio), "{limited:?}");
+        let files = saved_in(&dir.join("out"));
+        let has = |end: &str| {
+            let version = end.starts_with("V1 - ");
+            files
+                .iter()
+                .any(|name| name.ends_with(end) && name.contains("V1 - ") == version)
+        };
+        for &kind in Kind::ALL {
+            let end = file_of(kind);
+            assert_eq!(has(end), kind != limited, "{limited:?} {end}: {files:?}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

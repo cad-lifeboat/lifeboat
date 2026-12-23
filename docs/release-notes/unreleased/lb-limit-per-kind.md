@@ -1,0 +1,1 @@
+- **A limit on one extra ends only that extra**: with **Carry on by itself** off, a request limit on studios, other drawing formats, Parasolid files, lists of parts, configurations, or named versions no longer stops the export. The export says which one it left out, saves the rest, and gets it in a later run.

@@ -18,6 +18,8 @@ pub struct VerifyReport {
     pub bad_step: usize,
     /// Drawing PDFs without a valid %PDF- header and %%EOF ending.
     pub bad_pdf: usize,
+    /// Parasolid files without the header of one.
+    pub bad_parasolid: usize,
     /// An interrupted rename left a valid plan beside the state file. Running the export again
     /// finishes it. Files it moves are looked up at their old or new path.
     pub rename_pending: bool,
@@ -25,7 +27,8 @@ pub struct VerifyReport {
 impl VerifyReport {
     /// True when no recorded file has a problem.
     pub fn ok(&self) -> bool {
-        self.missing + self.changed + self.bad_bundles + self.bad_step + self.bad_pdf == 0
+        let damaged = self.bad_bundles + self.bad_step + self.bad_pdf + self.bad_parasolid;
+        self.missing + self.changed + damaged == 0
     }
 }
 
@@ -113,6 +116,7 @@ enum Problem {
     Bundle,
     Step,
     Pdf,
+    Parasolid,
 }
 
 /// Look at one saved file: whether it is there, then its recorded size, then how its format begins
@@ -133,6 +137,10 @@ fn problem(path: &Path, size: Option<u64>, uploaded: bool) -> Option<Problem> {
     } else if has_extension(path, "pdf") {
         let valid = std::fs::File::open(path).is_ok_and(|mut file| drawing::valid_pdf(&mut file));
         (!valid).then_some(Problem::Pdf)
+    } else if has_extension(path, "x_t") {
+        let valid =
+            std::fs::File::open(path).is_ok_and(|mut file| shape_formats::valid_text(&mut file));
+        (!valid).then_some(Problem::Parasolid)
     } else {
         None
     }
@@ -294,6 +302,7 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
             Some((Problem::Bundle, _)) => report.bad_bundles += 1,
             Some((Problem::Step, _)) => report.bad_step += 1,
             Some((Problem::Pdf, _)) => report.bad_pdf += 1,
+            Some((Problem::Parasolid, _)) => report.bad_parasolid += 1,
         }
     }
     Ok(report)
@@ -535,7 +544,8 @@ fn listed_targets(
             });
         }
     }
-    // Lists of parts, other drawing formats, other configurations, and version files.
+    // Lists of parts, further formats of drawings, further formats of shapes, other
+    // configurations, and version files.
     for file in side_files(state_file) {
         let own = sorted.get(&folders::document_key(&file.host, &file.document));
         let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
@@ -593,7 +603,7 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
             if kind.is_dir() {
                 folders.push(path);
             } else if kind.is_file() {
-                if ["onshape-bundle", "step", "pdf"]
+                if ["onshape-bundle", "step", "pdf", "x_t"]
                     .iter()
                     .any(|wanted| has_extension(&path, wanted))
                 {
@@ -688,7 +698,9 @@ pub fn check_folder(
             let fault = match found {
                 Problem::Missing => Fault::Missing,
                 Problem::Changed => Fault::Size,
-                Problem::Bundle | Problem::Step | Problem::Pdf => Fault::Damaged,
+                Problem::Bundle | Problem::Step | Problem::Pdf | Problem::Parasolid => {
+                    Fault::Damaged
+                }
             };
             let name = target.path.strip_prefix(&folder).unwrap_or(&target.path);
             check.bad.push(BadFile {

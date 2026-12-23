@@ -25,8 +25,6 @@ const REQUEST: u32 = 1;
 /// more are asked for in this run: then it is most likely the answer and not the designs.
 const UNCHANGED_TABS: usize = 3;
 
-const LIMITED: &str = "Onshape's request limit is reached, so the remaining configurations are left for a later run. Your designs are saved.";
-
 /// Host, document, tab, and revision.
 type Key = [String; 4];
 
@@ -544,7 +542,7 @@ impl Configurations {
                     self.refused += usize::from(!changed);
                     later = true;
                     let note = if self.limited {
-                        LIMITED.to_owned()
+                        Kind::Configurations.message().into()
                     } else {
                         format!(
                             "{tab_name} ({label}): this configuration could not be saved this time. A later run tries again. {}",
@@ -688,10 +686,10 @@ impl Configurations {
                     }
                     Err(e) if definitions::would_not_give(&e) => None,
                     // A limit on these requests must not cost what comes after them.
-                    Err(e) if e.starts_with(fetch::LIMIT_REACHED) => {
+                    Err(e) if kinds::limit(Kind::Configurations, &e).is_some() => {
                         self.limited = true;
                         (run.events)(Event::Step {
-                            text: LIMITED.to_owned(),
+                            text: Kind::Configurations.message().into(),
                         });
                         return Ok(false);
                     }
@@ -760,7 +758,7 @@ impl Configurations {
                 }
             }
             // A limit on these requests must not cost what comes after them.
-            if e.starts_with(fetch::LIMIT_REACHED) {
+            if kinds::limit(Kind::Configurations, &e).is_some() {
                 self.limited = true;
                 return Ok(Err(e));
             }
