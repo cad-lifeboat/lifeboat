@@ -493,10 +493,7 @@ fn translate(f: &mut Fetcher<'_>, job: &Job, format: &str) -> Result<Vec<SavedFi
             job.element()
         ),
         "",
-        Some(json!({
-            "formatName": upper, "storeInDocument": false, "notifyUser": false,
-            "triggerAutoDownload": false, "currentSheetOnly": false
-        })),
+        Some(drawing::request(&upper)),
     )?;
     let done = f.translated(started)?;
     if done["requestState"] != "DONE" {

@@ -28,6 +28,14 @@ pub(crate) fn valid_pdf(file: &mut std::fs::File) -> bool {
     })
 }
 
+/// What is asked for when a drawing is translated to PDF, DWG, or DXF.
+pub(crate) fn request(format: &str) -> Value {
+    json!({
+        "formatName": format, "storeInDocument": false, "notifyUser": false,
+        "triggerAutoDownload": false, "currentSheetOnly": false
+    })
+}
+
 // POST /drawings/d/{did}/{w|v}/{wvid}/e/{eid}/translations.
 // This request shape is verified against Onshape only during a real export.
 fn translate(
@@ -43,10 +51,7 @@ fn translate(
             "/drawings/d/{}/{}/{}/e/{eid}/translations",
             link.document_id, link.kind, link.workspace_or_version_id
         ),
-        json!({
-            "formatName": "PDF", "storeInDocument": false, "notifyUser": false,
-            "triggerAutoDownload": false, "currentSheetOnly": false
-        }),
+        request("PDF"),
         "PDF",
         file,
     )?;

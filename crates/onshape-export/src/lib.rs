@@ -11,6 +11,7 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+mod account_check;
 mod arriving;
 mod assembly;
 mod beside;
@@ -52,6 +53,7 @@ mod test_support;
 mod time;
 mod translation;
 mod verify;
+pub use account_check::{check_account, check_account_with_transport};
 use beside::Beside;
 pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use choose::{
@@ -3337,6 +3339,8 @@ mod tests;
 #[cfg(test)]
 mod hosts_tests;
 
+#[cfg(test)]
+mod account_check_tests;
 #[cfg(test)]
 mod document_info_tests;
 #[cfg(test)]

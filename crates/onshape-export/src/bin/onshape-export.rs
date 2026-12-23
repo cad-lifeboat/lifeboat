@@ -431,6 +431,79 @@ fn prepare_output(out: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(out)
         .map_err(|_| "Choose a writable folder with --out DIR, not a file.".into())
 }
+/// The arguments of `--check-account OUT`, a command for maintainers: see `docs/account-check.md`.
+/// The help leaves it out. None: another command.
+fn check_account_args(args: &[String]) -> Result<Option<(Options, bool)>, String> {
+    const USE: &str = "Use --check-account DIR only with --with-history, --profile DIR, --state FILE, and --host NAME.onshape.com.";
+    let mut before_links = args.iter().take_while(|arg| arg.as_str() != "--");
+    if !before_links.any(|arg| arg == "--check-account") {
+        return Ok(None);
+    }
+    let (mut out, mut profile_dir, mut state, mut host) = (None, None, None, None);
+    let mut with_history = false;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--with-history" if !with_history => {
+                with_history = true;
+                continue;
+            }
+            "--check-account" => &mut out,
+            "--profile" => &mut profile_dir,
+            "--state" => &mut state,
+            "--host" => {
+                let name = args
+                    .next()
+                    .and_then(|name| onshape_export::valid_host(name));
+                if host.replace(name.ok_or(USE)?).is_some() {
+                    return Err(USE.into());
+                }
+                continue;
+            }
+            _ => return Err(USE.into()),
+        };
+        let value = args.next().filter(|value| !value.starts_with('-'));
+        let path = full_path(value.ok_or(USE)?.clone(), arg)?;
+        if slot.replace(path).is_some() {
+            return Err(USE.into());
+        }
+    }
+    let out = out.ok_or(USE)?;
+    let profile_dir = profile_dir.map_or_else(profile, Ok)?;
+    let state = state.unwrap_or_else(|| out.join(STATE_FILE));
+    let mut opts = Options::new(profile_dir, out);
+    opts.state_file = Some(state);
+    opts.host = host;
+    Ok(Some((opts, with_history)))
+}
+/// 0 when everything that is there is as expected, 130 when it was stopped, 1 otherwise.
+fn check_account(opts: &Options, with_history: bool) -> i32 {
+    install();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    // It ends with the program.
+    std::thread::spawn(move || loop {
+        if STOP.load(Ordering::Relaxed) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    });
+    let output_failed = std::cell::Cell::new(false);
+    let say = |line: &str| {
+        if write_line(&mut io::stdout().lock(), line).is_err() {
+            output_failed.set(true);
+            cancel.store(true, Ordering::Relaxed);
+        }
+    };
+    let result = onshape_export::check_account(opts, with_history, &say, cancel.clone());
+    if STOP.load(Ordering::Relaxed) {
+        return 130;
+    }
+    if let Err(error) = &result {
+        let _ = write_line(&mut io::stderr().lock(), error);
+    }
+    i32::from(output_failed.get() || result != Ok(true))
+}
 fn plural(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
@@ -612,6 +685,10 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let check = check_account_args(&args).map_err(|e| CliError::new("invalid_arguments", e))?;
+    if let Some((opts, with_history)) = check {
+        return Ok(check_account(&opts, with_history));
+    }
     let command =
         parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
     let command = match command {
@@ -1045,6 +1122,50 @@ mod tests {
             output_failure(io::ErrorKind::PermissionDenied).0,
             "output_error"
         );
+    }
+    #[test]
+    fn the_account_check_is_a_command_of_its_own_and_not_in_the_help() {
+        let check = |values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+            check_account_args(&values)
+        };
+        let (opts, with_history) = check(&["--check-account", "out", "--profile", "p"])
+            .unwrap()
+            .unwrap();
+        assert!(!with_history && opts.out_dir.ends_with("out"));
+        assert_eq!(opts.state_file, Some(opts.out_dir.join(STATE_FILE)));
+        let all = [
+            "--with-history",
+            "--host",
+            "acme.onshape.com",
+            "--state",
+            "s",
+            "--profile",
+            "p",
+            "--check-account",
+            "out",
+        ];
+        let (opts, with_history) = check(&all).unwrap().unwrap();
+        assert!(with_history && opts.state_file.unwrap().ends_with("s"));
+        assert_eq!(opts.host.as_deref(), Some("acme.onshape.com"));
+        for bad in [
+            vec!["--check-account"],
+            vec!["--check-account", "--with-history"],
+            vec!["--check-account", "a", "--check-account", "b"],
+            vec!["--check-account", "a", "--out", "b"],
+            vec!["--check-account", "a", "--json"],
+            vec!["--check-account", "a", "--host", "example.com"],
+            vec!["--check-account", "a", LINK],
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+        assert!(check(&["--out", "out", LINK]).unwrap().is_none());
+        assert!(check(&["--out", "out", "--", "--check-account"])
+            .unwrap()
+            .is_none());
+        assert!(!HELP.contains("--check-account"));
+        // Alone, it is no option of an export.
+        assert!(args(&["--with-history", "--out", "out", LINK]).is_err());
     }
     #[test]
     fn verify_takes_a_folder_and_only_state_and_json() {

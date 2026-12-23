@@ -202,15 +202,9 @@ fn read_listing(
     seen: &mut std::collections::HashSet<String>,
     list: &mut DocumentList,
 ) -> Result<Listing, String> {
-    let mut query = FIRST_PAGE.to_owned();
-    if let Some((id, _)) = folder {
-        // An id of another shape cannot be put in an address as it is.
-        let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
-        if id.is_empty() || !id.bytes().all(plain) {
-            return Ok(Listing::Refused);
-        }
-        query.push_str(&format!("&parentId={id}"));
-    }
+    let Some(mut query) = first_page(folder.map(|(id, _)| id)) else {
+        return Ok(Listing::Refused);
+    };
     let mut pages = std::collections::HashSet::new();
     let first = query.clone();
     // Faults in a row, for the schedule of the tries.
@@ -306,6 +300,37 @@ fn read_listing(
     }
 }
 
+/// The query for the first page of the account's own list, or of a folder. None: an id of another
+/// shape cannot be put in an address as it is.
+pub(crate) fn first_page(folder: Option<&str>) -> Option<String> {
+    let Some(id) = folder else {
+        return Some(FIRST_PAGE.to_owned());
+    };
+    let plain = |c: u8| c.is_ascii_alphanumeric() || c == b'-' || c == b'_';
+    (!id.is_empty() && id.bytes().all(plain)).then(|| format!("{FIRST_PAGE}&parentId={id}"))
+}
+
+/// One page of the list by itself: its documents that can be opened, the ids of its folders, and
+/// the query of the next page. None when it cannot be read.
+pub(crate) fn read_one(
+    f: &Fetcher<'_>,
+    page: &Value,
+) -> Option<(Vec<Link>, Vec<String>, Option<String>)> {
+    let mut list = DocumentList {
+        host: f.host().into(),
+        with_company: true,
+        ..Default::default()
+    };
+    let mut seen = std::collections::HashSet::new();
+    read_page(page, f.user_id.as_deref(), 0, &mut seen, &mut list).ok()?;
+    let next = next_query(page, &list.host).or_else(|_| next_query(page, LIST_HOST));
+    Some((
+        list.documents.into_iter().filter_map(|d| d.link).collect(),
+        list.folders.into_iter().map(|folder| folder.id).collect(),
+        next.ok()?,
+    ))
+}
+
 /// Every minute for the first hour, then every 20 minutes. `later`: an hour, after an answer that
 /// refuses.
 fn fault_wait(tries: &mut u32, later: bool) -> Duration {
@@ -336,7 +361,8 @@ pub fn not_opened_text(folders: usize) -> String {
     )
 }
 
-fn lists(page: &Value, id: &str) -> bool {
+/// Whether the page has an entry with this id.
+pub(crate) fn lists(page: &Value, id: &str) -> bool {
     page["items"].as_array().is_some_and(|items| {
         items
             .iter()

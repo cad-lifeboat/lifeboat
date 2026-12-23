@@ -10,6 +10,11 @@ Run `python3 scripts/release.py notes --tag vX.Y.Z [--fbe A.B.C]` to create
 overwritten. Review the collected changes and fill in the summary and Fusion
 placeholders before tagging; with no fragments, fill in the Changes placeholder too.
 
+# Requests on a real account
+
+When a release changes what is asked of Onshape, run `onshape-export --check-account DIR` once on a
+real account before tagging. [Checking a real account](account-check.md) describes it.
+
 # Release review in one command
 
 After tagging, run `python3 scripts/release.py review --tag vX.Y.Z` from the

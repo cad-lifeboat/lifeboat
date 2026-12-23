@@ -707,29 +707,7 @@ pub(crate) fn save_with(
     ));
     paths.insert("sketches".into(), json!(format!("{prefix}/sketches.json")));
 
-    let fids: Vec<String> = list
-        .iter()
-        .filter_map(|x| x["featureId"].as_str())
-        .map(|s| json!(s).to_string())
-        .collect();
-    let script = format!(
-        r#"function(context is Context, queries is map) {{
-  var out = {{"bodies": [], "created": {{}}}};
-  for (var b in evaluateQuery(context, qAllModifiableSolidBodies())) {{
-    var faces = [];
-    for (var f in evaluateQuery(context, qOwnedByBody(b, EntityType.FACE)))
-      faces = append(faces, {{"id": transientQueriesToStrings(f), "s": toString(try silent(evSurfaceDefinition(context, {{"face": f}})))}});
-    var edges = [];
-    for (var e in evaluateQuery(context, qOwnedByBody(b, EntityType.EDGE)))
-      edges = append(edges, {{"id": transientQueriesToStrings(e), "c": toString(try silent(evCurveDefinition(context, {{"edge": e}}))),
-                             "ends": toString(try silent(evEdgeTangentLines(context, {{"edge": e, "parameters": [0, 1]}})))}});
-    out.bodies = append(out.bodies, {{"id": transientQueriesToStrings(b), "faces": faces, "edges": edges}});
-  }}
-  for (var fid in [{}]) out.created[fid] = transientQueriesToStrings(evaluateQuery(context, qCreatedBy(makeId(fid))));
-  return out;
-}}"#,
-        fids.join(", ")
-    );
+    let script = script(&list);
     let mut featurescript_from = None;
     // Nothing is evaluated where there is no feature and no part.
     if history_savings::on() && versioned && no_parts && list.is_empty() {
@@ -883,6 +861,32 @@ pub(crate) fn save_with(
     };
     history_savings::forget(f, &base);
     Ok((out, step_path, sketch_only, file_size))
+}
+/// The FeatureScript that lists the faces and edges of all parts, and what each feature created.
+pub(crate) fn script(features: &[Value]) -> String {
+    let fids: Vec<String> = features
+        .iter()
+        .filter_map(|x| x["featureId"].as_str())
+        .map(|s| json!(s).to_string())
+        .collect();
+    format!(
+        r#"function(context is Context, queries is map) {{
+  var out = {{"bodies": [], "created": {{}}}};
+  for (var b in evaluateQuery(context, qAllModifiableSolidBodies())) {{
+    var faces = [];
+    for (var f in evaluateQuery(context, qOwnedByBody(b, EntityType.FACE)))
+      faces = append(faces, {{"id": transientQueriesToStrings(f), "s": toString(try silent(evSurfaceDefinition(context, {{"face": f}})))}});
+    var edges = [];
+    for (var e in evaluateQuery(context, qOwnedByBody(b, EntityType.EDGE)))
+      edges = append(edges, {{"id": transientQueriesToStrings(e), "c": toString(try silent(evCurveDefinition(context, {{"edge": e}}))),
+                             "ends": toString(try silent(evEdgeTangentLines(context, {{"edge": e, "parameters": [0, 1]}})))}});
+    out.bodies = append(out.bodies, {{"id": transientQueriesToStrings(b), "faces": faces, "edges": edges}});
+  }}
+  for (var fid in [{}]) out.created[fid] = transientQueriesToStrings(evaluateQuery(context, qCreatedBy(makeId(fid))));
+  return out;
+}}"#,
+        fids.join(", ")
+    )
 }
 pub(crate) fn crc32(data: &[u8]) -> u32 {
     !crc32_update(0xffff_ffff, data)

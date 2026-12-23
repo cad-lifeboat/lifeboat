@@ -8,7 +8,8 @@ use super::*;
 use resume::SavedRecords;
 use std::{collections::HashMap, io::Write};
 
-const QUERY: &str = "includeMateFeatures=true&includeMateConnectors=true&includeNonSolids=true";
+pub(crate) const QUERY: &str =
+    "includeMateFeatures=true&includeMateConnectors=true&includeNonSolids=true";
 /// After this many refusals or failures in a row, no more are asked for in this run.
 const GIVE_UP_AFTER: usize = 5;
 

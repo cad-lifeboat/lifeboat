@@ -138,6 +138,14 @@ impl Choices {
     }
 }
 
+/// One configuration to ask for, as a request says it, and whether it is known not to be the
+/// default one. None: the tab has no list and no checkbox.
+pub(crate) fn one_choice(answer: &Value) -> Option<(String, bool)> {
+    let choices = Choices::read(answer)?;
+    let (configuration, _) = choices.wanted().into_iter().next()?;
+    Some((configuration, choices.default_first))
+}
+
 /// Percent-encoding, as in the configuration strings Onshape hands out.
 fn encode(text: &str) -> String {
     text.bytes()
@@ -848,7 +856,7 @@ fn shape(path: &Path) -> Option<String> {
 /// What tells one shape from another: the points, directions, radii, and colors in a STEP file,
 /// and how many faces, solids, and placed parts it has. Names, dates, numbering, and order say
 /// nothing. None: not a STEP file with points. Read in pieces, since these files can be large.
-fn shape_of(file: &mut std::fs::File) -> Option<String> {
+pub(crate) fn shape_of(file: &mut std::fs::File) -> Option<String> {
     file.rewind().ok()?;
     let mut reader = std::io::BufReader::new(&mut *file);
     let mut values = BTreeSet::new();
