@@ -120,7 +120,16 @@
         <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
         <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list. Closing the app is safe. An export that was running goes on when you open it again.</p>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
-        <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
+        <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
+        <label>Drawings as
+          <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">
+            <option value="pdf" selected>PDF</option>
+            <option value="pdf,dwg">PDF and DWG</option>
+            <option value="pdf,dxf">PDF and DXF</option>
+            <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
+          </select>
+        </label>
+        <p id="o-drawing-formats-hint" class="hint">DWG and DXF are for working on a drawing further. Each extra format is one more translation per drawing, from your daily allowance. A drawing already saved as PDF gets only the missing formats.</p>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>

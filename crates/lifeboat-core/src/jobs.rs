@@ -358,6 +358,8 @@ impl Job {
             output_dir: self.output_dir.clone(),
             step: self.step,
             drawings: self.drawings,
+            drawing_dwg: false,
+            drawing_dxf: false,
             slow: self.slow,
             wait_for_allowance: false,
             all_documents: false,
@@ -846,6 +848,9 @@ pub struct Request {
     pub step: bool,
     /// Also save drawings as PDF (several requests each).
     pub drawings: bool,
+    /// With `drawings`: also each drawing as DWG, and as DXF. Only the window asks for these.
+    pub drawing_dwg: bool,
+    pub drawing_dxf: bool,
     /// Wait longer between requests to Onshape (6 s instead of 2 s).
     pub slow: bool,
     pub wait_for_allowance: bool,

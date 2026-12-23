@@ -1,7 +1,7 @@
 //! `--json` writes one JSON object per stdout line, tagged by `type` with snake_case
 //! event names. `paused.until` is UTC in `YYYY-MM-DDTHH:MM:SSZ` format, for example
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
-use onshape_export::{Event, Options};
+use onshape_export::{DrawingFormats, Event, Options};
 use std::{
     io::{self, Write},
     path::PathBuf,
@@ -66,7 +66,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings | --drawing-formats LIST] [--all [--all-workspaces] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -89,6 +89,8 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 browser window again, and continues automatically.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
+--drawing-formats pdf,dwg,dxf also saves each drawing as DWG, DXF, or both. The list always
+includes pdf. Each extra format is one more translation per drawing.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -107,6 +109,7 @@ enum Command {
         json: bool,
         save_step: bool,
         save_drawings: bool,
+        drawing_formats: DrawingFormats,
         wait_for_allowance: bool,
         /// Every document the account owns; `links` is then empty.
         all: bool,
@@ -159,6 +162,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut all_workspaces = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
+    let mut drawing_formats = None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
         match arg.as_str() {
@@ -190,6 +194,18 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     return Err(format!("Pass {a} only once."));
                 }
             }
+            "--drawing-formats" => {
+                let list = args
+                    .next()
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or("--drawing-formats needs a list, such as pdf,dwg.")?;
+                if drawing_formats
+                    .replace(DrawingFormats::parse(&list)?)
+                    .is_some()
+                {
+                    return Err("Pass --drawing-formats only once.".into());
+                }
+            }
             "--wait-for-allowance" => wait_for_allowance = true,
             "--all" if all => return Err("Pass --all only once.".into()),
             "--all" => all = true,
@@ -214,6 +230,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || !links.is_empty()
             || !save_step
             || !save_drawings
+            || drawing_formats.is_some()
             || wait_for_allowance
             || all
             || all_workspaces
@@ -225,6 +242,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             state,
             json,
         });
+    }
+    if drawing_formats.is_some() && !save_drawings {
+        return Err("Use either --no-drawings or --drawing-formats.".into());
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
     if all && (file.is_some() || !links.is_empty()) {
@@ -260,6 +280,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         json,
         save_step,
         save_drawings,
+        drawing_formats: drawing_formats.unwrap_or_default(),
         wait_for_allowance,
         all,
         all_workspaces,
@@ -450,6 +471,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         json,
         save_step,
         save_drawings,
+        drawing_formats,
         wait_for_allowance,
         all,
         all_workspaces,
@@ -474,6 +496,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.state_file = state;
     opts.save_step = save_step;
     opts.save_drawings = save_drawings;
+    opts.drawing_formats = drawing_formats;
     opts.all_workspaces = all_workspaces;
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
@@ -863,6 +886,7 @@ mod tests {
             vec!["--verify", "a", "--out", "b"],
             vec!["--verify", "a", "--no-step"],
             vec!["--verify", "a", "--no-drawings"],
+            vec!["--verify", "a", "--drawing-formats", "pdf,dwg"],
             vec!["--verify", "a", "--profile", "p"],
             vec!["--verify", "a", LINK],
         ] {
@@ -886,6 +910,41 @@ mod tests {
                 ..
             }
         ));
+    }
+    #[test]
+    fn drawing_formats_always_include_pdf() {
+        let formats = |values: &[&str]| match args(values) {
+            Ok(Command::Export {
+                drawing_formats, ..
+            }) => Some(drawing_formats),
+            _ => None,
+        };
+        let out = |list: &'static str| formats(&["--out", "out", "--drawing-formats", list, LINK]);
+        assert_eq!(formats(&["--out", "out", LINK]), Some(Default::default()));
+        assert_eq!(out("pdf"), Some(Default::default()));
+        assert_eq!(
+            out("pdf,DXF, dwg"),
+            Some(DrawingFormats {
+                dwg: true,
+                dxf: true
+            })
+        );
+        for bad in ["dwg", "pdf,step", "pdf,", ""] {
+            assert_eq!(out(bad), None, "{bad}");
+        }
+        for bad in [
+            vec!["--out", "out", LINK, "--drawing-formats"],
+            vec![
+                "--out",
+                "out",
+                "--no-drawings",
+                "--drawing-formats",
+                "pdf",
+                LINK,
+            ],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
     }
     #[test]
     fn allowance_waiting_is_opt_in() {

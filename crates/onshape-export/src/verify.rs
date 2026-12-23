@@ -269,6 +269,18 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
             }
         }
     }
+    // Drawings in other formats: only presence and size can be checked.
+    for (path, size) in drawing_formats::saved_files(&state_file) {
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        report.checked += 1;
+        match problem(&path, Some(size), true) {
+            None => {}
+            Some(Problem::Missing) => report.missing += 1,
+            Some(_) => report.changed += 1,
+        }
+    }
     Ok(report)
 }
 

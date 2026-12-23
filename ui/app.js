@@ -510,6 +510,10 @@ let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
 $('o-pace').value = 'normal';
+$('o-drawing-formats').value = 'pdf';
+$('o-drawings').addEventListener('change', () => {
+  $('o-drawing-formats').disabled = !$('o-drawings').checked;
+});
 $('o-wait').checked = true;
 try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
 $('o-wait').addEventListener('change', () => {
@@ -558,6 +562,11 @@ const UNFINISHED_VERSION = 1;
 let shownUnfinished = null;
 let runPanelShown = false;
 
+// Drawing formats beside PDF, as a request names them; nothing when it is PDF only.
+function extraFormats(list) {
+  return ['pdf,dwg', 'pdf,dxf', 'pdf,dwg,dxf'].includes(list) ? { drawingFormats: list } : {};
+}
+
 // The known fields of a request, or null when one is missing or has the wrong type.
 function checkedRequest(r) {
   if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
@@ -568,6 +577,7 @@ function checkedRequest(r) {
   return {
     links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
     slow: r.slow, waitForAllowance: r.waitForAllowance,
+    ...extraFormats(r.drawingFormats),
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
   };
@@ -702,6 +712,7 @@ $('o-form').addEventListener('submit', (e) => {
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
     drawings: $('o-drawings').checked,
+    ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
@@ -1051,6 +1062,7 @@ const eventsReady = listen('onshape-event', payload => {
       links: history.request.documents, outputDir: plainFolder(history.request.output_dir), step: history.request.step,
       drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
+      ...extraFormats(['pdf', history.request.drawing_dwg && 'dwg', history.request.drawing_dxf && 'dxf'].filter(Boolean).join(',')),
       ...(history.request.all_documents ? { allDocuments: true } : {}),
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
     };

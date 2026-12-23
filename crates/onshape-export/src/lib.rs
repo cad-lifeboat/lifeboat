@@ -17,6 +17,7 @@ mod bundle;
 mod disk;
 mod documents;
 mod drawing;
+mod drawing_formats;
 mod fetch;
 mod files;
 mod limits;
@@ -34,6 +35,7 @@ mod translation;
 mod verify;
 pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, WindowRect};
 pub use documents::not_opened_text;
+pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
@@ -188,6 +190,9 @@ pub struct Options {
     pub shapes_first: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
     pub save_drawings: bool,
+    /// Formats to save each drawing in beside PDF, one more translation each. Only with
+    /// `save_drawings`.
+    pub drawing_formats: DrawingFormats,
     /// Also save the workspaces of each document beside its default one. Only for [`export_all`]:
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
@@ -211,6 +216,7 @@ impl Options {
             save_step: true,
             shapes_first: false,
             save_drawings: true,
+            drawing_formats: DrawingFormats::default(),
             all_workspaces: false,
             browser_cleanup: None,
         }
@@ -558,6 +564,7 @@ fn export_source(
         save_step: opts.save_step,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
+        drawing_formats: opts.drawing_formats,
         all_workspaces: opts.all_workspaces,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
@@ -672,6 +679,8 @@ fn export_source(
         let mut empties = resume::Empties::load(opts.state_file.as_deref());
         let mut shapes = resume::Shapes::load(opts.state_file.as_deref());
         let mut told_histories = false;
+        let mut formats =
+            drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1087,6 +1096,22 @@ fn export_source(
                     item
                 } else if let Some(item) = found.workspace_drawings.pop_front() {
                     item
+                } else if let Some(job) = formats.pop() {
+                    let mut lent = drawing_formats::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        summary: &mut summary,
+                        own_limits: &mut own_limits,
+                        not_repaired: &mut not_repaired,
+                        host: &mut current_host,
+                    };
+                    formats.save(&mut lent, job)?;
+                    show(true);
+                    continue;
                 } else if let Some(item) = found.failed_shapes.pop_front() {
                     second_try = true;
                     item
@@ -1109,7 +1134,7 @@ fn export_source(
                             total: found.count,
                         });
                     }
-                    if !last_host || kept.is_empty() {
+                    if !last_host || (kept.is_empty() && !formats.unchecked()) {
                         break;
                     }
                     // All documents are through. Only local files are read here.
@@ -1235,6 +1260,19 @@ fn export_source(
                         });
                         continue;
                     }
+                    let mut lent = drawing_formats::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        summary: &mut summary,
+                        own_limits: &mut own_limits,
+                        not_repaired: &mut not_repaired,
+                        host: &mut current_host,
+                    };
+                    formats.check(&mut lent)?;
                     if summary.not_right > 0 {
                         log.borrow_mut().append(&format!(
                             "{}\tcheck\tchecked={};not_right={};not_repaired={not_repaired}\n",
@@ -1758,6 +1796,21 @@ fn export_source(
                             found.settle(&link, eid, &listed_mid, None);
                             events(Event::Error { plain: e });
                         }
+                    }
+                }
+                if counted.is_some() && drawing::is_drawing(&tab) {
+                    // The other formats get the name of the PDF.
+                    let stem = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .and_then(|record| record.path.file_stem()?.to_str().map(str::to_owned));
+                    if let Some(stem) = stem {
+                        formats.queue(drawing_formats::Job {
+                            link: link.clone(),
+                            mid: mid.clone(),
+                            document: shown_name.clone(),
+                            tab: tab.clone(),
+                            stem,
+                        });
                     }
                 }
                 if let Some(counted) = counted {
@@ -2561,6 +2614,8 @@ mod all_documents_tests;
 #[cfg(test)]
 mod unattended_review_tests;
 
+#[cfg(test)]
+mod drawing_formats_tests;
 #[cfg(test)]
 mod drawing_tests;
 
