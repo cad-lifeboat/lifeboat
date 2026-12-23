@@ -58,6 +58,12 @@ pub struct Backup {
     pub company_documents: bool,
     #[serde(default)]
     pub address: Option<String>,
+    #[serde(default)]
+    pub drawing_dwg: bool,
+    #[serde(default)]
+    pub drawing_dxf: bool,
+    #[serde(default)]
+    pub versions: Option<String>,
     /// When the next backup is due.
     pub next: u64,
     pub last: Option<Last>,
@@ -172,6 +178,9 @@ impl Backup {
             folders: request.folders,
             company_documents: request.company_documents,
             address: request.address.clone(),
+            drawing_dwg: request.drawing_dwg,
+            drawing_dxf: request.drawing_dxf,
+            versions: request.versions.clone(),
             next: next_after(every, now),
             last: Some(Last { at: now, outcome }),
         })
@@ -183,8 +192,8 @@ impl Backup {
             output_dir: self.output_dir.clone(),
             step: self.step,
             drawings: self.drawings,
-            drawing_dwg: false,
-            drawing_dxf: false,
+            drawing_dwg: self.drawing_dwg,
+            drawing_dxf: self.drawing_dxf,
             slow: self.slow,
             wait_for_allowance: self.wait_for_allowance,
             all_documents: true,
@@ -194,7 +203,7 @@ impl Backup {
             folders: self.folders,
             company_documents: self.company_documents,
             address: self.address.clone(),
-            versions: None,
+            versions: self.versions.clone(),
         }
     }
 
@@ -254,8 +263,8 @@ mod tests {
             output_dir: dir.to_path_buf(),
             step: false,
             drawings: true,
-            drawing_dwg: false,
-            drawing_dxf: false,
+            drawing_dwg: true,
+            drawing_dxf: true,
             slow: true,
             wait_for_allowance: true,
             all_documents: true,
@@ -265,7 +274,7 @@ mod tests {
             folders: Some(false),
             company_documents: true,
             address: Some("acme.onshape.com".into()),
-            versions: None,
+            versions: Some("3".into()),
         }
     }
 
@@ -368,6 +377,9 @@ mod tests {
             "folders",
             "company_documents",
             "address",
+            "drawing_dwg",
+            "drawing_dxf",
+            "versions",
         ] {
             value.as_object_mut().unwrap().remove(key);
         }
@@ -376,6 +388,8 @@ mod tests {
             panic!("an older file is read");
         };
         assert!(older.request().skip_documents.is_empty() && older.address.is_none());
+        let older = older.request();
+        assert!(!older.drawing_dwg && !older.drawing_dxf && older.versions.is_none());
 
         // A file of an app with more fields is read; a damaged one or another version means off.
         let mut value = serde_json::to_value(&backup).unwrap();
