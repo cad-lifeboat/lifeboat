@@ -193,10 +193,11 @@
           <span id="o-folder-full" class="hint folder-full"></span>
         </div>
         <div class="check-row">
-          <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
+          <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint o-owned" checked> All documents I own</label>
           <button id="o-pick" type="button">Choose documents</button>
         </div>
         <p id="o-all-hint" class="hint" hidden>Saves every document you own, which can take several days for a large account. Company documents and other workspaces (branches) are under More options.</p>
+        <p id="o-owned" class="hint" hidden>Choose documents counts them after you sign in, says roughly how long they take, and lets you pick fewer. To paste links instead, uncheck this.</p>
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>

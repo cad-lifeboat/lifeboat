@@ -755,6 +755,7 @@ function updateScope() {
   $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
+  $('o-owned').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
   refreshOptions();
 }
@@ -1075,6 +1076,7 @@ function handleEvent(ev) {
       break;
     case 'listed':
       onshapeListed = ev;
+      if (lastRequest?.allDocuments && !lastRequest.skipDocuments) rememberOwned(lastRequest, ev.documents);
       message($('o-step-text'), listedText(ev));
       break;
     case 'progress':

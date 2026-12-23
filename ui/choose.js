@@ -76,6 +76,7 @@ function showDocuments(found) {
     return { id: entry.id, li, box, search: searchable(entry.name), modified: entry.modified || '' };
   });
   const count = picking.rows.length;
+  rememberOwned(formRequest(true), count);
   message($('o-docs-status'), (count ? '' : 'No documents were found on ' + ($('o-address').value.trim() || 'cad.onshape.com') + '.') + notOpenedText(found));
   $('o-docs-body').hidden = !count;
   $('o-docs-export').hidden = !count;
@@ -112,7 +113,8 @@ function countDocuments() {
   const chosen = rows.filter(row => row.box.checked).length;
   const shown = rows.filter(row => !row.li.hidden).length;
   $('o-docs-count').textContent = chosen + ' of ' + plural(rows.length, 'document') + ' chosen'
-    + ($('o-docs-search').value.trim() ? ', ' + shown + ' shown' : '') + '.';
+    + ($('o-docs-search').value.trim() ? ', ' + shown + ' shown' : '') + '.'
+    + (chosen ? ' Takes ' + roughTime(chosen) + '.' : '');
   $('o-docs-export').textContent = 'Export ' + plural(chosen, 'document');
   $('o-docs-export').disabled = !chosen;
 }

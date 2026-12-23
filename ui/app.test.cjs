@@ -3005,7 +3005,7 @@ test('Choose documents lists without exporting, and Export leaves the unchecked 
   assert.deepEqual(p.rows().map(row => row.li.hidden), [true, false, false]);
   assert.equal(p.a.el('o-docs-uncheck').textContent, 'Uncheck shown');
   p.a.el('o-docs-uncheck').click();
-  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown.');
+  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown. Takes roughly 5 minutes.');
   assert.equal(p.a.el('o-docs-export').textContent, 'Export 1 document');
 
   assert.equal(p.a.el('o-docs-newest-field').hidden, false);
@@ -3093,7 +3093,7 @@ test('5,000 documents are listed and searched', async () => {
   await p.a.el('o-pick').click();
   p.a.el('o-docs-search').value = 'part 4999';
   p.a.el('o-docs-search').input();
-  assert.equal(p.a.el('o-docs-count').textContent, '5000 of 5000 documents chosen, 1 shown.');
+  assert.match(p.a.el('o-docs-count').textContent, /^5000 of 5000 documents chosen, 1 shown\. Takes roughly /);
 });
 
 // ---- check a saved backup (check.js) ----
@@ -3712,5 +3712,71 @@ test('exports of another program and of the button in Fusion get no Stop', async
     assert.equal(a.el('fv-headline').textContent, 'Fusion is exporting');
     assert.equal(a.el('fv-stop').hidden, true, busy);
     assert.doesNotMatch(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
+  }
+});
+
+test('all documents are checked for somebody who has not exported yet, and only for them', async () => {
+  assert.match(html, /<input id="o-all" type="checkbox"[^>]* checked>/);
+  assert.match(html, /<p id="o-owned" class="hint" hidden>Choose documents counts them after you sign in/);
+  // The fake page starts unchecked, so the box is checked as in the HTML and the script decides again.
+  const opens = (storage) => {
+    const { a } = startForm(undefined, storage);
+    a.el('o-all').checked = true;
+    a.run('firstChoice()');
+    return a;
+  };
+  const first = opens(new Map());
+  assert.equal(first.el('o-all').checked, true);
+  assert.equal(first.el('o-links-field').hidden, true);
+  assert.equal(first.el('o-owned').hidden, false);
+  // Some documents were left out last time: the next Start must not take all of them.
+  const before = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, skipDocuments: ['a'] };
+  const later = opens(new Map([['onshape-requests', JSON.stringify([before])]]));
+  assert.equal(later.el('o-all').checked, false);
+  assert.equal(later.el('o-links-field').hidden, false);
+  assert.equal(later.el('o-owned').hidden, true);
+});
+
+test('the number of documents and a rough time stand beside All documents once they were counted', async () => {
+  const storage = new Map();
+  const { a, changed } = startForm(undefined, storage);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  const text = () => a.el('o-owned').textContent;
+  assert.match(text(), /^Choose documents counts them after you sign in.* To paste links instead, uncheck this\.$/);
+  a.run('rememberOwned(formRequest(true), 187)');
+  assert.match(text(), /^187 documents, counted .+: roughly 8 hours for all shapes, and 12 days for all feature histories\. To pick fewer, use Choose documents\. To paste links instead, uncheck this\.$/);
+  // Without carrying on after Onshape's breaks, no time is promised for the histories.
+  a.el('o-wait').checked = false;
+  changed();
+  assert.doesNotMatch(text(), /histories/);
+  a.el('o-wait').checked = true;
+  // The count belongs to the choices it was made with.
+  a.el('o-company').checked = true;
+  changed();
+  assert.doesNotMatch(text(), /187/);
+  a.el('o-company').checked = false;
+  a.el('o-address').value = 'acme.onshape.com';
+  changed();
+  assert.doesNotMatch(text(), /187/);
+  a.el('o-address').value = '';
+  changed();
+  assert.match(text(), /^187 documents/);
+  // Few documents need no break, and one is not many.
+  a.run('rememberOwned(formRequest(true), 1)');
+  assert.match(text(), /^1 document, counted .+: roughly 5 minutes\. /);
+  // Damaged data counts as nothing known.
+  storage.set('onshape-owned', '{');
+  changed();
+  assert.match(text(), /^Choose documents counts them/);
+});
+
+test('an export of all documents keeps their number, and one without some of them does not', async () => {
+  for (const skip of [undefined, ['x']]) {
+    const storage = new Map();
+    const { a } = startForm(async () => ({}), storage);
+    a.run('lastRequest = ' + JSON.stringify({ allDocuments: true, ...(skip ? { skipDocuments: skip } : {}) }));
+    a.run("handleEvent({type:'listed', documents: 40, not_owned: 0, trashed: 0})");
+    assert.equal(storage.has('onshape-owned'), !skip);
   }
 });
