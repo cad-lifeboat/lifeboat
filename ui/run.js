@@ -3,6 +3,7 @@
 const RUN_STEPS = [
   ['sign_in', 'Sign in to Onshape'],
   ['count', 'Find your documents'],
+  ['shapes', 'Save the shapes, drawings, and files'],
   ['save', 'Save the documents'],
   ['wait', 'Wait for Onshape'],
   ['check', 'Check the saved files'],
@@ -13,15 +14,19 @@ function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
 // A range from the run's own speed. Never a number before there is enough to go on.
 function timeLeft(view) {
-  if (view.eta_after_break) return 'I’ll know after Onshape’s first break.';
-  if (!view.eta) return 'I’ll know after the first ' + (view.eta_after || 25) + ' documents.';
+  if (view.eta) return range(view.eta) + (view.eta.rough ? ' for everything; more exact after the next break' : view.eta.mostly_waiting ? ', most of it waiting for Onshape' : '');
+  if (view.eta_after_break || view.shapes) return 'I’ll know after Onshape’s first break.';
+  return 'I’ll know after the first ' + (view.eta_after || 25) + ' documents.';
+}
+
+function range(eta) {
   // One unit for both ends, chosen by the longer one.
-  const { low_hours: from, high_hours: to } = view.eta;
+  const { low_hours: from, high_hours: to } = eta;
   const [unit, size, step] = to < 1.5 ? ['minute', 1 / 60, 5] : to < 36 ? ['hour', 1, 1] : ['day', 24, 1];
   const low = Math.max(step, Math.floor(from / size / step) * step);
   const high = Math.max(step, Math.ceil(to / size / step) * step);
   const text = low >= high ? plural(high, unit) : low + ' to ' + plural(high, unit);
-  return 'About ' + text + (view.eta.mostly_waiting ? ', most of it waiting for Onshape' : '');
+  return 'About ' + text;
 }
 
 // "3:40 PM", with the day when it is not today.
@@ -91,6 +96,8 @@ function runWords(view) {
   // Folders that did not open, and tabs that are not saved, are said with the end.
   const check = view.check;
   const checked = check && check.files ? ' Saved files: ' + checkResult(check) + (check.not_right ? '; those were saved once more.' : '.') : '';
+  // After the first round, a wait costs no shape any more.
+  const safe = view.shapes?.done ? ' The shapes are safe already.' : '';
   const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '');
   switch (view.state) {
     case 'sign_in':
@@ -103,9 +110,9 @@ function runWords(view) {
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
       if (view.wait.kind === 'list') return ['Waiting for your list of documents', 'Onshape did not send the list of your documents. CAD Lifeboat tries again and goes on by itself.'];
       if (view.wait.kind === 'refused') return ['Waiting before the next try', 'Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour, and goes on by itself.'];
-      return ['Waiting for Onshape', limitWords(view) + ' The export goes on by itself.'];
+      return ['Waiting for Onshape', limitWords(view) + safe + ' The export goes on by itself.'];
     case 'stopped':
-      return ['Stopped: ' + (view.saved + view.skipped) + ' of ' + plural(total, 'document') + ' saved', (view.message || 'Everything saved so far is in the folder.') + ' Choose Resume to go on where it stopped.'];
+      return ['Stopped: ' + (view.saved + view.skipped) + ' of ' + plural(total, 'document') + ' saved', (view.message || 'Everything saved so far is in the folder.') + (view.shapes ? ' Shapes: ' + view.shapes.saved + ' of ' + total + ' saved.' : '') + ' Choose Resume to go on where it stopped.'];
     case 'finished':
       if (view.failed) return [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are in the list below; “Try again” tries only those.' + leftOut];
       if (view.message) return ['Not everything was saved', view.message];
@@ -115,6 +122,11 @@ function runWords(view) {
       if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
       if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
+      if (view.shapes) {
+        const slow = 'Onshape allows only so many of them at a time, so a large account takes days.';
+        if (view.shapes.done) return ['Saving the histories', 'The shapes are safe already. Now come the histories: ' + slow + ' CAD Lifeboat goes on by itself.'];
+        return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow];
+      }
       return ['Saving your documents', 'CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
   }
 }
@@ -232,6 +244,7 @@ function historyWords(entry) {
   const waited = { onshape: 'for Onshape', network: 'for the internet', list: 'for your list of documents', refused: 'after Onshape refused several tabs', held: 'for another program on this computer', sign_in: 'for your sign-in' };
   switch (entry.what) {
     case 'saved': return ['✓', 'Saved ' + name];
+    case 'shape': return ['✓', 'Saved the shape of ' + name];
     case 'failed': return ['!', 'Could not save ' + name, entry.detail];
     case 'waited': return ['◷', 'Waited ' + (waited[entry.detail] || 'for the next try') + took];
     case 'tried_again': return ['↻', 'Tried again' + (entry.name ? ': ' + entry.name : '')];
@@ -271,7 +284,7 @@ function foundWords(view) {
 }
 
 const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', file: 'file' };
-const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'] };
+const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
 function updateRows(list, rows, items, build) {
@@ -294,7 +307,7 @@ function updateRows(list, rows, items, build) {
 let tabRows = [], tabShown = null;
 function renderTabs(tabs) {
   $('r-tabs').hidden = !tabs.length;
-  updateRows($('r-tabs'), tabRows, tabs, (tab, state) => {
+  updateRows($('r-tabs'), tabRows, tabs.map(t => t.shape && t.state === 'later' ? { ...t, state: 'shape' } : t), (tab, state) => {
     const kind = runNode('span', 'when', TAB_KINDS[tab.kind] || '');
     // The mark alone says nothing to a screen reader.
     kind.append(runNode('span', 'unseen', ', ' + state));
@@ -411,19 +424,33 @@ function renderRun(view) {
   // The bar moves only by what is saved, and shows nothing while the documents are still being looked for.
   const saved = view.saved + view.skipped;
   $('r-all').querySelector('.progress').hidden = counting || view.step === 'sign_in' || !total;
-  if (total) setProgress($('r-all'), saved, total, Math.floor(100 * saved / total) + '% saved');
-  for (const [id, value] of [['r-saved', view.saved], ['r-left', total - saved - view.failed], ['r-skipped', view.skipped], ['r-failed', view.failed]]) $(id).textContent = String(value);
-  $('r-failed').parentNode.className = view.failed ? 'bad' : '';
-  $('r-time').hidden = ended || view.step === 'check';
+  // In the first round the bar is that of the shapes; the documents are complete only after the second.
+  const shapes = !ended && view.shapes;
+  const first = shapes && !shapes.done;
+  const far = first ? shapes.saved : saved;
+  if (total) setProgress($('r-all'), far, total, Math.floor(100 * far / total) + (first ? '% of the shapes saved' : '% saved'));
+  const count = n => n + ' of ' + total + ' saved';
+  setText('r-saved', count(saved));
+  setText('r-saved-name', shapes ? 'History' : 'Complete');
+  setText('r-failed', String(view.failed));
+  $('r-failed-row').hidden = !view.failed;
+  $('r-shapes-row').hidden = !shapes;
+  $('r-history-time').hidden = !shapes || view.step === 'check';
+  if (shapes) {
+    setText('r-shapes', count(shapes.saved));
+    setText('r-shapes-time', first ? shapes.eta ? range(shapes.eta) : 'I’ll know after the first 10 shapes.' : 'This round is done');
+    setText('r-history-time', timeLeft(view));
+  }
+  $('r-time').hidden = ended || shapes || view.step === 'check';
   $('r-time-left').textContent = timeLeft(view);
 
-  const order = ['sign_in', 'count', 'save', 'check', 'done'];
-  const now = finished ? order.length : order.indexOf(view.step);
-  $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
+  const order = ['sign_in', 'count', 'shapes', 'save', 'check', 'done'];
+  const now = finished ? order.length : order.indexOf(view.step === 'save' && view.shapes && !view.shapes.done ? 'shapes' : view.step);
+  $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id === 'shapes' ? view.shapes : id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
-    if (id === 'wait') state = view.state === 'waiting' ? 'now' : now > 2 ? 'done' : 'later';
-    let what = text;
+    if (id === 'wait') state = view.state === 'waiting' ? 'now' : now > order.indexOf('save') ? 'done' : 'later';
+    let what = id === 'save' && view.shapes ? 'Save the histories' : text;
     if (id === 'wait' && view.waits) what += ' (' + plural(view.waits, 'time') + ')';
     if (id === 'check' && view.check) {
       if (state === 'done') what += ' (' + checkResult(view.check) + ')';

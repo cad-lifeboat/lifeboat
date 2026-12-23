@@ -482,8 +482,17 @@ impl<'a> Report<'a> {
             total: self.items.len(),
             name: self.view.documents[document].name.clone(),
         });
+        // In the first of two rounds nothing is done yet: there it is the place in the list.
+        let listed = self.items[document]
+            .tabs
+            .iter()
+            .position(|tab| tab.id == id);
+        let n = listed
+            .filter(|_| self.view.shapes.is_some())
+            .unwrap_or(done)
+            + 1;
         self.view.part = Some(Place {
-            n: done + 1,
+            n,
             total,
             name: name.to_owned(),
         });

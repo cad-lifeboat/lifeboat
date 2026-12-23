@@ -16,6 +16,9 @@ struct Account<'a> {
     since: Option<Duration>,
     used: u64,
     refused: usize,
+    /// The app is closed at this history.
+    closed_at: Option<usize>,
+    cancel: Arc<AtomicBool>,
 }
 impl<'a> Account<'a> {
     fn new(clock: &'a TestClock) -> Self {
@@ -25,10 +28,16 @@ impl<'a> Account<'a> {
             since: None,
             used: 0,
             refused: 0,
+            closed_at: None,
+            cancel: Arc::default(),
         }
     }
     fn count(&self, part: &str) -> usize {
         self.asked.iter().filter(|path| path.contains(part)).count()
+    }
+    fn histories(&self) -> usize {
+        let asked = self.asked.iter();
+        asked.filter(|path| path.ends_with("/features")).count()
     }
     fn history(&mut self) -> Answer {
         let now = self.clock.monotonic();
@@ -70,6 +79,10 @@ impl Transport for Account<'_> {
     ) -> Result<Response, String> {
         self.asked.push(path.to_owned());
         if path.ends_with("/features") {
+            if self.closed_at == Some(self.histories()) {
+                self.closed_at = None;
+                self.cancel.store(true, Ordering::Relaxed);
+            }
             return self.history().unwrap();
         }
         let value = if path == "/users/sessioninfo" {
@@ -116,11 +129,11 @@ struct Run {
     views: Vec<overview::Overview>,
 }
 
-fn run(dir: &Path, account: &mut Account<'_>, wait: bool, shapes_first: bool) -> Run {
+fn run(dir: &Path, account: &mut Account<'_>, shapes_first: bool) -> Run {
     let mut opts = Options::new(dir.join("profile"), dir.join("out"));
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(dir.join("out/state.json"));
-    opts.wait_for_allowance = wait;
+    opts.wait_for_allowance = true;
     opts.shapes_first = shapes_first;
     let (saved, views) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let events = |event: Event| match event {
@@ -128,7 +141,8 @@ fn run(dir: &Path, account: &mut Account<'_>, wait: bool, shapes_first: bool) ->
         Event::Overview(view) => views.borrow_mut().push(*view),
         _ => {}
     };
-    let cancel = Arc::new(AtomicBool::new(false));
+    account.cancel = Arc::default();
+    let cancel = account.cancel.clone();
     let clock = account.clock;
     let summary =
         export_all_with_transport(&opts, &events, cancel, account, clock, &|_| true).unwrap();
@@ -175,7 +189,7 @@ fn every_shape_and_drawing_is_saved_before_the_first_history() {
     let dir = tmp_dir("shapes-first");
     let clock = TestClock::new();
     let mut account = Account::new(&clock);
-    let run = run(&dir, &mut account, true, true);
+    let run = run(&dir, &mut account, true);
     let s = &run.summary;
     assert_eq!((s.saved, s.skipped, s.failed), (4 * DOCUMENTS, 0, 0));
     assert!(s.halted.is_none(), "{:?}", s.halted);
@@ -197,7 +211,7 @@ fn every_shape_and_drawing_is_saved_before_the_first_history() {
     }
     // Nothing is asked for twice, and nothing is told twice.
     assert_eq!(account.count("/export/step"), DOCUMENTS);
-    assert_eq!(account.count("/features"), 2 * DOCUMENTS);
+    assert_eq!(account.histories(), 2 * DOCUMENTS);
     assert_eq!(account.refused, 0);
     let told: HashSet<_> = run.saved.iter().collect();
     assert_eq!(
@@ -230,16 +244,15 @@ fn a_later_run_asks_for_no_saved_shape_again() {
     let dir = tmp_dir("shapes-again");
     let clock = TestClock::new();
     let mut account = Account::new(&clock);
-    // Without waiting, the run ends when the histories run out.
-    let first = run(&dir, &mut account, false, true);
-    assert!(first.summary.halted.is_some());
+    account.closed_at = Some(3);
+    let first = run(&dir, &mut account, true);
+    assert!(first.summary.stopped);
     assert_eq!(account.count("/export/step"), DOCUMENTS);
-    let histories = account.count("/features");
-    assert!((1..=5).contains(&histories), "{histories}");
+    assert_eq!(account.histories(), 3);
     // One shape is changed by the person: it is not taken into a bundle.
     let changed = dir.join(format!("out/Doc {} - Gear.step", DOCUMENTS - 1));
     std::fs::write(&changed, "ISO-10303-21;\nEND-iso-10303-21;\n").unwrap();
-    let second = run(&dir, &mut account, true, true);
+    let second = run(&dir, &mut account, true);
     assert!(
         second.summary.halted.is_none(),
         "{:?}",
@@ -266,8 +279,9 @@ fn an_export_begun_without_it_goes_on_with_shapes_first() {
     let dir = tmp_dir("shapes-old-state");
     let clock = TestClock::new();
     let mut account = Account::new(&clock);
-    let old = run(&dir, &mut account, false, false);
-    assert!(old.summary.halted.is_some());
+    account.closed_at = Some(3);
+    let old = run(&dir, &mut account, false);
+    assert!(old.summary.stopped);
     let bundles = old
         .saved
         .iter()
@@ -275,10 +289,10 @@ fn an_export_begun_without_it_goes_on_with_shapes_first() {
     let bundles = bundles.count();
     assert!(bundles > 0);
     account.asked.clear();
-    let new = run(&dir, &mut account, true, true);
+    let new = run(&dir, &mut account, true);
     assert!(new.summary.halted.is_none(), "{:?}", new.summary.halted);
     assert_eq!(new.summary.failed, 0);
-    assert_eq!(account.count("/features"), 2 * DOCUMENTS - bundles);
+    assert_eq!(account.histories(), 2 * DOCUMENTS - bundles);
     assert_complete(&dir);
     std::fs::remove_dir_all(dir).unwrap();
 }

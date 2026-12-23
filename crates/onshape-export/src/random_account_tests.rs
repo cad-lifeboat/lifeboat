@@ -27,10 +27,12 @@ const ITEM: usize = 13;
 /// errors, three more after lost connections, and one to see whether anything else works.
 const TRIES: usize = 7;
 /// The export's own files, which change with every run.
-const OWN_FILES: [&str; 6] = [
+const OWN_FILES: [&str; 8] = [
     "state.json",
     "state.json.limits",
     "state.json.lock",
+    "state.json.recent",
+    "state.json.shapes",
     "lifeboat-onshape.log",
     "lifeboat-onshape.log.lock",
     FAILED_LIST,
@@ -1169,11 +1171,27 @@ impl Folder {
         let mut state = resume::load(Some(&dir.join("state.json"))).unwrap();
         assert_eq!(state.notice, None);
         resume::recover(&dir, &mut state);
+        let shapes: Vec<Value> = std::fs::read(dir.join("state.json.shapes"))
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .unwrap_or_default();
+        let shapes: BTreeSet<_> = shapes
+            .iter()
+            .filter_map(|shape| shape["step"]["path"].as_str())
+            .map(|path| file_key(Path::new(path)))
+            .collect();
         let mut files = BTreeMap::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy();
             if OWN_FILES.contains(&&*name) {
+                continue;
+            }
+            // Saved before its history, which is not saved yet, or is saved at a later revision.
+            let recorded = |record: &resume::Record| {
+                let step = record.step_path.as_deref().map(file_key);
+                file_key(&record.path) == file_key(&path) || step == Some(file_key(&path))
+            };
+            if shapes.contains(&file_key(&path)) && !state.iter().any(recorded) {
                 continue;
             }
             let bytes = std::fs::read(&path).unwrap();

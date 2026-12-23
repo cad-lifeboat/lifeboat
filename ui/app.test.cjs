@@ -2020,7 +2020,9 @@ test('a running export says where it is, how much is left, and what comes next',
   assert.equal(text('r-document-n'), 'Document 14 of 312');
   assert.equal(text('r-document'), 'Vise');
   assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
-  assert.deepEqual(['r-saved', 'r-left', 'r-skipped', 'r-failed'].map(text), ['11', '299', '2', '0']);
+  // One number, also when an earlier run saved a part of it.
+  assert.equal(text('r-saved'), '13 of 312 saved');
+  assert.ok(!shown('r-failed-row') && !shown('r-shapes-row') && !shown('r-history-time'));
   assert.equal(text('r-time-left'), 'I’ll know after the first 25 documents.');
   assert.equal(text('r-pause'), 'Pause');
   assert.ok(!shown('r-next') && !shown('r-more') && !shown('r-browser'));
@@ -2035,8 +2037,36 @@ test('the time left is a range in one unit, and never a number before it is know
   assert.equal(left({ low_hours: 2.4, high_hours: 4.3, mostly_waiting: false }), 'About 2 to 5 hours');
   assert.equal(left({ low_hours: 0.2, high_hours: 0.36, mostly_waiting: false }), 'About 10 to 25 minutes');
   assert.equal(left({ low_hours: 0.001, high_hours: 0.002, mostly_waiting: false }), 'About 5 minutes');
+  assert.equal(left({ low_hours: 120, high_hours: 288, mostly_waiting: true, rough: true }), 'About 5 to 12 days for everything; more exact after the next break');
   a.context.view = { eta_after_break: true };
   assert.equal(a.run('timeLeft(view)'), 'I’ll know after Onshape’s first break.');
+});
+
+test('shapes and histories have their own counts, times, and places in the plan', async () => {
+  const shapes = { saved: 40, total: 312, done: false };
+  const { a, send, text, shown } = await running(undefined, { shapes, tabs: [{ name: 'Plate', state: 'later', shape: true, kind: 'part_studio' }],
+    documents: [{ name: 'Lamp', state: 'shape' }, { name: 'Vise', state: 'now' }] });
+  assert.equal(text('r-headline'), 'Saving the shapes first');
+  assert.match(text('r-why'), /only so many of them at a time, so a large account takes days/);
+  assert.deepEqual(['r-shapes', 'r-saved-name', 'r-saved'].map(text), ['40 of 312 saved', 'History', '13 of 312 saved']);
+  assert.equal(text('r-shapes-time'), 'I’ll know after the first 10 shapes.');
+  assert.equal(text('r-history-time'), 'I’ll know after Onshape’s first break.');
+  assert.ok(shown('r-shapes-row') && !shown('r-time'));
+  assert.equal(a.el('r-list').children[0].children.map(part => part.textContent).join('|'), '◐|Lamp|shape saved');
+  assert.equal(a.el('r-tabs').children[0].children[0].textContent, '◐');
+  assert.ok(planOf(a).includes('●|Save the shapes, drawings, and files|now'));
+  assert.ok(planOf(a).includes('○|Save the histories|later'));
+  const eta = { low_hours: 5, high_hours: 9, mostly_waiting: false, rough: false };
+  send({ ...VIEW, shapes: { ...shapes, eta }, eta: { low_hours: 120, high_hours: 288, mostly_waiting: true, rough: true } });
+  assert.equal(text('r-shapes-time'), 'About 5 to 9 hours');
+  assert.match(text('r-history-time'), /^About 5 to 12 days for everything/);
+  send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'waiting', wait: { kind: 'onshape' }, limits: [LIMIT], history: [{ at: 1, what: 'shape', name: 'Gear' }] });
+  assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
+  assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
+  assert.match(a.el('r-history').children[0].children[1].textContent, /Saved the shape of Gear/);
+  send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
+  assert.ok(!shown('r-shapes-row') && !shown('r-time'));
+  assert.equal(text('r-headline'), 'All 312 documents saved');
 });
 
 test('a wait says why, counts down to the next try, and stands in the plan', async () => {

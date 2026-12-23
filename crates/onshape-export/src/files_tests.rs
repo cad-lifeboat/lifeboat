@@ -131,6 +131,7 @@ fn saved_names(out: &Path) -> Vec<String> {
                 "state.json",
                 "state.json.limits",
                 "state.json.lock",
+                "state.json.recent",
             ]
             .contains(&name.as_str())
         })

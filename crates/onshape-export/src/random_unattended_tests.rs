@@ -559,6 +559,7 @@ fn tell_story(seed: u64) {
     opts.state_file = Some(dir.join("state.json"));
     opts.wait_for_allowance = true;
     opts.all_workspaces = account.all_workspaces;
+    opts.shapes_first = seed % 3 != 0;
     opts.pause = Some(world.paused.clone());
 
     let mut server = Server {

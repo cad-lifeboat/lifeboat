@@ -151,6 +151,15 @@ impl Transport for Onshape<'_> {
 
 #[test]
 fn five_days_without_anybody() {
+    five_days(false);
+}
+
+#[test]
+fn five_days_without_anybody_with_shapes_first() {
+    five_days(true);
+}
+
+fn five_days(shapes_first: bool) {
     let out = tests::dir();
     let world = World {
         seconds: Cell::default(),
@@ -175,6 +184,7 @@ fn five_days_without_anybody() {
     let mut options = Options::new(out.join("profile"), out.join("saved"));
     options.state_file = Some(out.join("saved/state.json"));
     options.wait_for_allowance = true;
+    options.shapes_first = shapes_first;
     options.keep_browser_open = true; // As the window does.
     let sign_ins = Cell::new(0);
     let errors = RefCell::new(Vec::new());
