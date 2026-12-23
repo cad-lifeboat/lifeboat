@@ -2336,7 +2336,7 @@ test('the limits show what is left, and a time only when it is known', async () 
   assert.equal(rows.length, 2);
   assert.equal(text('r-limits-rest'), 'Nothing used yet: sketches');
   a.context.back = back;
-  a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], back - 1000)");
+  a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], { state: 'running' }, back - 1000)");
   assert.match(limitsOf(a)[0], /\|Back at about .*9:30/);
   send(VIEW);
   assert.ok(!shown('r-limits'));
@@ -3782,4 +3782,53 @@ test('an export of all documents keeps their number, and one without some of the
     a.run("handleEvent({type:'listed', documents: 40, not_owned: 0, trashed: 0})");
     assert.equal(storage.has('onshape-owned'), !skip);
   }
+});
+
+test('both rounds have their own bar, and 100% only when nothing is missing', async () => {
+  const shapes = { saved: 187, total: 187, done: true };
+  const { a, send, shown } = await running(undefined, { saved: 13, skipped: 0, document: { n: 41, total: 187, name: 'Lamp' }, shapes });
+  assert.equal(a.el('r-all.progress-text').textContent, 'Shapes 100%');
+  assert.equal(a.el('r-all-history.progress-text').textContent, 'Histories 7%');
+  assert.ok(shown('r-all-history'));
+  send({ ...VIEW, saved: 186, skipped: 0, document: { n: 41, total: 187, name: 'Lamp' }, shapes: { ...shapes, saved: 186 } });
+  assert.equal(a.el('r-all.progress-text').textContent, 'Shapes 99%');
+  assert.equal(a.el('r-all-history.progress-text').textContent, 'Histories 99%');
+  send({ ...VIEW, saved: 312, skipped: 0 });
+  assert.equal(a.el('r-all.progress-text').textContent, '100% saved');
+  assert.ok(!shown('r-all-history'));
+});
+
+test('the next try and the limit it waits for name the same time', async () => {
+  const until = new Date(Date.now() + 4 * 3600000).toISOString();
+  const { a, send } = await running(undefined, { state: 'waiting', wait: { kind: 'onshape', until }, limits: [LIMIT] });
+  const time = a.run('waitUntil(' + JSON.stringify(until) + ')');
+  const back = () => a.el('r-limit-list').children.map(row => row.children[row.children.length - 1].textContent);
+  assert.ok(a.el('r-next').textContent.startsWith('Next try: ' + time));
+  assert.deepEqual(back(), ['Next try at ' + time]);
+  // Another time was expected for the same limit: still one time on the page.
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'onshape', until }, limits: [{ ...LIMIT, back_at: Date.now() + 3600000 }] });
+  assert.deepEqual(back(), ['Next try at ' + time]);
+  // No connection says nothing about the limit.
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'network', until }, limits: [LIMIT] });
+  assert.deepEqual(back(), ['Back later; not known when yet']);
+});
+
+test('what is saved right now is named before the first detail about it arrives', async () => {
+  const { a } = await running();
+  assert.equal(a.el('r-doing').textContent, 'Saving Jaw');
+});
+
+test('the document list shows whole rows only', async () => {
+  const { a } = await running();
+  const list = a.el('r-list');
+  Object.assign(list, { clientHeight: 300, scrollHeight: 5000, offsetTop: 80 });
+  a.el('r-all').clientHeight = 400;
+  a.run('for (const r of listRows) r.row.offsetHeight = 29;');
+  a.run('fitList()');
+  assert.equal(list.style.maxHeight, '290px');
+  // All of them fit: no height is set.
+  Object.assign(list, { scrollHeight: 300 });
+  a.el('r-all').clientHeight = 401;
+  a.run('fitList()');
+  assert.equal(list.style.maxHeight, '');
 });
