@@ -134,6 +134,9 @@ impl Shapes {
         self.put(shape);
         store(self.path.as_deref(), &self.rows)
     }
+    pub(crate) fn rows(&self) -> &[Shape] {
+        &self.rows
+    }
     /// The saved shape of a tab at one revision, if its file is still there with its size.
     pub(crate) fn get(&self, host: &str, d: &str, e: &str, m: &str) -> Option<&Shape> {
         let place = self.places.get(&[host, d, e, m].map(str::to_owned))?;

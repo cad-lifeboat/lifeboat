@@ -221,6 +221,26 @@ fn open_folder(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
+/// The page in an output folder that lists what an Onshape export saved.
+fn overview_page(path: &str) -> Option<PathBuf> {
+    let folder = PathBuf::from(path);
+    if !folder.is_absolute() {
+        return None;
+    }
+    onshape_export::summary_page_in(&folder)
+}
+
+#[tauri::command]
+fn has_overview(path: String) -> bool {
+    overview_page(&path).is_some()
+}
+
+#[tauri::command]
+fn open_overview(path: String) -> Result<(), String> {
+    let page = overview_page(&path).ok_or("The overview is not in the folder.")?;
+    tauri_plugin_opener::open_path(page, None::<&str>).map_err(failed)
+}
+
 /// Open one of Lifeboat's help pages in the default browser. Only these sites.
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
@@ -263,6 +283,8 @@ fn main() {
             choose_folder,
             default_folder,
             open_folder,
+            has_overview,
+            open_overview,
             open_link,
             onshape::onshape_history,
             onshape::onshape_available,

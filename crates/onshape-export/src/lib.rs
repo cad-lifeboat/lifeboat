@@ -24,6 +24,7 @@ mod links;
 mod name_key;
 pub mod overview;
 mod run_log;
+mod summary_page;
 mod text;
 pub use text::join_list;
 mod resume;
@@ -39,6 +40,7 @@ pub use files::not_saved_text;
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
+pub use summary_page::find as summary_page_in;
 use time::utc_now;
 pub use verify::{verify, VerifyReport};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
@@ -565,6 +567,14 @@ fn export_source(
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
+    // The page in the output folder that lists what was exported hears of every failed item.
+    let page = std::cell::RefCell::new(summary_page::Summaries::load(opts.state_file.as_deref()));
+    let outer = events;
+    let noted = |event: Event| {
+        page.borrow_mut().note(&event);
+        outer(event);
+    };
+    let events: &dyn Fn(Event) = &noted;
     disk::check(&opts.out_dir, free_space, events, true)?;
     let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
     let report = std::cell::RefCell::new(overview::Report::new(clock));
@@ -657,6 +667,11 @@ fn export_source(
     f.hold_file = opts.hold_file.clone();
     f.own_list = matches!(source, Source::Owned(_));
     f.listing = f.own_list;
+    // What is saved, also for the page written after the run.
+    let mut state = resume::State::default();
+    let mut empties = resume::Empties::default();
+    let mut shapes = resume::Shapes::default();
+    let mut loaded = false;
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -664,13 +679,14 @@ fn export_source(
         if let Some(parent) = opts.state_file.as_deref().and_then(Path::parent) {
             cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
         }
-        let mut state = resume::load(opts.state_file.as_deref())?;
+        state = resume::load(opts.state_file.as_deref())?;
         if let Some(text) = state.notice {
             events(Event::Step { text: text.into() });
         }
         resume::recover(&opts.out_dir, &mut state);
-        let mut empties = resume::Empties::load(opts.state_file.as_deref());
-        let mut shapes = resume::Shapes::load(opts.state_file.as_deref());
+        empties = resume::Empties::load(opts.state_file.as_deref());
+        shapes = resume::Shapes::load(opts.state_file.as_deref());
+        loaded = true;
         let mut told_histories = false;
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
@@ -716,6 +732,8 @@ fn export_source(
                     report
                         .borrow_mut()
                         .document(&document.id, Some(&document.name));
+                    page.borrow_mut()
+                        .document(documents::LIST_HOST, &document.id, &document.name);
                 }
                 show(false);
                 let mut group = VecDeque::new();
@@ -830,6 +848,7 @@ fn export_source(
                 if let Some(document) = edited.take() {
                     match list_elements(&mut f, &document.link, &document.mid) {
                         Ok(tabs) => {
+                            page.borrow_mut().listed(&document, &tabs, opts);
                             found.add(&document, tabs, opts, events, &mut summary.not_saved)
                         }
                         Err(e) => {
@@ -862,6 +881,10 @@ fn export_source(
                     let mut report = report.borrow_mut();
                     let place = report.document(&id, None);
                     report.tab_found(place, tab);
+                }
+                if page.borrow_mut().due(clock.monotonic()) {
+                    let page = page.borrow();
+                    page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
                 }
                 // Each document's models and files are saved before the next document is looked
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
@@ -1017,6 +1040,7 @@ fn export_source(
                                 name,
                                 workspace,
                             };
+                            page.borrow_mut().listed(&document, &tabs, opts);
                             found.add(&document, tabs, opts, events, &mut summary.not_saved);
                             let mut report = report.borrow_mut();
                             let place =
@@ -1319,6 +1343,7 @@ fn export_source(
                     }
                     mid.clone_from(current);
                 }
+                page.borrow_mut().trying(&link, eid, &mid);
                 let shape_only = opts.shapes_first
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
@@ -1760,6 +1785,7 @@ fn export_source(
                         }
                     }
                 }
+                page.borrow_mut().done(&link, eid, &mid);
                 if let Some(counted) = counted {
                     let document = Document {
                         link: link.clone(),
@@ -1873,6 +1899,11 @@ fn export_source(
         } else {
             return Err(e);
         }
+    }
+    // Without the saved progress, an older page is better than a new one.
+    if loaded {
+        let page = page.borrow();
+        page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
     events(Event::Finished {
         renamed: summary.renamed,

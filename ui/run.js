@@ -401,6 +401,7 @@ function renderRun(view) {
   $('r-open').className = finished && !failed ? 'calm' : '';
   $('r-more').hidden = !ended;
   $('r-browser').hidden = !signIn;
+  $('r-overview').hidden = !ended || !view.folder || overviewFolder !== view.folder;
   // One thing to do: sign in.
   $('r-open').hidden = signIn;
   if (!signIn) $('r-browser-hint').hidden = true;
@@ -480,6 +481,8 @@ let runPaused = false;
 let runPausedAt = 0;
 // What the app does at this moment, reported last.
 let runNow = null;
+// The folder that has a page listing what was exported.
+let overviewFolder = null;
 
 function setPaused(paused) {
   if (paused && !runPaused) runPausedAt = restoring ? 0 : Date.now();
@@ -521,6 +524,16 @@ function endOfRun(state, message) {
   else if (state === 'failed') runView = { ...runView, message };
   showRun();
   if (!$('onshape').hidden) $('r-headline').focus();
+  findOverview(runFolder);
+}
+
+// The page is written before the export ends, so it is looked for only now.
+async function findOverview(path) {
+  let found = false;
+  try { found = await invoke('has_overview', { path }); } catch (_) {}
+  if (found !== true) return;
+  overviewFolder = path;
+  showRun();
 }
 
 // Only this page is wide.
@@ -554,6 +567,14 @@ $('r-stop').addEventListener('click', async () => {
   }
 });
 $('r-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
+$('r-overview').addEventListener('click', async () => {
+  const hint = $('r-overview-hint');
+  hint.hidden = true;
+  try { await invoke('open_overview', { path: overviewFolder }); } catch (e) {
+    hint.hidden = false;
+    hint.textContent = 'That did not work. ' + (e?.message || String(e));
+  }
+});
 $('r-browser').addEventListener('click', async () => {
   const hint = $('r-browser-hint');
   let shown = false;

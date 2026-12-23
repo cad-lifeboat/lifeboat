@@ -2650,14 +2650,16 @@ fn long_limit_halts_export_without_counting_untried_items() {
     std::fs::remove_dir_all(out).unwrap();
 }
 
-/// Entries in an output folder other than the run log and the list of failed items: what an export
-/// saved.
+/// Entries in an output folder other than the run log, the list of failed items, and the overview
+/// page: what an export saved.
 fn saved_entries(folder: &std::path::Path) -> usize {
     std::fs::read_dir(folder)
         .unwrap()
         .flatten()
         .filter(|entry| {
-            entry.file_name() != "lifeboat-onshape.log" && entry.file_name() != FAILED_LIST
+            entry.file_name() != "lifeboat-onshape.log"
+                && entry.file_name() != FAILED_LIST
+                && entry.file_name() != "index.html"
         })
         .count()
 }
