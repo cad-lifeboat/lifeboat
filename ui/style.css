@@ -258,6 +258,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 :is(#o-view, #f-view) .r-all-head h3 { margin: 0; }
 .r-all .progress { margin: 6px 0; }
 .r-all .progress-text { min-width: 0; }
+.r-all.two .progress-text { width: 104px; flex-shrink: 0; }
 .r-filter { display: flex; flex-wrap: wrap; gap: 6px; }
 .r-filter button, .r-follow { padding: 3px 11px; border-radius: 14px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); font-size: 13px; cursor: pointer; }
 .r-filter button[aria-pressed=true] { background: var(--navy); border-color: var(--navy); color: var(--panel); font-weight: 600; }

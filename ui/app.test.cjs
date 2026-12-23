@@ -737,6 +737,8 @@ test('Start is disabled when Onshape export is unavailable or already running', 
 test('submit sends links split by line, the folder and the STEP choice', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-links').value = 'https://a\r\nhttps://b\nhttps://c';
   a.el('o-folder').value = '/out';
   a.el('o-step').checked = true;
@@ -754,6 +756,8 @@ test('submit sends links split by line, the folder and the STEP choice', async (
 test('All documents I own replaces the links, shows its note, and leaves link requests unchanged', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   const submit = async () => {
     a.el('o-form').submit({ preventDefault() {} });
     await a.run('eventsReady');
@@ -936,6 +940,8 @@ test('folders that could not be opened are named once at the end, whatever the r
 test('links box preserves blank lines and spaces for backend line numbers', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-links').value = ' \r\n  https://company.onshape.com/documents/a/w/b?view=1#tab  \n\nhttps://example.com/';
   a.el('o-folder').value = '/out';
   a.el('o-form').submit({ preventDefault() {} });
@@ -2330,7 +2336,7 @@ test('the limits show what is left, and a time only when it is known', async () 
   assert.equal(rows.length, 2);
   assert.equal(text('r-limits-rest'), 'Nothing used yet: sketches');
   a.context.back = back;
-  a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], back - 1000)");
+  a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], { state: 'running' }, back - 1000)");
   assert.match(limitsOf(a)[0], /\|Back at about .*9:30/);
   send(VIEW);
   assert.ok(!shown('r-limits'));
@@ -3005,7 +3011,7 @@ test('Choose documents lists without exporting, and Export leaves the unchecked 
   assert.deepEqual(p.rows().map(row => row.li.hidden), [true, false, false]);
   assert.equal(p.a.el('o-docs-uncheck').textContent, 'Uncheck shown');
   p.a.el('o-docs-uncheck').click();
-  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown.');
+  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown. Takes roughly 5 minutes.');
   assert.equal(p.a.el('o-docs-export').textContent, 'Export 1 document');
 
   assert.equal(p.a.el('o-docs-newest-field').hidden, false);
@@ -3093,7 +3099,7 @@ test('5,000 documents are listed and searched', async () => {
   await p.a.el('o-pick').click();
   p.a.el('o-docs-search').value = 'part 4999';
   p.a.el('o-docs-search').input();
-  assert.equal(p.a.el('o-docs-count').textContent, '5000 of 5000 documents chosen, 1 shown.');
+  assert.match(p.a.el('o-docs-count').textContent, /^5000 of 5000 documents chosen, 1 shown\. Takes roughly /);
 });
 
 // ---- check a saved backup (check.js) ----
@@ -3437,6 +3443,8 @@ test('company documents and another address are chosen only with all documents',
   const requests = [];
   const storage = new Map();
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; }, undefined, undefined, storage);
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents owned by my company or school that I can open/);
   assert.match(html, /id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies, /);
   assert.doesNotMatch(html, /id="o-company"[^>]*checked/);
@@ -3544,6 +3552,8 @@ test('the closed More options names what differs from the default', () => {
 
 test('options of all documents count only with all documents, and keep their values', () => {
   const { a, changed } = startForm();
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-company').checked = true;
   a.el('o-address').value = ' name.onshape.com ';
   a.el('o-workspaces').checked = true;
@@ -3713,4 +3723,112 @@ test('exports of another program and of the button in Fusion get no Stop', async
     assert.equal(a.el('fv-stop').hidden, true, busy);
     assert.doesNotMatch(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
   }
+});
+
+test('all documents are checked for somebody who has not exported yet, and only for them', async () => {
+  assert.match(html, /<p id="o-owned" class="hint" hidden>Choose documents counts them after you sign in/);
+  const opens = storage => startForm(undefined, storage).a; // As the scripts leave it.
+  const first = opens(new Map());
+  assert.equal(first.el('o-all').checked, true);
+  assert.equal(first.el('o-links-field').hidden, true);
+  assert.equal(first.el('o-owned').hidden, false);
+  // Some documents were left out last time: the next Start must not take all of them.
+  const before = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, skipDocuments: ['a'] };
+  const later = opens(new Map([['onshape-requests', JSON.stringify([before])]]));
+  assert.equal(later.el('o-all').checked, false);
+  assert.equal(later.el('o-links-field').hidden, false);
+  assert.equal(later.el('o-owned').hidden, true);
+});
+
+test('the number of documents and a rough time stand beside All documents once they were counted', async () => {
+  const storage = new Map();
+  const { a, changed } = startForm(undefined, storage);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  const text = () => a.el('o-owned').textContent;
+  assert.match(text(), /^Choose documents counts them after you sign in.* To paste links instead, uncheck this\.$/);
+  a.run('rememberOwned(formRequest(true), 187)');
+  assert.match(text(), /^187 documents, counted .+: roughly 8 hours for all shapes, and 12 days for all feature histories\. To pick fewer, use Choose documents\. To paste links instead, uncheck this\.$/);
+  // Without carrying on after Onshape's breaks, no time is promised for the histories.
+  a.el('o-wait').checked = false;
+  changed();
+  assert.doesNotMatch(text(), /histories/);
+  a.el('o-wait').checked = true;
+  // The count belongs to the choices it was made with.
+  a.el('o-company').checked = true;
+  changed();
+  assert.doesNotMatch(text(), /187/);
+  a.el('o-company').checked = false;
+  a.el('o-address').value = 'acme.onshape.com';
+  changed();
+  assert.doesNotMatch(text(), /187/);
+  a.el('o-address').value = '';
+  changed();
+  assert.match(text(), /^187 documents/);
+  // Few documents need no break, and one is not many.
+  a.run('rememberOwned(formRequest(true), 1)');
+  assert.match(text(), /^1 document, counted .+: roughly 5 minutes\. /);
+  // Damaged data counts as nothing known.
+  storage.set('onshape-owned', '{');
+  changed();
+  assert.match(text(), /^Choose documents counts them/);
+});
+
+test('an export of all documents keeps their number, and one without some of them does not', async () => {
+  for (const skip of [undefined, ['x']]) {
+    const storage = new Map();
+    const { a } = startForm(async () => ({}), storage);
+    a.run('lastRequest = ' + JSON.stringify({ allDocuments: true, ...(skip ? { skipDocuments: skip } : {}) }));
+    a.run("handleEvent({type:'listed', documents: 40, not_owned: 0, trashed: 0})");
+    assert.equal(storage.has('onshape-owned'), !skip);
+  }
+});
+
+test('both rounds have their own bar, and 100% only when nothing is missing', async () => {
+  const shapes = { saved: 187, total: 187, done: true };
+  const { a, send, shown } = await running(undefined, { saved: 13, skipped: 0, document: { n: 41, total: 187, name: 'Lamp' }, shapes });
+  assert.equal(a.el('r-all.progress-text').textContent, 'Shapes 100%');
+  assert.equal(a.el('r-all-history.progress-text').textContent, 'Histories 7%');
+  assert.ok(shown('r-all-history'));
+  send({ ...VIEW, saved: 186, skipped: 0, document: { n: 41, total: 187, name: 'Lamp' }, shapes: { ...shapes, saved: 186 } });
+  assert.equal(a.el('r-all.progress-text').textContent, 'Shapes 99%');
+  assert.equal(a.el('r-all-history.progress-text').textContent, 'Histories 99%');
+  send({ ...VIEW, saved: 312, skipped: 0 });
+  assert.equal(a.el('r-all.progress-text').textContent, '100% saved');
+  assert.ok(!shown('r-all-history'));
+});
+
+test('the next try and the limit it waits for name the same time', async () => {
+  const until = new Date(Date.now() + 4 * 3600000).toISOString();
+  const { a, send } = await running(undefined, { state: 'waiting', wait: { kind: 'onshape', until }, limits: [LIMIT] });
+  const time = a.run('waitUntil(' + JSON.stringify(until) + ')');
+  const back = () => a.el('r-limit-list').children.map(row => row.children[row.children.length - 1].textContent);
+  assert.ok(a.el('r-next').textContent.startsWith('Next try: ' + time));
+  assert.deepEqual(back(), ['Next try at ' + time]);
+  // Another time was expected for the same limit: still one time on the page.
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'onshape', until }, limits: [{ ...LIMIT, back_at: Date.now() + 3600000 }] });
+  assert.deepEqual(back(), ['Next try at ' + time]);
+  // No connection says nothing about the limit.
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'network', until }, limits: [LIMIT] });
+  assert.deepEqual(back(), ['Back later; not known when yet']);
+});
+
+test('what is saved right now is named before the first detail about it arrives', async () => {
+  const { a } = await running();
+  assert.equal(a.el('r-doing').textContent, 'Saving Jaw');
+});
+
+test('the document list shows whole rows only', async () => {
+  const { a } = await running();
+  const list = a.el('r-list');
+  Object.assign(list, { clientHeight: 300, scrollHeight: 5000, offsetTop: 80 });
+  a.el('r-all').clientHeight = 400;
+  a.run('for (const r of listRows) r.row.offsetHeight = 29;');
+  a.run('fitList()');
+  assert.equal(list.style.maxHeight, '290px');
+  // All of them fit: no height is set.
+  Object.assign(list, { scrollHeight: 300 });
+  a.el('r-all').clientHeight = 401;
+  a.run('fitList()');
+  assert.equal(list.style.maxHeight, '');
 });
