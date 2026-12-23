@@ -32,6 +32,17 @@ Beside the state file, at the same path plus a suffix:
 
 Without a state file the exporter records no saved files and renames nothing. It still finds bundles already in the output folder and in the document folders (see "What is safe to delete").
 
+## A folder that was moved or copied
+
+<!-- Code: `follow`, `leave_outside` (moved.rs); `below`, `place` (verify.rs) -->
+
+The lists name files with their full paths. When the state file is in the output folder itself, and a list names a
+file outside of that folder, the next export first rewrites that path to the file of the same name in this folder,
+in its document folder if it was in one. This covers the state file, the rename journal, `.shapes`, `.definitions`,
+`.drawings`, and `.versions`, also for paths written on another system. The format does not change, so older
+versions read the lists as before. A file that is not in this folder, or that a link puts outside of it, then
+counts as missing. It is saved again. A state file kept outside of the output folder is not rewritten.
+
 ## What each record holds
 
 <!-- Code: `Record`, `HostedRecord`, `State::serialize` (resume.rs); `store` (resume.rs); the save path in `export_with_free_space` (lib.rs) -->

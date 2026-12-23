@@ -106,26 +106,6 @@ fn pending_rename(state_file: &Path) -> Option<resume::Rename> {
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Where a recorded file is now: its recorded path, or the other end of a pending move.
-fn locate(path: PathBuf, plan: Option<&resume::Rename>) -> PathBuf {
-    if std::fs::metadata(&path).is_ok() {
-        return path;
-    }
-    plan.and_then(|plan| {
-        plan.moves.iter().find_map(|(old, new)| {
-            let other = if *old == path {
-                new
-            } else if *new == path {
-                old
-            } else {
-                return None;
-            };
-            std::fs::metadata(other).is_ok().then(|| other.clone())
-        })
-    })
-    .unwrap_or(path)
-}
-
 /// What is wrong with one saved file.
 enum Problem {
     Missing,
@@ -283,48 +263,46 @@ fn listed(rows: &[Value]) -> Result<Vec<Listed>, String> {
     Ok(files)
 }
 
-/// Check every file recorded in `state_file`. Reads only; counts files, never names.
-pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
-    // Windows long paths need a full path, so a relative folder is resolved first.
-    let state_file = std::path::absolute(state_file).map_err(|_| UNREADABLE.to_owned())?;
-    let state_file = output_folder(&state_file)?;
+/// Check every file that `state_file` and the lists beside it name, in `folder`: the same files and
+/// the same rules as [`check_folder`], so also a folder that was moved or copied. Reads only; counts
+/// files, never names.
+pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, String> {
+    // Windows long paths need a full path, so a relative one is resolved first.
+    let full = |path: &Path| {
+        let path = std::path::absolute(path).map_err(|_| UNREADABLE.to_owned())?;
+        output_folder(&path)
+    };
+    let (folder, state_file) = (full(folder)?, full(state_file)?);
     let bytes = std::fs::read(&state_file).map_err(|_| UNREADABLE.to_owned())?;
     let rows: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE.to_owned())?;
-    let plan = pending_rename(&state_file);
+    let mut check = FolderCheck::default();
+    let targets = listed_targets(&rows, &state_file, &folder, &mut check)?;
     let mut report = VerifyReport {
-        rename_pending: plan.is_some(),
+        rename_pending: check.rename_pending,
         ..Default::default()
     };
-    let files = listed(&rows)?;
-    let mut seen: HashSet<_> = files.iter().map(|file| file.path.clone()).collect();
-    for file in files {
+    let never = AtomicBool::new(false);
+    for target in targets {
+        let Some(found) = fault(&target, &folder, &never) else {
+            break;
+        };
         report.checked += 1;
-        let path = locate(file.path, plan.as_ref());
-        match problem(&path, file.size, file.uploaded) {
+        match found {
             None => {}
-            Some(Problem::Missing) => report.missing += 1,
-            Some(Problem::Changed) => report.changed += 1,
-            Some(Problem::Bundle) => report.bad_bundles += 1,
-            Some(Problem::Step) => report.bad_step += 1,
-            Some(Problem::Pdf) => report.bad_pdf += 1,
-        }
-    }
-    // Also the files listed beside the progress file.
-    for file in side_files(&state_file) {
-        if !seen.insert(file.path.clone()) {
-            continue;
-        }
-        report.checked += 1;
-        match problem(&file.path, Some(file.size), file.uploaded) {
-            None => {}
-            Some(Problem::Missing) => report.missing += 1,
-            Some(Problem::Changed) => report.changed += 1,
-            Some(Problem::Bundle) => report.bad_bundles += 1,
-            Some(Problem::Step) => report.bad_step += 1,
-            Some(Problem::Pdf) => report.bad_pdf += 1,
+            Some((Problem::Missing, _)) => report.missing += 1,
+            Some((Problem::Changed, _)) => report.changed += 1,
+            Some((Problem::Bundle, _)) => report.bad_bundles += 1,
+            Some((Problem::Step, _)) => report.bad_step += 1,
+            Some((Problem::Pdf, _)) => report.bad_pdf += 1,
         }
     }
     Ok(report)
+}
+
+/// [`verify_folder`] of the folder that holds the progress file.
+#[cfg(test)]
+pub(crate) fn verify(state_file: &Path) -> Result<VerifyReport, String> {
+    verify_folder(state_file.parent().unwrap_or(Path::new(".")), state_file)
 }
 
 /// What a check of a folder could compare the files with.
@@ -393,7 +371,7 @@ struct Target {
 }
 
 /// The file name of a recorded path, also of one written on another system.
-fn recorded_name(path: &Path) -> String {
+pub(crate) fn recorded_name(path: &Path) -> String {
     let text = path.to_string_lossy();
     text.rsplit(['/', '\\'])
         .next()
@@ -402,7 +380,7 @@ fn recorded_name(path: &Path) -> String {
 }
 
 /// Whether two paths name one folder.
-fn same_folder(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
     a == b
         || matches!(
             (std::fs::canonicalize(a), std::fs::canonicalize(b)),
@@ -413,13 +391,19 @@ fn same_folder(a: &Path, b: &Path) -> bool {
 /// Where a recorded file belongs below the folder it was saved into (empty: in that folder
 /// itself), and whether that was another folder than the one being checked. `sorted` is the folder
 /// that the list of folders names for its document.
-fn below(recorded: &Path, folder: &Path, sorted: Option<&str>) -> (PathBuf, bool) {
+pub(crate) fn below(recorded: &Path, folder: &Path, sorted: Option<&str>) -> (PathBuf, bool) {
     if let Some(parent) = recorded.parent() {
         if same_folder(parent, folder) {
             return (PathBuf::new(), false);
         }
         if let Ok(inner) = parent.strip_prefix(folder) {
-            return (inner.to_path_buf(), false);
+            // Only plain names: ".." would lead out of the folder again.
+            if inner
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            {
+                return (inner.to_path_buf(), false);
+            }
         }
     }
     // Also a path written on another system.
@@ -441,7 +425,12 @@ fn below(recorded: &Path, folder: &Path, sorted: Option<&str>) -> (PathBuf, bool
 
 /// Where a listed file is in the chosen folder, `inner` folders down: under its own name, or under
 /// the other one of an interrupted rename. Never the recorded folder, which can hold another copy.
-fn place(recorded: &Path, folder: &Path, inner: &Path, plan: Option<&resume::Rename>) -> PathBuf {
+pub(crate) fn place(
+    recorded: &Path,
+    folder: &Path,
+    inner: &Path,
+    plan: Option<&resume::Rename>,
+) -> PathBuf {
     let name = recorded_name(recorded);
     let top = folder.join(&name);
     let dir = folder.join(inner);
@@ -626,17 +615,20 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
         .collect()
 }
 
-/// Look at one file of a folder check, with the checksums inside a bundle. `None` when stopped
-/// before the file was read to its end.
-fn fault(target: &Target, cancel: &AtomicBool) -> Option<Option<(Fault, bool)>> {
+/// Look at one file of a check of `folder`, with the checksums inside a bundle. The problem, and
+/// whether an export into the folder saves the file again. `None` when stopped before the file was
+/// read to its end.
+fn fault(target: &Target, folder: &Path, cancel: &AtomicBool) -> Option<Option<(Problem, bool)>> {
+    // A link that leads out of the folder: what it leads to is no part of this backup.
+    if moved::leads_outside(&target.path, folder) {
+        return Some(Some((Problem::Missing, false)));
+    }
     Some(match problem(&target.path, target.size, target.uploaded) {
-        Some(Problem::Missing) => Some((Fault::Missing, true)),
-        Some(Problem::Changed) => Some((Fault::Size, true)),
-        Some(Problem::Bundle | Problem::Pdf) => Some((Fault::Damaged, true)),
-        Some(Problem::Step) => Some((Fault::Damaged, !target.shape)),
+        Some(Problem::Step) => Some((Problem::Step, !target.shape)),
+        Some(found) => Some((found, true)),
         None if !target.uploaded && has_extension(&target.path, "onshape-bundle") => {
             // The end of an export does not read the members, so it would keep this file.
-            (!bundle::members_match(&target.path, cancel)?).then_some((Fault::Damaged, false))
+            (!bundle::members_match(&target.path, cancel)?).then_some((Problem::Bundle, false))
         }
         None => None,
     })
@@ -687,11 +679,16 @@ pub fn check_folder(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let Some(found) = fault(&target, cancel) else {
+        let Some(found) = fault(&target, &folder, cancel) else {
             break;
         };
         check.checked += 1;
-        if let Some((fault, replaced)) = found {
+        if let Some((found, replaced)) = found {
+            let fault = match found {
+                Problem::Missing => Fault::Missing,
+                Problem::Changed => Fault::Size,
+                Problem::Bundle | Problem::Step | Problem::Pdf => Fault::Damaged,
+            };
             let name = target.path.strip_prefix(&folder).unwrap_or(&target.path);
             check.bad.push(BadFile {
                 file: name.to_string_lossy().into_owned(),
@@ -1095,9 +1092,9 @@ mod tests {
         );
         // No lock file or anything else was made.
         assert_eq!(snapshot(&dir), before);
-        // The command does not read the members.
+        // The command says the same.
         let report = verify(&dir.join(NAME)).unwrap();
-        assert_eq!((report.missing, report.bad_bundles), (1, 0));
+        assert_eq!((report.missing, report.bad_bundles), (1, 1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

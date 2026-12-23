@@ -28,6 +28,9 @@ mod files;
 mod folders;
 mod limits;
 mod links;
+mod moved;
+#[cfg(test)]
+mod moved_tests;
 mod name_key;
 mod named_versions;
 pub mod overview;
@@ -56,8 +59,12 @@ pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
 pub use summary_page::find as summary_page_in;
 use time::utc_now;
+#[cfg(test)]
+use verify::verify;
 use verify::SideFile;
-pub use verify::{check_folder, verify, BadFile, Fault, FileList, FolderCheck, VerifyReport};
+pub use verify::{
+    check_folder, verify_folder, BadFile, Fault, FileList, FolderCheck, VerifyReport,
+};
 pub const BUNDLE_SCHEMA: &str = "onshape-bundle/1";
 #[derive(Serialize, Debug, Clone)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -673,6 +680,15 @@ fn export_source(
     };
     let events: &dyn Fn(Event) = &noted;
     disk::check(&opts.out_dir, free_space, events, true)?;
+    // A backup folder that was moved or copied goes on with its own files.
+    if let Some(state_file) = opts.state_file.as_deref() {
+        if moved::follow(&opts.out_dir, state_file)? {
+            events(Event::Step {
+                text: "This folder was moved or copied. The export goes on with the files in it."
+                    .into(),
+            });
+        }
+    }
     // Before the run writes anything: a folder with saved files stays as it is.
     let sorted = folders::sorted(opts.folders, &opts.out_dir, opts.state_file.as_deref());
     let mut layout = folders::Layout::open(
@@ -794,6 +810,9 @@ fn export_source(
         state = resume::load(opts.state_file.as_deref())?;
         if let Some(text) = state.notice {
             events(Event::Step { text: text.into() });
+        }
+        if let Some(state_file) = opts.state_file.as_deref() {
+            moved::leave_outside(&mut state, &opts.out_dir, state_file);
         }
         resume::recover_all(&saved_in, &mut state);
         empties = resume::Empties::load(opts.state_file.as_deref());

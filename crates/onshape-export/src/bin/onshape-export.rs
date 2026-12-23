@@ -728,8 +728,8 @@ fn verify_folder(
     json: bool,
 ) -> Result<i32, CliError> {
     let state = state.unwrap_or_else(|| out.join(STATE_FILE));
-    let report =
-        onshape_export::verify(&state).map_err(|e| CliError::new("state_unreadable", e))?;
+    let report = onshape_export::verify_folder(out, &state)
+        .map_err(|e| CliError::new("state_unreadable", e))?;
     let code = i32::from(!report.ok());
     let line = if json {
         serde_json::json!({
