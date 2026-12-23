@@ -241,7 +241,7 @@ fn the_window_always_knows_what_is_done_right_now() {
     let mut what: Vec<_> = last
         .history
         .iter()
-        .map(|line| (line.what, line.name.as_deref()))
+        .map(|line| (line.what.as_str(), line.name.as_deref()))
         .collect();
     what.reverse();
     assert_eq!(

@@ -127,6 +127,7 @@ impl Exporter for Library {
         options.save_drawings = request.drawings;
         options.all_workspaces = request.all_workspaces;
         options.wait_for_allowance = request.wait_for_allowance;
+        options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
         options.live_interval = self.pace.clone();
         let _awake = unattended::Awake::new();

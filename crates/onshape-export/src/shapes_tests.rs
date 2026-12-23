@@ -1,0 +1,303 @@
+//! Exports that save the shape of every Part Studio before the first history.
+use super::waiting_tests::{answer, id, write_download, Answer, TestClock};
+use super::*;
+use crate::test_support::tmp_dir;
+use std::cell::RefCell;
+
+const DOCUMENTS: usize = 6;
+const HOUR: Duration = Duration::from_secs(3600);
+/// Histories that the account gives out before it needs 12 hours.
+const HISTORIES: u64 = 5;
+
+/// Documents with two Part Studios, one without parts, a text file, and a drawing.
+struct Account<'a> {
+    clock: &'a TestClock,
+    asked: Vec<String>,
+    since: Option<Duration>,
+    used: u64,
+    refused: usize,
+}
+impl<'a> Account<'a> {
+    fn new(clock: &'a TestClock) -> Self {
+        Self {
+            clock,
+            asked: Vec::new(),
+            since: None,
+            used: 0,
+            refused: 0,
+        }
+    }
+    fn count(&self, part: &str) -> usize {
+        self.asked.iter().filter(|path| path.contains(part)).count()
+    }
+    fn history(&mut self) -> Answer {
+        let now = self.clock.monotonic();
+        if self.since.is_none_or(|since| now >= since + 12 * HOUR) {
+            (self.since, self.used) = (Some(now), 0);
+        }
+        if self.used == HISTORIES {
+            self.refused += 1;
+            return answer(429, String::new(), None);
+        }
+        self.used += 1;
+        let text = json!({"features": [{"featureType": "extrude", "featureId": "e"}]});
+        Some(Ok(Response {
+            status: 200,
+            text: text.to_string(),
+            retry_after: None,
+            remaining: Some(HISTORIES - self.used),
+        }))
+    }
+}
+impl Transport for Account<'_> {
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let result = self.call("GET", path, "", None, true);
+        write_download(&result, output);
+        result
+    }
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.asked.push(path.to_owned());
+        if path.ends_with("/features") {
+            return self.history().unwrap();
+        }
+        let value = if path == "/users/sessioninfo" {
+            json!({"id": "me", "name": "Test"})
+        } else if path == "/documents" {
+            let items: Vec<Value> = (0..DOCUMENTS)
+                .map(|n| json!({"id": id(n), "name": format!("Doc {n}"), "defaultWorkspace": {"id": id(1000 + n)}}))
+                .collect();
+            json!({"items": items, "next": null})
+        } else if path.ends_with("/currentmicroversion") {
+            json!({"microversion": "mid"})
+        } else if path.ends_with("/elements") {
+            json!([
+                {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
+                {"id": "none", "name": "Layout", "elementType": "PARTSTUDIO"},
+                {"id": "file", "name": "notes.txt", "elementType": "BLOB"},
+                {"id": "sheet", "name": "Sheet", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
+            ])
+        } else if path.starts_with("/parts/") && path.ends_with("/none") {
+            json!([])
+        } else if path.ends_with("/export/step") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
+        } else if path.starts_with("/drawings/") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["pdf"]})
+        } else {
+            json!({})
+        };
+        let text = if path.starts_with("/blobelements/") {
+            "notes".to_owned()
+        } else if path.ends_with("/externaldata/step") {
+            "ISO-10303-21;\nEND-ISO-10303-21;\n".to_owned()
+        } else if path.contains("/externaldata/") {
+            "%PDF-1.7\nsheet\n%%EOF\n".to_owned()
+        } else {
+            value.to_string()
+        };
+        answer(200, text, None).unwrap()
+    }
+}
+
+struct Run {
+    summary: Summary,
+    saved: Vec<PathBuf>,
+    views: Vec<overview::Overview>,
+}
+
+fn run(dir: &Path, account: &mut Account<'_>, wait: bool, shapes_first: bool) -> Run {
+    let mut opts = Options::new(dir.join("profile"), dir.join("out"));
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("out/state.json"));
+    opts.wait_for_allowance = wait;
+    opts.shapes_first = shapes_first;
+    let (saved, views) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let events = |event: Event| match event {
+        Event::Saved { path } => saved.borrow_mut().push(path),
+        Event::Overview(view) => views.borrow_mut().push(*view),
+        _ => {}
+    };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let clock = account.clock;
+    let summary =
+        export_all_with_transport(&opts, &events, cancel, account, clock, &|_| true).unwrap();
+    Run {
+        summary,
+        saved: saved.into_inner(),
+        views: views.into_inner(),
+    }
+}
+
+/// Every file is there once: a bundle for each Part Studio, with the STEP file that lies beside it.
+fn assert_complete(dir: &Path) {
+    let mut names: Vec<_> = std::fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with("state.json") && !name.starts_with("lifeboat-"))
+        .collect();
+    names.sort();
+    let mut wanted = Vec::new();
+    for n in 0..DOCUMENTS {
+        for name in [
+            "Gear.onshape-bundle",
+            "Gear.step",
+            "Layout.onshape-bundle",
+            "Sheet.pdf",
+        ] {
+            wanted.push(format!("Doc {n} - {name}"));
+        }
+        wanted.push(match n {
+            0 => "notes.txt".into(),
+            n => format!("notes ({}).txt", n + 1),
+        });
+        let bundle = dir.join(format!("out/Doc {n} - Gear.onshape-bundle"));
+        let inside = bundle::read_member(&bundle, "partstudios/gear/export.step").unwrap();
+        let beside = std::fs::read(bundle.with_extension("step")).unwrap();
+        assert_eq!(inside, Some(beside));
+    }
+    wanted.sort();
+    assert_eq!(names, wanted);
+}
+
+#[test]
+fn every_shape_and_drawing_is_saved_before_the_first_history() {
+    let dir = tmp_dir("shapes-first");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    let run = run(&dir, &mut account, true, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.skipped, s.failed), (4 * DOCUMENTS, 0, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    let first = |part: &str| account.asked.iter().position(|p| p.contains(part)).unwrap();
+    let last = |part: &str| {
+        account
+            .asked
+            .iter()
+            .rposition(|p| p.contains(part))
+            .unwrap()
+    };
+    for part in [
+        "/export/step",
+        "/drawings/",
+        "/blobelements/",
+        "/externaldata/",
+    ] {
+        assert!(last(part) < first("/features"), "{part}");
+    }
+    // Nothing is asked for twice, and nothing is told twice.
+    assert_eq!(account.count("/export/step"), DOCUMENTS);
+    assert_eq!(account.count("/features"), 2 * DOCUMENTS);
+    assert_eq!(account.refused, 0);
+    let told: HashSet<_> = run.saved.iter().collect();
+    assert_eq!(
+        (told.len(), run.saved.len()),
+        (5 * DOCUMENTS, 5 * DOCUMENTS)
+    );
+    assert_complete(&dir);
+    // The window: first the shapes, then the histories.
+    let half = run
+        .views
+        .iter()
+        .find(|v| v.shapes.as_ref().unwrap().done)
+        .unwrap();
+    let shapes = half.shapes.as_ref().unwrap();
+    assert_eq!(
+        (shapes.saved, shapes.total, half.saved),
+        (DOCUMENTS, DOCUMENTS, 0)
+    );
+    assert!(half
+        .documents
+        .iter()
+        .all(|d| d.state == "shape" || d.state == "now"));
+    let end = run.views.last().unwrap();
+    assert_eq!((end.state, end.saved), ("finished", DOCUMENTS));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_later_run_asks_for_no_saved_shape_again() {
+    let dir = tmp_dir("shapes-again");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    // Without waiting, the run ends when the histories run out.
+    let first = run(&dir, &mut account, false, true);
+    assert!(first.summary.halted.is_some());
+    assert_eq!(account.count("/export/step"), DOCUMENTS);
+    let histories = account.count("/features");
+    assert!((1..=5).contains(&histories), "{histories}");
+    // One shape is changed by the person: it is not taken into a bundle.
+    let changed = dir.join(format!("out/Doc {} - Gear.step", DOCUMENTS - 1));
+    std::fs::write(&changed, "ISO-10303-21;\nEND-iso-10303-21;\n").unwrap();
+    let second = run(&dir, &mut account, true, true);
+    assert!(
+        second.summary.halted.is_none(),
+        "{:?}",
+        second.summary.halted
+    );
+    assert_eq!(second.summary.failed, 0);
+    assert_eq!(account.count("/export/step"), DOCUMENTS + 1);
+    assert_eq!(account.count("/drawings/"), DOCUMENTS);
+    assert_eq!(account.count("/blobelements/"), DOCUMENTS);
+    let text = std::fs::read_to_string(&changed).unwrap();
+    assert!(text.contains("iso"), "the person's file was replaced");
+    let last = second.views.last().unwrap();
+    assert_eq!(last.saved + last.skipped, DOCUMENTS);
+    // What happened before the restart is still told.
+    assert!(second.views[0]
+        .history
+        .iter()
+        .any(|line| line.what == "shape"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_export_begun_without_it_goes_on_with_shapes_first() {
+    let dir = tmp_dir("shapes-old-state");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    let old = run(&dir, &mut account, false, false);
+    assert!(old.summary.halted.is_some());
+    let bundles = old
+        .saved
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "onshape-bundle"));
+    let bundles = bundles.count();
+    assert!(bundles > 0);
+    account.asked.clear();
+    let new = run(&dir, &mut account, true, true);
+    assert!(new.summary.halted.is_none(), "{:?}", new.summary.halted);
+    assert_eq!(new.summary.failed, 0);
+    assert_eq!(account.count("/features"), 2 * DOCUMENTS - bundles);
+    assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Reads the progress of a real export from a copy of its folder, whose files are still where the
+/// progress says. Nothing is written.
+#[test]
+#[ignore = "needs LIFEBOAT_TEST_STATE, a copy of a progress file"]
+fn a_real_progress_file_is_read_completely() {
+    let path = PathBuf::from(std::env::var_os("LIFEBOAT_TEST_STATE").unwrap());
+    let rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let state = resume::load(Some(&path)).unwrap();
+    assert!(state.notice.is_none());
+    assert_eq!(state.len(), rows.len());
+    for row in &rows {
+        let part = |name: &str| row[name].as_str().unwrap();
+        let host = row["host"].as_str().unwrap_or("cad.onshape.com");
+        let (d, e, m) = (part("document"), part("element"), part("microversion"));
+        assert!(resume::saved_host(&state, host, d, e, m));
+    }
+    println!("{} saved tabs", rows.len());
+}

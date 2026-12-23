@@ -182,6 +182,10 @@ pub struct Options {
     pub hold_file: Option<PathBuf>,
     pub window_geometry: Option<WindowGeometry>,
     pub save_step: bool,
+    /// Save the STEP file of every Part Studio, and everything else that Onshape gives out quickly,
+    /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
+    /// with `save_step`.
+    pub shapes_first: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
     pub save_drawings: bool,
     /// Also save the workspaces of each document beside its default one. Only for [`export_all`]:
@@ -205,6 +209,7 @@ impl Options {
             hold_file: None,
             window_geometry: None,
             save_step: true,
+            shapes_first: false,
             save_drawings: true,
             all_workspaces: false,
             browser_cleanup: None,
@@ -551,6 +556,7 @@ fn export_source(
         hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
+        shapes_first: opts.shapes_first && opts.save_step,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
         browser_cleanup: opts.browser_cleanup.clone(),
@@ -562,7 +568,26 @@ fn export_source(
     disk::check(&opts.out_dir, free_space, events, true)?;
     let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
     let report = std::cell::RefCell::new(overview::Report::new(clock));
+    if opts.shapes_first {
+        report.borrow_mut().shapes_first();
+    }
+    let recent = opts.state_file.as_deref().map(|state_file| {
+        let mut name = state_file.as_os_str().to_os_string();
+        name.push(".recent");
+        PathBuf::from(name)
+    });
+    if let Some(lines) = recent
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
+        report.borrow_mut().happened_before(lines);
+    }
     let show = |can_wait: bool| {
+        // Only for the window: a list that cannot be written costs the export nothing.
+        if let Some(lines) = report.borrow_mut().new_lines() {
+            let _ = resume::store(recent.as_deref(), &lines);
+        }
         let event = report.borrow_mut().event(clock.monotonic(), can_wait);
         if let Some(event) = event {
             events(event);
@@ -645,6 +670,8 @@ fn export_source(
         }
         resume::recover(&opts.out_dir, &mut state);
         let mut empties = resume::Empties::load(opts.state_file.as_deref());
+        let mut shapes = resume::Shapes::load(opts.state_file.as_deref());
+        let mut told_histories = false;
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -839,6 +866,7 @@ fn export_source(
                 // Each document's models and files are saved before the next document is looked
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
                 // allowance runs out, it was not spent on them.
+                let mut history = false;
                 let item = if let Some(item) = found.models.pop_front() {
                     item
                 } else if let Some(look) = to_look.pop_front() {
@@ -1059,6 +1087,16 @@ fn export_source(
                     item
                 } else if let Some(item) = found.workspace_drawings.pop_front() {
                     item
+                } else if let Some(item) = found.histories.pop_front() {
+                    history = true;
+                    if !told_histories {
+                        told_histories = true;
+                        report.borrow_mut().histories(clock.monotonic());
+                        events(Event::Step {
+                            text: "The shapes are saved. Now the histories of the Part Studios follow. Onshape allows only so many of them at a time, so a large account takes days.".into(),
+                        });
+                    }
+                    item
                 } else {
                     // The last workspace often holds nothing new, so no item tells the total.
                     if searches > 0 {
@@ -1277,6 +1315,92 @@ fn export_source(
                     }
                     mid.clone_from(current);
                 }
+                let shape_only = opts.shapes_first
+                    && !history
+                    && tab["elementType"] == "PARTSTUDIO"
+                    && !resume::saved_host(&state, &link.host, &link.document_id, eid, &mid);
+                if shape_only {
+                    let known = shapes
+                        .get(&link.host, &link.document_id, eid, &mid)
+                        .is_some();
+                    let mut limited = false;
+                    let result = loop {
+                        if known {
+                            break Ok(false);
+                        }
+                        let result =
+                            bundle::save_shape(&mut f, &link, &mid, &name, workspace, &tab, opts);
+                        match result {
+                            Ok(step) => {
+                                let size = step.as_ref().map(|step| step.size);
+                                if let Some(step) = &step {
+                                    events(Event::Saved {
+                                        path: bundle::display_path(&step.path),
+                                    });
+                                }
+                                shapes.add(resume::Shape {
+                                    host: link.host.clone(),
+                                    document: link.document_id.clone(),
+                                    element: eid.into(),
+                                    microversion: mid.clone(),
+                                    step,
+                                })?;
+                                item_log(
+                                    &mut log.borrow_mut(),
+                                    clock,
+                                    identity,
+                                    "shape",
+                                    size,
+                                    started,
+                                )?;
+                                break Ok(true);
+                            }
+                            Err(e) => {
+                                f.check()?;
+                                let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+                                let broken = disk::halt_reason(&e).or(gone).or_else(|| {
+                                    (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
+                                });
+                                if let Some(reason) = broken {
+                                    name_failure(&mut log.borrow_mut(), events, names, reason);
+                                    return Err(if gone.is_some() { e } else { reason.to_owned() });
+                                }
+                                if fetch::ends_run(&e) {
+                                    return Err(e);
+                                }
+                                // The account's limit, not one of this Part Studio.
+                                if fetch::translation_limit(&e)
+                                    && opts.wait_for_allowance
+                                    && !limited
+                                    && !f.session_works()?
+                                {
+                                    limited = true;
+                                    f.wait_for_limit()?;
+                                    continue;
+                                }
+                                break Err(e);
+                            }
+                        }
+                    };
+                    // One that failed is tried again with its history, which gives the reason then.
+                    report.borrow_mut().shape_done(
+                        place,
+                        &shown_tab(&link, eid),
+                        result,
+                        clock.monotonic(),
+                    );
+                    show(true);
+                    done -= 1;
+                    let workspace = workspace.map(str::to_owned);
+                    let document = Document {
+                        link,
+                        mid: listed_mid,
+                        name,
+                        workspace,
+                    };
+                    found.histories.push_back(Item { document, tab });
+                    continue;
+                }
                 // How this tab was counted, when it has files.
                 let mut counted = None;
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
@@ -1407,8 +1531,20 @@ fn export_source(
                             files::save(&mut f, &link, &mid, workspace, &tab, opts)
                                 .map(|(path, size)| Some((path, None, false, size)))
                         } else {
-                            bundle::save(&mut f, &link, &mid, &name, workspace, &tab, opts)
-                                .map(Some)
+                            let shape = shapes
+                                .get(&link.host, &link.document_id, eid, &mid)
+                                .and_then(|shape| shape.step.clone());
+                            bundle::save_with(
+                                &mut f,
+                                &link,
+                                &mid,
+                                &name,
+                                workspace,
+                                &tab,
+                                opts,
+                                shape.as_ref(),
+                            )
+                            .map(Some)
                         };
                         if let Err(e) = &result {
                             // A translation reports a limit in its answer, not as a refusal. It can
@@ -1535,7 +1671,12 @@ fn export_source(
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
                             });
-                            if let Some(path) = step_path {
+                            let told = shapes
+                                .get(&link.host, &link.document_id, eid, &mid)
+                                .and_then(|shape| shape.step.as_ref())
+                                .map(|step| step.path.clone());
+                            if let Some(path) = step_path.filter(|path| Some(path) != told.as_ref())
+                            {
                                 events(Event::Saved {
                                     path: bundle::display_path(&path),
                                 });
@@ -1786,6 +1927,8 @@ struct Found {
     drawings: VecDeque<Item>,
     /// Drawings of workspaces beside the default ones: after all others.
     workspace_drawings: VecDeque<Item>,
+    /// Part Studios of which only the shape is saved: after everything else.
+    histories: VecDeque<Item>,
     /// Tabs to export, finished ones included.
     count: usize,
     /// Host, document, state in the link (such as a workspace), and tab.
@@ -1882,6 +2025,7 @@ impl Found {
                     .to_owned(),
                 state: "later",
                 kind,
+                shape: false,
             },
         ));
         if drawing::is_drawing(&item.tab) {
@@ -2534,6 +2678,8 @@ mod http_retry_tests;
 mod random_unattended_tests;
 #[cfg(test)]
 mod right_now_tests;
+#[cfg(test)]
+mod shapes_tests;
 #[cfg(test)]
 mod unattended_tests;
 

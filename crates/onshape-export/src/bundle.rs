@@ -265,6 +265,132 @@ pub(crate) fn joined_name<const N: usize>(parts: [&str; N]) -> String {
     }
 }
 
+/// Has Onshape make the STEP file of a Part Studio, and loads it into a new file beside `out`.
+fn export_step(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    eid: &str,
+    out: &Path,
+) -> Result<PendingFile, String> {
+    let did = &link.document_id;
+    let wid = &link.workspace_or_version_id;
+    let kind = &link.kind;
+    let job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
+        "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
+        "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"})))?;
+    let job = f.translated(job).map_err(|e| {
+        // The messages of the wait itself begin with a space, to follow this sentence.
+        if e.starts_with(' ') {
+            format!("Onshape could not export the shape to STEP.{e}")
+        } else {
+            e
+        }
+    })?;
+    let ids = job["resultExternalDataIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if job["requestState"] != "DONE" || ids.len() != 1 {
+        let reason = fetch::translation_failure(&job);
+        if reason.starts_with(fetch::LIMIT_REACHED) {
+            return Err(reason);
+        }
+        return Err(format!("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again. {reason}"));
+    }
+    let mut pending =
+        PendingFile::new(out).map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
+    f.download(
+        &format!(
+            "/documents/d/{did}/externaldata/{}",
+            ids[0].as_str().unwrap_or("")
+        ),
+        pending.file(),
+    )
+    .map_err(save_error)?;
+    if pending.file().metadata().map_err(save_error)?.len() == 0 {
+        return Err(
+            "Onshape sent an empty STEP file, so it was not saved. Try again later.".into(),
+        );
+    }
+    Ok(pending)
+}
+
+/// The size and checksum of a whole file, read in pieces.
+fn measure(f: &Fetcher<'_>, file: &mut std::fs::File) -> Result<(u64, u32), String> {
+    use std::io::{Read, Seek};
+    let unreadable = |e: std::io::Error| format!("Could not read the STEP file: {e}");
+    file.rewind().map_err(unreadable)?;
+    let (mut crc, mut size) = (0xffff_ffff, 0u64);
+    let mut buffer = [0; 65536];
+    loop {
+        f.check()?;
+        let n = file.read(&mut buffer).map_err(unreadable)?;
+        if n == 0 {
+            return Ok((size, !crc));
+        }
+        crc = crc32_update(crc, &buffer[..n]);
+        size += n as u64;
+    }
+}
+
+/// Saves only the STEP file of a Part Studio. None of its requests is of a kind that takes hours to
+/// come back, so all shapes of an account can be saved before the first history.
+pub(crate) fn save_shape(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+    name: &str,
+    workspace: Option<&str>,
+    tab_row: &Value,
+    opts: &Options,
+) -> Result<Option<resume::StepFile>, String> {
+    let did = &link.document_id;
+    let eid = tab_row["id"]
+        .as_str()
+        .ok_or("Onshape did not identify the Part Studio. Open it in Onshape to check that it loads, then try again.")?;
+    let parts = f.call(
+        "GET",
+        &format!("/parts/d/{did}/m/{mid}/e/{eid}"),
+        "includeSurfaces=true",
+        None,
+        true,
+        false,
+    )?;
+    let no_parts = parts.is_some_and(|parts| {
+        serde_json::from_str::<Value>(&parts)
+            .ok()
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+    });
+    if no_parts {
+        return Ok(None);
+    }
+    let stem = tab_file_stem(
+        name,
+        workspace,
+        tab_row["name"].as_str().unwrap_or("Part Studio"),
+    );
+    let path = f
+        .output_path(&opts.out_dir, &stem, "onshape-bundle")?
+        .with_extension("step");
+    let mut pending = export_step(f, link, eid, &path)?;
+    still_at(f, link, mid)?;
+    let (size, crc32) = measure(f, pending.file())?;
+    pending.commit_new(&path).map_err(save_error)?;
+    Ok(Some(resume::StepFile { path, size, crc32 }))
+}
+
+/// A copy of the shape saved before, or None when the file is not what was saved.
+fn reuse(f: &Fetcher<'_>, step: &resume::StepFile) -> Result<Option<PendingFile>, String> {
+    let Ok(mut saved) = std::fs::File::open(&step.path) else {
+        return Ok(None);
+    };
+    let mut copy = PendingFile::new(&step.path).map_err(save_error)?;
+    std::io::copy(&mut saved, copy.file()).map_err(save_error)?;
+    let same = measure(f, copy.file())? == (step.size, step.crc32);
+    Ok(same.then_some(copy))
+}
+
+#[cfg(test)]
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
@@ -273,6 +399,20 @@ pub(crate) fn save(
     workspace: Option<&str>,
     tab_row: &Value,
     opts: &Options,
+) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
+    save_with(f, link, mid, name, workspace, tab_row, opts, None)
+}
+/// Saves a Part Studio. `shape`: its STEP file, when that was saved before.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_with(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+    name: &str,
+    workspace: Option<&str>,
+    tab_row: &Value,
+    opts: &Options,
+    shape: Option<&resume::StepFile>,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
@@ -429,47 +569,27 @@ pub(crate) fn save(
         workspace,
         tab_row["name"].as_str().unwrap_or("Part Studio"),
     );
-    let out = f.output_path(&opts.out_dir, &stem, "onshape-bundle")?;
+    let mut reused = None;
+    if let Some(shape) = shape.filter(|_| !sketch_only) {
+        reused = reuse(f, shape)?;
+    }
+    // The bundle gets the name of the STEP file that is already there.
+    let beside = shape
+        .filter(|_| reused.is_some())
+        .map(|shape| shape.path.with_extension("onshape-bundle"))
+        .filter(|path| std::fs::symlink_metadata(path).is_err());
+    // Without that name, the STEP file is written once more beside the bundle.
+    let in_place = beside.is_some();
+    let out = match beside {
+        Some(path) => path,
+        None => f.output_path(&opts.out_dir, &stem, "onshape-bundle")?,
+    };
     let mut step = None;
     if !sketch_only {
-        let job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
-            "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
-            "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"})))?;
-        let job = f.translated(job).map_err(|e| {
-            // The messages of the wait itself begin with a space, to follow this sentence.
-            if e.starts_with(' ') {
-                format!("Onshape could not export the shape to STEP.{e}")
-            } else {
-                e
-            }
-        })?;
-        let ids = job["resultExternalDataIds"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if job["requestState"] != "DONE" || ids.len() != 1 {
-            let reason = fetch::translation_failure(&job);
-            if reason.starts_with(fetch::LIMIT_REACHED) {
-                return Err(reason);
-            }
-            return Err(format!("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again. {reason}"));
-        }
-        let mut pending =
-            PendingFile::new(&out).map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
-        f.download(
-            &format!(
-                "/documents/d/{did}/externaldata/{}",
-                ids[0].as_str().unwrap_or("")
-            ),
-            pending.file(),
-        )
-        .map_err(save_error)?;
-        if pending.file().metadata().map_err(save_error)?.len() == 0 {
-            return Err(
-                "Onshape sent an empty STEP file, so it was not saved. Try again later.".into(),
-            );
-        }
-        step = Some(pending);
+        step = Some(match reused {
+            Some(pending) => pending,
+            None => export_step(f, link, eid, &out)?,
+        });
         paths.insert("step".into(), json!(format!("{prefix}/export.step")));
     }
     let sketches = f.text("GET", &format!("{base}/sketches"), "", None)?;
@@ -553,27 +673,10 @@ pub(crate) fn save(
         sources.insert(n.clone(), json!({"microversion": mid, "path_kind": kind, "source": source, "size": data.len(), "crc32": crc32(data)}));
     }
     if let Some(step) = step.as_mut() {
-        use std::io::{Read, Seek};
-        let file = step.file();
-        file.rewind()
-            .map_err(|e| format!("Could not read the STEP file: {e}"))?;
-        let mut crc = 0xffff_ffff;
-        let mut size = 0u64;
-        let mut buffer = [0; 65536];
-        loop {
-            f.check()?;
-            let n = file
-                .read(&mut buffer)
-                .map_err(|e| format!("Could not read the STEP file: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            crc = crc32_update(crc, &buffer[..n]);
-            size += n as u64;
-        }
+        let (size, crc) = measure(f, step.file())?;
         sources.insert(
             format!("{prefix}/export.step"),
-            json!({"microversion": mid, "path_kind": link.kind, "source": format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "size": size, "crc32": !crc}),
+            json!({"microversion": mid, "path_kind": link.kind, "source": format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "size": size, "crc32": crc}),
         );
     }
     sources.insert(
@@ -615,7 +718,9 @@ pub(crate) fn save(
         if let Some(step) = step {
             let path = out.with_extension("step");
             f.check()?;
-            step.commit_new(&path).map_err(save_error)?;
+            if !in_place {
+                step.commit_new(&path).map_err(save_error)?;
+            }
             Some(path)
         } else {
             None

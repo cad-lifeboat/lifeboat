@@ -476,6 +476,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
     opts.wait_for_allowance = wait_for_allowance;
+    // An export that ends at the limit would leave the first documents without their histories.
+    opts.shapes_first = all && wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
     install();
     let flag = cancel.clone();

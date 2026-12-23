@@ -277,6 +277,7 @@ impl Limits {
                     left: kind.remaining,
                     highest: kind.highest,
                     waiting: kind.low_since.is_some(),
+                    low_since: kind.low_since.map(|since| since * 1000),
                     back_at: kind
                         .low_since
                         .zip(learned)

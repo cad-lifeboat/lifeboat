@@ -70,6 +70,81 @@ impl Empties {
     }
 }
 
+/// The shape of a Part Studio that is saved before its history.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Shape {
+    pub host: String,
+    pub document: String,
+    pub element: String,
+    pub microversion: String,
+    /// None: the Part Studio has no parts, so there is no STEP file.
+    pub step: Option<StepFile>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StepFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub crc32: u32,
+}
+/// Part Studios of which only the shape is saved so far. Kept beside the progress file and not in
+/// it: a tab in the progress file is complete, also for versions of the app without this list.
+#[derive(Default)]
+pub(crate) struct Shapes {
+    path: Option<PathBuf>,
+    rows: Vec<Shape>,
+    places: std::collections::HashMap<[String; 4], usize>,
+}
+impl Shapes {
+    /// A missing or damaged list is an empty one: those shapes are asked for again.
+    pub(crate) fn load(state_file: Option<&Path>) -> Self {
+        let path = state_file.map(|state_file| {
+            let mut name = state_file.as_os_str().to_os_string();
+            name.push(".shapes");
+            PathBuf::from(name)
+        });
+        let rows: Vec<Shape> = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut shapes = Self {
+            path,
+            ..Self::default()
+        };
+        for row in rows {
+            shapes.put(row);
+        }
+        shapes
+    }
+    fn put(&mut self, shape: Shape) {
+        let key = [
+            shape.host.clone(),
+            shape.document.clone(),
+            shape.element.clone(),
+            shape.microversion.clone(),
+        ];
+        if let Some(&place) = self.places.get(&key) {
+            self.rows[place] = shape;
+        } else {
+            self.places.insert(key, self.rows.len());
+            self.rows.push(shape);
+        }
+    }
+    pub(crate) fn add(&mut self, shape: Shape) -> Result<(), String> {
+        self.put(shape);
+        store(self.path.as_deref(), &self.rows)
+    }
+    /// The saved shape of a tab at one revision, if its file is still there with its size.
+    pub(crate) fn get(&self, host: &str, d: &str, e: &str, m: &str) -> Option<&Shape> {
+        let place = self.places.get(&[host, d, e, m].map(str::to_owned))?;
+        let shape = &self.rows[*place];
+        let there = shape.step.as_ref().is_none_or(|step| {
+            std::fs::metadata(&step.path).is_ok_and(|m| m.is_file() && m.len() == step.size)
+        });
+        there.then_some(shape)
+    }
+}
+
 const UNREADABLE: &str = "The list of saved files could not be read completely. Saved files are kept; some may be saved again under a new name.";
 
 #[derive(Default)]

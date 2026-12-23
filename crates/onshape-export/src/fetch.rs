@@ -1231,7 +1231,7 @@ fn next_look(tried: usize) -> Duration {
 }
 /// What is left for the person's own work in Onshape: a tenth of the highest number seen, at most
 /// 100. Of a small number at least 2, so that the export slows down before Onshape refuses.
-fn reserve(highest: u64) -> u64 {
+pub(crate) fn reserve(highest: u64) -> u64 {
     (highest / 10).min(100).max((highest / 2).min(2))
 }
 const SESSION: &str = "/users/sessioninfo";

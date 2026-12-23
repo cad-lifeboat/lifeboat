@@ -1,11 +1,16 @@
 //! What a window needs to answer "where is my export?": the plan, the place in it, the time left,
 //! and what it is waiting for. Built from the run itself, sent as one snapshot.
 use crate::Event;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, time::Duration};
 
 /// Documents to finish before the time left is worked out.
 const ENOUGH: usize = 25;
+/// Shapes to save before their time left is worked out.
+const SHAPES_ENOUGH: usize = 10;
+/// Hours a break takes at least, as long as none was measured. The shortest one seen in a real
+/// account was a little under five hours.
+const BREAK_AT_LEAST: f64 = 5.0;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Place {
@@ -68,19 +73,19 @@ pub struct LastSaved {
 }
 
 /// One line of what happened.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Happened {
     pub at: u64,
-    /// `saved`, `failed`, `waited`, `tried_again`, `sign_in_needed`, `signed_in`, or
+    /// `saved`, `shape` (saved, its history follows), `failed`, `waited`, `tried_again`, `sign_in_needed`, `signed_in`, or
     /// `browser_opened`.
-    pub what: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    pub what: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// How long a wait took.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seconds: Option<u64>,
     /// The kind of a wait, or the reason of a failure.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
 }
 
@@ -104,12 +109,15 @@ pub struct TimeLeft {
     pub low_hours: f64,
     pub high_hours: f64,
     pub mostly_waiting: bool,
+    /// The length of Onshape's breaks is not measured yet, so the two ends are far apart.
+    pub rough: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Document {
     pub name: String,
-    /// `later`, `now`, `saved`, `skipped` (saved by an earlier run), or `failed`.
+    /// `later`, `now`, `shape` (every shape is saved, histories are missing), `saved`, `skipped`
+    /// (saved by an earlier run), or `failed`.
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -126,6 +134,20 @@ pub struct Tab {
     pub state: &'static str,
     /// `part_studio`, `assembly`, `drawing`, or `file`.
     pub kind: &'static str,
+    /// The shape of this Part Studio is saved, its history not yet.
+    pub shape: bool,
+}
+
+/// The first round of an export that saves the shapes before the histories.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Shapes {
+    /// Documents of which every shape is saved.
+    pub saved: usize,
+    pub total: usize,
+    /// All shapes are through, and the histories are being saved.
+    pub done: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eta: Option<TimeLeft>,
 }
 
 /// What is left of one of Onshape's limits.
@@ -138,6 +160,9 @@ pub struct Limit {
     pub highest: u64,
     /// It ran low, and the export waits until it is back.
     pub waiting: bool,
+    /// Since when it is low, in milliseconds since 1970, also from before a restart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub low_since: Option<u64>,
     /// When it should be back, in milliseconds since 1970. Only from lengths that were measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub back_at: Option<u64>,
@@ -176,6 +201,9 @@ pub struct Overview {
     pub history: Vec<Happened>,
     /// The tabs of the current document.
     pub tabs: Vec<Tab>,
+    /// Only when the shapes are saved first. The other counts are of complete documents.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shapes: Option<Shapes>,
     pub limits: Vec<Limit>,
     pub documents: Vec<Document>,
 }
@@ -201,6 +229,13 @@ pub(crate) struct Report<'a> {
     round: usize,
     at_break: usize,
     sent: Option<Duration>,
+    /// The history has lines that were not kept for the next start yet.
+    unkept: bool,
+    /// When the current wait began, in milliseconds since 1970.
+    wait_began: u64,
+    /// Shapes saved by this run, and when the first of them was begun.
+    worked_shapes: usize,
+    shapes_started: Option<Duration>,
 }
 
 /// A document's tabs: how many are known, done, saved now, and failed.
@@ -213,6 +248,8 @@ struct Tally {
     /// Its tabs were listed, so the total is known.
     looked: bool,
     tabs: Vec<Tab>,
+    /// Every shape in it is saved.
+    safe: bool,
 }
 
 /// The name of a document from a link, until Onshape has told it.
@@ -238,6 +275,7 @@ impl Default for Report<'_> {
                 last_saved: None,
                 history: Vec::new(),
                 tabs: Vec::new(),
+                shapes: None,
                 limits: Vec::new(),
                 documents: Vec::new(),
             },
@@ -256,6 +294,10 @@ impl Default for Report<'_> {
             round: 0,
             at_break: 0,
             sent: None,
+            unkept: false,
+            wait_began: 0,
+            worked_shapes: 0,
+            shapes_started: None,
         }
     }
 }
@@ -280,7 +322,7 @@ impl<'a> Report<'a> {
         let about_item = matches!(what, "saved" | "failed" | "tried_again");
         let line = Happened {
             at: self.at(),
-            what,
+            what: what.to_owned(),
             name: self.part_name().filter(|_| about_item),
             seconds,
             detail,
@@ -290,12 +332,70 @@ impl<'a> Report<'a> {
         if what == "tried_again"
             && history
                 .first()
-                .is_some_and(|last| last.what == what && last.name == line.name)
+                .is_some_and(|last| last.what.as_str() == what && last.name == line.name)
         {
             history.remove(0);
         }
         history.insert(0, line);
         history.truncate(HAPPENED);
+        self.unkept = true;
+    }
+
+    /// What an earlier run of this export had kept.
+    pub fn happened_before(&mut self, lines: Vec<Happened>) {
+        self.view.history.extend(lines);
+        self.view.history.truncate(HAPPENED);
+    }
+
+    /// The history, when it changed since the last call.
+    pub fn new_lines(&mut self) -> Option<Vec<Happened>> {
+        std::mem::take(&mut self.unkept).then(|| self.view.history.clone())
+    }
+
+    pub fn shapes_first(&mut self) {
+        self.view.shapes = Some(Shapes {
+            saved: 0,
+            total: 0,
+            done: false,
+            eta: None,
+        });
+    }
+
+    /// The first round is through: the time left is now that of the histories.
+    pub fn histories(&mut self, now: Duration) {
+        if let Some(shapes) = &mut self.view.shapes {
+            (shapes.done, shapes.eta) = (true, None);
+        }
+        self.started = Some(now);
+        self.waited = Duration::ZERO;
+        self.worked_items = 0;
+        self.at_break = 0;
+        self.time_left(now);
+    }
+
+    /// The shape of a Part Studio: saved now, saved before, or failed. Its history follows later.
+    pub fn shape_done(
+        &mut self,
+        document: usize,
+        id: &str,
+        result: Result<bool, String>,
+        now: Duration,
+    ) {
+        let saved = result.is_ok();
+        if result == Ok(true) {
+            let at = self.at();
+            self.view.last_saved = self.part_name().map(|name| LastSaved { name, at });
+            self.happened("shape", None, None);
+            self.worked_shapes += 1;
+        }
+        self.current_tab.clear();
+        if let Some(tab) = self.items[document].tabs.iter_mut().find(|t| t.id == id) {
+            (tab.state, tab.shape) = ("later", saved);
+        }
+        // Nothing is done in it until its next tab.
+        self.set(document, "later");
+        self.settle(document);
+        self.time_left(now);
     }
 
     pub fn tried_again(&mut self) {
@@ -368,6 +468,7 @@ impl<'a> Report<'a> {
         self.set_tab(document, id, "now");
         id.clone_into(&mut self.current_tab);
         self.started.get_or_insert(now);
+        self.shapes_started.get_or_insert(now);
         self.view.step = "save";
         // Drawings are saved last, so a document can be left before it is done.
         let before = std::mem::replace(&mut self.current, document);
@@ -464,6 +565,10 @@ impl<'a> Report<'a> {
         let Some(tally) = self.items.get(document) else {
             return;
         };
+        let safe = tally.looked
+            && tally.tabs.iter().all(|tab| {
+                tab.shape || tab.kind == "drawing" || matches!(tab.state, "saved" | "skipped")
+            });
         let state = if tally.looked && tally.done >= tally.total {
             if tally.failed > 0 {
                 "failed"
@@ -474,9 +579,17 @@ impl<'a> Report<'a> {
             }
         } else if document == self.current && self.view.documents[document].state == "now" {
             "now"
+        } else if safe && self.view.shapes.is_some() {
+            "shape"
         } else {
             "later"
         };
+        let total = self.items.len();
+        let before = std::mem::replace(&mut self.items[document].safe, safe);
+        if let Some(shapes) = &mut self.view.shapes {
+            shapes.saved = shapes.saved + usize::from(safe) - usize::from(before);
+            shapes.total = total;
+        }
         self.set(document, state);
     }
 
@@ -503,10 +616,24 @@ impl<'a> Report<'a> {
         }
     }
 
+    fn time_left(&mut self, now: Duration) {
+        self.shapes_left(now);
+        // While the shapes are saved, the speed says nothing about the histories.
+        if self.view.shapes.as_ref().is_some_and(|s| !s.done) {
+            self.view.eta = None;
+        } else {
+            self.own_speed(now);
+        }
+        if self.view.eta.is_none() {
+            self.view.eta = self.rough();
+            self.view.eta_after_break &= self.view.eta.is_none();
+        }
+    }
+
     /// From this run's own speed, breaks included. Tabs saved by an earlier run take no time, so
     /// they do not count as speed; whether the ones ahead are saved already is not known. A
     /// document that was not looked at yet counts as many tabs as the others have on average.
-    fn time_left(&mut self, now: Duration) {
+    fn own_speed(&mut self, now: Duration) {
         let begun = self
             .items
             .iter()
@@ -557,7 +684,66 @@ impl<'a> Report<'a> {
             low_hours: low * 0.75,
             high_hours: high * 1.35,
             mostly_waiting,
+            rough: false,
         });
+    }
+
+    /// How many Part Studios for which `open` is true are ahead. A document that was not looked at
+    /// yet counts as many as the others have on average.
+    fn part_studios(&self, open: impl Fn(&Tab) -> bool) -> f64 {
+        let studios = |t: &Tally| t.tabs.iter().filter(|t| t.kind == "part_studio").count();
+        let looked = self.items.iter().filter(|t| t.looked);
+        let (count, known) = looked.fold((0, 0), |(n, sum), t| (n + 1, sum + studios(t)));
+        let listed = self.items.iter().flat_map(|t| &t.tabs);
+        let open = listed
+            .filter(|tab| tab.kind == "part_studio" && open(tab))
+            .count();
+        let each = known as f64 / f64::from(count.max(1));
+        open as f64 + each * (self.items.len() - count as usize) as f64
+    }
+
+    /// The time left for the shapes, from their own speed.
+    fn shapes_left(&mut self, now: Duration) {
+        let left = self
+            .part_studios(|tab| !tab.shape && !matches!(tab.state, "saved" | "skipped" | "failed"));
+        let enough = self.worked_shapes >= SHAPES_ENOUGH;
+        let elapsed = now.saturating_sub(self.shapes_started.unwrap_or(now));
+        let each = elapsed.as_secs_f64() / 3600.0 / self.worked_shapes.max(1) as f64;
+        if let Some(shapes) = self.view.shapes.as_mut().filter(|shapes| !shapes.done) {
+            shapes.eta = enough.then_some(TimeLeft {
+                low_hours: each * left * 0.75,
+                high_hours: each * left * 1.35,
+                mostly_waiting: false,
+                rough: false,
+            });
+        }
+    }
+
+    /// The time for the histories from Onshape's limit, while the length of its breaks is not
+    /// learned: between [`BREAK_AT_LEAST`], or as long as this one takes already, and a day.
+    fn rough(&self) -> Option<TimeLeft> {
+        let limit = self.view.limits.iter().find(|l| l.kind == "features")?;
+        let round = limit
+            .highest
+            .saturating_sub(crate::fetch::reserve(limit.highest));
+        // A limit that was hardly used does not show how high it is.
+        if limit.highest < 20 || !limit.waiting && limit.learned_seconds.is_none() {
+            return None;
+        }
+        let left = self.part_studios(|tab| !matches!(tab.state, "saved" | "skipped" | "failed"));
+        let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
+        let low_since = limit.low_since.unwrap_or(u64::MAX);
+        let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
+        let (low, high) = match limit.learned_seconds {
+            Some(seconds) => (seconds as f64 / 3600.0, seconds as f64 / 3600.0),
+            None => (so_far.max(BREAK_AT_LEAST), so_far.max(24.0)),
+        };
+        (breaks > 0.0).then_some(TimeLeft {
+            low_hours: breaks * low,
+            high_hours: breaks * high,
+            mostly_waiting: true,
+            rough: limit.learned_seconds.is_none(),
+        })
     }
 
     /// `cause` empty: the wait is over.
@@ -567,7 +753,7 @@ impl<'a> Report<'a> {
         }
         let at = self.at();
         if let Some(wait) = self.view.wait.take() {
-            let seconds = at.saturating_sub(wait.since) / 1000;
+            let seconds = at.saturating_sub(self.wait_began) / 1000;
             if seconds >= 5 {
                 self.happened("waited", Some(seconds), Some(wait.kind));
             }
@@ -585,13 +771,21 @@ impl<'a> Report<'a> {
             _ => {
                 self.waiting_since = Some(now);
                 self.view.state = "waiting";
+                self.wait_began = at;
+                // Each look at a limit that is still low ends one wait and begins the next one, and
+                // so does a restart. The person waits since the limit ran low.
+                let low = self.view.limits.iter().filter(|limit| limit.waiting);
+                let low = low.filter_map(|limit| limit.low_since).min();
                 self.view.wait = Some(Wait {
                     kind: cause.to_owned(),
-                    since: at,
+                    since: low
+                        .filter(|_| cause == "onshape")
+                        .map_or(at, |low| low.min(at)),
                     reason: None,
                     until,
                     per_round: self.per_round,
                 });
+                self.time_left(now);
             }
         }
     }
@@ -656,6 +850,7 @@ mod tests {
             name: format!("Tab {id}"),
             state: "later",
             kind: "part_studio",
+            shape: false,
         }
     }
 
@@ -834,7 +1029,7 @@ mod tests {
             .view
             .history
             .iter()
-            .map(|h| (h.what, h.at, h.seconds))
+            .map(|h| (h.what.as_str(), h.at, h.seconds))
             .collect();
         assert_eq!(
             lines,
@@ -889,6 +1084,114 @@ mod tests {
         assert_eq!(states(&mut r), ["later", "failed", "skipped"]);
         r.item(b, "4", "Four", HOUR);
         assert_eq!(states(&mut r), ["now"]);
+    }
+
+    #[test]
+    fn shapes_and_histories_are_counted_apart() {
+        let mut r = Report::default();
+        r.shapes_first();
+        let (a, b) = (r.document("a", Some("A")), r.document("b", Some("B")));
+        r.tab_found(a, tab("1"));
+        r.tab_found(a, tab("2"));
+        let mut sheet = tab("3");
+        sheet.kind = "drawing";
+        r.tab_found(a, sheet);
+        r.looked(a);
+        let counts = |r: &mut Report| {
+            let Some(Event::Overview(view)) = r.event(HOUR, false) else {
+                panic!("no overview")
+            };
+            let states: Vec<_> = view.documents.iter().map(|d| d.state).collect();
+            let shapes = view.shapes.unwrap();
+            ((shapes.saved, shapes.total, view.saved), states)
+        };
+        r.item(a, "1", "One", HOUR);
+        r.shape_done(a, "1", Ok(true), HOUR);
+        r.tab_found(b, tab("4"));
+        r.looked(b);
+        assert_eq!(counts(&mut r), ((0, 2, 0), vec!["later", "later"]));
+        r.item(a, "2", "Two", HOUR);
+        r.shape_done(a, "2", Ok(false), HOUR);
+        // The drawing is still ahead, but every shape of A is safe.
+        assert_eq!(counts(&mut r), ((1, 2, 0), vec!["shape", "later"]));
+        r.item(b, "4", "Four", HOUR);
+        r.shape_done(b, "4", Err("broken".into()), HOUR);
+        assert_eq!(counts(&mut r).0, (1, 2, 0));
+        r.item(a, "3", "Sheet", HOUR);
+        r.item_done(Ok(true), HOUR);
+        r.histories(HOUR);
+        for (document, id) in [(a, "1"), (a, "2"), (b, "4")] {
+            r.item(document, id, "Part", HOUR);
+            r.item_done(Ok(true), HOUR);
+        }
+        assert_eq!(counts(&mut r), ((2, 2, 2), vec!["saved", "saved"]));
+    }
+
+    #[test]
+    fn a_first_break_gives_a_rough_time_and_its_real_start() {
+        let mut r = Report::default();
+        for n in 0..10 {
+            let place = r.document(&n.to_string(), Some("Gear"));
+            for part in 0..20 {
+                r.tab_found(place, tab(&format!("{n}/{part}")));
+            }
+            r.looked(place);
+        }
+        let limit = |waiting, learned_seconds| Limit {
+            kind: "features",
+            left: 10,
+            highest: 100,
+            waiting,
+            low_since: waiting.then_some(0),
+            back_at: None,
+            learned_seconds,
+        };
+        r.limits(vec![limit(false, None)]);
+        r.wait("network", None, HOUR);
+        r.wait("", None, HOUR);
+        // Not low yet: nothing is known about a break.
+        assert_eq!(r.view.eta, None);
+        r.limits(vec![limit(true, None)]);
+        r.wait("onshape", None, HOUR);
+        assert_eq!(r.view.wait.as_ref().unwrap().since, 0);
+        // 200 Part Studios, 10 left now, 90 after each break: 3 breaks.
+        let eta = r.view.eta.unwrap();
+        assert_eq!(
+            (eta.low_hours, eta.high_hours, eta.rough),
+            (15.0, 72.0, true)
+        );
+        r.limits(vec![limit(true, Some(6 * 3600))]);
+        r.wait("onshape", None, HOUR);
+        let eta = r.view.eta.unwrap();
+        assert_eq!(
+            (eta.low_hours, eta.high_hours, eta.rough),
+            (18.0, 18.0, false)
+        );
+    }
+
+    #[test]
+    fn what_happened_outlives_a_restart() {
+        let mut r = Report::default();
+        let place = r.document("a", Some("A"));
+        r.tab_found(place, tab("1"));
+        r.item(place, "1", "Gear", HOUR);
+        assert_eq!(r.new_lines(), None);
+        r.item_done(Ok(true), HOUR);
+        let lines = r.new_lines().unwrap();
+        assert_eq!(r.new_lines(), None);
+        let text = serde_json::to_vec(&lines).unwrap();
+        let mut next = Report::default();
+        next.happened_before(serde_json::from_slice(&text).unwrap());
+        assert_eq!(next.new_lines(), None);
+        next.browser_opened();
+        let what: Vec<_> = next
+            .view
+            .history
+            .iter()
+            .map(|line| line.what.as_str())
+            .collect();
+        assert_eq!(what, ["browser_opened", "saved"]);
+        assert_eq!(next.view.history[1].name.as_deref(), Some("Gear"));
     }
 
     #[test]

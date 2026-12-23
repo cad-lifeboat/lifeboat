@@ -255,7 +255,7 @@ fn five_days_without_anybody() {
     );
     let known: Vec<_> = views
         .iter()
-        .filter(|(h, v)| *h < 70.0 && v.eta.is_some())
+        .filter(|(h, v)| *h < 70.0 && v.eta.is_some_and(|eta| !eta.rough))
         .collect();
     let (hour, view) = known[known.len() / 2];
     let eta = view.eta.unwrap();
