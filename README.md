@@ -63,6 +63,9 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted. The app
 starts as soon as it has counted your documents. A large account can take several days of
 Onshape's daily allowance.
+Check **Also documents owned by my company or school that I can open** to save those too; ask your company first if you
+are not sure you may keep copies. If your company or school signs in at its own address, type it in **Onshape address**
+(like `name.onshape.com`).
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.

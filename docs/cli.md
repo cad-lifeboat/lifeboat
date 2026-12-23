@@ -11,6 +11,8 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--links-file FILE` | Reads the links from a file, one per line. |
 | `--all` | Exports every document the signed-in account owns, instead of links. |
 | `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
+| `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
+| `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
@@ -36,6 +38,11 @@ exports them. It cannot be combined with links or `--links-file`.
 
 - It covers your own documents on `cad.onshape.com`. Documents in the trash are left out. So are
   documents owned by another account or by a company: paste their links to export them. All are counted.
+- `--company-documents` also saves the documents in that same list that are marked as owned by a company (a
+  school's account counts as one). The number is given apart from your own. Documents that other people share
+  from their own accounts stay left out. Ask your company first if you are not sure you may keep copies.
+- `--host NAME.onshape.com` reads the list at that address, and saves from there. You sign in there. A document
+  already saved into the same folder from another address is saved once more, beside the first file.
 - The workspace Onshape opens by default is saved of each document. Its other workspaces (branches) are neither saved
   nor counted without `--all-workspaces`. Tabs of types this command does not save are counted in `not_saved`.
 - All files go into `DIR` itself, without the names of your Onshape folders. The name of an uploaded file does not include its
@@ -167,7 +174,7 @@ finished summary (or the requested help or version).
 | `allowance` | `day` (UTC date), `remaining` (integer, for this kind of request), `low`, `dropping_fast` (booleans, only true when three short pauses did not bring more); only when the header is present |
 | `request` | `count` (integer: requests sent, retries included) |
 | `sign_in_needed` | none |
-| `listed` | `documents`, `not_owned`, `trashed`, `folders`, `folders_not_opened` (integers); once, only with `--all`, before the export starts |
+| `listed` | `documents`, `not_owned`, `trashed`, `folders`, `folders_not_opened` (integers); `company` appears only with `--company-documents` (integer: how many of `documents` are owned by a company or school), `host` (string; only with another `--host`); once, only with `--all`, before the export starts |
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |

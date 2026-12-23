@@ -10,7 +10,7 @@ const NAME: &str = "io.github.cad-lifeboat.lifeboat.resume";
 
 /// Every choice of a started export, under the names the window starts one with.
 fn record(request: &Request) -> Value {
-    json!({
+    let mut record = json!({
         "links": request.documents,
         "outputDir": request.output_dir,
         "step": request.step,
@@ -20,7 +20,15 @@ fn record(request: &Request) -> Value {
         "allDocuments": request.all_documents,
         "allWorkspaces": request.all_workspaces,
         "paused": false,
-    })
+    });
+    // Kept only when chosen.
+    if request.company_documents {
+        record["companyDocuments"] = json!(true);
+    }
+    if let Some(address) = &request.address {
+        record["address"] = json!(address);
+    }
+    record
 }
 
 /// Remember a started export, and have the app open at the next login while it is not done.
@@ -292,6 +300,8 @@ mod tests {
             wait_for_allowance: true,
             all_documents: true,
             all_workspaces: true,
+            company_documents: false,
+            address: None,
         };
         write(&dir, &record(&request));
         assert_eq!(

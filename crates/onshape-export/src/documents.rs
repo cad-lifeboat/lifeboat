@@ -1,7 +1,7 @@
 //! The documents the signed-in account owns, read page by page, folders included.
 use super::*;
 
-/// The account's own list is read here. A company's Onshape address is not covered.
+/// The account's own list is read here, unless the person names another Onshape address.
 pub(crate) const LIST_HOST: &str = "cad.onshape.com";
 /// "My Documents", at most 20 a page (Onshape's limit). Oldest first: a document made while the
 /// list is read lands at the end and does not move the pages before it.
@@ -16,6 +16,8 @@ pub(crate) struct OwnedDocument {
     pub(crate) name: String,
     /// The document's main workspace, or None when the list named none that can be used.
     pub(crate) link: Option<Link>,
+    /// The list says that a company or school owns it.
+    pub(crate) company: bool,
 }
 
 /// Start of the message when the other workspaces of a document could not be listed; also how
@@ -35,9 +37,10 @@ pub(crate) fn other_workspaces(
     default: Option<&str>,
 ) -> Result<Vec<(Link, String)>, String> {
     // The link parser checks the shape of both ids.
+    let host = f.host().to_owned();
     let link = |workspace: &str| {
         parse_link(&format!(
-            "https://{LIST_HOST}/documents/{document}/w/{workspace}"
+            "https://{host}/documents/{document}/w/{workspace}"
         ))
         .filter(|link| link.document_id == document && link.element_id.is_none())
     };
@@ -86,6 +89,10 @@ struct Folder {
 
 #[derive(Default)]
 pub(crate) struct DocumentList {
+    /// The Onshape address the list is read from.
+    host: String,
+    /// Whether documents that a company or school owns are taken too.
+    with_company: bool,
     pub(crate) documents: Vec<OwnedDocument>,
     pub(crate) not_owned: usize,
     pub(crate) trashed: usize,
@@ -153,7 +160,11 @@ pub(crate) fn list_owned(
 /// Onshape does not say whether documents inside folders are in the account's list, so each folder
 /// found is read too. Without folders this sends no extra request.
 fn read_all(f: &mut Fetcher<'_>, events: &dyn Fn(Event)) -> Result<DocumentList, String> {
-    let mut list = DocumentList::default();
+    let mut list = DocumentList {
+        host: f.host().into(),
+        with_company: f.company_documents,
+        ..Default::default()
+    };
     let mut seen = std::collections::HashSet::new();
     read_listing(f, None, &mut seen, &mut list)?;
     let mut n = 0;
@@ -259,7 +270,10 @@ fn read_listing(
         if folder.is_some_and(|(id, _)| lists(&page, id)) {
             return Ok(Listing::NotTheFolder);
         }
-        let next = match (next_query(&page, LIST_HOST), folder) {
+        // Only the query is used. At another address, Onshape may still name the usual one.
+        let next =
+            next_query(&page, &list.host).or_else(|e| next_query(&page, LIST_HOST).map_err(|_| e));
+        let next = match (next, folder) {
             // A next page that no longer names the folder is a page of another list.
             (Ok(Some(next)), Some((id, _))) if !names_folder(&next, id) => Err(BAD_NEXT),
             (Ok(Some(next)), _) if pages.contains(&next) => {
@@ -366,20 +380,23 @@ fn read_page(
         }
         // Onshape does not say whether "My Documents" can hold documents shared by someone else.
         // Leave one out only when both ids are known, so a missing field never hides a document.
+        // Onshape's owner type 1 is a company; a school's account is one too.
+        let company = item["owner"]["type"] == 1;
         if let (Some(owner), Some(user)) = (item["owner"]["id"].as_str(), user_id) {
-            if !owner.eq_ignore_ascii_case(user) {
+            if !owner.eq_ignore_ascii_case(user) && !(company && list.with_company) {
                 list.not_owned += 1;
                 continue;
             }
         }
         let link = item["defaultWorkspace"]["id"].as_str().and_then(|w| {
             // The link parser also checks the shape of both ids.
-            parse_link(&format!("https://{LIST_HOST}/documents/{id}/w/{w}"))
+            parse_link(&format!("https://{}/documents/{id}/w/{w}", list.host))
         });
         list.documents.push(OwnedDocument {
             name: item["name"].as_str().unwrap_or("onshape").to_owned(),
             id,
             link,
+            company,
         });
     }
     Ok(())

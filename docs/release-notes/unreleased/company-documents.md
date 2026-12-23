@@ -1,0 +1,1 @@
+- **All documents I own** can now also save the documents your company or school owns that you can open, and can run at your own `name.onshape.com` address. Both are off by default. Ask your company first if you are not sure you may keep copies. In the command: `--company-documents` and `--host`.

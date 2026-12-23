@@ -362,6 +362,8 @@ impl Job {
             wait_for_allowance: false,
             all_documents: false,
             all_workspaces: false,
+            company_documents: false,
+            address: None,
         }
     }
 }
@@ -855,6 +857,10 @@ pub struct Request {
     /// Also the workspaces beside the default one of each document. Only with `all_documents`: a
     /// link names its workspace.
     pub all_workspaces: bool,
+    /// Also the documents a company or school owns. Only with `all_documents`.
+    pub company_documents: bool,
+    /// The Onshape address of the list, when it is not cad.onshape.com. Only with `all_documents`.
+    pub address: Option<String>,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

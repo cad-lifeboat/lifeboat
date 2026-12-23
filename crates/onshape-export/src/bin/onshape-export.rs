@@ -66,7 +66,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -76,6 +76,10 @@ their number first. The workspace Onshape opens by default is saved of each docu
 --all-workspaces, with --all, also saves the other workspaces (branches) of each document,
 after the default ones. It costs one more request for each document, two for each other
 workspace, and what all tabs of a workspace with changes of its own need.
+--company-documents, with --all, also saves the documents in that list that a company or
+school owns and you can open. Ask your company first if you are not sure you may keep copies.
+--host NAME.onshape.com, with --all, reads the list at your company's or school's own Onshape
+address instead of cad.onshape.com. You sign in there.
 A large account can take several days of Onshape's daily allowance: add --wait-for-allowance
 to carry on by itself. The state file defaults to the app's in DIR.
 Missing output folders are created. -- ends options before links.
@@ -112,6 +116,10 @@ enum Command {
         all: bool,
         /// With `all`: also the workspaces beside the default one of each document.
         all_workspaces: bool,
+        /// With `all`: also the documents a company or school owns.
+        company_documents: bool,
+        /// With `all`: the Onshape address of the list, when it is not cad.onshape.com.
+        host: Option<String>,
         links: Vec<String>,
     },
 }
@@ -157,6 +165,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut wait_for_allowance = false;
     let mut all = false;
     let mut all_workspaces = false;
+    let mut company_documents = false;
+    let mut host = None;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
     let args: Vec<_> = args.collect();
@@ -197,6 +207,19 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 return Err("Pass --all-workspaces only once.".into())
             }
             "--all-workspaces" => all_workspaces = true,
+            "--company-documents" if company_documents => {
+                return Err("Pass --company-documents only once.".into())
+            }
+            "--company-documents" => company_documents = true,
+            "--host" => {
+                let value = args
+                    .next()
+                    .and_then(|v| onshape_export::valid_host(&v))
+                    .ok_or("Use --host NAME.onshape.com.")?;
+                if host.replace(value).is_some() {
+                    return Err("Pass --host only once.".into());
+                }
+            }
             "--json" if json => return Err("Pass --json only once.".into()),
             "--json" => json = true,
             "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
@@ -217,6 +240,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || wait_for_allowance
             || all
             || all_workspaces
+            || company_documents
+            || host.is_some()
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -232,6 +257,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     }
     if all_workspaces && !all {
         return Err("Use --all-workspaces only with --all. A link names its workspace.".into());
+    }
+    if company_documents && !all {
+        return Err("Use --company-documents only with --all. A link names its document.".into());
+    }
+    if host.is_some() && !all {
+        return Err("Use --host only with --all. A link names its address.".into());
     }
     if let Some(file) = file {
         if !links.is_empty() {
@@ -263,6 +294,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         wait_for_allowance,
         all,
         all_workspaces,
+        company_documents,
+        host,
         links,
     })
 }
@@ -287,12 +320,18 @@ fn plain_event(e: &Event) -> String {
         Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
         Event::Listed {
             documents,
+            company,
             not_owned,
             trashed,
             folders,
             folders_not_opened,
+            ..
         } => {
-            let mut text = format!("Documents you own: {documents}.");
+            let own = documents.saturating_sub(company.unwrap_or(0));
+            let mut text = format!("Documents you own: {own}.");
+            if let Some(company) = company {
+                text.push_str(&format!(" Documents a company or school owns: {company}."));
+            }
             for (count, what) in [
                 (not_owned, "owned by another account"),
                 (trashed, "in the trash"),
@@ -453,6 +492,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         wait_for_allowance,
         all,
         all_workspaces,
+        company_documents,
+        host,
         links,
     } = command
     else {
@@ -475,6 +516,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.save_step = save_step;
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
+    opts.company_documents = company_documents;
+    opts.host = host;
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
@@ -737,6 +780,8 @@ mod tests {
             Event::SignInNeeded,
             Event::Listed {
                 documents: 4,
+                company: None,
+                host: None,
                 not_owned: 3,
                 trashed: 2,
                 folders: 1,
@@ -981,10 +1026,52 @@ mod tests {
     }
 
     #[test]
+    fn company_documents_and_another_address_need_all() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                company_documents,
+                host,
+                ..
+            } => (company_documents, host),
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--all", "--out", "out"]), (false, None));
+        assert_eq!(
+            export(&[
+                "--all",
+                "--company-documents",
+                "--host",
+                "Acme.onshape.com",
+                "--out",
+                "out"
+            ]),
+            (true, Some("acme.onshape.com".into()))
+        );
+        for bad in [
+            vec!["--company-documents", "--out", "out", LINK],
+            vec!["--host", "acme.onshape.com", "--out", "out", LINK],
+            vec!["--all", "--host", "example.com", "--out", "out"],
+            vec![
+                "--all",
+                "--host",
+                "https://acme.onshape.com",
+                "--out",
+                "out",
+            ],
+            vec!["--all", "--out", "out", "--host"],
+            vec!["--verify", "out", "--company-documents"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn listed_text_names_only_what_was_left_out() {
         let text = |not_owned, trashed, folders, folders_not_opened| {
             plain_event(&Event::Listed {
                 documents: 7,
+                company: None,
+                host: None,
                 not_owned,
                 trashed,
                 folders,
@@ -992,6 +1079,19 @@ mod tests {
             })
         };
         assert_eq!(text(0, 0, 0, 0), "Documents you own: 7.");
+        let company = plain_event(&Event::Listed {
+            documents: 7,
+            company: Some(3),
+            host: Some("acme.onshape.com".into()),
+            not_owned: 0,
+            trashed: 0,
+            folders: 0,
+            folders_not_opened: 0,
+        });
+        assert_eq!(
+            company,
+            "Documents you own: 4. Documents a company or school owns: 3."
+        );
         assert_eq!(
             text(2, 0, 3, 1),
             "Documents you own: 7. Left out, owned by another account: 2. Folders read: 2. Folders that could not be opened: 1. Documents in them may be missing."
@@ -1226,6 +1326,8 @@ mod tests {
             Event::SignInNeeded,
             Event::Listed {
                 documents: 4,
+                company: None,
+                host: None,
                 not_owned: 3,
                 trashed: 2,
                 folders: 1,
