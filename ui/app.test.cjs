@@ -3313,3 +3313,8 @@ test('Choose documents lists with the company choice and the address of the expo
     { outputDir: '/out', slow: false, companyDocuments: true, address: 'acme.onshape.com' });
   assert.match(p.a.el('o-docs-status').textContent, /No documents were found on acme\.onshape\.com\./);
 });
+
+test('a backup of chosen documents does not say all documents', async () => {
+  const a = await withBackup(switchedOn({ some_left_out: true }));
+  assert.match(a.el('backup-text').textContent, /^The documents you chose are backed up every week into \/exports\./);
+});

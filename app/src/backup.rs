@@ -72,6 +72,8 @@ pub struct View {
     folder_missing: bool,
     /// The export that just finished is one of this backup, so there is nothing to offer.
     covers_finished: bool,
+    /// Some documents are unchecked.
+    some_left_out: bool,
 }
 
 #[tauri::command]
@@ -88,6 +90,9 @@ pub fn backup_status(app: AppHandle) -> Result<View, String> {
         .is_some_and(|((request, _), backup)| backup.covers(&request));
     Ok(View {
         covers_finished,
+        some_left_out: backup
+            .as_ref()
+            .is_some_and(|b| !b.skip_documents.is_empty()),
         state,
         every: backup.as_ref().map(|b| b.every),
         next: backup.as_ref().map(|b| b.next),
@@ -102,7 +107,13 @@ pub fn backup_status(app: AppHandle) -> Result<View, String> {
 pub fn backup_on(app: AppHandle, every: Every) -> Result<(), String> {
     let dir = data_dir(&app)?;
     let backup = onshape::finished_export(&app)
-        .and_then(|(request, outcome)| Backup::after(&request, every, outcome, now()))
+        .and_then(|(mut request, outcome)| {
+            // Without a choice, the backup keeps what the folder got.
+            request
+                .folders
+                .get_or_insert_with(|| onshape_export::sorts_into_folders(&request.output_dir));
+            Backup::after(&request, every, outcome, now())
+        })
         .ok_or("Finish an export of all documents you own first.")?;
     {
         let _settings = SETTINGS.lock().unwrap();

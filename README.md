@@ -146,8 +146,9 @@ reads the folder on your computer only: no sign-in, no browser, and nothing is c
 ### Keep a backup up to date
 
 After an export of **All documents I own**, CAD Lifeboat offers **Keep this backup up to date**: every day, every week,
-or every month, into the same folder with the same options. When a backup is due and the app is running, it starts by
-itself. It fetches only what is new or changed.
+or every month, into the same folder with the same options. That includes the documents you chose, the choice of folders,
+company documents, and the Onshape address. When a backup is due and the app is running, it starts by itself. It fetches
+only what is new or changed.
 
 - The app must be running. While the backup is switched on, CAD Lifeboat opens when you log in.
 - A date that passed while the computer was off is made up once, at the next start.

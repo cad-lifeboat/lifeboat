@@ -47,6 +47,17 @@ pub struct Backup {
     pub slow: bool,
     pub wait_for_allowance: bool,
     pub all_workspaces: bool,
+    /// The choices of the first export. A file of an app without them reads as none made.
+    #[serde(default)]
+    pub skip_documents: Vec<String>,
+    #[serde(default)]
+    pub newest_first: bool,
+    #[serde(default)]
+    pub folders: Option<bool>,
+    #[serde(default)]
+    pub company_documents: bool,
+    #[serde(default)]
+    pub address: Option<String>,
     /// When the next backup is due.
     pub next: u64,
     pub last: Option<Last>,
@@ -156,6 +167,11 @@ impl Backup {
             slow: request.slow,
             wait_for_allowance: request.wait_for_allowance,
             all_workspaces: request.all_workspaces,
+            skip_documents: request.skip_documents.clone(),
+            newest_first: request.newest_first,
+            folders: request.folders,
+            company_documents: request.company_documents,
+            address: request.address.clone(),
             next: next_after(every, now),
             last: Some(Last { at: now, outcome }),
         })
@@ -171,12 +187,25 @@ impl Backup {
             wait_for_allowance: self.wait_for_allowance,
             all_documents: true,
             all_workspaces: self.all_workspaces,
+            skip_documents: self.skip_documents.clone(),
+            newest_first: self.newest_first,
+            folders: self.folders,
+            company_documents: self.company_documents,
+            address: self.address.clone(),
         }
     }
 
-    /// Whether an export is a backup of these documents into this folder.
+    /// Whether an export is a backup of these documents into this folder: one that leaves out
+    /// more documents, or reads another list, is not.
     pub fn covers(&self, request: &Request) -> bool {
-        request.all_documents && request.output_dir == self.output_dir
+        request.all_documents
+            && request.output_dir == self.output_dir
+            && request.address == self.address
+            && (request.company_documents || !self.company_documents)
+            && request
+                .skip_documents
+                .iter()
+                .all(|id| self.skip_documents.contains(id))
     }
 
     /// A date more than one period ahead means that the clock was set back: count from now. True
@@ -226,6 +255,11 @@ mod tests {
             wait_for_allowance: true,
             all_documents: true,
             all_workspaces: true,
+            skip_documents: vec!["0123456789abcdef01234567".into()],
+            newest_first: true,
+            folders: Some(false),
+            company_documents: true,
+            address: Some("acme.onshape.com".into()),
         }
     }
 
@@ -320,6 +354,23 @@ mod tests {
         save(&dir, &backup).unwrap();
         assert_eq!(load(&dir), Stored::On(backup.clone()));
 
+        // A file of an app without the later choices reads as none made.
+        let mut value = serde_json::to_value(&backup).unwrap();
+        for key in [
+            "skip_documents",
+            "newest_first",
+            "folders",
+            "company_documents",
+            "address",
+        ] {
+            value.as_object_mut().unwrap().remove(key);
+        }
+        std::fs::write(dir.join(FILE), value.to_string()).unwrap();
+        let Stored::On(older) = load(&dir) else {
+            panic!("an older file is read");
+        };
+        assert!(older.request().skip_documents.is_empty() && older.address.is_none());
+
         // A file of an app with more fields is read; a damaged one or another version means off.
         let mut value = serde_json::to_value(&backup).unwrap();
         value["added_later"] = true.into();
@@ -342,6 +393,18 @@ mod tests {
         assert!(backup.covers(&other));
         other.output_dir = other.output_dir.join("elsewhere");
         assert!(!backup.covers(&other));
+        // More documents than the backup's still cover it; fewer, or another list, do not.
+        let mut choice = backup.request();
+        choice.skip_documents.clear();
+        assert!(backup.covers(&choice));
+        choice.skip_documents = vec!["another".into()];
+        assert!(!backup.covers(&choice));
+        let mut company = backup.request();
+        company.company_documents = false;
+        assert!(!backup.covers(&company));
+        let mut address = backup.request();
+        address.address = None;
+        assert!(!backup.covers(&address));
         let mut links = backup.request();
         links.all_documents = false;
         assert!(!backup.covers(&links));

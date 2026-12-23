@@ -335,6 +335,11 @@ fn window_request(request: &Request) -> Value {
         "waitForAllowance": request.wait_for_allowance,
         "allDocuments": request.all_documents,
         "allWorkspaces": request.all_workspaces,
+        "skipDocuments": request.skip_documents,
+        "newestFirst": request.newest_first,
+        "folders": request.folders,
+        "companyDocuments": request.company_documents,
+        "address": request.address,
     })
 }
 
@@ -906,6 +911,31 @@ pub mod list;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_started_backup_tells_the_window_every_choice() {
+        let request = Request {
+            documents: Vec::new(),
+            output_dir: PathBuf::from("exports"),
+            step: true,
+            drawings: true,
+            slow: false,
+            wait_for_allowance: true,
+            all_documents: true,
+            all_workspaces: false,
+            skip_documents: vec!["left out".into()],
+            newest_first: true,
+            folders: Some(true),
+            company_documents: true,
+            address: Some("acme.onshape.com".into()),
+        };
+        let window = window_request(&request);
+        assert_eq!(window["skipDocuments"], json!(["left out"]));
+        assert_eq!(window["newestFirst"], true);
+        assert_eq!(window["folders"], true);
+        assert_eq!(window["companyDocuments"], true);
+        assert_eq!(window["address"], "acme.onshape.com");
+    }
 
     #[test]
     fn only_an_onshape_address_is_accepted() {

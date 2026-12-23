@@ -17,7 +17,8 @@ function backupDate(seconds) {
 }
 
 function backupText(view) {
-  const lines = ['All documents you own are backed up ' + BACKUP_EVERY[view.every] + ' into ' + plainFolder(view.output_dir) + '.'];
+  const which = view.some_left_out ? 'The documents you chose' : 'All documents you own';
+  const lines = [which + ' are backed up ' + BACKUP_EVERY[view.every] + ' into ' + plainFolder(view.output_dir) + '.'];
   if (view.folder_missing) lines.push('That folder is not there now. The backup runs when it is back.');
   else if (view.next * 1000 <= Date.now()) lines.push('Next backup: as soon as nothing else is running.');
   else lines.push('Next backup: ' + backupDate(view.next) + '.');
