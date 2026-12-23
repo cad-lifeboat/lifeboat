@@ -2541,6 +2541,13 @@ test('a needed sign-in offers the browser window', async () => {
   assert.match(text('r-browser-hint'), /not open yet/);
 });
 
+test('another account than at the start is named as the reason', async () => {
+  const { shown, text } = await running(undefined, { state: 'sign_in', other_account: true });
+  assert.equal(text('r-headline'), 'Another account is signed in');
+  assert.match(text('r-why'), /sign in with the one you used at the start/);
+  assert.ok(shown('r-browser'));
+});
+
 test('the end lists what is missing and why, and Try again starts the same export', async () => {
   const { a, calls, send, shown, text } = await running();
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 309, failed: 1, waits: 2 });

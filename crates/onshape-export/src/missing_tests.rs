@@ -198,9 +198,9 @@ fn one_deleted_part_studio_is_named_and_the_export_goes_on() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// An account that is signed out from the second to the third hour, and when it was asked what.
-struct SignedOutForAnHour<'a>(&'a TestClock, Vec<(Duration, String)>);
-impl Transport for SignedOutForAnHour<'_> {
+/// Answers by the time since the start and the path, and keeps what was asked when.
+struct Timed<'a, F>(&'a TestClock, F, Vec<(Duration, String)>);
+impl<F: FnMut(f64, &str) -> (u16, &'static str)> Transport for Timed<'_, F> {
     fn call(
         &mut self,
         _: &str,
@@ -209,32 +209,39 @@ impl Transport for SignedOutForAnHour<'_> {
         _: Option<Value>,
         _: bool,
     ) -> Result<Response, String> {
-        let hours = self.0.monotonic().as_secs_f64() / 3600.0;
-        self.1.push((self.0.monotonic(), path.to_owned()));
-        let out = (2.0..3.0).contains(&hours);
-        answer(
-            if out { 204 } else { 200 },
-            if out { "" } else { ME }.to_owned(),
-            None,
-        )
-        .unwrap()
+        let now = self.0.monotonic();
+        self.2.push((now, path.to_owned()));
+        let (status, text) = (self.1)(now.as_secs_f64() / 3600.0, path);
+        answer(status, text.to_owned(), None).unwrap()
     }
 }
+const HOUR: Duration = Duration::from_secs(3600);
+const SESSION: &str = "/users/sessioninfo";
 
-/// Another program holds the export for six hours. Only the sign-in is looked after.
-#[test]
-fn a_hold_asks_for_nothing_but_the_sign_in_and_says_when_it_ended() {
-    let dir = tmp_dir("missing-hold");
-    std::fs::create_dir_all(&dir).unwrap();
+/// Holds an export for six hours. Returns when what was asked, and when what was said.
+fn held(
+    tag: &str,
+    answers: impl FnMut(f64, &str, &Path) -> (u16, &'static str),
+) -> (Vec<(Duration, String)>, Vec<(&'static str, Duration)>) {
+    let dir = tmp_dir(tag);
     let hold = dir.join("hold.json");
     std::fs::write(&hold, r#"{"reason":"A backup runs","until":21600000}"#).unwrap();
     let clock = TestClock::new();
-    let mut account = SignedOutForAnHour(&clock, Vec::new());
+    let mut answers = answers;
+    let mut account = Timed(
+        &clock,
+        |hours, path: &str| answers(hours, path, &hold),
+        Vec::new(),
+    );
     let seen = RefCell::new(Vec::new());
-    let events = |event: Event| match event {
-        Event::SignInNeeded => seen.borrow_mut().push(("sign in", clock.monotonic())),
-        Event::Held { .. } => seen.borrow_mut().push(("held", clock.monotonic())),
-        _ => {}
+    let events = |event: Event| {
+        let what = match event {
+            Event::SignInNeeded => "sign in",
+            Event::Held { .. } => "held",
+            Event::Waiting { cause: "", .. } => "over",
+            _ => return,
+        };
+        seen.borrow_mut().push((what, clock.monotonic()));
     };
     let mut f = Fetcher::new(
         &mut account,
@@ -244,18 +251,132 @@ fn a_hold_asks_for_nothing_but_the_sign_in_and_says_when_it_ended() {
         Duration::ZERO,
     );
     f.watch_sign_in = true;
-    f.hold_file = Some(hold);
+    f.wait_for_allowance = true;
+    f.hold_file = Some(hold.clone());
     f.text("GET", TAB, "", None).unwrap();
-    let hour = Duration::from_secs(3600);
-    let (last, before) = account.1.split_last().unwrap();
-    assert!(last.1 == TAB && last.0 >= 6 * hour, "{last:?}");
-    assert!(before.iter().all(|(_, path)| path == "/users/sessioninfo"));
-    // Every half hour, and every minute while signed out.
-    assert!((60..=75).contains(&before.len()), "{}", before.len());
-    let seen = seen.into_inner();
-    let kinds: Vec<_> = seen.iter().map(|(what, _)| *what).collect();
-    assert_eq!(kinds, ["held", "sign in", "held"]);
-    assert!(seen[1].1 >= 2 * hour && seen[1].1 <= 2 * hour + hour / 2);
-    assert!(seen[2].1 >= 3 * hour && seen[2].1 <= 3 * hour + hour / 30);
+    drop(f);
+    let asked = account.2;
     std::fs::remove_dir_all(dir).unwrap();
+    let (last, before) = asked.split_last().unwrap();
+    assert!(last.1 == TAB && last.0 >= 6 * HOUR, "{last:?}");
+    assert!(before.iter().all(|(_, path)| path == SESSION));
+    (asked, seen.into_inner())
+}
+fn kinds(seen: &[(&'static str, Duration)]) -> Vec<&'static str> {
+    seen.iter().map(|(what, _)| *what).collect()
+}
+
+/// Only the sign-in is looked after while another program holds the export.
+#[test]
+fn a_hold_asks_for_nothing_but_the_sign_in_and_says_when_it_ended() {
+    let (asked, seen) = held("missing-hold", |hours, _, _| match hours {
+        2.0..3.0 => (204, ""),
+        _ => (200, ME),
+    });
+    // Every half hour, and every minute while signed out.
+    assert!((60..=75).contains(&asked.len()), "{}", asked.len());
+    assert_eq!(kinds(&seen), ["held", "sign in", "over", "held", "over"]);
+    assert!(seen[1].1 >= 2 * HOUR && seen[1].1 <= 2 * HOUR + HOUR / 2);
+    assert!(seen[3].1 >= 3 * HOUR && seen[3].1 <= 3 * HOUR + HOUR / 30);
+}
+
+#[test]
+fn faults_and_a_changed_hold_do_not_look_like_a_new_sign_in() {
+    let mut n = 0;
+    let (_, seen) = held("missing-hold-faults", |hours, _, hold| {
+        n += 1;
+        if (2.5..2.6).contains(&hours) {
+            std::fs::write(hold, r#"{"reason":"Another one","until":21600000}"#).unwrap();
+        }
+        match hours {
+            2.0..3.0 => [(204, ""), (500, ""), (429, ""), (0, "")][n % 4],
+            _ => (200, ME),
+        }
+    });
+    assert_eq!(kinds(&seen), ["held", "sign in", "over", "held", "over"]);
+    assert!(seen[2].1 >= 3 * HOUR, "{seen:?}");
+}
+
+/// The person signs in shortly after the hold is over, or shortly before.
+#[test]
+fn a_sign_in_that_ended_during_a_hold_is_asked_for_once_and_its_message_goes_away() {
+    for back in [5.999, 6.5] {
+        let (_, seen) = held("missing-hold-end", |hours, _, _| {
+            if (5.0..back).contains(&hours) {
+                (204, "")
+            } else {
+                (200, ME)
+            }
+        });
+        let asked = seen.iter().filter(|(what, _)| *what == "sign in").count();
+        assert_eq!(asked, 1, "{seen:?}");
+        assert_eq!(seen.last().unwrap().0, "over", "{seen:?}");
+        assert!(seen.last().unwrap().1.as_secs_f64() >= back * 3600.0 - 1.0);
+    }
+}
+
+/// Asks for a tab in an export of all documents, after the first sign-in.
+fn ask_unattended(
+    answers: &[(u16, &'static str)],
+) -> (Result<String, String>, Vec<String>, Vec<String>) {
+    let all: Vec<_> = [(200, ME)].iter().chain(answers).copied().collect();
+    let mut transport = Answers(all, Vec::new());
+    let clock = TestClock::new();
+    let said = RefCell::new(Vec::new());
+    let events = |event: Event| match event {
+        Event::SignInNeeded => said.borrow_mut().push("asked".to_owned()),
+        Event::Waiting { cause, .. } => said.borrow_mut().push(cause.to_owned()),
+        _ => {}
+    };
+    let mut f = Fetcher::new(
+        &mut transport,
+        &clock,
+        &events,
+        Arc::default(),
+        Duration::ZERO,
+    );
+    f.wait_for_allowance = true;
+    f.own_list = true;
+    f.wait_for_sign_in(false).unwrap();
+    let result = f.text("GET", TAB, "", None);
+    drop(f);
+    assert!(transport.0.is_empty(), "not asked: {:?}", transport.0);
+    (result, transport.1.split_off(1), said.into_inner())
+}
+
+#[test]
+fn another_account_is_not_an_account_whose_designs_are_all_missing() {
+    const OTHER: &str = r#"{"id":"other","name":"Other"}"#;
+    let (result, asked, said) = ask_unattended(&[
+        (403, GONE),
+        (200, OTHER),
+        (200, OTHER),
+        (200, OTHER),
+        (204, ""),
+        (200, ME),
+        (200, "{}"),
+    ]);
+    assert_eq!(result.unwrap(), "{}");
+    assert_eq!(asked.iter().filter(|path| *path == TAB).count(), 2);
+    assert_eq!(said, ["asked", "sign_in", "other_account", ""]);
+}
+
+#[test]
+fn a_deleted_tab_waits_for_a_clear_answer_about_the_sign_in() {
+    let (result, asked, said) = ask_unattended(&[
+        (403, GONE),
+        (500, ""),
+        (429, ""),
+        (200, ME),
+        // Minutes later, the first answer could be from before a new sign-in.
+        (403, GONE),
+        (200, ME),
+    ]);
+    assert!(result.unwrap_err().starts_with("Onshape couldn't find"));
+    assert_eq!(asked.iter().filter(|path| *path == TAB).count(), 2);
+    assert!(!said.iter().any(|what| what == "asked" || what == "sign_in"));
+    // With waiting off, it is left for another run.
+    let (result, _, sign_ins) = ask(&[(403, GONE), (500, ""), (500, ""), (500, ""), (500, "")]);
+    assert!(result.unwrap_err().ends_with("(Onshape answered 403)"));
+    assert_eq!(sign_ins, 0);
 }
