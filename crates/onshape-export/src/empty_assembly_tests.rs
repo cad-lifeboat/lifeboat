@@ -369,7 +369,6 @@ fn a_file_without_shape_is_left_out_only_when_no_part_is_listed() {
     for (parts, step, kept) in [
         (None, EMPTY.to_owned(), false),
         (None, curve, true),
-        (None, "not a STEP file".to_owned(), true),
         (Some(json!([{"partId":"p"}])), EMPTY.to_owned(), true),
     ] {
         let (dir, opts) = options();
@@ -388,4 +387,17 @@ fn a_file_without_shape_is_left_out_only_when_no_part_is_listed() {
         assert_eq!(step_files(&dir), usize::from(kept));
         std::fs::remove_dir_all(dir).unwrap();
     }
+    // A broken file is not an empty one: the check at the end saves that tab once more.
+    let (dir, opts) = options();
+    let mut server = Studio {
+        features: json!([{"featureType":"helix","featureId":"h"}]),
+        parts: None,
+        step: "not a STEP file".to_owned(),
+        translations: 0,
+    };
+    let (summary, _) = run_studio(&opts, &mut server);
+    assert_eq!(server.translations, 2);
+    assert_eq!(summary.empty_tabs, 0);
+    assert!(step_files(&dir) > 0);
+    std::fs::remove_dir_all(dir).unwrap();
 }
