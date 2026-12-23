@@ -2742,6 +2742,8 @@ mod hosts_tests;
 mod document_info_tests;
 #[cfg(test)]
 mod empty_assembly_tests;
+#[cfg(test)]
+mod together_tests;
 
 #[cfg(test)]
 mod all_documents_tests;

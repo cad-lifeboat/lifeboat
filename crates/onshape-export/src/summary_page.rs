@@ -83,6 +83,8 @@ struct Page<'a> {
 pub(crate) struct Summaries {
     /// Where the names are kept. None without a progress file.
     path: Option<PathBuf>,
+    /// The progress file: beside it is the list of the document files.
+    state_file: Option<PathBuf>,
     docs: Vec<Doc>,
     documents: HashMap<[String; 2], usize>,
     tabs: HashMap<[String; 4], usize>,
@@ -151,6 +153,7 @@ impl Summaries {
             .unwrap_or_default();
         let mut summaries = Self {
             path,
+            state_file: state_file.map(Path::to_path_buf),
             ..Self::default()
         };
         for doc in docs {
@@ -330,8 +333,12 @@ impl Summaries {
             let _ = resume::store(self.path.as_deref(), &self.docs);
         }
         let page = self.page(out_dir, state, shapes, empties, now);
-        // An export that saved nothing yet leaves no page.
-        if page.files == 0 {
+        // An export that saved nothing yet leaves no page: what documents are is not enough.
+        if !page
+            .rows
+            .iter()
+            .any(|row| row.k != "document" && !row.f.is_empty())
+        {
             return;
         }
         let Ok(html) = render(&page) else {
@@ -384,6 +391,8 @@ impl Summaries {
             seen: HashMap::new(),
         };
         let mut used: HashSet<&Path> = HashSet::new();
+        let details = self.state_file.as_deref().map(document_info::saved);
+        let details = details.unwrap_or_default();
         let mut rows = Vec::new();
         let mut documents = 0;
         for doc in &self.docs {
@@ -475,7 +484,7 @@ impl Summaries {
                     (None, false) => "waiting",
                 };
                 rows.push(Row {
-                    d: name,
+                    d: name.clone(),
                     t: String::new(),
                     k: "",
                     s: status,
@@ -484,6 +493,24 @@ impl Summaries {
                     m: String::new(),
                     f: Vec::new(),
                 });
+            }
+            // The file that says what the document is.
+            if let Some(file) = details.get(&(doc.host.clone(), doc.id.clone())) {
+                let mut path = out_dir.to_path_buf();
+                path.extend(file.split('/'));
+                let mut links = Vec::new();
+                if let Some((bytes, date)) = files.add(&path, false, &mut links) {
+                    rows.push(Row {
+                        d: name,
+                        t: "Document details".into(),
+                        k: "document",
+                        s: "complete",
+                        r: None,
+                        b: bytes,
+                        m: date,
+                        f: links,
+                    });
+                }
             }
             documents += 1;
         }
@@ -648,10 +675,11 @@ const BODY: &str = r#"</style>
 <li><b>.step</b> is the shape of a part or an assembly. Most 3D design programs open it. Use Open or Import there.</li>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
+<li><b>document.json</b> says what a document is: its name, versions, tabs, and more. A text editor opens it.</li>
 <li>Other files are the ones you uploaded. They open with the program you made them for.</li>
 </ul>
 </details>
-<noscript><p>The list needs JavaScript. All saved files are in the same folder as this page.</p></noscript>
+<noscript><p>The list needs JavaScript. All saved files are in the same folder as this page, or in folders inside it.</p></noscript>
 <form id="tools" role="search">
 <label>Search <input id="search" type="search" autocomplete="off"></label>
 <label>Show <select id="filter"><option value="">Everything</option></select></label>
