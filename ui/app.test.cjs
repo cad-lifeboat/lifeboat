@@ -2714,7 +2714,7 @@ test('progress without a known total says how many items are done and claims no 
 });
 
 test('the note beside the checkbox says which workspaces of each document are saved', () => {
-  assert.match(html, /id="o-all-hint"[^>]*>[^<]*The workspace Onshape opens by default is saved of each document; its other workspaces \(branches\) are saved only when you check the box for them under More options/);
+  assert.match(html, /id="o-all-hint"[^>]*>[^<]*other workspaces \(branches\) are left out unless you check their boxes under More options/);
 });
 
 // ---- all documents I own, on the page of a running export and after a restart ----
