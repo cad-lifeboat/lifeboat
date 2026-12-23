@@ -6,7 +6,7 @@ server, so they cannot show what Onshape really sends. Before a release that cha
 this once on a real account:
 
 ```
-onshape-export --check-account DIR [--with-history] [--profile DIR] [--state FILE] [--host NAME.onshape.com]
+onshape-export --check-account DIR [--with-history] [--keep-browser] [--profile DIR] [--state FILE] [--host NAME.onshape.com]
 ```
 
 It opens the same browser window as an export and uses the same sign-in and the same request code. It
@@ -20,6 +20,9 @@ window.
    file, a Feature Studio, a Variable Studio, and a document with a named version. It lists the tabs of up
    to 12 documents, asks up to 5 of them for their versions, and asks up to 5 Part Studios for their parts.
 3. It asks for every other kind once, with these examples.
+
+`--keep-browser` uses the browser window of this sign-in that is already open, and leaves it open. Closing
+it would end the sign-in. Use it only when no export runs with this sign-in: the check cannot see that.
 
 It changes nothing in Onshape: translated files are not stored in the document. Files go to a temporary
 folder below `DIR`, `lifeboat-check-` with two numbers. Each is checked as an export checks it and then
@@ -60,7 +63,7 @@ names of fields that the code reads, HTTP statuses, and numbers about limits. So
 - A wait that an export with the same state file has planned holds here too. The check does not write
   that file.
 - When few requests of a kind are left, it pauses like an export, for up to about 7 minutes.
-- It does not start while an export uses the same folder or the same sign-in.
+- It does not start while an export uses the same folder, or, without `--keep-browser`, the same sign-in.
 
 ## Exit codes
 

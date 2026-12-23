@@ -434,18 +434,22 @@ fn prepare_output(out: &std::path::Path) -> Result<(), String> {
 /// The arguments of `--check-account OUT`, a command for maintainers: see `docs/account-check.md`.
 /// The help leaves it out. None: another command.
 fn check_account_args(args: &[String]) -> Result<Option<(Options, bool)>, String> {
-    const USE: &str = "Use --check-account DIR only with --with-history, --profile DIR, --state FILE, and --host NAME.onshape.com.";
+    const USE: &str = "Use --check-account DIR only with --with-history, --keep-browser, --profile DIR, --state FILE, and --host NAME.onshape.com.";
     let mut before_links = args.iter().take_while(|arg| arg.as_str() != "--");
     if !before_links.any(|arg| arg == "--check-account") {
         return Ok(None);
     }
     let (mut out, mut profile_dir, mut state, mut host) = (None, None, None, None);
-    let mut with_history = false;
+    let (mut with_history, mut keep_browser) = (false, false);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         let slot = match arg.as_str() {
             "--with-history" if !with_history => {
                 with_history = true;
+                continue;
+            }
+            "--keep-browser" if !keep_browser => {
+                keep_browser = true;
                 continue;
             }
             "--check-account" => &mut out,
@@ -474,6 +478,7 @@ fn check_account_args(args: &[String]) -> Result<Option<(Options, bool)>, String
     let mut opts = Options::new(profile_dir, out);
     opts.state_file = Some(state);
     opts.host = host;
+    opts.keep_browser_open = keep_browser;
     Ok(Some((opts, with_history)))
 }
 /// 0 when everything that is there is as expected, 130 when it was stopped, 1 otherwise.
@@ -1133,9 +1138,11 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!with_history && opts.out_dir.ends_with("out"));
+        assert!(!opts.keep_browser_open);
         assert_eq!(opts.state_file, Some(opts.out_dir.join(STATE_FILE)));
         let all = [
             "--with-history",
+            "--keep-browser",
             "--host",
             "acme.onshape.com",
             "--state",
@@ -1146,7 +1153,8 @@ mod tests {
             "out",
         ];
         let (opts, with_history) = check(&all).unwrap().unwrap();
-        assert!(with_history && opts.state_file.unwrap().ends_with("s"));
+        assert!(with_history && opts.keep_browser_open);
+        assert!(opts.state_file.unwrap().ends_with("s"));
         assert_eq!(opts.host.as_deref(), Some("acme.onshape.com"));
         for bad in [
             vec!["--check-account"],

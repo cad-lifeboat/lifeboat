@@ -1539,8 +1539,9 @@ pub fn check_account(
     cancel: Arc<AtomicBool>,
 ) -> Result<bool, String> {
     let mut opts = opts.clone();
-    // It never waits for hours, and a browser that is open belongs to an export.
-    (opts.wait_for_allowance, opts.keep_browser_open) = (false, false);
+    // It never waits for hours. A browser that is open belongs to an export, unless the caller says
+    // with `keep_browser_open` that no export uses it.
+    opts.wait_for_allowance = false;
     let _folder = hold_folder(&opts)?;
     let _profile = claim_profile(&opts)?;
     let mut session = open_window(&opts, &|_| {}, &cancel)?;
