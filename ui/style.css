@@ -187,12 +187,12 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 /* The page of a running export: everything in one view, in columns that scroll inside themselves.
    Narrow or low windows, and enlarged text, get fewer columns and scroll as a page. */
 .run-page { max-width: none; padding: 14px 24px 12px; }
-.run-page #onshape > .fine, .run-page #c-panel { display: none; }
+.run-page :is(#onshape, #fusion) > .fine, .run-page #c-panel { display: none; }
 .run-page .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
 .run-page .screen-head h2 { margin: 0; font-size: 18px; }
-#o-view { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "now" "middle" "right" "left" "foot"; }
-#o-view .panel { margin: 0; padding: 14px 16px; }
-#o-view h3 { font-size: 15px; }
+:is(#o-view, #f-view) { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "now" "middle" "right" "left" "foot"; }
+:is(#o-view, #f-view) .panel { margin: 0; padding: 14px 16px; }
+:is(#o-view, #f-view) h3 { font-size: 15px; }
 .r-now { grid-area: now; }
 .r-middle { grid-area: middle; }
 .r-right { grid-area: right; }
@@ -203,12 +203,12 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-now { display: grid; gap: 14px 24px; border-radius: 14px; padding: 16px 20px; background: var(--info-bg); border-left: 8px solid var(--navy); overflow-wrap: anywhere; }
 .r-now > div { min-width: 0; }
 .r-now p { margin: 0; }
-#o-view .r-now h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
+:is(#o-view, #f-view) .r-now h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
 .r-now.is-waiting, .r-now.is-paused, .r-now.is-stopped, .r-now.some-failed, .r-now.is-sign_in { background: var(--warn-bg); border-color: var(--warn); }
 .r-now.is-sign_in { box-shadow: 0 0 0 2px var(--warn); }
 .r-now.is-finished:not(.some-failed) { background: var(--ok-bg); border-color: var(--ok); }
-#o-view .is-waiting h3, #o-view .is-paused h3, #o-view .is-stopped h3, #o-view .some-failed h3, #o-view .is-sign_in h3 { color: var(--warn); }
-#o-view .is-finished:not(.some-failed) h3 { color: var(--ok); }
+:is(#o-view, #f-view) .is-waiting h3, :is(#o-view, #f-view) .is-paused h3, :is(#o-view, #f-view) .is-stopped h3, :is(#o-view, #f-view) .some-failed h3, :is(#o-view, #f-view) .is-sign_in h3 { color: var(--warn); }
+:is(#o-view, #f-view) .is-finished:not(.some-failed) h3 { color: var(--ok); }
 .r-live { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
 .r-live .label { display: block; font-size: 13px; font-weight: 550; }
 .r-right-now { text-wrap: balance; font-size: 18px; font-weight: 650; line-height: 1.35; }
@@ -243,17 +243,17 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-tabs { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 0 20px; margin-top: 6px; max-height: 118px; overflow: auto; }
 .r-all { display: flex; flex-direction: column; min-height: 0; }
 .r-all-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
-#o-view .r-all-head h3 { margin: 0; }
+:is(#o-view, #f-view) .r-all-head h3 { margin: 0; }
 .r-all .progress { margin: 6px 0; }
 .r-all .progress-text { min-width: 0; }
 .r-filter { display: flex; flex-wrap: wrap; gap: 6px; }
 .r-filter button, .r-follow { padding: 3px 11px; border-radius: 14px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); font-size: 13px; cursor: pointer; }
 .r-filter button[aria-pressed=true] { background: var(--navy); border-color: var(--navy); color: var(--panel); font-weight: 600; }
 .r-follow { align-self: center; margin-top: 8px; }
-#r-list { position: relative; max-height: 340px; overflow: auto; }
-#r-list li { padding: 3px 8px 3px 2px; border-radius: 6px; }
-#r-list .now { background: var(--info-bg); }
-#r-history { max-height: 260px; overflow: auto; padding-right: 6px; }
+:is(#r-list, #fv-failures) { position: relative; max-height: 340px; overflow: auto; }
+:is(#r-list, #fv-failures) li { padding: 3px 8px 3px 2px; border-radius: 6px; }
+:is(#r-list, #fv-failures) .now { background: var(--info-bg); }
+:is(#r-history, #fv-history) { max-height: 260px; overflow: auto; padding-right: 6px; }
 .r-limits ul { list-style: none; margin: 0; padding: 0; }
 .r-limits li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; padding: 3px 0; font-size: 14px; }
 .r-limits .much { color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -263,7 +263,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-limits .back { flex: 0 0 100%; color: var(--muted); font-size: 13px; }
 .r-counts { display: grid; gap: 8px 12px; margin: 0; }
 #r-counts-title { margin-top: 9px !important; padding-top: 9px; border-top: 1px solid var(--line); }
-#o-view .r-left h3 { margin-bottom: 4px; }
+:is(#o-view, #f-view) .r-left h3 { margin-bottom: 4px; }
 .r-left .r-list li { padding: 1px 0; }
 .r-counts > div { min-width: 0; }
 .r-counts > div[hidden] { display: none; }
@@ -287,7 +287,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 @media (min-width: 640px) {
-  #o-view { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-areas: "now now" "middle right" "middle left" "foot foot"; grid-template-rows: auto auto 1fr auto; }
+  :is(#o-view, #f-view) { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-areas: "now now" "middle right" "middle left" "foot foot"; grid-template-rows: auto auto 1fr auto; }
   .r-now { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
   .r-controls { grid-column: 1 / -1; }
   .r-pop[open] > :not(summary) { position: absolute; z-index: 1; bottom: 100%; max-width: min(560px, 100%); box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
@@ -295,7 +295,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
   .r-speed > div { right: 0; }
 }
 @media (min-width: 960px) {
-  #o-view { grid-template-columns: 248px minmax(0, 1fr) 320px; grid-template-areas: "now now now" "left middle right" "foot foot foot"; grid-template-rows: auto minmax(0, 1fr) auto; }
+  :is(#o-view, #f-view) { grid-template-columns: 248px minmax(0, 1fr) 320px; grid-template-areas: "now now now" "left middle right" "foot foot foot"; grid-template-rows: auto minmax(0, 1fr) auto; }
   .r-now { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 300px; min-height: 138px; }
   .r-controls { grid-column: auto; }
   /* The mark shows it; the word stays for screen readers. */
@@ -304,13 +304,13 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 }
 @media (min-width: 960px) and (min-height: 620px) {
   .run-page { height: 100vh; display: flex; flex-direction: column; }
-  .run-page #onshape { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-  .run-page #o-view { flex: 1; min-height: 0; }
+  .run-page :is(#onshape, #fusion) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .run-page :is(#o-view, #f-view) { flex: 1; min-height: 0; }
   .r-left, .r-middle, .r-right { overflow: auto; }
   .r-all, .r-happened { flex: 1 1 0; min-height: 150px; }
   .r-happened { display: flex; flex-direction: column; }
   .r-where, .r-limits { flex-shrink: 0; }
-  #r-list, #r-history { flex: 1 1 0; min-height: 0; max-height: none; }
+  :is(#r-list, #fv-failures), :is(#r-history, #fv-history) { flex: 1 1 0; min-height: 0; max-height: none; }
 }
 
 /* "Choose documents": a list that stays fast with thousands of rows. */
@@ -326,3 +326,13 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 #o-docs-list label { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; }
 #o-docs-list .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #o-docs-list .note-saved { color: var(--muted); font-size: 13px; }
+
+/* The Fusion export's page: the same view, with what Fusion reports. */
+.fv-count { font-size: 27px; font-weight: 650; line-height: 1.2; margin: 0; font-variant-numeric: tabular-nums; }
+#f-view .r-all { overflow: auto; }
+#f-view .r-all > * { flex-shrink: 0; }
+#f-view .r-all > p { margin: 0 0 8px; }
+#f-view .r-all h3 { margin: 10px 0 4px; }
+#f-view .r-all h3:first-child { margin-top: 0; }
+#fv-counts { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+#f-view #fv-failures { min-height: 90px; }

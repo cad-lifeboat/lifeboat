@@ -7,7 +7,7 @@ const commandLabels = {
   fusion_status: 'Checking Fusion installation and updates',
   fusion_job_progress: 'Reading Fusion export progress', fusion_result: 'Reading Fusion export results',
   fusion_install: 'Installing Fusion Bulk Export', fusion_agent: 'Checking Fusion connection',
-  fusion_open_output: 'Opening Fusion output', onshape_available: 'Checking Onshape availability',
+  fusion_open_output: 'Opening Fusion output', fusion_failures: 'Reading what was not saved', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
@@ -58,6 +58,7 @@ const $ = (id) => document.getElementById(id);
 let previousScreen = 'fusion';
 
 function show(id) {
+  if (id !== 'fusion') fusionViewClose();
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
   layoutPage();
   window.scrollTo(0, 0);
@@ -237,6 +238,7 @@ async function fusionOpen() {
     message($('f-message'), 'Fusion is exporting right now. Update after the export has finished.');
   }
   fusionActions();
+  fusionRun();
 }
 
 $('f-install').addEventListener('click', async () => {
@@ -307,32 +309,40 @@ async function pollFusion(restart = false) {
   try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
   try { renderFusionJob(await invoke('fusion_job_progress')); } catch (_) { /* keep waiting */ }
   try { renderFusionResult(await invoke('fusion_result')); } catch (_) { /* keep waiting */ }
+  fusionRun();
 }
 
+// What the add-in writes while it exports one design.
+const fusionSteps = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
+  ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
+  ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
+  ['thumbnail', 'Saving the thumbnail']]);
+const fusionCalls = { open: 'opening a design', export: 'exporting a design', close: 'closing a design',
+  listing: 'listing folders', references: 'reading links between designs' };
+function fusionMinutes(left) {
+  return Number.isInteger(left) && left > 0 ? `Time left: about ${left < 60 ? left + (left === 1 ? ' minute' : ' minutes')
+    : Math.floor(left / 60) + ' h ' + String(left % 60).padStart(2, '0') + ' min'}.` : '';
+}
+
+let fusionJob = null;
 function renderFusionJob(job, now = Date.now()) {
   const panel = $('f-job');
   job = fusionRecord(job) ? job : null;
+  fusionJob = job;
   panel.hidden = !job;
   panel.textContent = '';
   if (!job) return;
   // A job Fusion never finished writing (it crashed) keeps "running": not shown after a day.
   if (now - Date.parse(job.updated) > 86400000) { panel.hidden = true; return; }
   const lines = [`${fusionCount(job.done)} of ${fusionCount(job.total)} items done; ${fusionCount(job.failed)} failed.`];
-  const labels = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
-    ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
-    ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
-    ['thumbnail', 'Saving the thumbnail']]);
   const step = job.step;
   const elapsed = step && (now / 1000 - step.started);
-  if (labels.has(step?.step) && typeof step.started === 'number' &&
+  if (fusionSteps.has(step?.step) && typeof step.started === 'number' &&
       Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= 86400) {
     const seconds = Math.floor(elapsed);
-    lines.push(`${labels.get(step.step)}, ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' s'}.`);
-    const left = step.minutes_left;
-    if (Number.isInteger(left) && left > 0) {
-      lines.push(`Time left: about ${left < 60 ? left + (left === 1 ? ' minute' : ' minutes')
-        : Math.floor(left / 60) + ' h ' + String(left % 60).padStart(2, '0') + ' min'}.`);
-    }
+    lines.push(`${fusionSteps.get(step.step)}, ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' s'}.`);
+    const left = fusionMinutes(step.minutes_left);
+    if (left) lines.push(left);
   }
   const updated = job.updated ? Date.parse(job.updated) : NaN;
   if (Number.isFinite(updated)) {
@@ -352,8 +362,7 @@ function renderAgent(agent, restart) {
     typeof call.seconds === 'number' && Number.isFinite(call.seconds) && call.seconds >= 0;
   $('f-call').hidden = !showCall;
   $('f-call').textContent = showCall
-    ? `Fusion has been ${{ open: 'opening a design', export: 'exporting a design', close: 'closing a design',
-      listing: 'listing folders', references: 'reading links between designs' }[call.kind]} for ${Math.floor(call.seconds / 60)} minutes. Large designs can take this long.`
+    ? `Fusion has been ${fusionCalls[call.kind]} for ${Math.floor(call.seconds / 60)} minutes. Large designs can take this long.`
     : '';
   const live = $('f-live');
   const on = agent?.state === 'running' && !restart;
@@ -442,6 +451,16 @@ const fusionNumber = value => typeof value === 'number' && Number.isFinite(value
 const fusionKey = key => /^[a-z][a-z0-9_]{0,40}$/.test(key);
 const fusionCount = value => Number.isSafeInteger(value) && value >= 0 ? value : '?';
 
+// What a finished job's result says happened: [what, what to do next], or nothing.
+function fusionOutcome(result) {
+  const code = result.stopped_code || result.reason || result.state;
+  if (code === 'done' && result.counts?.failed > 0) {
+    return ['The export finished with failures.', 'Export again to retry them; the export report says why each failed.'];
+  }
+  if (!code) return [];
+  return typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error;
+}
+
 function renderFusionResult(result) {
   result = fusionRecord(result) && !(fusionAgent?.state === 'running' && fusionAgent.busy) ? result : null;
   // Polling the same completed export must not repeatedly take keyboard focus.
@@ -452,10 +471,7 @@ function renderFusionResult(result) {
   $('f-open-folder').hidden = !(result?.folder_available === true);
   const lines = [];
   if (result) {
-    const code = result.stopped_code || result.reason || result.state;
-    if (code === 'done' && result.counts?.failed > 0) {
-      lines.push('The export finished with failures.', 'Export again to retry them; the export report says why each failed.');
-    } else if (code) lines.push(...(typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
+    lines.push(...fusionOutcome(result));
     if (fusionRecord(result.counts)) {
       const counts = Object.entries(result.counts)
         .filter(([key, value]) => fusionKey(key) && fusionCount(value) !== '?');

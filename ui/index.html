@@ -44,8 +44,10 @@
 
     <!-- Fusion -->
     <section id="fusion" class="screen" hidden>
-      <button class="back" type="button" data-back>← Back</button>
-      <h2 tabindex="-1">Fusion</h2>
+      <div class="screen-head">
+        <button class="back" type="button" data-back>← Back</button>
+        <h2 tabindex="-1">Fusion</h2>
+      </div>
       <div id="fusion-unsupported" role="status" aria-live="polite" aria-atomic="true" class="panel" hidden>
         <p>Fusion runs only on macOS and Windows. Set up Fusion on a Mac or Windows computer.</p>
       </div>
@@ -79,6 +81,55 @@
           </ol>
           <div id="f-live" role="status" aria-live="polite" aria-atomic="true" class="live waiting"><span class="dot"></span><span class="live-text">Waiting for Fusion. Follow the steps above to start the add-in.</span></div>
         </div>
+      </div>
+
+      <div id="f-view" hidden>
+        <div id="fv-now" class="r-now">
+          <div class="r-say" role="status" aria-live="polite" aria-atomic="true">
+            <h3 id="fv-headline" tabindex="-1"></h3>
+            <p id="fv-why"></p>
+          </div>
+          <div class="r-live">
+            <!-- Changes every second, so it is not announced; the headline above is. -->
+            <p id="fv-right-now" class="r-right-now" aria-live="off" hidden><span class="label">Right now</span><span id="fv-doing"></span></p>
+            <p id="fv-next" class="r-next" aria-live="off" hidden></p>
+            <p id="fv-last" class="r-last" aria-live="off" hidden></p>
+          </div>
+          <div class="r-controls">
+            <div class="r-buttons">
+              <button id="fv-report" class="calm" type="button" hidden>Open the report</button>
+              <button id="fv-folder" type="button" hidden>Open the folder</button>
+              <button id="fv-back" type="button" hidden>Back to setup</button>
+              <button id="fv-copy" type="button">Copy troubleshooting details</button>
+            </div>
+            <p id="fv-hint" class="hint" hidden></p>
+            <p id="fv-message" class="hint" role="status"></p>
+          </div>
+        </div>
+        <div class="r-middle">
+          <div class="panel r-all">
+            <h3 id="fv-progress-title">Progress</h3>
+            <p id="fv-count" class="fv-count" hidden></p>
+            <div id="fv-bar" class="progress" hidden><div class="bar"><div class="fill"></div></div><span class="progress-text"></span></div>
+            <p id="fv-note" class="r-empty" hidden></p>
+            <dl id="fv-counts" class="r-counts" aria-labelledby="fv-progress-title" hidden></dl>
+            <h3 id="fv-failures-title" hidden>Not saved</h3>
+            <ul id="fv-failures" class="r-list" tabindex="0" aria-labelledby="fv-failures-title" hidden></ul>
+            <p id="fv-failures-note" class="hint" hidden></p>
+          </div>
+        </div>
+        <div class="r-right">
+          <div class="panel r-happened">
+            <h3 id="fv-happened-title">What happened</h3>
+            <p class="hint">Seen by this page.</p>
+            <ul id="fv-history" class="r-list" tabindex="0" aria-labelledby="fv-happened-title"></ul>
+          </div>
+        </div>
+        <div class="r-left panel">
+          <h3 id="fv-plan-title">The plan</h3>
+          <ol id="fv-plan" class="r-list" aria-labelledby="fv-plan-title"></ol>
+        </div>
+        <div class="r-foot"><span>You can leave this page or lock the screen. The export runs in Fusion, so keep Fusion open.</span></div>
       </div>
     </section>
 
@@ -293,6 +344,7 @@
     </section>
   </main>
   <script src="app.js"></script>
+  <script src="fusion-run.js"></script>
   <script src="run.js"></script>
   <script src="choose.js"></script>
   <script src="check.js"></script>
