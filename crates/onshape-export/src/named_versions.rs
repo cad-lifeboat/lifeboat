@@ -284,9 +284,10 @@ pub(crate) struct Saver {
     /// Lists of versions that the documents' details asked for already. The key is the host and the document.
     told: HashMap<(String, String), Vec<Version>>,
     jobs: VecDeque<Job>,
-    /// Kinds of tabs that a request limit ended for this run.
+    /// Kinds of tabs that a request limit or refusals ended for this run.
     ended: Vec<Kind>,
-    refused: InARow,
+    /// Refusals in a row, counted for each kind.
+    refused: Vec<(Kind, InARow)>,
     begun: bool,
     /// Files this run saved.
     pub(crate) saved: usize,
@@ -430,7 +431,7 @@ impl Saver {
         })?;
         match answer {
             Ok(versions) => {
-                self.refused.clear();
+                self.refusals(Kind::Versions).clear();
                 self.queue_versions(place, versions);
                 Ok(())
             }
@@ -496,7 +497,7 @@ impl Saver {
         })?;
         match listed {
             Ok((mid, tabs)) => {
-                self.refused.clear();
+                self.refusals(Kind::Versions).clear();
                 version.microversion = mid;
                 let mut tabs: Vec<Tab> = tabs.iter().map(Tab::from).collect();
                 tabs.sort_by_key(Tab::order);
@@ -627,7 +628,7 @@ impl Saver {
         let identity = (host.as_str(), document.as_str(), tab.element.as_str());
         match result {
             Ok(saved) => {
-                self.refused.clear();
+                self.refusals(kind).clear();
                 let size = saved.as_ref().map(|(_, size)| *size);
                 let listed = &mut self.rows[row].tabs[index];
                 match &saved {
@@ -762,8 +763,17 @@ impl Saver {
         resume::store(self.path.as_deref(), &self.rows)
     }
 
-    /// Counts and names one failure. After five refusals of the same kind in a row, the other
-    /// versions are left out, and the export goes on with the histories.
+    fn refusals(&mut self, kind: Kind) -> &mut InARow {
+        let known = self.refused.iter().position(|(known, _)| *known == kind);
+        let at = known.unwrap_or_else(|| {
+            self.refused.push((kind, InARow::default()));
+            self.refused.len() - 1
+        });
+        &mut self.refused[at].1
+    }
+
+    /// Counts and names one failure. After five refusals of the same kind in a row, no more of
+    /// that kind are asked for, and the export goes on. Lists that are refused end the versions.
     fn failed(
         &mut self,
         run: &mut Run<'_, '_, '_>,
@@ -806,12 +816,21 @@ impl Saver {
         });
         let reason = refusal_reason(listing, e);
         // With waiting on, `stops_run` only counts.
-        let stop = self.refused.stops_run(run.f, e, &reason)?;
-        if stop || matches!(&self.refused.last, Some((_, count)) if *count >= 5) {
-            self.jobs.clear();
+        let row = self.refusals(kind);
+        let stop = row.stops_run(run.f, e, &reason)?;
+        if stop || matches!(&row.last, Some((_, count)) if *count >= 5) {
+            // Only that kind: the newest versions come first in each run, and what one kind is
+            // refused for must not keep the others of older versions from ever being saved.
+            let left_out = if kind == Kind::Versions {
+                self.jobs.clear();
+                "the other versions were not asked for".to_owned()
+            } else {
+                self.ended.push(kind);
+                format!("no more of {} are asked for", kind.name())
+            };
             (run.events)(Event::Error {
                 plain: format!(
-                    "Onshape refused the last 5 requests about versions the same way, so the other versions were not asked for: {}",
+                    "Onshape refused the last 5 requests about versions the same way, so {left_out}: {}",
                     sentence(e)
                 ),
             });

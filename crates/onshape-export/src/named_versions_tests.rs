@@ -12,6 +12,9 @@ struct Account {
     refuse_version_shapes: bool,
     /// The list of versions is refused this many times.
     refuse_lists: usize,
+    /// This many versions with a state of their own instead of the two, and every drawing of a
+    /// version is refused.
+    many: usize,
 }
 
 fn account() -> Account {
@@ -53,6 +56,9 @@ impl Transport for Account {
         if self.refuse_version_shapes && path.contains("/v/v1/") && path.ends_with("/export/step") {
             return answer(400, String::new(), None).unwrap();
         }
+        if self.many > 0 && path.starts_with("/drawings/") && path.contains("/v/") {
+            return answer(400, String::new(), None).unwrap();
+        }
         if path.ends_with("/versions") && self.refuse_lists > 0 {
             self.refuse_lists -= 1;
             return answer(404, String::new(), None).unwrap();
@@ -62,7 +68,11 @@ impl Transport for Account {
         } else if path == "/documents" {
             json!({"items": [{"id": id(1), "name": self.name, "defaultWorkspace": {"id": id(2)}}], "next": null})
         } else if path.ends_with("/versions") {
-            versions()
+            if self.many == 0 {
+                versions()
+            } else {
+                many_versions(self.many)
+            }
         } else if path.ends_with("/currentmicroversion") {
             json!({"microversion": "now"})
         } else if path.ends_with("/elements") {
@@ -311,4 +321,36 @@ fn the_newest_versions_without_the_automatic_start() {
     ] {
         assert_eq!(NamedVersions::parse(text), wanted);
     }
+}
+
+/// "Start", and then versions "V1" to "V<count>", each with a state of its own.
+fn many_versions(count: usize) -> Value {
+    let rows: Vec<Value> = (0..=count)
+        .map(|n| {
+            let name = if n == 0 { "Start".to_owned() } else { format!("V{n}") };
+            let created = format!("2026-01-{:02}T00:00:00.000+00:00", n + 1);
+            json!({"id": format!("v{n}"), "name": name, "createdAt": created, "microversion": format!("m{n}")})
+        })
+        .collect();
+    Value::Array(rows)
+}
+
+#[test]
+fn drawings_that_stay_refused_do_not_keep_older_versions_from_being_saved() {
+    let dir = tmp_dir("versions-refused-kind");
+    let mut account = account();
+    account.many = 8;
+    run(&dir, &mut account, NamedVersions::Last(5));
+    let summary = run(&dir, &mut account, NamedVersions::All);
+    assert!(summary.halted.is_none(), "{:?}", summary.halted);
+    assert_eq!(summary.failed, 5);
+    let names = names(&dir);
+    for version in 1..=8 {
+        let wanted = format!("Doc - V{version} - Gear");
+        assert!(
+            names.iter().any(|n| n.starts_with(&wanted)),
+            "{wanted}: {names:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

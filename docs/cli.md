@@ -127,7 +127,8 @@ still name all your documents.
 - `--no-step` and `--no-drawings` apply to versions too. A link to a version saves that version only.
 - Configurations, part properties, parts lists, `.assembly.json` files, and other drawing formats are saved for the
   current state only, not for versions.
-- After five refusals in a row for the same reason, the other versions are left out of that run, and the export goes on.
+- After five refusals in a row for the same reason, one kind of file of versions (such as their drawings) is left out
+  of that run, and the other kinds go on. Refused lists of versions leave the other versions out.
 
 ### Other workspaces
 
