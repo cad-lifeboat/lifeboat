@@ -29,6 +29,7 @@ pub use empty::empty_tabs_text;
 mod fetch;
 mod files;
 mod folders;
+mod history_savings;
 mod kinds;
 mod limits;
 mod links;
@@ -1061,6 +1062,7 @@ fn export_source(
             let mut edited: Option<Document> = None;
             // Documents whose revision was read again before their first drawing.
             let mut drawings_begun = HashSet::new();
+            let mut histories_ordered = false;
             loop {
                 // An edit may have added tabs to a document whose tabs are already known.
                 if let Some(document) = edited.take() {
@@ -1555,6 +1557,15 @@ fn export_source(
                         stepped?;
                     }
                     show(true);
+                    continue;
+                } else if !histories_ordered && !found.histories.is_empty() {
+                    histories_ordered = true;
+                    history_savings::prepare(
+                        &mut found.histories,
+                        &state,
+                        opts.documents.newest_first,
+                        &mut report.borrow_mut(),
+                    );
                     continue;
                 } else if let Some(item) = aside
                     .open(None, clock.now())
@@ -2145,6 +2156,12 @@ fn export_source(
                             let shape = shapes
                                 .get(&link.host, &link.document_id, eid, &mid)
                                 .and_then(|shape| shape.step.clone());
+                            let old_bundles = history_savings::bundles_of(
+                                &state,
+                                &link.host,
+                                &link.document_id,
+                                eid,
+                            );
                             bundle::save_with(
                                 &mut f,
                                 &link,
@@ -2154,6 +2171,7 @@ fn export_source(
                                 &tab,
                                 at,
                                 shape.as_ref(),
+                                &old_bundles,
                                 &mut holds_nothing,
                             )
                             .map(Some)
@@ -2702,7 +2720,7 @@ impl Found {
     ) {
         let link = &document.link;
         let id = |tab: &Value| tab["id"].as_str().unwrap_or("").to_owned();
-        for tab in tabs {
+        for mut tab in tabs {
             if tab["elementType"] == "ASSEMBLY" && !opts.save_step {
                 if !self.told_assemblies {
                     events(Event::Step {
@@ -2735,6 +2753,8 @@ impl Found {
             if !self.seen.insert(by_link) {
                 continue;
             }
+            // The revision of the tab in this row is that of this document revision only.
+            tab["listedAt"] = json!(document.mid);
             let item = Item {
                 document: document.clone(),
                 tab,
@@ -3485,6 +3505,8 @@ mod listing_tests {
     }
 }
 
+#[cfg(test)]
+mod history_savings_tests;
 #[cfg(test)]
 mod http_retry_tests;
 #[cfg(test)]

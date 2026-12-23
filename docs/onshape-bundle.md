@@ -83,17 +83,17 @@ be null (or another JSON value); `any` deliberately makes no stronger promise.
 | elements[].files.configuration | string | optional | Configuration member path. |
 | elements[].files.variables | string | optional | Variables member path. |
 | elements[].files.parts | string | optional | Parts response member path. |
-| elements[].files.featurescript | string | required | Final topology response member path. |
+| elements[].files.featurescript | string | optional | Final topology response member path. Absent for a Part Studio with no feature and no part. |
 | elements[].files.sketches | string | required | Sketches member path. |
 | elements[].files.step | string | optional | STEP member path. |
 | external | array | required | Currently empty; external dependencies are not bundled. |
 | omitted | array | required | Optional responses unavailable from Onshape; empty when none were omitted. |
 | omitted[] | object | required | One unavailable optional member. |
 | omitted[].member | string | required | Member path that was not saved. |
-| omitted[].status | integer | required | HTTP status, currently 404. |
+| omitted[].status | integer | required | HTTP status, currently 404, or 0 when the response was not asked for. |
 | omitted[].source | string | required | API path requested, without query parameters. |
 | omitted[].microversion | string | required | Captured document microversion. |
-| omitted[].note | string | required | Short explanation of the missing configuration, variables, or parts data. |
+| omitted[].note | string | required | Short explanation of the missing data. |
 | calls | integer | required | Fetcher request count at manifest creation, including retries and prior work in that fetcher. |
 | consistent | boolean | required | Currently true after the final microversion comparison succeeds. |
 | file_sources | object | required | Provenance keyed by every member name, including manifest.json. |
@@ -117,6 +117,29 @@ label, not necessarily the literal API path kind: variables use the original
 workspace/version endpoint even when the label is `w`.
 `consistent` records a before/after microversion check, not an atomic server
 snapshot of those endpoints or a guarantee that external dependencies were saved.
+
+### History taken from an earlier bundle
+
+Onshape allows only about 100 feature lists and 100 topology evaluations, then it
+needs hours. So a new bundle takes `features.json` and
+`featurescript-final.json` from a bundle saved before, without asking again,
+only when all of this is so:
+
+- It is the same tab of the same document, and the tab has the same revision
+  (`microversionId` in the list of tabs).
+- The feature list shows that nothing outside the tab takes part. It has no
+  derived or imported part, custom feature, variable in an expression, or
+  reference to another tab or document.
+- The same request would be sent, and the saved member has its size and checksum.
+
+Everything else in the bundle is asked for as always. When the revision of the
+tab is known, `elements[].microversionId` records it, and the file sources of
+these two members have `request_crc32`, the CRC-32 of the query or the script.
+The file source of a reused member keeps the `microversion` and `source` it was
+asked with, so they can be of an earlier document revision. So can the
+`sourceMicroversion` field inside the reused response.
+
+A Part Studio whose feature list and parts list are both empty is not evaluated.
 
 ## Reader verification
 

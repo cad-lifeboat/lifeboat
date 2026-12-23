@@ -453,11 +453,21 @@ pub(crate) fn save(
     opts: &Options,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     save_with(
-        f, link, mid, name, workspace, tab_row, opts, None, &mut false,
+        f,
+        link,
+        mid,
+        name,
+        workspace,
+        tab_row,
+        opts,
+        None,
+        &[],
+        &mut false,
     )
 }
-/// Saves a Part Studio. `shape`: its STEP file, when that was saved before. `holds_nothing` is set
-/// when there is nothing in it, so that no STEP file is saved.
+/// Saves a Part Studio. `shape`: its STEP file, when that was saved before. `old_bundles`: those
+/// saved of it before, for [`history_savings`]. `holds_nothing` is set when there is nothing in it,
+/// so that no STEP file is saved.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_with(
     f: &mut Fetcher<'_>,
@@ -468,6 +478,7 @@ pub(crate) fn save_with(
     tab_row: &Value,
     opts: &Options,
     shape: Option<&resume::StepFile>,
+    old_bundles: &[PathBuf],
     holds_nothing: &mut bool,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     let did = &link.document_id;
@@ -482,14 +493,40 @@ pub(crate) fn save_with(
     let mut paths = serde_json::Map::new();
     let mut omitted = Vec::new();
 
-    let features_text = f.text(
-        "GET",
-        &format!("{base}/features"),
-        "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false",
-        None,
-    )?;
-    let list = serde_json::from_str::<Value>(&features_text)
-        .ok()
+    let revision = history_savings::tab_revision(tab_row, mid);
+    let old =
+        revision.and_then(|revision| history_savings::earlier(old_bundles, link, eid, revision));
+    // Body details asked for to compare them with the earlier ones, by rollback bar.
+    let mut bodies = std::collections::HashMap::new();
+    let old = match old {
+        Some(old) if history_savings::same_bodies(f, &base, &old, &mut bodies)? => Some(old),
+        _ => None,
+    };
+    let (old_features, old_featurescript) = match old {
+        Some(old) => (Some(old.features), old.featurescript),
+        None => (None, None),
+    };
+    // Where a reused answer was asked for.
+    let mut features_from = None;
+    let features_text = match old_features {
+        Some(old) => {
+            features_from = Some((old.microversion, old.source));
+            old.text
+        }
+        None => history_savings::once(
+            f,
+            "GET",
+            &format!("{base}/features"),
+            history_savings::FEATURES_QUERY,
+            None,
+        )?,
+    };
+    let answer = serde_json::from_str::<Value>(&features_text).ok();
+    // A real feature list says which form it has.
+    let versioned = answer
+        .as_ref()
+        .is_some_and(|v| v["serializationVersion"].is_string());
+    let list = answer
         .and_then(|v| v["features"].as_array().cloned())
         .ok_or(
             "Onshape sent a feature list this app cannot read. Update CAD Lifeboat and try again.",
@@ -522,17 +559,16 @@ pub(crate) fn save_with(
         }
     }
     for &i in &wanted {
-        let bar = if i >= list.len() {
-            "-1".to_owned()
-        } else {
-            i.to_string()
+        let bar = history_savings::rollback_bar(i, list.len());
+        let t = match bodies.remove(&bar) {
+            Some(asked) => asked,
+            None => f.text(
+                "GET",
+                &format!("{base}/bodydetails"),
+                &history_savings::bodydetails_query(&bar),
+                None,
+            )?,
         };
-        let t = f.text(
-            "GET",
-            &format!("{base}/bodydetails"),
-            &format!("rollbackBarIndex={bar}&includeGeometricData=true"),
-            None,
-        )?;
         files.push((
             format!("{prefix}/bodydetails/{i}.json"),
             t.into_bytes(),
@@ -694,21 +730,39 @@ pub(crate) fn save_with(
 }}"#,
         fids.join(", ")
     );
-    let fs = f.text(
-        "POST",
-        &format!("{base}/featurescript"),
-        "",
-        Some(json!({"script": script, "queries": {}})),
-    )?;
-    paths.insert(
-        "featurescript".into(),
-        json!(format!("{prefix}/featurescript-final.json")),
-    );
-    files.push((
-        format!("{prefix}/featurescript-final.json"),
-        fs.into_bytes(),
-        "m",
-    ));
+    let mut featurescript_from = None;
+    // Nothing is evaluated where there is no feature and no part.
+    if history_savings::on() && versioned && no_parts && list.is_empty() {
+        omitted.push(
+            json!({"member": format!("{prefix}/featurescript-final.json"), "status": 0,
+            "source": format!("{base}/featurescript"), "microversion": mid,
+            "note": "Not asked for: the Part Studio has no feature and no part."}),
+        );
+    } else {
+        let request = crc32(script.as_bytes());
+        let fs = match old_featurescript.filter(|old| old.request == request) {
+            Some(old) => {
+                featurescript_from = Some((old.microversion, old.source));
+                old.text
+            }
+            None => history_savings::once(
+                f,
+                "POST",
+                &format!("{base}/featurescript"),
+                "",
+                Some(json!({"script": script, "queries": {}})),
+            )?,
+        };
+        paths.insert(
+            "featurescript".into(),
+            json!(format!("{prefix}/featurescript-final.json")),
+        );
+        files.push((
+            format!("{prefix}/featurescript-final.json"),
+            fs.into_bytes(),
+            "m",
+        ));
+    }
 
     let final_mid = f.json(
         "GET",
@@ -743,6 +797,30 @@ pub(crate) fn save_with(
         };
         sources.insert(n.clone(), json!({"microversion": mid, "path_kind": kind, "source": source, "size": data.len(), "crc32": crc32(data)}));
     }
+    if revision.is_some() {
+        let asked = [
+            (
+                "features.json",
+                history_savings::FEATURES_QUERY,
+                features_from,
+            ),
+            (
+                "featurescript-final.json",
+                script.as_str(),
+                featurescript_from,
+            ),
+        ];
+        for (file, request, from) in asked {
+            if let Some(source) = sources.get_mut(&format!("{prefix}/{file}")) {
+                source["request_crc32"] = json!(crc32(request.as_bytes()));
+                if let Some((microversion, address)) = from {
+                    source["reused_from"] = json!(microversion);
+                    source["microversion"] = json!(microversion);
+                    source["source"] = json!(address);
+                }
+            }
+        }
+    }
     if let Some(step) = step.as_mut() {
         let (size, crc) = measure(f, step.file())?;
         sources.insert(
@@ -761,6 +839,10 @@ pub(crate) fn save_with(
         "root_element": eid,
         "elements": [{"id": eid, "name": tab_row["name"], "type": "PARTSTUDIO", "files": paths}],
         "external": [], "omitted": omitted, "calls": f.requests, "consistent": true, "file_sources": sources});
+    // Tells a later run which revision of the tab this history is of.
+    if let Some(revision) = revision {
+        manifest["elements"][0]["microversionId"] = json!(revision);
+    }
     // Tells a later run which workspace the file is named after.
     if let Some(workspace) = workspace {
         manifest["document"]["workspace_name"] = json!(workspace);
@@ -799,6 +881,7 @@ pub(crate) fn save_with(
     } else {
         None
     };
+    history_savings::forget(f, &base);
     Ok((out, step_path, sketch_only, file_size))
 }
 pub(crate) fn crc32(data: &[u8]) -> u32 {

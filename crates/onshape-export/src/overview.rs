@@ -211,7 +211,13 @@ pub struct Overview {
     pub documents: Vec<Document>,
 }
 
+/// What a reused history costs beside a new one. It asks for no feature list and no evaluation, but
+/// still for about 3 body details, of which Onshape allows 500 for each 100 feature lists.
+const REUSED_COSTS: f64 = 0.6;
+
 pub(crate) struct Report<'a> {
+    /// Tabs whose history can be taken from an earlier bundle: see [`REUSED_COSTS`].
+    reused: std::collections::HashSet<String>,
     view: Overview,
     /// For the times of day. Tests of the counts alone need none.
     clock: Option<&'a dyn crate::Clock>,
@@ -263,6 +269,7 @@ const UNNAMED: &str = "A document that is not opened yet";
 impl Default for Report<'_> {
     fn default() -> Self {
         Self {
+            reused: Default::default(),
             view: Overview {
                 state: "running",
                 step: "sign_in",
@@ -356,6 +363,11 @@ impl<'a> Report<'a> {
     /// The history, when it changed since the last call.
     pub fn new_lines(&mut self) -> Option<Vec<Happened>> {
         std::mem::take(&mut self.unkept).then(|| self.view.history.clone())
+    }
+
+    /// The history of this tab can be taken from an earlier bundle.
+    pub(crate) fn reused(&mut self, tab: String) {
+        self.reused.insert(tab);
     }
 
     pub fn shapes_first(&mut self) {
@@ -763,7 +775,12 @@ impl<'a> Report<'a> {
         if limit.highest < 20 || !limit.waiting && measured.is_none() {
             return None;
         }
-        let left = self.part_studios(|tab| !matches!(tab.state, "saved" | "skipped" | "failed"));
+        let open = |tab: &Tab| !matches!(tab.state, "saved" | "skipped" | "failed");
+        let tabs = self.items.iter().flat_map(|t| &t.tabs);
+        let reused = tabs
+            .filter(|tab| open(tab) && self.reused.contains(&tab.id))
+            .count();
+        let left = self.part_studios(open) - (1.0 - REUSED_COSTS) * reused as f64;
         let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
         let low_since = limit.low_since.unwrap_or(u64::MAX);
         let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
