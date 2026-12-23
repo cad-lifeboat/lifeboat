@@ -12,6 +12,10 @@ struct Server {
     assemblies: usize,
     /// Whether a part has a property of the person's own.
     own: bool,
+    /// The list of parts says nothing about such properties, as Onshape's often does.
+    unlisted: bool,
+    /// The answer for the parts list has no table.
+    no_list: bool,
     /// What the metadata and the parts list are answered with, when they are not given.
     status: Option<u16>,
     /// The parts list has no rows.
@@ -24,6 +28,8 @@ impl Default for Server {
             asked: Vec::new(),
             assemblies: 1,
             own: true,
+            unlisted: false,
+            no_list: false,
             status: None,
             empty: false,
         }
@@ -45,7 +51,7 @@ impl Transport for Server {
         &mut self,
         _: &str,
         path: &str,
-        _: &str,
+        query: &str,
         _: Option<Value>,
         _: bool,
     ) -> Result<Response, String> {
@@ -61,13 +67,14 @@ impl Transport for Server {
                 property("Appearance", json!({"color": "red"})),
             ]}]})
         } else if path.ends_with("/bom") {
+            assert!(query.ends_with("generateIfAbsent=false"), "{query}");
             status = self.status.unwrap_or(200);
             let rows = if self.empty {
                 json!([])
             } else {
                 json!([{"headerIdToValue": {"p": "=1+1", "q": 2, "i": 1, "n": "Bracket"}}])
             };
-            json!({
+            let mut table = json!({
                 "headers": [
                     {"id": "n", "name": "Name"},
                     {"id": "p", "name": "Part number"},
@@ -75,19 +82,30 @@ impl Transport for Server {
                     {"id": "i", "name": "Item"},
                 ],
                 "rows": rows,
-            })
+            });
+            if self.no_list {
+                table = json!({});
+            }
+            table
         } else if path.starts_with("/parts/") {
             let own = if self.own {
                 json!({"57f3": "-7"})
             } else {
                 json!({})
             };
-            json!([
+            let mut parts = json!([
                 {"partId": "a", "name": "Bracket", "partNumber": "=1+1",
                     "description": "a \"long\", flat\nplate", "customProperties": own},
-                {"partId": "b", "name": "Bracket", "material": {"displayName": "@brass"}},
-                {"partId": "c", "name": "Pin"},
-            ])
+                {"partId": "b", "name": "Bracket", "material": {"displayName": "@brass"},
+                    "customProperties": {}},
+                {"partId": "c", "name": "Pin", "customProperties": {}},
+            ]);
+            if self.unlisted {
+                for part in parts.as_array_mut().unwrap() {
+                    part.as_object_mut().unwrap().remove("customProperties");
+                }
+            }
+            parts
         } else if path.ends_with("/elements") {
             let mut tabs = vec![json!(
                 {"id": "studio", "name": "Plates", "elementType": "PARTSTUDIO"}
@@ -220,7 +238,7 @@ fn an_older_folder_gets_the_files_and_nothing_else_is_fetched_again() {
     opts.part_properties = true;
     let summary = run(&opts, &mut server);
     assert_eq!((summary.saved, summary.skipped), (0, 2));
-    // Without own properties, the saved list of parts says everything.
+    // The saved list of parts shows that there are no properties of the person's own.
     assert_eq!((server.metadata(), server.count("/bom")), (0, 1));
     assert!(!server.asked.iter().any(|path| {
         path.contains("/translations")
@@ -249,6 +267,38 @@ fn a_parts_list_without_rows_has_only_its_header() {
 }
 
 #[test]
+fn a_list_of_parts_without_the_field_is_no_answer_about_own_properties() {
+    let dir = tmp_dir("parts-unlisted");
+    let mut server = Server {
+        unlisted: true,
+        ..Server::default()
+    };
+    run(&options(&dir), &mut server);
+    assert_eq!(server.metadata(), 1);
+    let parts = read(&dir, PARTS);
+    assert!(parts.contains(",Supplier code,Saved file\r\n"), "{parts}");
+    assert!(parts.contains(",'-7,"), "{parts}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_assembly_without_a_parts_list_is_not_asked_about_again() {
+    let dir = tmp_dir("parts-no-list");
+    let opts = options(&dir);
+    let mut server = Server {
+        no_list: true,
+        ..Server::default()
+    };
+    let summary = run(&opts, &mut server);
+    assert_eq!((summary.saved, summary.failed), (2, 0));
+    assert_eq!(server.count("/bom"), 1);
+    assert!(!dir.join(BOM).exists());
+    run(&opts, &mut server);
+    assert_eq!(server.count("/bom"), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_refusal_is_no_failure_and_only_a_passing_one_is_asked_again() {
     for (status, again) in [(404, 0), (500, 1)] {
         let dir = tmp_dir(&format!("parts-refused-{status}"));
@@ -261,7 +311,15 @@ fn a_refusal_is_no_failure_and_only_a_passing_one_is_asked_again() {
         assert_eq!((summary.saved, summary.failed), (2, 0));
         assert!(summary.halted.is_none());
         // What the list of parts says is there all the same.
-        assert!(read(&dir, PARTS).contains("Plates,Pin"));
+        let parts = read(&dir, PARTS);
+        assert!(parts.contains("Plates,Pin"));
+        assert!(parts.contains(",Saved file,Note\r\n"));
+        let note = if again == 0 {
+            "Onshape did not give all properties."
+        } else {
+            "Not all properties are read yet."
+        };
+        assert!(parts.contains(note), "{parts}");
         assert!(!dir.join(BOM).exists());
 
         server.status = None;
@@ -269,6 +327,7 @@ fn a_refusal_is_no_failure_and_only_a_passing_one_is_asked_again() {
         assert_eq!((server.metadata(), server.count("/bom")), (again, again));
         assert_eq!(dir.join(BOM).is_file(), again == 1);
         assert_eq!(read(&dir, PARTS).contains("Supplier code"), again == 1);
+        assert_eq!(read(&dir, PARTS).contains(note), again == 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

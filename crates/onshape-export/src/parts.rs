@@ -4,9 +4,10 @@
 //! person's own properties. Each document gets `<document> - parts.csv`, one row for each part,
 //! and each assembly `<assembly>.bom.csv`, its parts list as Onshape gives it.
 //!
-//! What a Part Studio's saved list of parts says costs no request. Only its own properties have no
-//! names there: then one request for the tab asks for them. An assembly costs one request. These
-//! come after all shapes, drawings, and files, and before the histories.
+//! Onshape's list of parts, which is saved with a Part Studio, does not have to say what the
+//! person's own properties are. So each Part Studio with parts costs one more request, unless that
+//! list shows that there are none. Each assembly costs one request. These come after all shapes,
+//! drawings, and files, and before the histories.
 use super::*;
 use definitions::Done;
 use resume::SavedRecords;
@@ -17,7 +18,8 @@ use std::{
 
 /// After this many refusals or failures in a row, no more are asked for in this run.
 const GIVE_UP_AFTER: usize = 5;
-const BOM_QUERY: &str = "indented=true&multiLevel=false&generateIfAbsent=true";
+/// Onshape is told not to make a parts list: the export only reads.
+const BOM_QUERY: &str = "indented=true&multiLevel=false&generateIfAbsent=false";
 /// Columns that every file of parts has, next to the name of each part.
 const STANDARD: [&str; 4] = ["Part number", "Description", "Revision", "Material"];
 
@@ -43,6 +45,21 @@ struct Studio {
     parts: Vec<Part>,
     /// Nothing more is to be asked for.
     done: bool,
+    /// Onshape does not give the properties.
+    refused: bool,
+}
+
+impl Studio {
+    /// What the file of parts says when it may lack properties.
+    fn note(&self) -> Option<&'static str> {
+        if self.refused {
+            Some("Onshape did not give all properties.")
+        } else if !self.done {
+            Some("Not all properties are read yet. A later run asks again.")
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -61,7 +78,7 @@ enum Line {
         key: Key,
         studio: Studio,
     },
-    /// `bom` is None when Onshape does not give the parts list.
+    /// `bom` is None when there is no parts list to be had.
     Assembly {
         key: Key,
         bom: Option<Bom>,
@@ -193,10 +210,10 @@ impl Lists {
         if known.is_some_and(|studio| studio.revision == item.document.mid) {
             return Ok(());
         }
-        let Some((parts, own)) = listed_parts(listed) else {
+        let Some((parts, ask)) = listed_parts(listed) else {
             return Ok(());
         };
-        let studio = self.studio(item, state, shapes, parts, !own);
+        let studio = self.studio(item, state, shapes, parts, !ask);
         self.changed.insert(document_of(&key));
         self.put_studio(key, studio)
     }
@@ -220,6 +237,7 @@ impl Lists {
             file: self.saved_file(item, state, shapes),
             parts,
             done,
+            refused: false,
         }
     }
 
@@ -255,9 +273,17 @@ impl Lists {
             return Ok(!known && self.may_ask());
         }
         let key = studio_key(item);
-        if let Some(known) = self.studios.get(&key).filter(|s| s.revision == *mid) {
+        let known = self.studios.get(&key).filter(|s| s.revision == *mid);
+        let known = known.cloned();
+        let refused = known.as_ref().is_some_and(|studio| studio.refused);
+        // Without its parts, a tab that is not finished may have a saved list of them by now.
+        let unlisted = known
+            .as_ref()
+            .is_some_and(|s| s.parts.is_empty() && (!s.done || s.refused));
+        if let Some(known) = known.as_ref().filter(|_| !unlisted) {
             // Names follow the tab, and a history can give it another file.
-            let now = self.studio(item, state, shapes, known.parts.clone(), known.done);
+            let mut now = self.studio(item, state, shapes, known.parts.clone(), known.done);
+            now.refused = refused;
             let done = now.done;
             self.put_studio(key, now)?;
             return Ok(!done && self.may_ask());
@@ -268,15 +294,23 @@ impl Lists {
             let data = bundle::read_member(&record.path, &member).ok()??;
             listed_parts(std::str::from_utf8(&data).ok()?)
         });
-        if let Some((parts, own)) = listed {
-            let studio = self.studio(item, state, shapes, parts, !own);
+        if let Some((parts, ask)) = listed {
+            let mut studio = self.studio(item, state, shapes, parts, !ask || refused);
+            studio.refused = ask && refused;
+            let done = studio.done;
             self.put_studio(key, studio)?;
-            return Ok(own && self.may_ask());
+            return Ok(!done && self.may_ask());
         }
         // Nothing saved says what the parts are. A shape without a file has none.
         let shape = shapes.get(&link.host, &link.document_id, eid, mid);
         let saved = !records.is_empty() || shape.is_some_and(|shape| shape.step.is_some());
-        Ok(saved && self.may_ask())
+        if !saved || refused {
+            return Ok(false);
+        }
+        // Noted, so that the file of parts does not leave the tab out if no answer comes.
+        let studio = self.studio(item, state, shapes, Vec::new(), false);
+        self.put_studio(key, studio)?;
+        Ok(self.may_ask())
     }
 
     /// Asks for what [`Lists::wanted`] found missing. An error ends the run.
@@ -306,7 +340,16 @@ impl Lists {
         let unreadable = "Onshape sent an answer that could not be read.".to_owned();
         if assembly {
             let Some((columns, rows)) = bom_table(&answer) else {
-                return self.not_saved(f, item, state, shapes, unreadable);
+                self.failures_in_a_row = 0;
+                self.put_bom(assembly_key(item), None)?;
+                let tab = item.tab["name"].as_str().unwrap_or("Assembly");
+                return Ok(Done {
+                    result: "no parts list",
+                    bytes: None,
+                    note: Some(format!(
+                        "{tab}: Onshape has no parts list for this assembly. The design is saved."
+                    )),
+                });
             };
             let bom = Bom {
                 file: self.saved_file(item, state, shapes),
@@ -360,7 +403,7 @@ impl Lists {
         let what = if assembly {
             "the parts list"
         } else {
-            "the names of its own part properties"
+            "all part properties"
         };
         let mut done = if definitions::would_not_give(&error) {
             if assembly {
@@ -373,6 +416,7 @@ impl Lists {
                     None => self.studio(item, state, shapes, Vec::new(), true),
                 };
                 studio.done = true;
+                studio.refused = true;
                 self.put_studio(key, studio)?;
             }
             Done {
@@ -417,7 +461,9 @@ impl Lists {
         studios
             .sort_by(|a, b| (&a.1.workspace, &a.1.tab, a.0).cmp(&(&b.1.workspace, &b.1.tab, b.0)));
         let key = [host, document, "", ""].map(str::to_owned);
-        let none = studios.iter().all(|(_, studio)| studio.parts.is_empty());
+        let none = studios
+            .iter()
+            .all(|(_, studio)| studio.parts.is_empty() && studio.note().is_none());
         if none && !self.written.contains_key(&key) {
             return;
         }
@@ -608,8 +654,9 @@ fn set(values: &mut Vec<(String, String)>, name: &str, value: String) {
     }
 }
 
-/// The parts of Onshape's list of parts, and whether any has properties of the person's own, which
-/// that list names only by their ids.
+/// The parts of Onshape's list of parts, and whether to ask for more about them. The person's own
+/// properties are only known to be none when each part says so: a list without that field says
+/// nothing. Those that it has, it names only by their ids.
 fn listed_parts(answer: &str) -> Option<(Vec<Part>, bool)> {
     let answer: Value = serde_json::from_str(answer).ok()?;
     let rows = answer.as_array()?;
@@ -638,11 +685,11 @@ fn listed_parts(answer: &str) -> Option<(Vec<Part>, bool)> {
             }
         })
         .collect();
-    let own = rows.iter().any(|row| {
+    let ask = rows.iter().any(|row| {
         let own = row["customProperties"].as_object();
-        own.is_some_and(|own| own.values().any(|value| !text(value).is_empty()))
+        own.is_none_or(|own| own.values().any(|value| !text(value).is_empty()))
     });
-    Some((parts, own))
+    Some((parts, ask))
 }
 
 /// Adds what Onshape's metadata says to each part, by the names of the properties. Without a list
@@ -763,10 +810,13 @@ fn parts_csv<'a>(studios: impl Iterator<Item = &'a Studio> + Clone) -> Vec<u8> {
         }
     }
     let named: Vec<&str> = STANDARD.iter().copied().chain(others).collect();
+    // Only there when something is missing.
+    let noted = studios.clone().any(|studio| studio.note().is_some());
     let columns: Vec<String> = ["Tab", "Part name"]
         .into_iter()
         .chain(named.iter().copied())
         .chain(["Saved file"])
+        .chain(noted.then_some("Note"))
         .map(str::to_owned)
         .collect();
     let mut rows = Vec::new();
@@ -775,7 +825,14 @@ fn parts_csv<'a>(studios: impl Iterator<Item = &'a Studio> + Clone) -> Vec<u8> {
             Some(workspace) => format!("{} (workspace {workspace})", studio.tab),
             None => studio.tab.clone(),
         };
-        for part in &studio.parts {
+        // A tab whose parts are not known has one row, which says so.
+        let unknown = Part {
+            id: String::new(),
+            name: String::new(),
+            values: Vec::new(),
+        };
+        let unlisted = studio.parts.is_empty() && studio.note().is_some();
+        for part in studio.parts.iter().chain(unlisted.then_some(&unknown)) {
             let value = |wanted: &str| {
                 let found = part.values.iter().find(|(name, _)| name == wanted);
                 found.map(|(_, value)| value.clone()).unwrap_or_default()
@@ -783,6 +840,9 @@ fn parts_csv<'a>(studios: impl Iterator<Item = &'a Studio> + Clone) -> Vec<u8> {
             let mut row = vec![tab.clone(), part.name.clone()];
             row.extend(named.iter().map(|name| value(name)));
             row.push(studio.file.clone().unwrap_or_default());
+            if noted {
+                row.push(studio.note().unwrap_or_default().to_owned());
+            }
             rows.push(row);
         }
     }

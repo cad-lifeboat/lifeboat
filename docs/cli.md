@@ -37,9 +37,11 @@ file. Each assembly gets `<assembly>.bom.csv`, its parts list (bill of materials
 Onshape gives it. A spreadsheet program opens them. A text that begins with `=`, `+`, `-`,
 or `@` gets a leading apostrophe, so that no spreadsheet runs it as a formula.
 
-What the saved parts of a Part Studio say costs no request. Properties of your own need one
-more request for each tab that has them, and each parts list needs one. These come after
-your shapes, drawings, and files, and before the histories. A refusal is no failure of the
+Each Part Studio with parts needs one more request for its part properties, unless
+Onshape's list of parts shows that there are none of your own. Each assembly needs one for
+its parts list. Onshape is not asked to make a parts list: where it has none, none is
+saved. These come after your shapes, drawings, and files, and before the histories. When
+properties could not be read, `parts.csv` has a `Note` column that says so. A refusal is no failure of the
 export, and after 5 in a row no more are asked for in that run. A file you changed is kept.
 
 Pass each export option at most once. Path options require a value. Help and version
