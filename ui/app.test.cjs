@@ -1618,6 +1618,15 @@ test('Onshape final summaries use exporter counts once and replace transient pro
   });
 });
 
+test('empty tabs are counted apart, and not as failures', async () => {
+  for (const [empty_tabs, text] of [[1, ' 1 empty tab, nothing to save.'], [12, ' 12 empty tabs, nothing to save.']]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, empty_tabs }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + text));
+  }
+});
+
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");

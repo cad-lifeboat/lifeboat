@@ -359,8 +359,8 @@ pub(crate) fn save_shape(
         true,
         false,
     )?;
-    let no_parts = parts.is_some_and(|parts| {
-        serde_json::from_str::<Value>(&parts)
+    let no_parts = parts.as_deref().is_some_and(|parts| {
+        serde_json::from_str::<Value>(parts)
             .ok()
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
     });
@@ -369,6 +369,12 @@ pub(crate) fn save_shape(
     }
     let mut pending = export_step(f, link, eid, &opts.out_dir.join("shape.step"))?;
     still_at(f, link, mid)?;
+    let listed = parts
+        .and_then(|parts| serde_json::from_str::<Value>(&parts).ok())
+        .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+    if !listed && assembly::empty_file(pending.file()) {
+        return Ok(None);
+    }
     let (size, crc32) = measure(f, pending.file())?;
     // A name stays taken, so one that fails above must not have one yet.
     let stem = tab_file_stem(
@@ -408,9 +414,12 @@ pub(crate) fn save(
     tab_row: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
-    save_with(f, link, mid, name, workspace, tab_row, opts, None)
+    save_with(
+        f, link, mid, name, workspace, tab_row, opts, None, &mut false,
+    )
 }
-/// Saves a Part Studio. `shape`: its STEP file, when that was saved before.
+/// Saves a Part Studio. `shape`: its STEP file, when that was saved before. `holds_nothing` is set
+/// when there is nothing in it, so that no STEP file is saved.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_with(
     f: &mut Fetcher<'_>,
@@ -421,6 +430,7 @@ pub(crate) fn save_with(
     tab_row: &Value,
     opts: &Options,
     shape: Option<&resume::StepFile>,
+    holds_nothing: &mut bool,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
@@ -552,6 +562,11 @@ pub(crate) fn save_with(
             .ok()
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
     });
+    let some_parts = parts.as_deref().is_some_and(|parts| {
+        serde_json::from_str::<Value>(parts)
+            .ok()
+            .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    });
     if let Some(parts) = parts {
         files.push((format!("{prefix}/parts.json"), parts.into_bytes(), "m"));
         paths.insert("parts".into(), json!(format!("{prefix}/parts.json")));
@@ -593,13 +608,22 @@ pub(crate) fn save_with(
         None => f.output_path(&opts.out_dir, &stem, "onshape-bundle")?,
     };
     let mut step = None;
+    let mut shapeless = false;
     if !sketch_only {
-        step = Some(match reused {
-            Some(pending) => pending,
-            None => export_step(f, link, eid, &out)?,
-        });
-        paths.insert("step".into(), json!(format!("{prefix}/export.step")));
+        step = match reused {
+            Some(pending) => Some(pending),
+            None => {
+                let mut pending = export_step(f, link, eid, &out)?;
+                // Only when Onshape did not list any part: a file without a shape is left out.
+                shapeless = !some_parts && assembly::empty_file(pending.file());
+                (!shapeless).then_some(pending)
+            }
+        };
+        if step.is_some() {
+            paths.insert("step".into(), json!(format!("{prefix}/export.step")));
+        }
     }
+    *holds_nothing = shapeless || no_parts && list.is_empty();
     let sketches = f.text("GET", &format!("{base}/sketches"), "", None)?;
     files.push((
         format!("{prefix}/sketches.json"),
