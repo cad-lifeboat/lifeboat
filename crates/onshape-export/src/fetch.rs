@@ -208,6 +208,8 @@ pub struct Fetcher<'a> {
     pub(crate) pauses: usize,
     /// The names taken in each folder that files were saved into.
     output_names: HashMap<PathBuf, bundle::OutputNames>,
+    /// Slow answers of tabs that are not saved yet: see [`history_savings::once`].
+    pub(crate) answers: HashMap<String, String>,
     transport: &'a mut dyn Transport,
     host: String,
     clock: &'a dyn Clock,
@@ -264,6 +266,7 @@ impl<'a> Fetcher<'a> {
             folder_waits: 0,
             pauses: 0,
             output_names: HashMap::new(),
+            answers: HashMap::new(),
             transport,
             host: "cad.onshape.com".into(),
             clock,

@@ -212,6 +212,8 @@ pub struct Overview {
 }
 
 pub(crate) struct Report<'a> {
+    /// Tabs whose history needs no slow request.
+    free: std::collections::HashSet<String>,
     view: Overview,
     /// For the times of day. Tests of the counts alone need none.
     clock: Option<&'a dyn crate::Clock>,
@@ -263,6 +265,7 @@ const UNNAMED: &str = "A document that is not opened yet";
 impl Default for Report<'_> {
     fn default() -> Self {
         Self {
+            free: Default::default(),
             view: Overview {
                 state: "running",
                 step: "sign_in",
@@ -356,6 +359,11 @@ impl<'a> Report<'a> {
     /// The history, when it changed since the last call.
     pub fn new_lines(&mut self) -> Option<Vec<Happened>> {
         std::mem::take(&mut self.unkept).then(|| self.view.history.clone())
+    }
+
+    /// The history of this tab needs none of the requests that Onshape limits for hours.
+    pub(crate) fn costs_nothing(&mut self, tab: String) {
+        self.free.insert(tab);
     }
 
     pub fn shapes_first(&mut self) {
@@ -763,7 +771,9 @@ impl<'a> Report<'a> {
         if limit.highest < 20 || !limit.waiting && measured.is_none() {
             return None;
         }
-        let left = self.part_studios(|tab| !matches!(tab.state, "saved" | "skipped" | "failed"));
+        let left = self.part_studios(|tab| {
+            !matches!(tab.state, "saved" | "skipped" | "failed") && !self.free.contains(&tab.id)
+        });
         let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
         let low_since = limit.low_since.unwrap_or(u64::MAX);
         let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
