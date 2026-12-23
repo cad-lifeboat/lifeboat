@@ -1,6 +1,6 @@
 # Holding an export
 
-Another program on this computer can hold a running Onshape export of the CAD Lifeboat window. A backup or a test may want that. While it is held, CAD Lifeboat asks Onshape for nothing. The browser stays open and everything saved stays. After some hours without a request, Onshape may end the sign-in; the export then asks for a new one when it goes on. The page of the export shows the reason and, if there is one, the time.
+Another program on this computer can hold a running Onshape export of the CAD Lifeboat window. A backup or a test may want that. While it is held, CAD Lifeboat asks Onshape for nothing, except every 30 minutes whether you are still signed in. The browser stays open and everything saved stays. If Onshape ends the sign-in meanwhile, the page and a notification say so. The page of the export shows the reason and, if there is one, the time.
 
 Write `onshape-hold.json` into the app data folder of CAD Lifeboat (the folder that has `onshape-browser-profile` in it):
 

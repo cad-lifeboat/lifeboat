@@ -197,3 +197,65 @@ fn one_deleted_part_studio_is_named_and_the_export_goes_on() {
         .starts_with("1 failed: Onshape couldn't find"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// An account that is signed out from the second to the third hour, and when it was asked what.
+struct SignedOutForAnHour<'a>(&'a TestClock, Vec<(Duration, String)>);
+impl Transport for SignedOutForAnHour<'_> {
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        let hours = self.0.monotonic().as_secs_f64() / 3600.0;
+        self.1.push((self.0.monotonic(), path.to_owned()));
+        let out = (2.0..3.0).contains(&hours);
+        answer(
+            if out { 204 } else { 200 },
+            if out { "" } else { ME }.to_owned(),
+            None,
+        )
+        .unwrap()
+    }
+}
+
+/// Another program holds the export for six hours. Only the sign-in is looked after.
+#[test]
+fn a_hold_asks_for_nothing_but_the_sign_in_and_says_when_it_ended() {
+    let dir = tmp_dir("missing-hold");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hold = dir.join("hold.json");
+    std::fs::write(&hold, r#"{"reason":"A backup runs","until":21600000}"#).unwrap();
+    let clock = TestClock::new();
+    let mut account = SignedOutForAnHour(&clock, Vec::new());
+    let seen = RefCell::new(Vec::new());
+    let events = |event: Event| match event {
+        Event::SignInNeeded => seen.borrow_mut().push(("sign in", clock.monotonic())),
+        Event::Held { .. } => seen.borrow_mut().push(("held", clock.monotonic())),
+        _ => {}
+    };
+    let mut f = Fetcher::new(
+        &mut account,
+        &clock,
+        &events,
+        Arc::default(),
+        Duration::ZERO,
+    );
+    f.watch_sign_in = true;
+    f.hold_file = Some(hold);
+    f.text("GET", TAB, "", None).unwrap();
+    let hour = Duration::from_secs(3600);
+    let (last, before) = account.1.split_last().unwrap();
+    assert!(last.1 == TAB && last.0 >= 6 * hour, "{last:?}");
+    assert!(before.iter().all(|(_, path)| path == "/users/sessioninfo"));
+    // Every half hour, and every minute while signed out.
+    assert!((60..=75).contains(&before.len()), "{}", before.len());
+    let seen = seen.into_inner();
+    let kinds: Vec<_> = seen.iter().map(|(what, _)| *what).collect();
+    assert_eq!(kinds, ["held", "sign in", "held"]);
+    assert!(seen[1].1 >= 2 * hour && seen[1].1 <= 2 * hour + hour / 2);
+    assert!(seen[2].1 >= 3 * hour && seen[2].1 <= 3 * hour + hour / 30);
+    std::fs::remove_dir_all(dir).unwrap();
+}
