@@ -813,6 +813,18 @@ test('other workspaces are off at first, offered only with all documents, and se
   assert.equal(a.el('o-workspaces-field').hidden, true);
 });
 
+test('drawing formats and named versions are under More options, and show what goes on', async () => {
+  const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+  const more = html.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
+  for (const text of ['Drawings as', 'Also save named versions']) assert.ok(more.includes('<label class="field">' + text), text);
+  const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, drawingFormats: 'pdf,dxf', versions: 'all' };
+  const a = app(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-drawing-formats').value, 'pdf,dxf');
+  assert.equal(a.el('o-versions').value, 'all');
+});
+
 test('named versions are off at first and sent only when chosen', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });

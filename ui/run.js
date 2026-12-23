@@ -606,6 +606,8 @@ async function resumeUnfinished(tries = 60) {
   $('o-address').value = [request.address].join(''); // Empty when there is none.
   const versions = request.versions;
   $('o-versions').value = versions || '';
+  const formats = request.drawingFormats;
+  $('o-drawing-formats').value = formats || 'pdf';
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');
