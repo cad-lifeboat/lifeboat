@@ -283,6 +283,7 @@ impl Limits {
                         .zip(learned)
                         .map(|(since, length)| (since + length) * 1000),
                     learned_seconds: learned,
+                    last_wait: kind.waits.last().copied(),
                 })
             })
             .collect()

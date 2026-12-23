@@ -265,7 +265,7 @@ fn five_days(shapes_first: bool) {
     );
     let known: Vec<_> = views
         .iter()
-        .filter(|(h, v)| *h < 70.0 && v.eta.is_some_and(|eta| !eta.rough))
+        .filter(|(h, v)| *h < 70.0 && v.eta.is_some_and(|eta| shapes_first || !eta.rough))
         .collect();
     let (hour, view) = known[known.len() / 2];
     let eta = view.eta.unwrap();

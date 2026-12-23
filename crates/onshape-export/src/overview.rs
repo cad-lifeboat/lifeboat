@@ -169,6 +169,9 @@ pub struct Limit {
     /// How long it takes to come back, once two waits agree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learned_seconds: Option<u64>,
+    /// The last break took more than the first and at most the second number of seconds.
+    #[serde(skip)]
+    pub last_wait: Option<(u64, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -729,22 +732,24 @@ impl<'a> Report<'a> {
     }
 
     /// The time for the histories from Onshape's limit, while the length of its breaks is not
-    /// learned: between [`BREAK_AT_LEAST`], or as long as this one takes already, and a day.
+    /// learned: as long as the only one so far, or, in the first one, between [`BREAK_AT_LEAST`],
+    /// or as long as it takes already, and a day.
     fn rough(&self) -> Option<TimeLeft> {
         let limit = self.view.limits.iter().find(|l| l.kind == "features")?;
         let round = limit
             .highest
             .saturating_sub(crate::fetch::reserve(limit.highest));
         // A limit that was hardly used does not show how high it is.
-        if limit.highest < 20 || !limit.waiting && limit.learned_seconds.is_none() {
+        let measured = limit.learned_seconds.map(|s| (s, s)).or(limit.last_wait);
+        if limit.highest < 20 || !limit.waiting && measured.is_none() {
             return None;
         }
         let left = self.part_studios(|tab| !matches!(tab.state, "saved" | "skipped" | "failed"));
         let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
         let low_since = limit.low_since.unwrap_or(u64::MAX);
         let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
-        let (low, high) = match limit.learned_seconds {
-            Some(seconds) => (seconds as f64 / 3600.0, seconds as f64 / 3600.0),
+        let (low, high) = match measured {
+            Some((low, high)) => (low as f64 / 3600.0, high as f64 / 3600.0),
             None => (so_far.max(BREAK_AT_LEAST), so_far.max(24.0)),
         };
         (breaks > 0.0).then_some(TimeLeft {
@@ -1146,7 +1151,7 @@ mod tests {
             }
             r.looked(place);
         }
-        let limit = |waiting, learned_seconds| Limit {
+        let limit = |waiting, learned_seconds, last_wait| Limit {
             kind: "features",
             left: 10,
             highest: 100,
@@ -1154,13 +1159,14 @@ mod tests {
             low_since: waiting.then_some(0),
             back_at: None,
             learned_seconds,
+            last_wait,
         };
-        r.limits(vec![limit(false, None)]);
+        r.limits(vec![limit(false, None, None)]);
         r.wait("network", None, HOUR);
         r.wait("", None, HOUR);
         // Not low yet: nothing is known about a break.
         assert_eq!(r.view.eta, None);
-        r.limits(vec![limit(true, None)]);
+        r.limits(vec![limit(true, None, None)]);
         r.wait("onshape", None, HOUR);
         assert_eq!(r.view.wait.as_ref().unwrap().since, 0);
         // 200 Part Studios, 10 left now, 90 after each break: 3 breaks.
@@ -1169,7 +1175,19 @@ mod tests {
             (eta.low_hours, eta.high_hours, eta.rough),
             (15.0, 72.0, true)
         );
-        r.limits(vec![limit(true, Some(6 * 3600))]);
+        // One break was measured: the range is narrower, and stays rough.
+        r.limits(vec![limit(false, None, Some((7 * 3600, 8 * 3600)))]);
+        r.wait("onshape", None, HOUR);
+        let eta = r.view.eta.unwrap();
+        assert_eq!(
+            (eta.low_hours, eta.high_hours, eta.rough),
+            (21.0, 24.0, true)
+        );
+        r.limits(vec![limit(
+            true,
+            Some(6 * 3600),
+            Some((7 * 3600, 8 * 3600)),
+        )]);
         r.wait("onshape", None, HOUR);
         let eta = r.view.eta.unwrap();
         assert_eq!(

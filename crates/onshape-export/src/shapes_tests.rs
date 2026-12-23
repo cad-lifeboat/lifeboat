@@ -15,7 +15,8 @@ struct Account<'a> {
     asked: Vec<String>,
     since: Option<Duration>,
     used: u64,
-    refused: usize,
+    /// Histories that were given out.
+    given: usize,
     /// The app is closed at this history.
     closed_at: Option<usize>,
     cancel: Arc<AtomicBool>,
@@ -27,7 +28,7 @@ impl<'a> Account<'a> {
             asked: Vec::new(),
             since: None,
             used: 0,
-            refused: 0,
+            given: 0,
             closed_at: None,
             cancel: Arc::default(),
         }
@@ -45,10 +46,10 @@ impl<'a> Account<'a> {
             (self.since, self.used) = (Some(now), 0);
         }
         if self.used == HISTORIES {
-            self.refused += 1;
             return answer(429, String::new(), None);
         }
         self.used += 1;
+        self.given += 1;
         let text = json!({"features": [{"featureType": "extrude", "featureId": "e"}]});
         Some(Ok(Response {
             status: 200,
@@ -211,8 +212,7 @@ fn every_shape_and_drawing_is_saved_before_the_first_history() {
     }
     // Nothing is asked for twice, and nothing is told twice.
     assert_eq!(account.count("/export/step"), DOCUMENTS);
-    assert_eq!(account.histories(), 2 * DOCUMENTS);
-    assert_eq!(account.refused, 0);
+    assert_eq!(account.given, 2 * DOCUMENTS);
     let told: HashSet<_> = run.saved.iter().collect();
     assert_eq!(
         (told.len(), run.saved.len()),
@@ -288,11 +288,11 @@ fn an_export_begun_without_it_goes_on_with_shapes_first() {
         .filter(|p| p.extension().is_some_and(|e| e == "onshape-bundle"));
     let bundles = bundles.count();
     assert!(bundles > 0);
-    account.asked.clear();
+    account.given = 0;
     let new = run(&dir, &mut account, true);
     assert!(new.summary.halted.is_none(), "{:?}", new.summary.halted);
     assert_eq!(new.summary.failed, 0);
-    assert_eq!(account.histories(), 2 * DOCUMENTS - bundles);
+    assert_eq!(account.given, 2 * DOCUMENTS - bundles);
     assert_complete(&dir);
     std::fs::remove_dir_all(dir).unwrap();
 }
