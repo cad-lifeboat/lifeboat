@@ -267,6 +267,7 @@ fn main() {
             onshape::onshape_history,
             onshape::onshape_available,
             onshape::onshape_start,
+            onshape::onshape_folders,
             onshape::onshape_unfinished,
             onshape::onshape_forget_unfinished,
             onshape::onshape_stop,

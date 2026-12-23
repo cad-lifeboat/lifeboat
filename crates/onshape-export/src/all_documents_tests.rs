@@ -1020,3 +1020,83 @@ fn an_export_of_links_never_asks_about_other_workspaces() {
     assert_eq!(account.count(|p| p.ends_with("/workspaces")), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Exports with the choice stored for the output folder.
+fn run_sorted(folder: &Path, account: &mut Account, choice: Folders) -> Run {
+    let mut opts = options(folder);
+    opts.folders = choice;
+    run_options(&opts, account, Arc::new(AtomicBool::new(false)), &|| true)
+}
+
+#[test]
+fn files_are_sorted_into_onshape_and_document_folders_once() {
+    let row = folder(4);
+    let folder = tests::dir();
+    let account = || {
+        Account::new(vec![page(
+            vec![
+                document(1),
+                row.clone(),
+                with(document(3), "name", json!("Doc 1")),
+            ],
+            None,
+        )])
+        .folder(4, vec![page(vec![document(2)], None)])
+    };
+    let files = [
+        folder.join("Doc 1").join("Part Studio.onshape-bundle"),
+        folder.join("Doc 1 (2)").join("Part Studio.onshape-bundle"),
+        folder
+            .join("Folder 4")
+            .join("Doc 2")
+            .join("Part Studio.onshape-bundle"),
+    ];
+    let mut first = account();
+    let run = run_sorted(&folder, &mut first, Folders::Stored);
+    assert_eq!(run.outcome(), (3, 0, 0));
+    for file in &files {
+        assert!(file.is_file(), "{}", file.display());
+    }
+    // Without the progress file, the bundles are found in their folders again.
+    std::fs::remove_file(folder.join("state")).unwrap();
+    for _ in 0..2 {
+        let mut again = account();
+        let run = run_sorted(&folder, &mut again, Folders::Stored);
+        assert_eq!(run.outcome(), (0, 3, 0));
+        assert_eq!(again.count(|p| p.ends_with("/features")), 0);
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn saved_files_never_move_when_folders_are_switched_on() {
+    let folder = tests::dir();
+    let account = |documents: Vec<Value>| Account::new(vec![page(documents, None)]);
+    let flat = folder.join("Doc 1 - Part Studio.onshape-bundle");
+    let run = run_sorted(
+        &folder,
+        &mut account(vec![document(1)]),
+        Folders::Chosen(false),
+    );
+    assert_eq!(run.outcome(), (1, 0, 0));
+    assert!(flat.is_file());
+    let both = || vec![document(1), document(2)];
+    let run = run_sorted(&folder, &mut account(both()), Folders::Chosen(true));
+    assert_eq!(run.outcome(), (1, 1, 0));
+    assert!(flat.is_file());
+    assert!(folder
+        .join("Doc 2")
+        .join("Part Studio.onshape-bundle")
+        .is_file());
+    // A skipped document gets no folder, and a renamed one keeps its files where they are.
+    assert!(!folder.join("Doc 1").exists());
+    let renamed = vec![document(1), with(document(2), "name", json!("New name"))];
+    let run = run_sorted(&folder, &mut account(renamed), Folders::Stored);
+    assert_eq!(run.outcome(), (0, 2, 0));
+    assert!(!folder.join("New name").exists());
+    assert!(folder
+        .join("Doc 2")
+        .join("Part Studio.onshape-bundle")
+        .is_file());
+    std::fs::remove_dir_all(folder).unwrap();
+}

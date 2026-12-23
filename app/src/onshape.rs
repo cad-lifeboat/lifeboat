@@ -126,6 +126,7 @@ impl Exporter for Library {
         options.save_step = request.step;
         options.save_drawings = request.drawings;
         options.all_workspaces = request.all_workspaces;
+        options.folders = request.folders.into();
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
@@ -382,6 +383,12 @@ pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>)
     }
 }
 
+/// Whether an export into this folder sorts its files into folders, for the checkbox.
+#[tauri::command]
+pub fn onshape_folders(output_dir: String) -> bool {
+    onshape_export::sorts_into_folders(&PathBuf::from(output_dir))
+}
+
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces counts
 /// only with all_documents.
@@ -398,6 +405,7 @@ pub fn onshape_start(
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
     all_workspaces: Option<bool>,
+    folders: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -441,6 +449,7 @@ pub fn onshape_start(
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
         all_workspaces: all_documents && all_workspaces.unwrap_or(false),
+        folders,
     };
     state.history.lock().unwrap().start(Some(request.clone()));
     let unfinished = app.path().app_data_dir().ok();
@@ -833,6 +842,7 @@ mod tests {
             wait_for_allowance: true,
             all_documents: false,
             all_workspaces: false,
+            folders: None,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -989,6 +999,7 @@ mod tests {
             wait_for_allowance: true,
             all_documents: false,
             all_workspaces: false,
+            folders: None,
         };
         assert_eq!(
             started_event(&request),

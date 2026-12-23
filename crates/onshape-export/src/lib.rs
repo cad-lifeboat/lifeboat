@@ -19,6 +19,7 @@ mod documents;
 mod drawing;
 mod fetch;
 mod files;
+mod folders;
 mod limits;
 mod links;
 mod name_key;
@@ -36,6 +37,7 @@ pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, Wi
 pub use documents::not_opened_text;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
+pub use folders::{sorts_into_folders, Folders};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
@@ -160,6 +162,7 @@ pub fn output_folder(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+#[derive(Clone)]
 pub struct Options {
     pub profile_dir: PathBuf,
     pub out_dir: PathBuf,
@@ -192,6 +195,10 @@ pub struct Options {
     /// a link names its workspace. Costs one more request for each document, and two more for each
     /// workspace found, beside what its tabs need.
     pub all_workspaces: bool,
+    /// Sort the files into folders: one for each document, inside its Onshape folders.
+    pub folders: Folders,
+    /// `out_dir` is the folder of one document, so file names leave the document's name out.
+    own_folder: bool,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -212,6 +219,8 @@ impl Options {
             shapes_first: false,
             save_drawings: true,
             all_workspaces: false,
+            folders: Folders::Unused,
+            own_folder: false,
             browser_cleanup: None,
         }
     }
@@ -559,6 +568,8 @@ fn export_source(
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         save_drawings: opts.save_drawings,
         all_workspaces: opts.all_workspaces,
+        folders: opts.folders,
+        own_folder: false,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -566,6 +577,14 @@ fn export_source(
         .map_err(|_| "Could not open the chosen output folder.")?;
     let _state_lock = resume::lock(opts.state_file.as_deref())?;
     disk::check(&opts.out_dir, free_space, events, true)?;
+    // Before the run writes anything: a folder with saved files stays as it is.
+    let sorted = folders::sorted(opts.folders, &opts.out_dir, opts.state_file.as_deref());
+    let mut layout = folders::Layout::open(
+        opts.folders,
+        sorted,
+        &opts.out_dir,
+        opts.state_file.as_deref(),
+    )?;
     let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
     let report = std::cell::RefCell::new(overview::Report::new(clock));
     if opts.shapes_first {
@@ -664,11 +683,16 @@ fn export_source(
         if let Some(parent) = opts.state_file.as_deref().and_then(Path::parent) {
             cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
         }
+        let mut saved_in = layout.document_folders();
+        for folder in &saved_in {
+            cleanup_temps(folder).map_err(|_| "Could not clean up unfinished export files.")?;
+        }
+        saved_in.insert(0, opts.out_dir.clone());
         let mut state = resume::load(opts.state_file.as_deref())?;
         if let Some(text) = state.notice {
             events(Event::Step { text: text.into() });
         }
-        resume::recover(&opts.out_dir, &mut state);
+        resume::recover_all(&saved_in, &mut state);
         let mut empties = resume::Empties::load(opts.state_file.as_deref());
         let mut shapes = resume::Shapes::load(opts.state_file.as_deref());
         let mut told_histories = false;
@@ -688,7 +712,7 @@ fn export_source(
                 events(Event::Step {
                     text: "Reading the list of your documents…".into(),
                 });
-                let list = match documents::list_owned(&mut f, events) {
+                let mut list = match documents::list_owned(&mut f, events) {
                     Ok(list) => list,
                     Err(e) if e.starts_with(documents::LIST_CUT_OFF) => {
                         halt_code = HaltCode::ListIncomplete;
@@ -712,6 +736,7 @@ fn export_source(
                 }
                 f.check()?;
                 log.borrow().forget_failed_items();
+                layout.tree = std::mem::take(&mut list.tree);
                 for document in &list.documents {
                     report
                         .borrow_mut()
@@ -1341,9 +1366,13 @@ fn export_source(
                         };
                         let mut note =
                             |step: &resume::StepFile| shapes.add(row(Some(step.clone())));
-                        let result = bundle::save_shape(
-                            &mut f, &link, &mid, &name, workspace, &tab, opts, &mut note,
-                        );
+                        let result = layout
+                            .options(opts, &link.host, &link.document_id, &name)
+                            .and_then(|at| {
+                                bundle::save_shape(
+                                    &mut f, &link, &mid, &name, workspace, &tab, &at, &mut note,
+                                )
+                            });
                         let e = match result {
                             Ok(step) => {
                                 match &step {
@@ -1430,7 +1459,14 @@ fn export_source(
                 let mut counted = None;
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
                     found.settle(&link, eid, &listed_mid, Some(&mid));
-                    let stem = bundle::tab_file_stem(
+                    // The name follows the place the file is in, not the choice of this run.
+                    let in_folder = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .is_some_and(|record| {
+                            layout.holds(&link.host, &link.document_id, &record.path)
+                        });
+                    let stem = folders::stem(
+                        in_folder,
                         &name,
                         workspace,
                         tab["name"].as_str().unwrap_or("Part Studio"),
@@ -1529,17 +1565,20 @@ fn export_source(
                     let mut waited_for_limit = false;
                     let result = loop {
                         let waits = f.waits;
-                        let single = if tab["elementType"] == "ASSEMBLY" {
-                            Some(assembly::save(
-                                &mut f, &link, &mid, &name, workspace, &tab, opts,
-                            ))
-                        } else if drawing::is_drawing(&tab) {
-                            Some(
-                                drawing::save(&mut f, &link, &mid, &name, workspace, &tab, opts)
+                        // The folder is made only for a tab that is saved now.
+                        let place = layout.options(opts, &link.host, &link.document_id, &name);
+                        // Used only when the folder could be made: see the error below.
+                        let at: &Options = place.as_deref().unwrap_or(opts);
+                        let single = match &place {
+                            Err(e) => Some(Err(e.clone())),
+                            Ok(_) if tab["elementType"] == "ASSEMBLY" => Some(assembly::save(
+                                &mut f, &link, &mid, &name, workspace, &tab, at,
+                            )),
+                            Ok(_) if drawing::is_drawing(&tab) => Some(
+                                drawing::save(&mut f, &link, &mid, &name, workspace, &tab, at)
                                     .map(Some),
-                            )
-                        } else {
-                            None
+                            ),
+                            Ok(_) => None,
                         };
                         let result = if let Some(saved) = single {
                             // No file: an assembly with nothing in it.
@@ -1553,7 +1592,7 @@ fn export_source(
                                 Ok(Some((path, None, false, size)))
                             })
                         } else if uploaded {
-                            files::save(&mut f, &link, &mid, workspace, &tab, opts)
+                            files::save(&mut f, &link, &mid, workspace, &tab, at)
                                 .map(|(path, size)| Some((path, None, false, size)))
                         } else {
                             let shape = shapes
@@ -1566,7 +1605,7 @@ fn export_source(
                                 &name,
                                 workspace,
                                 &tab,
-                                opts,
+                                at,
                                 shape.as_ref(),
                             )
                             .map(Some)
@@ -1782,6 +1821,7 @@ fn export_source(
         }
         Ok(())
     })();
+    layout.tidy();
     summary.stopped = cancel.load(Ordering::Relaxed);
     if run.is_ok() && summary.halted.is_none() && !summary.stopped {
         report.borrow_mut().finish();

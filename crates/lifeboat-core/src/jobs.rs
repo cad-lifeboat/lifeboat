@@ -362,6 +362,7 @@ impl Job {
             wait_for_allowance: false,
             all_documents: false,
             all_workspaces: false,
+            folders: None,
         }
     }
 }
@@ -855,6 +856,9 @@ pub struct Request {
     /// Also the workspaces beside the default one of each document. Only with `all_documents`: a
     /// link names its workspace.
     pub all_workspaces: bool,
+    /// Sort the files into folders. None: what is stored for the output folder, or else folders
+    /// for a new one. A job makes no choice.
+    pub folders: Option<bool>,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

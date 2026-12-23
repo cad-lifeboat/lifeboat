@@ -91,6 +91,8 @@ pub(crate) struct DocumentList {
     pub(crate) trashed: usize,
     /// Every folder found, each once, in the order they are read.
     folders: Vec<Folder>,
+    /// The names of the folders and what is in them.
+    pub(crate) tree: folders::Tree,
     /// Folders Onshape would not list; documents in them may be missing.
     pub(crate) folders_not_opened: usize,
 }
@@ -111,6 +113,7 @@ impl DocumentList {
         self.not_owned = newer.not_owned;
         self.trashed = newer.trashed;
         self.folders = newer.folders;
+        self.tree.update(newer.tree);
         self.folders_not_opened = self.folders_not_opened.max(newer.folders_not_opened);
     }
 }
@@ -259,6 +262,7 @@ fn read_listing(
         if folder.is_some_and(|(id, _)| lists(&page, id)) {
             return Ok(Listing::NotTheFolder);
         }
+        list.tree.note(&page, folder.map(|(id, _)| id));
         let next = match (next_query(&page, LIST_HOST), folder) {
             // A next page that no longer names the folder is a page of another list.
             (Ok(Some(next)), Some((id, _))) if !names_folder(&next, id) => Err(BAD_NEXT),

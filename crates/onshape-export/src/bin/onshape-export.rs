@@ -66,7 +66,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--folders | --flat] [--all [--all-workspaces] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -89,6 +89,9 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 browser window again, and continues automatically.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
+--folders sorts the files into folders: one for each document, with --all inside your Onshape
+folders. --flat puts new files straight into DIR. Without either, DIR keeps its last choice; a new
+DIR gets folders, and one with saved files stays flat. Saved files never move.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -112,6 +115,8 @@ enum Command {
         all: bool,
         /// With `all`: also the workspaces beside the default one of each document.
         all_workspaces: bool,
+        /// `--folders` or `--flat`; without one, the output folder decides.
+        folders: Option<bool>,
         links: Vec<String>,
     },
 }
@@ -159,6 +164,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut all_workspaces = false;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
+    let mut folders = None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
         match arg.as_str() {
@@ -203,6 +209,11 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--no-step" => save_step = false,
             "--no-drawings" if !save_drawings => return Err("Pass --no-drawings only once.".into()),
             "--no-drawings" => save_drawings = false,
+            "--folders" | "--flat" if folders.is_some() => {
+                return Err("Pass --folders or --flat only once.".into())
+            }
+            "--folders" => folders = Some(true),
+            "--flat" => folders = Some(false),
             _ if a.starts_with('-') => return Err(format!("Unknown option: {a:?}. Use --help.")),
             _ => links.push(a),
         }
@@ -217,6 +228,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || wait_for_allowance
             || all
             || all_workspaces
+            || folders.is_some()
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -263,6 +275,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         wait_for_allowance,
         all,
         all_workspaces,
+        folders,
         links,
     })
 }
@@ -453,6 +466,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         wait_for_allowance,
         all,
         all_workspaces,
+        folders,
         links,
     } = command
     else {
@@ -475,6 +489,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.save_step = save_step;
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
+    opts.folders = folders.into();
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
@@ -978,6 +993,25 @@ mod tests {
         let error = args(&["--all-workspaces", "--out", "out", LINK]).unwrap_err();
         assert!(error.contains("only with --all"), "{error}");
         assert!(HELP.contains("--all-workspaces"));
+    }
+
+    #[test]
+    fn folders_follow_the_output_folder_unless_chosen() {
+        let folders = |values: &[&str]| match args(values).unwrap() {
+            Command::Export { folders, .. } => folders,
+            _ => panic!("export"),
+        };
+        assert_eq!(folders(&["--out", "out", LINK]), None);
+        assert_eq!(folders(&["--folders", "--out", "out", LINK]), Some(true));
+        assert_eq!(folders(&["--all", "--flat", "--out", "out"]), Some(false));
+        for bad in [
+            vec!["--folders", "--flat", "--out", "out", LINK],
+            vec!["--flat", "--flat", "--out", "out", LINK],
+            vec!["--verify", "out", "--folders"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--folders") && HELP.contains("--flat"));
     }
 
     #[test]

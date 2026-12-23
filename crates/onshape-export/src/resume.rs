@@ -614,13 +614,20 @@ fn valid_file(path: &Path, size: Option<u64>) -> bool {
             || bundle::valid_tail(path))
 }
 
+#[cfg(test)]
 pub(crate) fn recover(dir: &Path, state: &mut State) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    recover_all(&[dir.to_path_buf()], state);
+}
+
+/// Takes in complete bundles of these folders that the progress file does not name.
+pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
     // Loaded rows already passed size and tail validation. Recover only orphans;
     // lookup still validates the file before treating a tab as saved.
     let known: std::collections::HashSet<_> = state.iter().map(|r| r.path.clone()).collect();
+    let entries = folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle")

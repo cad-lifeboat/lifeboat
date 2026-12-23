@@ -162,6 +162,9 @@ A job that is canceled or fails keeps the files saved so far. Running the same j
 id, the same `output_dir`) carries on: unchanged items already saved are skipped (CAD Lifeboat
 keeps its place in `output_dir/.onshape-export-state.json`).
 
+In a new `output_dir`, the files are in one folder for each document (`output_dir/<document>/<tab>.<type>`). A folder
+with files from an earlier export stays as it was. Use the paths in `saved`, not a listing of `output_dir`.
+
 ## Canceling
 
 Create `<id>.cancel` (empty) in `onshape-jobs/`. CAD Lifeboat checks about every 500 ms and asks the exporter to stop. Scheduling, disk

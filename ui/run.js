@@ -577,9 +577,12 @@ async function resumeUnfinished(tries = 60) {
   $('o-links').value = request.links.join('\n');
   $('o-all').checked = !!request.allDocuments;
   $('o-workspaces').checked = !!request.allWorkspaces;
+  foldersChosen = request.folders === true || request.folders === false;
+  if (foldersChosen) $('o-folders').checked = request.folders;
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');
+  showFolders();
   await startOnshape(request);
   if (paused && onshapeRunning) {
     setPaused(true);

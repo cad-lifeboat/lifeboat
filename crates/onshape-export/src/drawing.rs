@@ -66,7 +66,7 @@ pub(crate) fn save(
     opts: &Options,
 ) -> Result<PathBuf, String> {
     let tab_name = tab["name"].as_str().unwrap_or("Drawing");
-    let stem = bundle::tab_file_stem(name, workspace, tab_name);
+    let stem = folders::stem(opts.own_folder, name, workspace, tab_name);
     let path = f.output_path(&opts.out_dir, &stem, "pdf")?;
     let mut pending =
         PendingFile::new(&path).map_err(|e| format!("Could not save the PDF file: {e}"))?;
