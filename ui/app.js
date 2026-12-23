@@ -610,6 +610,7 @@ function checkedRequest(r) {
     links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...extraFormats(r.drawingFormats),
+    ...(r.configurations === true ? { configurations: true } : {}),
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
@@ -806,6 +807,7 @@ function formRequest(all) {
     step: $('o-step').checked,
     drawings: $('o-drawings').checked,
     ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
+    ...($('o-step').checked && $('o-configurations').checked ? { configurations: true } : {}),
     slow: $('o-pace').value === 'slow',
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
@@ -947,11 +949,15 @@ function emptyText(n) {
   return n ? n + ' empty tab' + (n === 1 ? '' : 's') + ', nothing to save' : '';
 }
 
+function sameShapeText(n) {
+  return n ? 'Configurations of ' + n + ' tab' + (n === 1 ? '' : 's') + ' were not saved, because Onshape gave the same shape for all of them' : '';
+}
+
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed, notSaved, empty } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '');
+    const { saved, failed, skipped, renamed, notSaved, empty, sameShape } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
@@ -1086,7 +1092,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
       break;
     case 'overview':
       runView = ev;
@@ -1178,6 +1184,7 @@ const eventsReady = listen('onshape-event', payload => {
       drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...extraFormats(['pdf', history.request.drawing_dwg && 'dwg', history.request.drawing_dxf && 'dxf'].filter(Boolean).join(',')),
+      ...(history.request.configurations ? { configurations: true } : {}),
       ...(history.request.all_documents ? { allDocuments: true } : {}),
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
       ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),

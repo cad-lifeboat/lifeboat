@@ -1720,6 +1720,15 @@ test('empty tabs are counted apart, and not as failures', async () => {
   }
 });
 
+test('tabs whose configurations all looked like the default one are said at the end', () => {
+  for (const [same_shape_tabs, text] of [[1, 'Configurations of 1 tab were not saved'], [3, 'Configurations of 3 tabs were not saved']]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, same_shape_tabs }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes(text));
+  }
+});
+
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");
@@ -1761,6 +1770,24 @@ test('drawing formats beside PDF are sent, and restored, only when chosen', asyn
   });
   await restored.run('eventsReady');
   assert.equal(restored.run('lastRequest.drawingFormats'), 'pdf,dxf');
+});
+
+test('every configuration is sent only when chosen, with STEP files, and kept for a resume', async () => {
+  for (const [step, chosen, sent] of [[true, false, false], [true, true, true], [false, true, false]]) {
+    const requests = [];
+    const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+    a.el('o-folder').value = '/out';
+    a.el('o-links').value = 'https://a';
+    a.el('o-step').checked = step;
+    a.el('o-drawings').checked = true;
+    a.el('o-wait').checked = true;
+    a.el('o-configurations').checked = chosen;
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    assert.equal(requests[0].configurations === true, sent);
+    assert.equal(a.run(`checkedRequest(${JSON.stringify(requests[0])}).configurations === true`), sent);
+  }
 });
 
 test('all documents and drawings are sent together and restored together', async () => {
@@ -3438,7 +3465,7 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
-  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
+  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
 });
 
 // Start and Stop on the Fusion page. `fake` is what the app's side answers, changed by a test.

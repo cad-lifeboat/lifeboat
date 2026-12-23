@@ -60,6 +60,7 @@ fn own_names(opts: &Options) -> Vec<String> {
     let names = state.map(summary_page::names_file);
     let versions = state.map(named_versions::list_file);
     let beside = [
+        ".configurations",
         ".definitions",
         ".drawings",
         ".empty",
@@ -241,6 +242,7 @@ mod own_names_tests {
         let own = own_names(&opts);
         for suffix in [
             "",
+            ".configurations",
             ".definitions",
             ".documents",
             ".drawings",

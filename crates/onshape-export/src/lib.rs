@@ -15,6 +15,7 @@ mod assembly;
 mod browser;
 mod bundle;
 mod choose;
+mod configurations;
 mod definitions;
 mod disk;
 mod document_info;
@@ -174,6 +175,10 @@ pub enum Event {
         /// Tabs with nothing in them. No STEP file is saved for them. Absent when none.
         #[serde(skip_serializing_if = "is_zero")]
         empty_tabs: usize,
+        /// Tabs whose configurations all came back with the default shape, so none was saved.
+        /// Absent when none.
+        #[serde(skip_serializing_if = "is_zero")]
+        same_shape_tabs: usize,
     },
 }
 fn is_zero(n: &usize) -> bool {
@@ -233,6 +238,9 @@ pub struct Options {
     /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
     /// with `save_step` and `wait_for_allowance`.
     pub shapes_first: bool,
+    /// Also save one STEP file for each configuration of a Part Studio or assembly, at most 50 for
+    /// each tab. Each is one more translation. Only with `save_step`.
+    pub configurations: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
     pub save_drawings: bool,
     /// Formats to save each drawing in beside PDF, one more translation each. Only with
@@ -281,6 +289,7 @@ impl Options {
             assembly_definitions: false,
             part_properties: false,
             shapes_first: false,
+            configurations: false,
             save_drawings: true,
             drawing_formats: DrawingFormats::default(),
             all_workspaces: false,
@@ -314,6 +323,8 @@ pub struct Summary {
     pub not_saved: BTreeMap<String, usize>,
     /// Tabs with nothing in them. They are not counted as saved or as failed.
     pub empty_tabs: usize,
+    /// Tabs whose configurations all came back with the default shape, so none was saved.
+    pub same_shape_tabs: usize,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -370,8 +381,12 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
         0 => String::new(),
         tabs => format!("empty_tabs={tabs};"),
     };
+    let same_shape = match summary.same_shape_tabs {
+        0 => String::new(),
+        tabs => format!("same_shape_tabs={tabs};"),
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{same_shape}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -510,6 +525,7 @@ fn export_in_browser(
             folders_not_opened: 0,
             not_saved: BTreeMap::new(),
             empty_tabs: 0,
+            same_shape_tabs: 0,
         });
     }
     result
@@ -647,6 +663,7 @@ fn export_source(
         assembly_definitions: opts.assembly_definitions,
         part_properties: opts.part_properties,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
+        configurations: opts.configurations && opts.save_step,
         save_drawings: opts.save_drawings,
         drawing_formats: opts.drawing_formats,
         all_workspaces: opts.all_workspaces,
@@ -813,6 +830,8 @@ fn export_source(
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
         let mut versions = named_versions::Saver::new(opts);
+        let mut configured =
+            configurations::Configurations::load(opts.state_file.as_deref(), opts.configurations);
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1352,6 +1371,23 @@ fn export_source(
                     }
                     show(true);
                     continue;
+                } else if let Some(item) = configured.pop() {
+                    let mut lent = configurations::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        own_limits: &mut own_limits,
+                        same_shape_tabs: &mut summary.same_shape_tabs,
+                        host: &mut current_host,
+                        state: &state,
+                        shapes: &shapes,
+                    };
+                    configured.save(&mut lent, item)?;
+                    show(true);
+                    continue;
                 } else if versions.pending() {
                     disk::check(&opts.out_dir, free_space, events, false)?;
                     versions.step(&mut named_versions::Run {
@@ -1772,6 +1808,7 @@ fn export_source(
                         found.parts.push_back(item);
                     }
                     if result.is_ok() {
+                        configured.queue(&link, &mid, &name, &tab);
                         about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
                     }
                     report.borrow_mut().shape_done(
@@ -2205,6 +2242,9 @@ fn export_source(
                         tab: tab.clone(),
                     });
                 }
+                if counted.is_some() {
+                    configured.queue(&link, &mid, &name, &tab);
+                }
                 if counted.is_some() && drawing::is_drawing(&tab) {
                     // The other formats get the name of the PDF.
                     let pdf = state
@@ -2358,6 +2398,7 @@ fn export_source(
         folders_not_opened: summary.folders_not_opened,
         not_saved: summary.not_saved.clone(),
         empty_tabs: summary.empty_tabs,
+        same_shape_tabs: summary.same_shape_tabs,
     });
     Ok(summary)
 }
@@ -2716,7 +2757,10 @@ fn item_log(
         || matches!(result, "saved" | "shape" | "empty" | "skipped" | "renamed")
         || matches!(result, "definition" | "no definition" | "definition later")
         || matches!(result, "parts list" | "no parts list" | "parts list later")
-    {
+        || matches!(
+            result,
+            "configuration" | "same shape" | "no configuration" | "configuration later"
+        ) {
         result
     } else {
         "failed"
@@ -3072,6 +3116,8 @@ mod files_tests;
 
 #[cfg(test)]
 mod combined_tests;
+#[cfg(test)]
+mod configurations_tests;
 
 #[cfg(test)]
 mod waiting_tests;
