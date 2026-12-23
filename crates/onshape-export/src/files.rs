@@ -59,7 +59,16 @@ fn own_names(opts: &Options) -> Vec<String> {
     let documents = state.map(document_info::record_file);
     let names = state.map(summary_page::names_file);
     let versions = state.map(named_versions::list_file);
-    let beside = [".empty", ".folders", ".lock", ".recent", ".shapes"].map(|suffix| {
+    let beside = [
+        ".definitions",
+        ".drawings",
+        ".empty",
+        ".folders",
+        ".lock",
+        ".recent",
+        ".shapes",
+    ]
+    .map(|suffix| {
         state.map(|state| {
             let mut name = state.as_os_str().to_os_string();
             name.push(suffix);
@@ -231,7 +240,9 @@ mod own_names_tests {
         let own = own_names(&opts);
         for suffix in [
             "",
+            ".definitions",
             ".documents",
+            ".drawings",
             ".empty",
             ".folders",
             ".limits",
@@ -240,6 +251,7 @@ mod own_names_tests {
             ".recent",
             ".rename",
             ".shapes",
+            ".versions",
         ] {
             let name = name_key::key(&format!("state.json{suffix}"));
             assert!(own.contains(&name), "{suffix}");
