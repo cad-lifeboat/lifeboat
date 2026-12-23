@@ -297,7 +297,9 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
         rename_pending: plan.is_some(),
         ..Default::default()
     };
-    for file in listed(&rows)? {
+    let files = listed(&rows)?;
+    let mut seen: HashSet<_> = files.iter().map(|file| file.path.clone()).collect();
+    for file in files {
         report.checked += 1;
         let path = locate(file.path, plan.as_ref());
         match problem(&path, file.size, file.uploaded) {
