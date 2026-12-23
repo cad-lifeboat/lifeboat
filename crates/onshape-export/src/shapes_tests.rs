@@ -214,7 +214,10 @@ fn parasolid_follows_every_step_file_and_precedes_the_histories() {
             .map(|(at, _)| at)
             .collect::<Vec<_>>()
     };
-    let (steps, parasolid) = (at("/export/step"), at("/translations"));
+    let steps = at("/export/step");
+    // The drawings are translated too, to PDF.
+    let mut parasolid = at("/translations");
+    parasolid.retain(|&at| account.asked[at].starts_with("/partstudios/"));
     assert_eq!(parasolid.len(), DOCUMENTS);
     assert!(steps.iter().max() < parasolid.iter().min());
     assert!(parasolid.iter().max() < at("/features").iter().min());
