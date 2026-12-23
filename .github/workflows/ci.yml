@@ -72,6 +72,8 @@ jobs:
               export LIFEBOAT_TEST_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
               # Keep Chromium's temporary Unix socket paths below the platform limit.
               export TMPDIR=/tmp
+              # Nobody is there to answer macOS's question at the first start of a downloaded app.
+              sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app"
               ;;
             Windows)
               export LIFEBOAT_TEST_BROWSER="C:/Program Files/Google/Chrome/Application/chrome.exe"

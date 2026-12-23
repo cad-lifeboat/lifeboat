@@ -963,7 +963,12 @@ fn launch_executable_tracked(
             if let Some(cleanup) = &cleanup {
                 cleanup.state.lock().unwrap().process = None;
             }
-            return Err("The browser was not ready within 2 minutes. Close the browser window CAD Lifeboat opened, then try again.".into());
+            return Err(if cfg!(target_os = "macos") {
+                "The browser was not ready within 2 minutes. If your Mac asks whether to open it, click Open. Otherwise close the browser window CAD Lifeboat opened, then try again."
+            } else {
+                "The browser was not ready within 2 minutes. Close the browser window CAD Lifeboat opened, then try again."
+            }
+            .into());
         }
         thread::sleep(Duration::from_millis(200));
     }
