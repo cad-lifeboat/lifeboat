@@ -53,6 +53,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
   vm.runInContext(fs.readFileSync(__dirname + '/fusion-run.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/fusion-export.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/run.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/options.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/check.js', 'utf8'), context);
   return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
@@ -831,7 +832,7 @@ test('named versions are off at first and sent only when chosen', async () => {
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
   const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
   assert.match(html, /<select id="o-versions" aria-describedby="o-versions-hint">\s*<option value="" selected>None<\/option>/);
-  assert.match(html, /id="o-versions-hint" class="hint">[^<]*No feature histories of versions are saved: they use up Onshape’s slow limits/);
+  assert.match(html, /id="o-versions-hint" class="hint">[^<]*\(no feature histories\)/);
   const submit = async () => {
     a.el('o-form').submit({ preventDefault() {} });
     await new Promise(setImmediate);
@@ -1901,8 +1902,7 @@ test('the line about a wait shows the local date and time, for a job too', () =>
 });
 
 test('the wait hint says how to carry on after closing the app', () => {
-  assert.match(html, /Closing the app is safe\. An export that was running goes on when you open it again\./);
-  assert.match(html, /If the browser window closes, CAD Lifeboat opens it again\./);
+  assert.match(html, /id="o-wait-hint" class="hint">[^<]*even if you close the browser window, or close the app and open it again later/);
   assert.doesNotMatch(html, /same links/);
 });
 
@@ -3438,7 +3438,7 @@ test('company documents and another address are chosen only with all documents',
   const storage = new Map();
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; }, undefined, undefined, storage);
   assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents owned by my company or school that I can open/);
-  assert.match(html, /id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies\./);
+  assert.match(html, /id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies, /);
   assert.doesNotMatch(html, /id="o-company"[^>]*checked/);
   const submit = async () => {
     a.el('o-form').submit({ preventDefault() {} });
@@ -3492,11 +3492,104 @@ test('a backup of chosen documents does not say all documents', async () => {
 test('the start of an export shows few choices, and the rest is under More options, closed', () => {
   const form = html.match(/<form id="o-form"[\s\S]*?<\/form>/)[0];
   const more = form.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
-  assert.match(more, /<summary>More options<\/summary>/);
+  assert.match(more, /<summary>More options</);
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
-  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
+  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-versions', 'o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
+});
+
+test('More options holds four groups with plain headings, and every hint of the start page is one sentence', () => {
+  const more = html.match(/<details id="o-more" class="more">[\s\S]*?<\/details>/)[0];
+  assert.deepEqual([...more.matchAll(/<fieldset class="group">\s*<legend>([^<]+)<\/legend>/g)].map(m => m[1]),
+    ['Which documents', 'Which files', 'Folders', 'Pace and waiting']);
+  const start = html.slice(html.indexOf('<form id="o-form"'), html.indexOf('</form>'));
+  const hints = [...start.matchAll(/<(p|span)\b[^>]*class="hint"[^>]*>([^<]*)<\/\1>/g)].map(m => m[2]);
+  assert.ok(hints.length >= 12);
+  for (const hint of hints) {
+    assert.match(hint, /\.$/, hint);
+    assert.doesNotMatch(hint.replace(/\.x_t|\w+\.onshape\.com/g, ''), /[.!?]\s|[;]/, hint);
+    assert.doesNotMatch(hint, /allowance|translation|\bkinds?\b|tabs with a revision/, hint);
+  }
+});
+
+// The page as it opens: the fake elements do not read the HTML.
+function startForm(invoke, storage) {
+  const a = app(invoke, undefined, undefined, storage);
+  for (const id of ['o-step', 'o-drawings', 'o-wait', 'o-folders']) a.el(id).checked = true;
+  const changed = () => { a.el('o-more').change(); return a.el('o-more-changed').textContent; };
+  return { a, changed };
+}
+
+test('the closed More options names what differs from the default', () => {
+  const { a, changed } = startForm();
+  assert.equal(changed(), '');
+  a.el('o-versions').value = 'all';
+  assert.equal(changed(), ': 1 changed (named versions)');
+  a.el('o-pace').value = 'slow';
+  a.el('o-wait').checked = false;
+  a.el('o-folders').checked = false;
+  a.el('o-drawing-formats').value = 'pdf,dwg,dxf';
+  a.el('o-shape-formats').value = 'step,parasolid';
+  a.el('o-configurations').checked = true;
+  assert.equal(changed(), ': 7 changed (named versions, Parasolid, configurations, DWG and DXF, folders off, slower speed, no carrying on)');
+  // What does not apply is not counted.
+  a.el('o-step').checked = false;
+  a.el('o-drawings').checked = false;
+  assert.equal(changed(), ': 6 changed (named versions, no STEP, no drawings, folders off, slower speed, no carrying on)');
+  // The count is part of the summary's name, so it is not announced a second time.
+  assert.match(html, /<summary>More options<span id="o-more-changed" class="changed"><\/span><\/summary>/);
+});
+
+test('options of all documents count only with all documents, and keep their values', () => {
+  const { a, changed } = startForm();
+  a.el('o-company').checked = true;
+  a.el('o-address').value = ' name.onshape.com ';
+  a.el('o-workspaces').checked = true;
+  assert.equal(changed(), '');
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (company documents, Onshape address, other workspaces)');
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-more-changed').textContent, '');
+  assert.equal(a.el('o-workspaces').checked, true);
+});
+
+test('an option that does not apply is hidden, not greyed out, and keeps its value', () => {
+  const { a, changed } = startForm();
+  a.el('o-shape-formats').value = 'step,parasolid';
+  a.el('o-drawing-formats').value = 'pdf,dxf';
+  a.el('o-configurations').checked = true;
+  for (const on of [false, true]) {
+    a.el('o-step').checked = on;
+    a.el('o-drawings').checked = on;
+    changed();
+    assert.equal(a.el('o-step-field').hidden, !on);
+    assert.equal(a.el('o-drawings-field').hidden, !on);
+    for (const id of ['o-shape-formats', 'o-drawing-formats', 'o-configurations']) assert.equal(a.el(id).disabled, false);
+  }
+  assert.equal(a.el('o-shape-formats').value, 'step,parasolid');
+  assert.equal(a.el('o-drawing-formats').value, 'pdf,dxf');
+  assert.equal(a.el('o-configurations').checked, true);
+});
+
+test('folders count as changed only when they differ from what the output folder has', async () => {
+  const { a, changed } = startForm(async cmd => cmd === 'onshape_folders' ? false : {});
+  a.el('o-folder').value = '/old';
+  await a.run('showFolders()');
+  assert.equal(changed(), '');
+  a.el('o-folders').checked = true;
+  a.el('o-folders').change();
+  assert.equal(changed(), ': 1 changed (folders on)');
+});
+
+test('a resumed export and a remembered speed are counted without a touch', async () => {
+  const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, allWorkspaces: true, versions: '3' };
+  const { a } = startForm(async cmd => cmd === 'onshape_unfinished' ? unfinished : {}, new Map([['onshape-pace', 'slow']]));
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (other workspaces, named versions, slower speed)');
 });
 
 // Start and Stop on the Fusion page. `fake` is what the app's side answers, changed by a test.

@@ -543,13 +543,7 @@ let lastRequest = null;
 let runFolder = null;
 $('o-pace').value = 'normal';
 $('o-drawing-formats').value = 'pdf';
-$('o-drawings').addEventListener('change', () => {
-  $('o-drawing-formats').disabled = !$('o-drawings').checked;
-});
 $('o-shape-formats').value = 'step';
-$('o-step').addEventListener('change', () => {
-  $('o-shape-formats').disabled = !$('o-step').checked;
-});
 $('o-wait').checked = true;
 try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
 $('o-wait').addEventListener('change', () => {
@@ -579,6 +573,7 @@ $('o-run-pace').addEventListener('change', async () => {
     if (request) request.slow = slow;
     message(text, 'Changed. It applies from the next request on.');
     $('o-pace').value = slow ? 'slow' : 'normal';
+    refreshOptions();
     try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {}
   } catch (e) {
     $('o-run-pace').value = slow ? 'normal' : 'slow';
@@ -753,6 +748,11 @@ function updateScope() {
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
+  refreshOptions();
+}
+// options.js loads after this script.
+function refreshOptions() {
+  if (typeof updateOptions === 'function') updateOptions();
 }
 $('o-all').addEventListener('change', () => {
   message($('o-message'), '');
@@ -761,6 +761,7 @@ $('o-all').addEventListener('change', () => {
 
 // The checkbox shows what the output folder had last, and is sent only once the person changed it.
 let foldersChosen = false;
+let foldersShown = true;
 $('o-folders').checked = true;
 $('o-folders').addEventListener('change', () => { foldersChosen = true; });
 async function showFolders() {
@@ -768,7 +769,10 @@ async function showFolders() {
   const outputDir = $('o-folder').value;
   try {
     const sorted = await invoke('onshape_folders', { outputDir });
-    if (!foldersChosen && $('o-folder').value === outputDir) $('o-folders').checked = sorted !== false;
+    if (!foldersChosen && $('o-folder').value === outputDir) {
+      $('o-folders').checked = foldersShown = sorted !== false;
+      refreshOptions();
+    }
   } catch (_) {
     // The export decides by the folder then, as long as nothing was chosen.
   }

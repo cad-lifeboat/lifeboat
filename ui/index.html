@@ -196,71 +196,88 @@
           <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
           <button id="o-pick" type="button">Choose documents</button>
         </div>
-        <p id="o-all-hint" class="hint" hidden>Saves everything your account owns. No links are needed, and after Start there is nothing more to click. The shapes come first. Onshape allows only so many history requests at a time, so a large account can take several days. Company documents and other workspaces (branches) are left out unless you check their boxes under More options.</p>
+        <p id="o-all-hint" class="hint" hidden>Saves every document you own, which can take several days for a large account, while company documents as well as other workspaces (branches) are left out unless you check their boxes under More options.</p>
         <label id="o-links-field" class="field">
           <span class="label">Document links</span>
           <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-          <span id="o-links-hint" class="hint">Paste one or more Onshape document links. Open a document in Onshape and copy the address bar. CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in it.</span>
+          <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape, and CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in them.</span>
         </label>
         <details id="o-more" class="more">
-          <summary>More options</summary>
-          <div id="o-company-field" hidden>
-            <label class="check"><input id="o-company" type="checkbox" aria-describedby="o-company-hint"> Also documents owned by my company or school that I can open</label>
-            <p id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies. Documents other people share with you from their own accounts stay left out.</p>
-            <label class="field">
-              <span class="label">Onshape address</span>
-              <input id="o-address" type="text" aria-describedby="o-address-hint" autocomplete="off" spellcheck="false" placeholder="cad.onshape.com">
-              <span id="o-address-hint" class="hint">Leave empty for cad.onshape.com. If your company or school signs in at its own address, type it, like name.onshape.com.</span>
+          <summary>More options<span id="o-more-changed" class="changed"></span></summary>
+          <fieldset class="group">
+            <legend>Which documents</legend>
+            <div id="o-company-field" hidden>
+              <label class="check"><input id="o-company" type="checkbox" aria-describedby="o-company-hint"> Also documents owned by my company or school that I can open</label>
+              <p id="o-company-hint" class="hint">Ask your company first if you are not sure you may keep copies, because this adds their documents (not those shared from other people’s own accounts) and the time to save them.</p>
+              <label class="field">
+                <span class="label">Onshape address</span>
+                <input id="o-address" type="text" aria-describedby="o-address-hint" autocomplete="off" spellcheck="false" placeholder="cad.onshape.com">
+                <span id="o-address-hint" class="hint">Type your company’s or school’s own address, like name.onshape.com, only if you sign in there, and otherwise leave this empty for cad.onshape.com.</span>
+              </label>
+            </div>
+            <div id="o-workspaces-field" hidden>
+              <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
+              <p id="o-workspaces-hint" class="hint">Takes longer and counts against Onshape’s limits, but you also get the other workspaces (branches) of each document, saved after all the default ones.</p>
+            </div>
+            <label class="field">Also save named versions
+              <select id="o-versions" aria-describedby="o-versions-hint">
+                <option value="" selected>None</option>
+                <option value="3">The last 3 of each document</option>
+                <option value="all">All of them</option>
+              </select>
             </label>
-          </div>
-          <div id="o-workspaces-field" hidden>
-            <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces of each document</label>
-            <p id="o-workspaces-hint" class="hint">Takes longer and counts against Onshape’s limits: once for each document, again for each other workspace (branch), and for every tab of a workspace with changes of its own. They come after the default workspace of every document, and their names are in the file names. A workspace at a version that is already saved is not downloaded again.</p>
-          </div>
-          <label class="field">Export speed
-            <select id="o-pace">
-              <option value="normal" selected>Normal (one request every 2 seconds)</option>
-              <option value="slow">Slower, for very large exports (one every 6 seconds)</option>
-            </select>
-          </label>
-          <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
-          <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list. Closing the app is safe. An export that was running goes on when you open it again.</p>
-          <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
-          <label class="field">Shapes as
-            <select id="o-shape-formats" aria-describedby="o-shape-formats-hint">
-              <option value="step" selected>STEP</option>
-              <option value="step,parasolid">STEP and Parasolid</option>
-            </select>
-          </label>
-          <p id="o-shape-formats-hint" class="hint">Parasolid (.x_t) is the form Onshape keeps shapes in, and many design programs read it. It is one more translation for each Part Studio and assembly, from your daily allowance. A shape already saved as STEP gets only the Parasolid file.</p>
-          <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Also save every configuration</label>
-          <p id="o-configurations-hint" class="hint">One more STEP file for each size or variant of a Part Studio or assembly, from the lists and checkboxes of its configuration, at most 50 for each tab. Number and text inputs stay at their defaults. Each file is one more translation, from your daily allowance. A file is kept only when its shape differs from the ones already saved. Configurations are saved as STEP only, also with Parasolid chosen.</p>
-          <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
-          <label class="field">Drawings as
-            <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">
-              <option value="pdf" selected>PDF</option>
-              <option value="pdf,dwg">PDF and DWG</option>
-              <option value="pdf,dxf">PDF and DXF</option>
-              <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
-            </select>
-          </label>
-          <p id="o-drawing-formats-hint" class="hint">DWG and DXF are for working on a drawing further. Each extra format is one more translation per drawing, from your daily allowance. A drawing already saved as PDF gets only the missing formats.</p>
-          <label class="field">Also save named versions
-            <select id="o-versions" aria-describedby="o-versions-hint">
-              <option value="" selected>None</option>
-              <option value="3">The last 3 of each document</option>
-              <option value="all">All of them</option>
-            </select>
-          </label>
-          <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, studios, and uploaded files of your named versions, after everything as it is now. No feature histories of versions are saved: they use up Onshape’s slow limits. The extra files take longer and count against Onshape’s limits.</p>
-          <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
-          <p id="o-folders-hint" class="hint">One folder for each document. With all documents you own, these are inside folders like yours in Onshape. Off for a folder that already has saved files; if you turn it on, only new files go into folders. Saved files never move.</p>
+            <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, studios, and uploaded files (no feature histories) of your named versions after everything else, at the cost of more time within Onshape’s limits.</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>Which files</legend>
+            <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+            <div id="o-step-field">
+              <label class="field">Shapes as
+                <select id="o-shape-formats" aria-describedby="o-shape-formats-hint">
+                  <option value="step" selected>STEP</option>
+                  <option value="step,parasolid">STEP and Parasolid</option>
+                </select>
+              </label>
+              <p id="o-shape-formats-hint" class="hint">Parasolid (.x_t) files are read by many design programs, and each one takes one more conversion from Onshape’s daily limit.</p>
+              <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Also save every configuration</label>
+              <p id="o-configurations-hint" class="hint">Saves one more STEP file (never Parasolid) for each different shape from the lists and checkboxes of a configuration, at most 50 for each tab, and each try takes one more conversion from Onshape’s daily limit.</p>
+            </div>
+            <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
+            <div id="o-drawings-field">
+              <label class="field">Drawings as
+                <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">
+                  <option value="pdf" selected>PDF</option>
+                  <option value="pdf,dwg">PDF and DWG</option>
+                  <option value="pdf,dxf">PDF and DXF</option>
+                  <option value="pdf,dwg,dxf">PDF, DWG, and DXF</option>
+                </select>
+              </label>
+              <p id="o-drawing-formats-hint" class="hint">DWG and DXF let you work on a drawing further, and each takes one more conversion for each drawing from Onshape’s daily limit.</p>
+            </div>
+          </fieldset>
+          <fieldset class="group">
+            <legend>Folders</legend>
+            <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
+            <p id="o-folders-hint" class="hint">Gives each document its own folder for new files, inside folders like yours in Onshape when you save all your documents, and never moves a saved file.</p>
+          </fieldset>
+          <fieldset class="group">
+            <legend>Pace and waiting</legend>
+            <label class="field">Export speed
+              <select id="o-pace">
+                <option value="normal" selected>Normal (one request every 2 seconds)</option>
+                <option value="slow">Slower, for very large exports (one every 6 seconds)</option>
+              </select>
+            </label>
+            <label class="check"><input id="o-wait" type="checkbox" checked aria-describedby="o-wait-hint"> Carry on by itself when Onshape allows it again</label>
+            <p id="o-wait-hint" class="hint">Waits when Onshape says to and then goes on, even if you close the browser window, or close the app and open it again later, which can take days for a large account.</p>
+            <p class="hint">The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p>
+          </fieldset>
         </details>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
         </div>
-        <p class="hint">CAD Lifeboat opens Chrome or Edge in a window of its own. Sign in to Onshape there the first time; your password goes only to Onshape.</p>
+        <p class="hint">Sign in to Onshape in the Chrome or Edge window that CAD Lifeboat opens, and your password goes only to Onshape.</p>
       </form>
 
       <div id="o-docs" class="panel" role="region" aria-labelledby="o-docs-title" hidden>
@@ -407,7 +424,7 @@
 
       <div id="c-panel" class="panel">
         <h3 id="c-title">Check a saved backup</h3>
-        <p class="hint">Looks at every saved file of a backup folder on this computer: that it is there, has its size, and opens. No sign-in is needed, and nothing is changed.</p>
+        <p class="hint">Checks, with no sign-in and no changes, that every saved file of a backup folder on this computer is there, has its size, and opens.</p>
         <p id="c-folder" class="hint folder-full" hidden></p>
         <div class="actions">
           <button id="c-choose" type="button" aria-describedby="c-title">Choose a folder…</button>
@@ -427,6 +444,7 @@
     </section>
   </main>
   <script src="app.js"></script>
+  <script src="options.js"></script>
   <script src="fusion-run.js"></script>
   <script src="fusion-export.js"></script>
   <script src="run.js"></script>
