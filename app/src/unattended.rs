@@ -10,7 +10,7 @@ const FILE: &str = "running-export.json";
 const NAME: &str = "io.github.cad-lifeboat.lifeboat.resume";
 
 /// Every choice of a started export, under the names the window starts one with.
-fn record(request: &Request) -> Value {
+pub fn record(request: &Request) -> Value {
     let mut record = json!({
         "links": request.documents,
         "outputDir": request.output_dir,
