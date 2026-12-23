@@ -6,8 +6,9 @@ CAD Lifeboat is a small desktop app for macOS, Windows, and Linux. It has two bu
 
 - **Fusion**: puts the [Fusion Bulk Export](https://github.com/cad-lifeboat/fusion-bulk-export)
   add-in into Fusion (or updates it), checked against its published checksum. Then it shows the
-  one step you do in Fusion yourself, and tells you when the add-in is on. The export itself runs
-  inside Fusion. While it runs, the page shows in one view what Fusion reports about it.
+  one step you do in Fusion yourself, and tells you when the add-in is on. You can start an export
+  from the page and stop it after the current design. The export itself runs inside Fusion. While it
+  runs, the page shows in one view what Fusion reports about it.
 - **Onshape**: saves your Onshape Part Studios, assemblies, drawings, and uploaded files. It uses Chrome or Edge, with no API key.
   Sign in in the browser window CAD Lifeboat opens, including through your company’s single sign-on
   if needed.
@@ -43,8 +44,12 @@ and how to update the Fusion add-in separately.
 **Fusion.** Click **Fusion**, then **Install** (or **Update to <version>**). Then, in Fusion: press
 **Shift+S**, find **FusionBulkExport**, check **Run on Startup**, and switch **Run** on.
 After an update, quit Fusion and open it again if asked.
-CAD Lifeboat confirms when the add-in is on. To export, open the **Utilities** tab
-in Fusion and click **Fusion Bulk Export**.
+CAD Lifeboat confirms when the add-in is on. Choose a folder under **Export from here** and click
+**Start export**. You cannot use Fusion while it exports, and Fusion must stay signed in. Click
+**Stop after this design** to stop. Start again with the same folder to carry on. You can close
+CAD Lifeboat: the export goes on in Fusion, and the Fusion page finds it again. Only an export
+started here has the Stop button. You can still export from Fusion itself: open the **Utilities**
+tab and click **Fusion Bulk Export**.
 
 - CAD Lifeboat installs the newest release of the add-in that it knows how to work with. Without an
   internet connection it installs the copy built into it. The Fusion page explains that GitHub

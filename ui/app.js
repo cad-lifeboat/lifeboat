@@ -7,6 +7,8 @@ const commandLabels = {
   fusion_status: 'Checking Fusion installation and updates',
   fusion_job_progress: 'Reading Fusion export progress', fusion_result: 'Reading Fusion export results',
   fusion_install: 'Installing Fusion Bulk Export', fusion_agent: 'Checking Fusion connection',
+  fusion_export_start: 'Asking Fusion to export', fusion_export_current: 'Looking for your Fusion export',
+  fusion_export_stop: 'Asking Fusion to stop',
   fusion_open_output: 'Opening Fusion output', fusion_failures: 'Reading what was not saved', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
@@ -152,12 +154,17 @@ let fusionWatch = null;
 let fusionBusy = false;
 let fusionAgent = null;
 let fusionReady = false;
+// The export started here that has not ended: {waiting, stopping}.
+let fusionMine = null;
+function fusionReadMine(current) {
+  fusionMine = typeof current?.waiting === 'boolean' ? current : null;
+}
 
 // At most one highlighted button: what a person most likely wants next. Copy and Back never are.
 // When a button that has the focus disappears, the focus moves to the first one still there.
 function fusionActions() {
-  const next = [$('f-install'), $('f-open-report'), $('f-open-folder')];
-  const actions = [...next, $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
+  const next = [$('f-install'), $('f-open-report'), $('f-open-folder'), $('f-start')];
+  const actions = [...next, $('f-choose'), $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
   const visible = element => !element.hidden && !element.closest?.('[hidden]');
   const primary = next.find(visible);
   for (const element of next) element.classList.toggle('primary', element === primary);
@@ -171,6 +178,7 @@ async function fusionOpen() {
   $('fusion-unsupported').hidden = true;
   $('fusion-main').hidden = false;
   $('f-done').hidden = true;
+  $('f-export').hidden = true;
   $('f-progress').hidden = true;
   message($('f-message'), '');
   $('f-installed').textContent = 'Checking…';
@@ -196,7 +204,9 @@ async function fusionOpen() {
   }
   renderFusionJob(await invoke('fusion_job_progress').catch(() => null));
   renderFusionResult(await invoke('fusion_result').catch(() => null));
+  fusionReadMine(await invoke('fusion_export_current').catch(() => null));
   fusionAddinVersion = status.installed?.version;
+  $('f-export').hidden = !(status.installed || status.agent.state === 'running');
   fusionStopWatching();
   fusionWatch = setInterval(pollFusion, 3000);
   const inst = status.installed;
@@ -267,6 +277,7 @@ $('f-install').addEventListener('click', async () => {
     button.hidden = true;
     fusionActions();
     fusionAddinVersion = done.version;
+    $('f-export').hidden = false;
     $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
     const panel = $('f-done');
     panel.textContent = '';
@@ -309,6 +320,8 @@ function showSteps(agent, restart) {
 
 async function pollFusion(restart = false) {
   try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+  // Before the progress and the result: an export that has just ended has its result by then.
+  try { fusionReadMine(await invoke('fusion_export_current')); } catch (_) { /* keep waiting */ }
   try { renderFusionJob(await invoke('fusion_job_progress')); } catch (_) { /* keep waiting */ }
   try { renderFusionResult(await invoke('fusion_result')); } catch (_) { /* keep waiting */ }
   fusionRun();
@@ -371,7 +384,7 @@ function renderAgent(agent, restart) {
   live.classList.toggle('on', on);
   live.classList.toggle('waiting', !on);
   live.querySelector('.live-text').textContent = on
-    ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
+    ? 'The add-in is on in Fusion. To export, click Start export on this page, or open the Utilities tab in Fusion and click Fusion Bulk Export (the orange cube).'
     : 'Waiting for Fusion. Follow the steps above to start the add-in.';
   renderFusionNext(restart);
 }

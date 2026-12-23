@@ -131,6 +131,8 @@ pub struct JobProgress {
     pub updated: Option<String>,
     pub started: Option<String>,
     pub step: Option<JobStep>,
+    /// CAD Lifeboat asked for this export (fusion_export.rs).
+    pub mine: bool,
 }
 
 /// Only known step codes and a recent timestamp leave the reader.
@@ -206,6 +208,7 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
                     .filter(|s| parse_utc(s).is_some())
                     .map(str::to_owned),
                 step: None,
+                mine: false,
             },
         ));
     }
@@ -217,10 +220,12 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
             .and_then(|n| n.to_str())
             .and_then(|n| n.strip_suffix(".status.json"))
         {
-            progress.step = crate::jobs::read_job(&path.with_file_name(format!("{id}.json")))
-                .ok()
-                .and_then(|job| job["output_dir"].as_str().map(PathBuf::from))
-                .and_then(|output| read_job_step(&output));
+            if let Ok(job) = crate::jobs::read_job(&path.with_file_name(format!("{id}.json"))) {
+                progress.mine = crate::fusion_export::is_ours(&job);
+                progress.step = job["output_dir"]
+                    .as_str()
+                    .and_then(|output| read_job_step(Path::new(output)));
+            }
         }
         progress
     })

@@ -51,6 +51,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/fusion-run.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/fusion-export.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/run.js', 'utf8'), context);
   vm.runInContext(fs.readFileSync(__dirname + '/check.js', 'utf8'), context);
   return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
@@ -1265,20 +1266,23 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
   const report = 'f-open-report';
   const folder = 'f-open-folder';
   const ready = { installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } };
+  // The buttons of the start panel, shown once an add-in is in Fusion.
+  const own = ['f-choose', 'f-start'];
+  const start = 'f-start';
   const rows = [
     { name: 'Fusion missing on this platform', status: { supported: false }, buttons: [back], primary: null },
     { name: 'add-in missing', status: {}, buttons: [back, copy, install], primary: install },
-    { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install], primary: install },
-    { name: 'newer', status: { installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy], primary: null },
+    { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install, ...own], primary: install },
+    { name: 'newer', status: { installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy, ...own], primary: start },
     { name: 'running export', status: { ...ready, agent: { state: 'running', busy: 'job' } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, 'fv-copy'], primary: null },
-    { name: 'not started', status: { ...ready, agent: { state: 'not_running' } }, setup: true, buttons: [back, copy], primary: null },
+    { name: 'not started', status: { ...ready, agent: { state: 'not_running' } }, setup: true, buttons: [back, copy, ...own], primary: start },
     ...['button', 'job'].map(busy => ({ name: 'busy with ' + busy, status: { ...ready, agent: { state: 'running', busy } }, live: /Wait for the export to finish/, setup: false, buttons: [back, 'fv-copy'], primary: null })),
-    { name: 'finished with failures', status: ready, result: { state: 'done', counts: { failed: 2 }, report_available: true, folder_available: true }, guidance: /finished with failures.*Export again to retry/s, buttons: [back, copy, report, folder], primary: report },
-    { name: 'stopped for memory', status: ready, result: { state: 'failed', stopped_code: 'memory', report_available: true }, guidance: /Restart Fusion/, buttons: [back, copy, report], primary: report },
-    { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
-    { name: 'done with report', status: ready, result: { state: 'done', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
-    { name: 'done without report', status: ready, result: { state: 'done', folder_available: true }, buttons: [back, copy, folder], primary: folder },
-    { name: 'job file damaged', status: ready, damaged: true, buttons: [back, copy], primary: null },
+    { name: 'finished with failures', status: ready, result: { state: 'done', counts: { failed: 2 }, report_available: true, folder_available: true }, guidance: /finished with failures.*Export again to retry/s, buttons: [back, copy, report, folder, ...own], primary: report },
+    { name: 'stopped for memory', status: ready, result: { state: 'failed', stopped_code: 'memory', report_available: true }, guidance: /Restart Fusion/, buttons: [back, copy, report, ...own], primary: report },
+    { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder, ...own], primary: report },
+    { name: 'done with report', status: ready, result: { state: 'done', report_available: true, folder_available: true }, buttons: [back, copy, report, folder, ...own], primary: report },
+    { name: 'done without report', status: ready, result: { state: 'done', folder_available: true }, buttons: [back, copy, folder, ...own], primary: folder },
+    { name: 'job file damaged', status: ready, damaged: true, buttons: [back, copy, ...own], primary: start },
   ];
   for (const row of rows) await t.test(row.name, async () => {
     let status = fusionStatus(row.status);
@@ -1303,7 +1307,8 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       const panel = id.startsWith('fv-') ? 'f-view' : 'fusion-main';
-      a.el(id).closest = () => a.el('fusion').hidden || a.el(panel).hidden ? {} : null;
+      const inExport = ['f-choose', 'f-start'].includes(id);
+      a.el(id).closest = () => a.el('fusion').hidden || a.el(panel).hidden || inExport && a.el('f-export').hidden ? {} : null;
     }
     a.el('f-view').hidden = true;
     const visible = id => !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
@@ -1614,7 +1619,7 @@ test('Fusion call line follows the optional agent field for every call kind', as
 test('every screen has a heading focus target and buttons in reading order', () => {
   const expected = {
     home: ['go-fusion', 'go-onshape'],
-    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'fv-report', 'fv-folder', 'fv-back', 'fv-copy'],
+    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'f-choose', 'f-start', 'fv-report', 'fv-folder', 'fv-back', 'fv-stop', 'fv-copy'],
     onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
@@ -3434,4 +3439,122 @@ test('the start of an export shows few choices, and the rest is under More optio
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
   assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
+});
+
+// Start and Stop on the Fusion page. `fake` is what the app's side answers, changed by a test.
+async function startPage(over = {}, storage = new Map([['fusion-folder', '/exports']])) {
+  const fake = {
+    status: fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent: { state: 'running', version: '1.2.0', busy: null } }),
+    agent: { state: 'running', version: '1.2.0', busy: null }, current: null, job: null, result: null,
+    refuse: null, withdrawn: false, calls: [], ...over,
+  };
+  const a = app(async (cmd, args) => {
+    fake.calls.push([cmd, args]);
+    if (cmd === 'fusion_status') return fake.status;
+    if (cmd === 'fusion_agent') return fake.agent;
+    if (cmd === 'fusion_export_current') return fake.current;
+    if (cmd === 'fusion_job_progress') return fake.job;
+    if (cmd === 'fusion_result') return fake.result;
+    if (cmd === 'fusion_export_start') {
+      if (fake.refuse) throw fake.refuse;
+      fake.current = { waiting: true, stopping: false };
+    }
+    if (cmd === 'fusion_export_stop') return { withdrawn: fake.withdrawn };
+    if (cmd === 'choose_folder') return '/elsewhere';
+    return {};
+  }, undefined, undefined, storage);
+  // The test page starts with every part shown.
+  a.el('f-view').hidden = true;
+  a.run("show('fusion')");
+  await new Promise(setImmediate);
+  return { a, fake, storage, poll: () => a.run('pollFusion()'), sent: name => fake.calls.filter(call => call[0] === name) };
+}
+const mineRunning = { waiting: false, stopping: false };
+const busyWithJob = { state: 'running', version: '1.2.0', busy: 'job' };
+const progress = mine => ({ done: 2, total: 5, failed: 0, mine, updated: new Date().toISOString(), started: new Date().toISOString(), step: null });
+
+test('Start export sends the remembered folder and the wide view follows the export to its failures', async () => {
+  const { a, fake, poll, sent } = await startPage();
+  assert.equal(a.el('f-export').hidden, false);
+  assert.equal(a.el('f-folder').value, '/exports');
+  assert.match(html, /cannot use Fusion while it exports, and Fusion must stay signed in/);
+  await a.el('f-start').click();
+  assert.deepEqual(plain(sent('fusion_export_start')), [['fusion_export_start', { outputDir: '/exports' }]]);
+  assert.equal(a.el('f-view').hidden, false);
+  assert.equal(a.el('fv-headline').textContent, 'Waiting for Fusion to start the export');
+  assert.equal(a.el('fv-stop').textContent, 'Cancel the export');
+  Object.assign(fake, { agent: busyWithJob, current: mineRunning, job: progress(true) });
+  await poll();
+  assert.equal(a.el('fv-headline').textContent, 'Fusion is exporting');
+  assert.match(a.el('fv-why').textContent, /You started this export here/);
+  assert.equal(a.el('fv-stop').hidden, false);
+  assert.equal(a.el('fv-stop').textContent, 'Stop after this design');
+  assert.equal(a.el('fv-count').textContent, '2 of 5 items done');
+  assert.match(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
+  Object.assign(fake, { agent: { state: 'running', version: '1.2.0', busy: null }, current: null, job: null,
+    result: { state: 'done', finished: new Date(Date.now() + 1000).toISOString(), counts: { failed: 1 }, report_available: true } });
+  await poll();
+  assert.equal(a.el('fv-headline').textContent, 'The export finished with failures.');
+  assert.equal(a.el('fv-stop').hidden, true);
+  assert.equal(a.el('fv-report').hidden, false);
+});
+
+test('an export that fails before any progress still shows why', async () => {
+  const { a, fake, poll } = await startPage();
+  await a.el('f-start').click();
+  Object.assign(fake, { current: null, result: { state: 'failed', reason: 'folder_busy', finished: new Date().toISOString() } });
+  await poll();
+  assert.equal(a.el('fv-headline').textContent, 'Another export is using the output folder.');
+});
+
+test('a refused start says what to do, and no folder starts nothing', async () => {
+  const refused = 'Update the add-in with the button on this page, quit Fusion and open it again, then click Start export.';
+  let page = await startPage({ refuse: refused });
+  await page.a.el('f-start').click();
+  assert.equal(page.a.el('f-export-message').textContent, 'Error: ' + refused);
+  assert.equal(page.a.el('f-view').hidden, true);
+  assert.equal(page.a.el('f-start').disabled, false);
+  page = await startPage({}, new Map());
+  await page.a.el('f-start').click();
+  assert.match(page.a.el('f-export-message').textContent, /Choose a folder/);
+  assert.equal(page.sent('fusion_export_start').length, 0);
+  await page.a.el('f-choose').click();
+  assert.equal(page.a.el('f-folder').value, '/elsewhere');
+  assert.equal(page.storage.get('fusion-folder'), '/elsewhere');
+});
+
+test('after a restart the page finds its export again, and Stop stops after this design', async () => {
+  const { a, fake, poll, sent } = await startPage({ agent: busyWithJob, current: mineRunning, job: progress(true),
+    status: fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent: busyWithJob }) });
+  assert.equal(a.el('f-view').hidden, false);
+  assert.equal(a.el('fv-stop').hidden, false);
+  await a.el('fv-stop').click();
+  assert.equal(sent('fusion_export_stop').length, 1);
+  assert.equal(a.el('fv-stop').disabled, true);
+  assert.match(a.el('fv-why').textContent, /Stopping after this design/);
+  fake.current = { waiting: false, stopping: true };
+  await poll();
+  assert.equal(a.el('fv-stop').disabled, true);
+});
+
+test('canceling before Fusion takes the export goes back to setup', async () => {
+  const { a } = await startPage({ withdrawn: true });
+  await a.el('f-start').click();
+  await a.el('fv-stop').click();
+  assert.equal(a.el('f-view').hidden, true);
+  assert.equal(a.el('fusion-main').hidden, false);
+  assert.equal(a.el('f-export-message').textContent, 'The export was not started.');
+});
+
+test('exports of another program and of the button in Fusion get no Stop', async () => {
+  for (const [busy, job] of [['job', progress(false)], ['button', null]]) {
+    const agent = { state: 'running', version: '1.2.0', busy };
+    // Even with an export of our own still waiting behind it.
+    const current = { waiting: true, stopping: false };
+    const { a } = await startPage({ agent, current, job,
+      status: fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent }) });
+    assert.equal(a.el('fv-headline').textContent, 'Fusion is exporting');
+    assert.equal(a.el('fv-stop').hidden, true, busy);
+    assert.doesNotMatch(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
+  }
 });
