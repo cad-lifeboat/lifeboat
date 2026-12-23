@@ -1,7 +1,7 @@
 //! `--json` writes one JSON object per stdout line, tagged by `type` with snake_case
 //! event names. `paused.until` is UTC in `YYYY-MM-DDTHH:MM:SSZ` format, for example
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
-use onshape_export::{Choice, DrawingFormats, Event, Options};
+use onshape_export::{Choice, DrawingFormats, Event, NamedVersions, Options};
 use std::{
     collections::BTreeSet,
     io::{self, Write},
@@ -67,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings | --drawing-formats LIST] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings | --drawing-formats LIST] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -94,6 +94,9 @@ Exit codes: 0 done, 1 not everything was exported (a failed item, a folder that 
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
+--versions N|all also saves the named versions of each document, the newest N or all: their
+STEP files, drawings, and uploaded files, after everything current, and before the histories.
+No histories of versions are saved: they use up Onshape's slow limits.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
 --folders sorts the files into folders: one for each document, with --all inside your Onshape
@@ -133,6 +136,7 @@ enum Command {
         company_documents: bool,
         /// With `all`: the Onshape address of the list, when it is not cad.onshape.com.
         host: Option<String>,
+        named_versions: NamedVersions,
         links: Vec<String>,
     },
 }
@@ -185,6 +189,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut save_drawings = true;
     let mut folders = None;
     let mut drawing_formats = None;
+    let mut named_versions = NamedVersions::None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
         match arg.as_str() {
@@ -229,6 +234,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 {
                     return Err("Pass --drawing-formats only once.".into());
                 }
+            }
+            "--versions" if named_versions != NamedVersions::None => {
+                return Err("Pass --versions only once.".into())
+            }
+            "--versions" => {
+                named_versions = args
+                    .next()
+                    .and_then(|value| NamedVersions::parse(&value))
+                    .ok_or("--versions needs a number from 1, or all.")?;
             }
             "--wait-for-allowance" => wait_for_allowance = true,
             "--all" if all => return Err("Pass --all only once.".into()),
@@ -280,6 +294,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || folders.is_some()
             || company_documents
             || host.is_some()
+            || named_versions != NamedVersions::None
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -347,6 +362,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         folders,
         company_documents,
         host,
+        named_versions,
         links,
     })
 }
@@ -582,6 +598,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         folders,
         company_documents,
         host,
+        named_versions,
         links,
     } = command
     else {
@@ -614,6 +631,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.folders = folders.into();
     opts.company_documents = company_documents;
     opts.host = host;
+    opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
@@ -1066,6 +1084,31 @@ mod tests {
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn named_versions_are_opt_in() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export { named_versions, .. } => named_versions,
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--out", "out", LINK]), NamedVersions::None);
+        assert_eq!(
+            export(&["--versions", "3", "--out", "out", LINK]),
+            NamedVersions::Last(3)
+        );
+        assert_eq!(
+            export(&["--versions", "all", "--out", "out", LINK]),
+            NamedVersions::All
+        );
+        for bad in [
+            vec!["--out", "out", LINK, "--versions"],
+            vec!["--versions", "0", "--out", "out", LINK],
+            vec!["--versions", "all", "--versions", "1", "--out", "out", LINK],
+            vec!["--verify", "out", "--versions", "all"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--versions N|all"));
     }
     #[test]
     fn allowance_waiting_is_opt_in() {

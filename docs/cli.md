@@ -16,6 +16,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--flat` | Puts new files straight into `DIR`. |
 | `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
 | `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
+| `--versions N\|all` | Also saves the named versions of each document: the newest `N` of them, or all. See [Named versions](#named-versions). Off by default. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
@@ -84,6 +85,21 @@ workspace or tab: the default workspace is saved, and the others only with `--al
 is read as usual, so a document that is not in it (a shared or company document, or one in the trash) counts as failed
 and is named in `lifeboat-onshape-failed.txt`. Export such a document with its link. `listed` and the printed count
 still name all your documents.
+
+### Named versions
+
+`--versions 3` or `--versions all` also saves the versions you named. The automatic `Start` version is left out.
+
+- Saved of each version: the STEP files of its Part Studios and assemblies, its drawings as PDF, and its uploaded files.
+  No feature histories and no `.onshape-bundle` files: histories use up Onshape's slow limits.
+- They come after everything current of all documents, and before the histories. Newest version first.
+- The file names say which version they are from: `<document> - <version name> - <tab>`.
+- A tab that a version holds at a revision that is saved already is not downloaded again. So not every tab of a version
+  has a file named after it. `<state>.versions`, beside the state file, lists the tabs of each version, with their files.
+- It costs one request for each document in each run, one for each version that is new, and what its tabs need. A version
+  never changes, so a saved one is not asked about again.
+- `--no-step` and `--no-drawings` apply to versions too. A link to a version saves that version only.
+- After five refusals in a row for the same reason, the other versions are left out of that run, and the export goes on.
 
 ### Other workspaces
 

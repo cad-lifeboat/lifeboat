@@ -162,6 +162,11 @@ impl Exporter for Library {
         options.folders = request.folders.into();
         options.company_documents = request.company_documents;
         options.host = request.address.clone();
+        options.named_versions = request
+            .versions
+            .as_deref()
+            .and_then(onshape_export::NamedVersions::parse)
+            .unwrap_or_default();
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
@@ -512,6 +517,7 @@ pub fn onshape_start(
     folders: Option<bool>,
     company_documents: Option<bool>,
     address: Option<String>,
+    versions: Option<String>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -547,6 +553,7 @@ pub fn onshape_start(
         folders,
         company_documents: all_documents && company_documents.unwrap_or(false),
         address,
+        versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
     start_export(&app, request, quiet.unwrap_or(false), false)
 }
@@ -942,6 +949,7 @@ mod tests {
             folders: Some(true),
             company_documents: true,
             address: Some("acme.onshape.com".into()),
+            versions: None,
         };
         let window = window_request(&request);
         assert_eq!(window["skipDocuments"], json!(["left out"]));
@@ -1074,6 +1082,7 @@ mod tests {
             folders: None,
             company_documents: false,
             address: None,
+            versions: None,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -1237,6 +1246,7 @@ mod tests {
             folders: None,
             company_documents: false,
             address: None,
+            versions: None,
         };
         assert_eq!(
             started_event(&request),

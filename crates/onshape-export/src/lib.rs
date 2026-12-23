@@ -29,6 +29,7 @@ mod folders;
 mod limits;
 mod links;
 mod name_key;
+mod named_versions;
 pub mod overview;
 mod run_log;
 mod summary_page;
@@ -50,6 +51,7 @@ pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_RE
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
+pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
 pub use summary_page::find as summary_page_in;
@@ -240,6 +242,10 @@ pub struct Options {
     /// The Onshape address whose list [`export_all`] reads: `<name>.onshape.com`. None is
     /// cad.onshape.com.
     pub host: Option<String>,
+    /// Also save the STEP files, drawings, and uploaded files of named versions, after the current
+    /// state of all documents and before the histories. No histories of versions. Costs one request
+    /// for each document, one for each version that is new, and what its tabs need.
+    pub named_versions: NamedVersions,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,
 }
 impl Options {
@@ -268,6 +274,7 @@ impl Options {
             own_folder: false,
             company_documents: false,
             host: None,
+            named_versions: NamedVersions::None,
             browser_cleanup: None,
         }
     }
@@ -632,6 +639,7 @@ fn export_source(
         own_folder: false,
         company_documents: opts.company_documents,
         host: opts.host.clone(),
+        named_versions: opts.named_versions,
         browser_cleanup: opts.browser_cleanup.clone(),
     };
     let opts = &normalized;
@@ -785,6 +793,7 @@ fn export_source(
         let mut told_histories = false;
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
+        let mut versions = named_versions::Saver::new(opts);
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1190,6 +1199,7 @@ fn export_source(
                                 tabs: &tabs,
                             };
                             about.look(&mut f, &mut layout, &local, &seen, answer)?;
+                            versions.want(&link, &name);
                             let document = Document {
                                 link,
                                 mid,
@@ -1318,6 +1328,21 @@ fn export_source(
                             started,
                         )?;
                     }
+                    show(true);
+                    continue;
+                } else if versions.pending() {
+                    disk::check(&opts.out_dir, free_space, events, false)?;
+                    versions.step(&mut named_versions::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        summary: &mut summary,
+                        state: &mut state,
+                        shapes: &shapes,
+                        empties: &empties,
+                    })?;
                     show(true);
                     continue;
                 } else if let Some(item) = found.histories.pop_front() {
@@ -1517,7 +1542,9 @@ fn export_source(
                 let shown_name = shown_document(&name, workspace);
                 let listed_mid = mid.clone();
                 let without_file = summary.skipped + summary.renamed + summary.empty_tabs;
-                f.total_items = total.map(|total| total.saturating_sub(without_file));
+                // Files of named versions are saved ones too, beside the tabs found.
+                f.total_items =
+                    total.map(|total| total.saturating_sub(without_file) + versions.saved);
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 // Only a tab saved again after the check can be of another host.
@@ -1592,9 +1619,13 @@ fn export_source(
                         let result = layout
                             .options(opts, &link.host, &link.document_id, &name)
                             .and_then(|at| {
-                                bundle::save_shape(
-                                    &mut f, &link, &mid, &name, workspace, &tab, &at, &mut note,
-                                )
+                                let stem = folders::stem(
+                                    at.own_folder,
+                                    &name,
+                                    workspace,
+                                    tab["name"].as_str().unwrap_or("Part Studio"),
+                                );
+                                bundle::save_shape(&mut f, &link, &mid, &stem, &tab, &at, &mut note)
                             });
                         let e = match result {
                             Ok(step) => {
@@ -2887,6 +2918,8 @@ mod hosts_tests;
 mod document_info_tests;
 #[cfg(test)]
 mod empty_assembly_tests;
+#[cfg(test)]
+mod named_versions_tests;
 #[cfg(test)]
 mod together_tests;
 

@@ -369,6 +369,7 @@ impl Job {
             folders: None,
             company_documents: false,
             address: None,
+            versions: None,
         }
     }
 }
@@ -876,6 +877,9 @@ pub struct Request {
     pub company_documents: bool,
     /// The Onshape address of the list, when it is not cad.onshape.com. Only with `all_documents`.
     pub address: Option<String>,
+    /// Named versions to save too: a number for the newest ones, or "all". Only the window asks
+    /// for this.
+    pub versions: Option<String>,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

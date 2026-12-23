@@ -604,6 +604,7 @@ function checkedRequest(r) {
     ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
     ...(all && r.companyDocuments === true ? { companyDocuments: true } : {}),
     ...(all && typeof r.address === 'string' && r.address ? { address: r.address } : {}),
+    ...(['3', 'all'].includes(r.versions) ? { versions: r.versions } : {}),
   };
 }
 
@@ -722,6 +723,7 @@ $('o-all').checked = false;
 $('o-workspaces').checked = false;
 $('o-company').checked = false;
 $('o-address').value = '';
+$('o-versions').value = '';
 function updateScope() {
   $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
@@ -797,6 +799,7 @@ function formRequest(all) {
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
     ...(all && $('o-company').checked ? { companyDocuments: true } : {}),
     ...(all && $('o-address').value.trim() ? { address: $('o-address').value.trim() } : {}),
+    ...($('o-versions').value ? { versions: $('o-versions').value } : {}),
     ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
   };
 }
@@ -1169,6 +1172,7 @@ const eventsReady = listen('onshape-event', payload => {
       ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
       ...(history.request.all_documents && history.request.company_documents ? { companyDocuments: true } : {}),
       ...(history.request.all_documents && history.request.address ? { address: history.request.address } : {}),
+      ...(history.request.versions ? { versions: history.request.versions } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -1201,6 +1205,7 @@ $('o-again').addEventListener('click', () => {
   foldersChosen = false;
   $('o-company').checked = false;
   $('o-address').value = '';
+  $('o-versions').value = '';
   updateScope();
   runPanelShown = false;
   renderUnfinished();

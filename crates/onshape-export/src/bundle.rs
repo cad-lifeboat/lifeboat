@@ -336,14 +336,12 @@ fn measure(f: &Fetcher<'_>, file: &mut std::fs::File) -> Result<(u64, u32), Stri
 
 /// Saves only the STEP file of a Part Studio. None of its requests is of a kind that takes hours to
 /// come back, so all shapes of an account can be saved before the first history. `note` keeps where
-/// the file goes.
-#[allow(clippy::too_many_arguments)]
+/// the file goes. `stem`: the name of the file without its extension.
 pub(crate) fn save_shape(
     f: &mut Fetcher<'_>,
     link: &Link,
     mid: &str,
-    name: &str,
-    workspace: Option<&str>,
+    stem: &str,
     tab_row: &Value,
     opts: &Options,
     note: &mut dyn FnMut(&resume::StepFile) -> Result<(), String>,
@@ -378,14 +376,8 @@ pub(crate) fn save_shape(
     }
     let (size, crc32) = measure(f, pending.file())?;
     // A name stays taken, so one that fails above must not have one yet.
-    let stem = folders::stem(
-        opts.own_folder,
-        name,
-        workspace,
-        tab_row["name"].as_str().unwrap_or("Part Studio"),
-    );
     let path = f
-        .output_path(&opts.out_dir, &stem, "onshape-bundle")?
+        .output_path(&opts.out_dir, stem, "onshape-bundle")?
         .with_extension("step");
     let step = resume::StepFile { path, size, crc32 };
     // Noted first: a stop in between leaves a note without a file, which counts for nothing. A file

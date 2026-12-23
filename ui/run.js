@@ -604,6 +604,8 @@ async function resumeUnfinished(tries = 60) {
   if (foldersChosen) $('o-folders').checked = request.folders;
   $('o-company').checked = !!request.companyDocuments;
   $('o-address').value = [request.address].join(''); // Empty when there is none.
+  const versions = request.versions;
+  $('o-versions').value = versions || '';
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');

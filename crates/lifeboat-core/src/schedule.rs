@@ -194,6 +194,7 @@ impl Backup {
             folders: self.folders,
             company_documents: self.company_documents,
             address: self.address.clone(),
+            versions: None,
         }
     }
 
@@ -264,6 +265,7 @@ mod tests {
             folders: Some(false),
             company_documents: true,
             address: Some("acme.onshape.com".into()),
+            versions: None,
         }
     }
 

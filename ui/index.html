@@ -220,6 +220,14 @@
             </select>
           </label>
           <p id="o-drawing-formats-hint" class="hint">DWG and DXF are for working on a drawing further. Each extra format is one more translation per drawing, from your daily allowance. A drawing already saved as PDF gets only the missing formats.</p>
+          <label class="field">Also save named versions
+            <select id="o-versions" aria-describedby="o-versions-hint">
+              <option value="" selected>None</option>
+              <option value="3">The last 3 of each document</option>
+              <option value="all">All of them</option>
+            </select>
+          </label>
+          <p id="o-versions-hint" class="hint">Saves the STEP files, drawings, and uploaded files of your named versions, after everything as it is now. No feature histories of versions are saved: they use up Onshape’s slow limits. The extra files take longer and count against Onshape’s limits.</p>
           <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
           <p id="o-folders-hint" class="hint">One folder for each document. With all documents you own, these are inside folders like yours in Onshape. Off for a folder that already has saved files; if you turn it on, only new files go into folders. Saved files never move.</p>
         </details>

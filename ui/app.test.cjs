@@ -813,6 +813,51 @@ test('other workspaces are off at first, offered only with all documents, and se
   assert.equal(a.el('o-workspaces-field').hidden, true);
 });
 
+test('named versions are off at first and sent only when chosen', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+  assert.match(html, /<select id="o-versions" aria-describedby="o-versions-hint">\s*<option value="" selected>None<\/option>/);
+  assert.match(html, /id="o-versions-hint" class="hint">[^<]*No feature histories of versions are saved: they use up Onshape’s slow limits/);
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  a.el('o-folder').value = '/out';
+  a.el('o-links').value = 'https://a';
+  await submit();
+  assert.equal('versions' in requests[0], false);
+  for (const value of ['3', 'all']) {
+    a.el('o-versions').value = value;
+    await submit();
+    assert.equal(requests.at(-1).versions, value);
+  }
+  a.el('o-again').click();
+  assert.equal(a.el('o-versions').value, '');
+});
+
+test('Resume, a reload, and the stored request keep the choice of versions', async () => {
+  for (const versions of ['3', 'all', null]) {
+    const history = {
+      request: { documents: ['https://a'], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: false, versions },
+      events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+    };
+    const calls = [];
+    const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_history' ? history : {}; }, undefined, history);
+    await a.run('eventsReady');
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    a.el('o-resume').click();
+    await new Promise(setImmediate);
+    assert.equal(calls.find(c => c[0] === 'onshape_start')[1].versions, versions ?? undefined);
+  }
+  const a = app();
+  const stored = versions => plain(a.run(`checkedRequest(${JSON.stringify({ links: ['https://a'], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, versions })})`));
+  assert.equal(stored('3').versions, '3');
+  assert.equal(stored('all').versions, 'all');
+  assert.equal('versions' in stored(7), false);
+});
+
 test('Resume and a reload keep the choice of other workspaces', async () => {
   for (const all_workspaces of [true, false, undefined]) {
     const history = {
@@ -1339,7 +1384,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-all', 'o-workspaces', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
+      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-versions', 'o-all', 'o-workspaces', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
         : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('o-docs-') ? 'o-docs' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
@@ -3376,5 +3421,5 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.replace(more, '')), ['o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links', 'o-start']);
-  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-drawing-formats', 'o-folders']);
+  assert.deepEqual(ids(more), ['o-company', 'o-address', 'o-workspaces', 'o-pace', 'o-wait', 'o-step', 'o-drawings', 'o-drawing-formats', 'o-versions', 'o-folders']);
 });

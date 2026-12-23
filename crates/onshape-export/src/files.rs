@@ -26,6 +26,19 @@ fn file_name_in(workspace: &str, name: &str) -> (String, Option<String>) {
     // The end of the name is now that of the workspace, so look at it as at a file name.
     file_name(&stem)
 }
+/// The file of a named version: the names of the document and the version come first.
+pub(crate) fn version_file_name(
+    document: &str,
+    version: &str,
+    name: &str,
+) -> (String, Option<String>) {
+    let (stem, extension) = file_name(name);
+    let stem = bundle::joined_name([document, version, stem.as_str()]);
+    if extension.is_some() {
+        return (stem, extension);
+    }
+    file_name(&stem)
+}
 fn split_extension(name: &str) -> Option<(&str, &str)> {
     name.rsplit_once('.').filter(|(stem, extension)| {
         !stem.trim_matches(['.', ' ']).is_empty()
@@ -41,6 +54,7 @@ fn own_names(opts: &Options) -> Vec<String> {
     let limits = state.map(limits::file);
     let documents = state.map(document_info::record_file);
     let names = state.map(summary_page::names_file);
+    let versions = state.map(named_versions::list_file);
     let beside = [".empty", ".folders", ".lock", ".recent", ".shapes"].map(|suffix| {
         state.map(|state| {
             let mut name = state.as_os_str().to_os_string();
@@ -56,6 +70,7 @@ fn own_names(opts: &Options) -> Vec<String> {
         limits.as_deref(),
         documents.as_deref(),
         names.as_deref(),
+        versions.as_deref(),
     ]
     .into_iter()
     .chain(beside.iter().map(Option::as_deref))
@@ -73,17 +88,30 @@ pub(crate) fn save(
     tab: &Value,
     opts: &Options,
 ) -> Result<(PathBuf, u64), String> {
-    let eid = tab["id"].as_str().filter(|id| !id.is_empty()).ok_or(
-        "Onshape did not identify the uploaded file. Open it in Onshape to check that it loads, then try again.",
-    )?;
     let name = tab["name"].as_str().unwrap_or("file");
     let (stem, extension) = match workspace {
         Some(workspace) => file_name_in(workspace, name),
         None => file_name(name),
     };
+    save_as(f, link, mid, &stem, extension.as_deref(), tab, opts)
+}
+
+/// The same under a given file name.
+pub(crate) fn save_as(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+    stem: &str,
+    extension: Option<&str>,
+    tab: &Value,
+    opts: &Options,
+) -> Result<(PathBuf, u64), String> {
+    let eid = tab["id"].as_str().filter(|id| !id.is_empty()).ok_or(
+        "Onshape did not identify the uploaded file. Open it in Onshape to check that it loads, then try again.",
+    )?;
     let own = own_names(opts);
     let path = loop {
-        let path = f.output_file(&opts.out_dir, &stem, extension.as_deref())?;
+        let path = f.output_file(&opts.out_dir, stem, extension)?;
         let key = name_key::key(&path.file_name().unwrap_or_default().to_string_lossy());
         if !own.contains(&key) {
             break path;

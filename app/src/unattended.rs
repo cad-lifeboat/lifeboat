@@ -22,6 +22,7 @@ fn record(request: &Request) -> Value {
         "allWorkspaces": request.all_workspaces,
         "skipDocuments": request.skip_documents,
         "newestFirst": request.newest_first,
+        "versions": request.versions,
         "paused": false,
     });
     // Kept only when chosen: without a choice of folders, the output folder decides again.
@@ -330,6 +331,7 @@ mod tests {
             folders: Some(false),
             company_documents: false,
             address: None,
+            versions: Some("3".into()),
         };
         write(&dir, &record(&request));
         assert_eq!(
@@ -338,7 +340,7 @@ mod tests {
                 "drawings": false, "slow": true, "waitForAllowance": true,
                 "allDocuments": true, "allWorkspaces": true,
                 "skipDocuments": ["0123456789abcdef01234567"], "newestFirst": true,
-                "folders": false, "paused": false})
+                "folders": false, "versions": "3", "paused": false})
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
