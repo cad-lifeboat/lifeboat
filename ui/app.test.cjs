@@ -3593,7 +3593,7 @@ test('the form shows and counts every choice of a resumed export, and a remember
   for (const id of ['o-step', 'o-drawings', 'o-wait']) assert.equal(a.el(id).checked, false, id);
   assert.equal(a.el('o-more-changed').textContent, ': 6 changed (other workspaces, named versions, no STEP, no drawings, slower speed, no carrying on)');
 
-  const { changed } = startForm(async () => null, new Map([['onshape-pace', 'slow']]));
+  const { changed } = startForm(undefined, new Map([['onshape-pace', 'slow']]));
   assert.equal(changed(), ': 1 changed (slower speed)');
 });
 
