@@ -253,12 +253,12 @@ fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
     let run = run(&dir, &mut account, true);
     let s = &run.summary;
     assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
-    // The first refusal is taken for one of that Part Studio, the second for the account's.
+    // Those refused while the limit lasted are tried again before the first history.
     let history = account.asked.iter().position(|p| p.ends_with("/features"));
     let before = &account.asked[..history.unwrap()];
     let steps = before.iter().filter(|p| p.ends_with("/externaldata/step"));
-    assert_eq!(steps.count(), DOCUMENTS - 1);
-    assert!(account.count("/export/step") <= DOCUMENTS + 4);
+    assert_eq!(steps.count(), DOCUMENTS);
+    assert!(account.count("/export/step") <= 2 * DOCUMENTS);
     assert_complete(&dir);
     std::fs::remove_dir_all(dir).unwrap();
 }

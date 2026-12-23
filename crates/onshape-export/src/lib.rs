@@ -866,7 +866,7 @@ fn export_source(
                 // Each document's models and files are saved before the next document is looked
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
                 // allowance runs out, it was not spent on them.
-                let mut history = false;
+                let (mut history, mut second_try) = (false, false);
                 let item = if let Some(item) = found.models.pop_front() {
                     item
                 } else if let Some(look) = to_look.pop_front() {
@@ -1086,6 +1086,9 @@ fn export_source(
                 } else if let Some(item) = found.drawings.pop_front() {
                     item
                 } else if let Some(item) = found.workspace_drawings.pop_front() {
+                    item
+                } else if let Some(item) = found.failed_shapes.pop_front() {
+                    second_try = true;
                     item
                 } else if let Some(item) = found.histories.pop_front() {
                     history = true;
@@ -1397,7 +1400,9 @@ fn export_source(
                         refused_items.stops_run(&mut f, &e, &reason)?;
                         break Err(e);
                     };
-                    // One that failed is tried again with its history, which gives the reason then.
+                    // One that failed is tried again after all others, and then with its history,
+                    // which gives the reason.
+                    let again = result.is_err() && !second_try;
                     report.borrow_mut().shape_done(
                         place,
                         &shown_tab(&link, eid),
@@ -1413,7 +1418,12 @@ fn export_source(
                         name,
                         workspace,
                     };
-                    found.histories.push_back(Item { document, tab });
+                    let item = Item { document, tab };
+                    if again {
+                        found.failed_shapes.push_back(item);
+                    } else {
+                        found.histories.push_back(item);
+                    }
                     continue;
                 }
                 // How this tab was counted, when it has files.
@@ -1942,6 +1952,8 @@ struct Found {
     drawings: VecDeque<Item>,
     /// Drawings of workspaces beside the default ones: after all others.
     workspace_drawings: VecDeque<Item>,
+    /// Part Studios whose shape was not saved at the first try: before the first history.
+    failed_shapes: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
     /// Tabs to export, finished ones included.
