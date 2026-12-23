@@ -235,7 +235,7 @@
               </div>
               <div id="o-workspaces-field" hidden>
                 <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces (branches)</label>
-                <p id="o-workspaces-hint" class="hint">Saved last, and takes longer.</p>
+                <p id="o-workspaces-hint" class="hint">Saved after the default ones, and takes longer.</p>
               </div>
               <div class="pair"><label for="o-versions">Named versions</label>
                 <select id="o-versions" aria-describedby="o-versions-hint">
@@ -252,8 +252,8 @@
         <div id="o-files-card" class="panel form group o-card" role="group" aria-labelledby="o-files-title">
           <h3 id="o-files-title">Which files</h3>
           <p class="hint">Each extra format or configuration is one more conversion, which Onshape limits.</p>
-          <div class="pair"><label class="check"><input id="o-step" type="checkbox" aria-describedby="o-shape-formats-hint" checked> Shapes as</label>
-            <select id="o-shape-formats" aria-label="Shape files">
+          <div class="pair"><label class="check"><input id="o-step" type="checkbox" checked> <span id="o-step-name">Shapes as</span></label>
+            <select id="o-shape-formats" aria-label="Shapes as" aria-describedby="o-shape-formats-hint">
               <option value="step" selected>STEP</option>
               <option value="step,parasolid">STEP and Parasolid</option>
             </select></div>
@@ -262,8 +262,8 @@
             <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Every configuration</label>
             <details class="why"><summary><span id="o-configurations-hint" class="hint">One more STEP file for each different shape.</span></summary><p class="hint">Takes the lists and checkboxes of a configuration, at most 50 for each tab. These shapes are never saved as Parasolid.</p></details>
           </div>
-          <div class="pair"><label class="check"><input id="o-drawings" type="checkbox" aria-describedby="o-drawing-formats-hint" checked> Drawings as</label>
-            <select id="o-drawing-formats" aria-label="Drawing files">
+          <div class="pair"><label class="check"><input id="o-drawings" type="checkbox" checked> <span id="o-drawings-name">Drawings as</span></label>
+            <select id="o-drawing-formats" aria-label="Drawings as" aria-describedby="o-drawing-formats-hint">
               <option value="pdf" selected>PDF</option>
               <option value="pdf,dwg">PDF and DWG</option>
               <option value="pdf,dxf">PDF and DXF</option>
@@ -276,10 +276,11 @@
           <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
           <details class="why"><summary><span id="o-folders-hint" class="hint">Gives each document its own folder, and never moves a saved file.</span></summary><p class="hint">When you save all your documents, their folders go inside folders like yours in Onshape.</p></details>
           <div class="pair"><label for="o-pace">Speed</label>
-            <select id="o-pace">
+            <select id="o-pace" aria-describedby="o-pace-hint">
               <option value="normal" selected>Normal (every 2 seconds)</option>
               <option value="slow">Slower (every 6 seconds)</option>
             </select></div>
+          <p id="o-pace-hint" class="hint">The time between requests. Slower suits very large exports.</p>
           <label class="check"><input id="o-wait" type="checkbox" checked aria-describedby="o-wait-hint"> Carry on by itself when Onshape allows it again</label>
           <details class="why"><summary><span id="o-wait-hint" class="hint">Waits as long as Onshape says, for days if needed.</span></summary><p class="hint">Goes on even if you close the browser window, or close the app and open it again later. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p></details>
         </div>

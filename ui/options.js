@@ -25,8 +25,12 @@ function changedOptions() {
 }
 
 function updateOptions() {
-  $('o-step-field').hidden = $('o-shape-formats').hidden = !$('o-step').checked;
-  $('o-drawing-formats').hidden = !$('o-drawings').checked;
+  const step = $('o-step').checked, drawings = $('o-drawings').checked;
+  for (const id of ['o-step-field', 'o-shape-formats', 'o-shape-formats-hint']) $(id).hidden = !step;
+  for (const id of ['o-drawing-formats', 'o-drawing-formats-hint']) $(id).hidden = !drawings;
+  // Without the menu beside it, the name says what the checkbox saves.
+  $('o-step-name').textContent = step ? 'Shapes as' : 'Shapes as STEP files';
+  $('o-drawings-name').textContent = drawings ? 'Drawings as' : 'Drawings as PDF files';
   const names = changedOptions();
   $('o-more-changed').textContent = names.length ? ': ' + names.length + ' changed (' + names.join(', ') + ')' : '';
   showOwned();
@@ -63,7 +67,7 @@ function roughTime(documents) {
   const hours = documents * STUDIOS * STEP_SECONDS / 3600;
   const shapes = hours < 1 ? about(Math.max(5, Math.ceil(hours * 12) * 5), 'minute') : hours < 36 ? about(Math.round(hours), 'hour') : about(Math.round(hours / 24), 'day');
   const days = documents * STUDIOS / HISTORIES_A_DAY;
-  if (days <= 1) return 'roughly ' + shapes;
+  if (days <= 1) return $('o-step').checked ? 'roughly ' + shapes : 'less than an hour';
   const histories = about(Math.ceil(days), 'day') + ' for all feature histories';
   // Without carrying on after a break, the export ends at Onshape's limit.
   if (!$('o-wait').checked) return $('o-step').checked ? 'roughly ' + shapes + ' for all shapes' : 'more than one export, because Onshape asks for a break';
@@ -75,7 +79,7 @@ const listed = items => items.length > 2 ? items.slice(0, -1).join(', ') + ', an
 // The band at the top: what will be saved, how many documents, and roughly how long it takes.
 function showOwned() {
   const all = $('o-all').checked, request = formRequest(all);
-  const links = all ? 0 : request.links.filter(link => link.trim()).length;
+  const links = all ? 0 : new Set(request.links.map(link => link.trim()).filter(Boolean)).size;
   const formats = { 'pdf,dwg': 'PDF and DWG', 'pdf,dxf': 'PDF and DXF', 'pdf,dwg,dxf': 'PDF, DWG, and DXF' }[request.drawingFormats] || 'PDF';
   $('o-band-title').textContent = all ? 'Save all your documents' : 'Save documents by link';
   const files = ['feature histories', request.step && 'STEP files', request.step && request.shapeFormats && 'Parasolid files', request.drawings && 'drawings as ' + formats, 'studios', 'uploaded files'].filter(Boolean);
@@ -109,6 +113,9 @@ for (const id of ['o-more', 'o-files-card', 'o-pace-card']) {
   $(id).addEventListener('change', updateOptions);
   $(id).addEventListener('input', updateOptions);
 }
+
+// The other cards stand beside the first one while More options is open.
+$('o-more').addEventListener('toggle', () => $('page').classList.toggle('options-open', $('o-more').open));
 
 // While the options scroll by on a small window, the band shrinks to its title and Start (style.css).
 // The space it gives up stays below it, so that nothing on the page jumps.

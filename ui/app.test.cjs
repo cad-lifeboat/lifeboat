@@ -794,7 +794,7 @@ test('other workspaces are off at first, offered only with all documents, and se
     a.run("handleEvent({type:'ended', state:'done'})");
   };
   assert.match(html, /<div id="o-workspaces-field" hidden>\s*<label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces \(branches\)<\/label>/);
-  assert.match(html, /id="o-workspaces-hint" class="hint">Saved last, and takes longer\./);
+  assert.match(html, /id="o-workspaces-hint" class="hint">Saved after the default ones, and takes longer\./);
   assert.doesNotMatch(html, /id="o-workspaces"[^>]*checked/);
   assert.equal(a.el('o-workspaces').checked, false);
   a.el('o-folder').value = '/out';
@@ -822,8 +822,8 @@ test('other workspaces are off at first, offered only with all documents, and se
 test('drawing formats and named versions are under More options, and show what goes on', async () => {
   const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
   // One line each: the checkbox or the name, and its menu beside it.
-  assert.match(html, /<div class="pair"><label class="check"><input id="o-step"[^>]*> Shapes as<\/label>\s*<select id="o-shape-formats"/);
-  assert.match(html, /<div class="pair"><label class="check"><input id="o-drawings"[^>]*> Drawings as<\/label>\s*<select id="o-drawing-formats"/);
+  assert.match(html, /<div class="pair"><label class="check"><input id="o-step"[^>]*> <span id="o-step-name">Shapes as<\/span><\/label>\s*<select id="o-shape-formats"/);
+  assert.match(html, /<div class="pair"><label class="check"><input id="o-drawings"[^>]*> <span id="o-drawings-name">Drawings as<\/span><\/label>\s*<select id="o-drawing-formats"/);
   assert.match(html, /<div class="pair"><label for="o-versions">Named versions<\/label>\s*<select id="o-versions"/);
   const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, drawingFormats: 'pdf,dxf', versions: 'all' };
   const a = app(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
@@ -3013,7 +3013,7 @@ test('Choose documents lists without exporting, and Export leaves the unchecked 
   assert.deepEqual(p.rows().map(row => row.li.hidden), [true, false, false]);
   assert.equal(p.a.el('o-docs-uncheck').textContent, 'Uncheck shown');
   p.a.el('o-docs-uncheck').click();
-  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown. Takes roughly 5 minutes.');
+  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown. Takes less than an hour.');
   assert.equal(p.a.el('o-docs-export').textContent, 'Export 1 document');
 
   assert.equal(p.a.el('o-docs-newest-field').hidden, false);
@@ -3510,7 +3510,11 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-versions']);
   // The other cards stand beside the first one only while More options is open.
   const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
-  assert.match(css, /#o-form:has\(#o-more:not\(\[open\]\)\) \.o-card \{ display: none; \}/);
+  assert.match(css, /#page:not\(\.options-open\) \.o-card \{ display: none; \}/);
+  // Nested rules need a newer macOS than the app asks for.
+  const flat = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, '')
+    .replace(/@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g, '$1');
+  assert.equal(flat.match(/\{[^{}]*\{/), null);
   assert.equal(form.match(/<div id="o-(?:files|pace)-card" class="[^"]*\bo-card\b/g).length, 2);
   assert.deepEqual(ids(form.slice(card)), ['o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
 });
@@ -3589,6 +3593,8 @@ test('an option that does not apply is hidden, not greyed out, and keeps its val
     changed();
     assert.equal(a.el('o-step-field').hidden, !on);
     for (const id of ['o-shape-formats', 'o-drawing-formats']) assert.equal(a.el(id).hidden, !on);
+    assert.equal(a.el('o-step-name').textContent, on ? 'Shapes as' : 'Shapes as STEP files');
+    assert.equal(a.el('o-drawings-name').textContent, on ? 'Drawings as' : 'Drawings as PDF files');
     for (const id of ['o-shape-formats', 'o-drawing-formats', 'o-configurations']) assert.equal(a.el(id).disabled, false);
   }
   assert.equal(a.el('o-shape-formats').value, 'step,parasolid');
@@ -3799,9 +3805,27 @@ test('the band says what will be saved, and counts pasted links', () => {
   a.el('o-all').checked = false;
   a.el('o-all').change();
   assert.equal(a.el('o-count').textContent, 'No links yet');
-  a.el('o-links').value = 'https://a\n\nhttps://b';
+  a.el('o-links').value = 'https://a\n\nhttps://b\nhttps://a';
   a.el('o-links').input();
   assert.equal(a.el('o-count').textContent, '2 links');
+  // No STEP files, no time for them.
+  a.el('o-step').checked = false;
+  changed();
+  assert.equal(a.el('o-owned').textContent, 'Less than an hour.');
+});
+
+test('the band goes with the form: no Start above a running export or the list of documents', () => {
+  const { a } = startForm();
+  a.run("show('onshape')");
+  const wide = () => a.el('page').classList.contains('start-page');
+  a.run('showStart(true)');
+  assert.equal(a.el('o-band').hidden, false);
+  assert.equal(wide(), true);
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-form').hidden, true);
+  assert.equal(a.el('o-band').hidden, true);
+  assert.equal(wide(), false);
+  for (const file of ['app.js', 'choose.js', 'options.js']) assert.doesNotMatch(fs.readFileSync(__dirname + '/' + file, 'utf8'), /\$\('o-form'\)\.hidden = /);
 });
 
 test('the band shrinks while the options scroll by, and the page does not jump', () => {

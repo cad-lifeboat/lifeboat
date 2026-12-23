@@ -229,7 +229,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-now { display: grid; gap: 14px 24px; border-radius: 14px; padding: 16px 20px; background: var(--info-bg); border-left: 8px solid var(--navy); overflow-wrap: anywhere; }
 .r-now > div { min-width: 0; }
 .r-now p { margin: 0; }
-:is(#o-view, #f-view, #o-form) .r-now h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
+:is(#o-view, #f-view) .r-now h3, .r-now.o-band h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
 .r-now.is-waiting, .r-now.is-paused, .r-now.is-stopped, .r-now.some-failed, .r-now.is-sign_in { background: var(--warn-bg); border-color: var(--warn); }
 .r-now.is-sign_in { box-shadow: 0 0 0 2px var(--warn); }
 .r-now.is-finished:not(.some-failed) { background: var(--ok-bg); border-color: var(--ok); }
@@ -365,44 +365,38 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 #fv-counts { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
 #f-view #fv-failures { min-height: 90px; }
 
-/* The start page of Onshape: the band and the grid of a running export. The band with Start stays in sight. */
+/* The start page of Onshape: the band and the grid of a running export. The band with Start stays in sight.
+   The classes come from layoutPage() and options.js, so that older browser engines lay it out too. */
 .o-band { position: sticky; top: 0; z-index: 2; margin-bottom: 14px; }
-#onshape:has(#o-form[hidden]) .o-band { display: none; }
 .o-band .message { white-space: pre-line; }
 .o-band .message:not(:empty) { margin-bottom: 8px; }
-.o-grid, .o-grid #o-form { display: contents; }
-.o-grid:has(#o-form[hidden]) #o-form { display: none; }
-#o-form:has(#o-more:not([open])) .o-card { display: none; }
+.o-grid, .start-page #o-form { display: contents; }
+#page:not(.options-open) .o-card { display: none; }
 .o-first .more { margin: 0; }
 .o-first .more:not([open]) > summary { margin: 0; }
-main:has(#onshape:not([hidden]) #o-form:not([hidden])) {
-  max-width: none; padding: 14px 24px 12px;
-  .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
-  .screen-head h2 { margin: 0; font-size: 18px; }
-  .o-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-bottom: 14px; }
-  .o-grid > * { grid-column: 1 / -1; margin: 0; }
-  .fine { margin: 0; }
-  #c-panel { padding: 14px 16px; }
-  #c-panel h3 { font-size: 15px; }
-  #c-panel .actions { margin-bottom: 0; }
-  #c-panel .actions:not(:has(button:not([hidden]))), #c-panel .message:empty { display: none; }
-}
+.start-page { max-width: none; padding: 14px 24px 12px; }
+.start-page #onshape .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
+.start-page #onshape .screen-head h2 { margin: 0; font-size: 18px; }
+.start-page .o-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-bottom: 14px; }
+.start-page .o-grid > *, .start-page #o-form > * { grid-column: 1 / -1; margin: 0; }
+.start-page #onshape .fine { margin: 0; }
+.start-page #c-panel { padding: 14px 16px; }
+.start-page #c-panel h3 { font-size: 15px; }
+.start-page #c-panel .actions { margin-bottom: 0; }
+.start-page #c-panel .message:empty { display: none; }
 /* What gets the focus must not be under the band. */
-html:has(#onshape:not([hidden]) #o-form:not([hidden])) { scroll-padding-top: 160px; }
+.start-page .o-grid button, .start-page .o-grid input, .start-page .o-grid select, .start-page .o-grid textarea, .start-page .o-grid summary { scroll-margin-top: 170px; }
 @media (min-width: 640px) {
-  main:has(#onshape:not([hidden]) #o-form:not([hidden])) {
-    .o-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
-    .o-first { grid-column: 1 / -1; }
-    &:has(#o-more[open]) .o-first { grid-column: 1; grid-row: span 2; }
-  }
+  .start-page .o-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
+  .start-page.options-open #o-form > .o-first { grid-column: 1; grid-row: span 2; }
+  .start-page.options-open #o-form > .o-card { grid-column: 2; }
 }
 @media (min-width: 960px) {
-  main:has(#onshape:not([hidden]) #o-form:not([hidden])) {
-    .o-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-    .o-first { grid-column: span 2; }
-    #c-panel { grid-column: 3; }
-    &:has(#o-more[open]) :is(.o-first, #o-files-card) { grid-column: auto; grid-row: span 2; }
-  }
+  .start-page .o-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .start-page #o-form > .o-first { grid-column: span 2; }
+  .start-page .o-grid > #c-panel { grid-column: 3; }
+  .start-page.options-open #o-form > #o-files-card { grid-column: 2; grid-row: span 2; }
+  .start-page.options-open #o-form > #o-pace-card { grid-column: 3; }
 }
 /* On a smaller window the band keeps only what matters. */
 .o-narrow { display: none; }
@@ -419,12 +413,10 @@ html:has(#onshape:not([hidden]) #o-form:not([hidden])) { scroll-padding-top: 160
   #o-band-what { display: none; }
 }
 /* While the options scroll by, only the title and Start stay (shrinkBand in options.js). */
-@media (max-width: 959px), (max-height: 700px) {
-  .o-band.scrolled {
-    grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 0; padding: 8px 16px;
-    #o-band-title { font-size: 18px; margin: 0; }
-    :is(#o-band-what, .r-live, .hint) { display: none; }
-    .r-controls { grid-column: auto; max-width: 220px; }
-    .r-buttons { margin: 0; }
-  }
+@media (max-width: 959px), (max-height: 860px) {
+  .o-band.scrolled { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 0; padding: 8px 16px; }
+  .o-band.scrolled #o-band-title { font-size: 18px; margin: 0; }
+  .o-band.scrolled #o-band-what, .o-band.scrolled .r-live, .o-band.scrolled .hint { display: none; }
+  .o-band.scrolled .r-controls { grid-column: auto; max-width: 220px; }
+  .o-band.scrolled .r-buttons { margin: 0; }
 }

@@ -564,8 +564,15 @@ async function findOverview(path) {
   showRun();
 }
 
-// Only this page is wide.
+// The start page of Onshape: the form, and the band above it.
+function showStart(on) {
+  $('o-form').hidden = $('o-band').hidden = !on;
+  layoutPage();
+}
+
+// Only this page and the start page are wide.
 function layoutPage() {
+  $('page').classList.toggle('start-page', !$('onshape').hidden && !$('o-form').hidden);
   $('page').classList.toggle('run-page', !$('onshape').hidden && !$('o-view').hidden || !$('fusion').hidden && fusionViewShown());
   // A hidden list forgets where it was.
   followList();
