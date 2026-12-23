@@ -1375,9 +1375,6 @@ fn export_source(
                             name_failure(&mut log.borrow_mut(), events, names, reason);
                             return Err(if gone.is_some() { e } else { reason.to_owned() });
                         }
-                        if fetch::ends_run(&e) {
-                            return Err(e);
-                        }
                         // The same rules as for a whole tab below: one limit can be that of the
                         // item, a second one in a row is the account's.
                         if fetch::translation_limit(&e) {
@@ -1388,6 +1385,9 @@ fn export_source(
                             waited_for_limit = true;
                             f.wait_for_limit()?;
                             continue;
+                        }
+                        if fetch::ends_run(&e) {
+                            return Err(e);
                         }
                         let reason = refusal_reason(&tab, &e);
                         if refused_items.another_try(&e, &reason) {
