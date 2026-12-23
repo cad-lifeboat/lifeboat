@@ -562,7 +562,8 @@ impl Documents {
                 // Nothing new to say since we wrote it, also when the person has changed it.
                 Ok(_) if written == sha256 => return,
                 Ok(there) if digest(&there) == written => {
-                    if atomic_write(&path, &bytes).is_err() {
+                    f.expect(note_as(&host, &document, &sha256));
+                    if f.publish_over(&path, &bytes).is_err() {
                         return;
                     }
                     file = Some(name);
@@ -570,7 +571,8 @@ impl Documents {
                 // Written by us, but the run ended before that was noted.
                 Ok(there) if there == bytes => file = Some(name),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    file = write_new(&path, &bytes).then_some(name);
+                    f.expect(note_as(&host, &document, &sha256));
+                    file = write_new(f, &path, &bytes).then_some(name);
                 }
                 _ => {}
             }
@@ -589,7 +591,8 @@ impl Documents {
                 let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                     return;
                 };
-                if !write_new(&path, &bytes) {
+                f.expect(note_as(&host, &document, &sha256));
+                if !write_new(f, &path, &bytes) {
                     return;
                 }
                 if home.is_empty() {
@@ -605,7 +608,9 @@ impl Documents {
             file,
             sha256,
         });
-        let _ = resume::store(self.record.as_deref(), &self.rows);
+        if resume::store(self.record.as_deref(), &self.rows).is_ok() {
+            f.noted();
+        }
     }
 }
 
@@ -646,12 +651,20 @@ pub(crate) fn saved(state_file: &Path) -> BTreeMap<(String, String), String> {
         .collect()
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> bool {
+fn note_as(host: &str, document: &str, sha256: &str) -> arriving::Note {
+    arriving::Note::Document {
+        host: host.into(),
+        document: document.into(),
+        sha256: sha256.into(),
+    }
+}
+
+fn write_new(f: &mut Fetcher<'_>, path: &Path, bytes: &[u8]) -> bool {
     use std::io::Write;
     PendingFile::new(path)
         .and_then(|mut pending| {
             pending.file().write_all(bytes)?;
-            pending.commit_new(path)
+            f.publish(vec![(pending, path.to_path_buf())])
         })
         .is_ok()
 }
@@ -769,4 +782,27 @@ fn versions_of(answer: &Value) -> Option<Value> {
         })
         .collect();
     versions.map(Value::from)
+}
+
+/// Notes a document file that was written and not noted.
+pub(crate) fn take_over(
+    state_file: &Path,
+    host: String,
+    document: String,
+    file: String,
+    sha256: String,
+) -> Result<(), String> {
+    let path = record_file(state_file);
+    let mut rows: Vec<Row> = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default();
+    rows.retain(|row| row.host != host || row.document != document);
+    rows.push(Row {
+        host,
+        document,
+        file,
+        sha256,
+    });
+    resume::store(Some(&path), &rows)
 }

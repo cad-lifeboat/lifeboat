@@ -582,6 +582,11 @@ impl Saver {
         });
         let started = run.clock.now();
         let mid = version.microversion.as_str();
+        // A Part Studio is listed by `save_shape` itself, before the file has its name.
+        run.f.expect(arriving::Note::Version {
+            at: [host.clone(), document.clone(), version.id.clone()],
+            element: tab.element.clone(),
+        });
         let result = attempt(run, |run| {
             // The folder is made only for a file that is saved now.
             let at = run.layout.options(run.opts, &host, &document, &name)?;
@@ -638,6 +643,7 @@ impl Saver {
                 listed.current = false;
                 self.index(row, index);
                 self.store()?;
+                run.f.noted();
                 let result = if saved.is_some() { "saved" } else { "empty" };
                 item_log(
                     &mut run.log.borrow_mut(),
@@ -893,4 +899,27 @@ fn attempt<T>(
         }
         return Ok(Err(e));
     }
+}
+
+/// Lists the file of a version tab that was published and not listed.
+pub(crate) fn take_over(
+    state_file: &Path,
+    at: &[String; 3],
+    element: &str,
+    file: PathBuf,
+    size: u64,
+) -> Result<(), String> {
+    let path = list_file(state_file);
+    let mut rows = load(&path);
+    let [host, document, version] = at;
+    let tab = rows
+        .iter_mut()
+        .filter(|row| &row.host == host && &row.document == document && &row.version.id == version)
+        .flat_map(|row| &mut row.tabs)
+        .find(|tab| tab.element == element);
+    let Some(tab) = tab else {
+        return Ok(());
+    };
+    (tab.file, tab.size, tab.current) = (Some(file), size, false);
+    resume::store(Some(&path), &rows)
 }

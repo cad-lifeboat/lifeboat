@@ -59,6 +59,8 @@ beside! {
     Recent => ".recent", None;
     // A plan of moves, which the moved folder rewrite reads in its own way.
     Rename => ".rename", Full;
+    // What the file that is getting its name will be noted as.
+    Pending => ".pending", BelowFolder;
     Lock => ".lock", None;
 }
 
@@ -87,6 +89,7 @@ impl Beside {
             | Self::Limits
             | Self::Recent
             | Self::Rename
+            | Self::Pending
             | Self::Lock => Vec::new(),
         }
     }
@@ -112,6 +115,7 @@ impl Beside {
             | Self::Limits
             | Self::Recent
             | Self::Rename
+            | Self::Pending
             | Self::Lock => Vec::new(),
         }
     }

@@ -43,7 +43,7 @@ const ITEMS: [&str; 8] = [
 ];
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab {
+pub(super) enum Tab {
     Studio,
     Empty,
     Assembly,
@@ -53,12 +53,12 @@ enum Tab {
     Vars,
 }
 
-struct Doc {
-    name: String,
+pub(super) struct Doc {
+    pub(super) name: String,
     folder: usize,
     revision: u32,
-    versions: usize,
-    tabs: Vec<Tab>,
+    pub(super) versions: usize,
+    pub(super) tabs: Vec<Tab>,
     gone: bool,
 }
 
@@ -130,16 +130,20 @@ const PHASES: [&str; 15] = [
     "histories",
 ];
 
-struct Account {
+pub(super) struct Account {
     out: PathBuf,
-    docs: Vec<Doc>,
+    pub(super) docs: Vec<Doc>,
+    /// Part properties are refused for good.
+    pub(super) refuse_parts: bool,
+    /// A DWG translation gives two files.
+    pub(super) two_sheets: bool,
     /// What each translation gives.
     results: Vec<String>,
     /// The requests of this run.
     asked: Vec<String>,
     cancel: Arc<AtomicBool>,
     /// The phases in which the app was not closed yet, and at which request of one it happens.
-    kills: BTreeSet<&'static str>,
+    pub(super) kills: BTreeSet<&'static str>,
     kill_at: usize,
     in_run: HashMap<&'static str, usize>,
     killed: Option<&'static str>,
@@ -154,7 +158,7 @@ struct Account {
     /// The files that were there when the run began.
     saved: BTreeSet<String>,
     /// Downloads of what was saved already.
-    again: Vec<String>,
+    pub(super) again: Vec<String>,
     shapes_first: bool,
     /// Current shapes that were still missing when the first history was asked for.
     late: Vec<String>,
@@ -170,7 +174,7 @@ fn step(label: &str, size: u8) -> String {
 }
 
 /// Every file below `dir` that an export saved, relative to it.
-fn files_below(dir: &Path) -> Vec<String> {
+pub(super) fn files_below(dir: &Path) -> Vec<String> {
     let mut all = Vec::new();
     let mut folders = vec![dir.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -183,6 +187,7 @@ fn files_below(dir: &Path) -> Vec<String> {
             if path.is_dir() {
                 folders.push(path);
             } else if !(name.starts_with("state.json")
+                || name.contains(".tmp-")
                 || name.starts_with("lifeboat-")
                 || name == "index.html")
             {
@@ -218,7 +223,7 @@ fn marks(dir: &Path) -> Vec<String> {
 }
 
 impl Account {
-    fn new(out: PathBuf, shapes_first: bool) -> Self {
+    pub(super) fn new(out: PathBuf, shapes_first: bool) -> Self {
         use Tab::{Assembly, Code, Drawing, Empty, Studio, Upload, Vars};
         let kinds = [Studio, Assembly, Drawing, Upload, Code, Vars];
         let docs = (0..DOCUMENTS)
@@ -244,6 +249,8 @@ impl Account {
         Self {
             out,
             docs,
+            refuse_parts: true,
+            two_sheets: false,
             results: Vec::new(),
             asked: Vec::new(),
             cancel: Arc::default(),
@@ -264,7 +271,7 @@ impl Account {
         }
     }
 
-    fn start_run(&mut self) {
+    pub(super) fn start_run(&mut self) {
         self.cancel = Arc::default();
         self.asked.clear();
         self.in_run.clear();
@@ -465,9 +472,8 @@ impl Transport for Account {
             let status = if self.errors % 2 == 0 { 500 } else { 503 };
             return answer(status, String::new(), None).unwrap();
         }
-        // Part properties are refused for good.
         let gone = doc.is_some_and(|d| self.docs[d].gone);
-        if gone || path.starts_with("/metadata/") {
+        if gone || (self.refuse_parts && path.starts_with("/metadata/")) {
             return answer(404, String::new(), None).unwrap();
         }
         // The state that is asked about: the current revision or a version.
@@ -521,8 +527,12 @@ impl Transport for Account {
                 _ => step(&of("step"), 1),
             };
             self.results.push(result);
-            let result = format!("x{}", self.results.len() - 1);
-            json!({"requestState": "DONE", "resultExternalDataIds": [result]}).to_string()
+            let mut ids = vec![format!("x{}", self.results.len() - 1)];
+            if format == "DWG" && self.two_sheets {
+                self.results.push(format!("AC1032 {}", of("dwg2")));
+                ids.push(format!("x{}", self.results.len() - 1));
+            }
+            json!({"requestState": "DONE", "resultExternalDataIds": ids}).to_string()
         } else {
             let d = doc.unwrap_or_default();
             let value = if path.ends_with("/versions") {
@@ -550,6 +560,9 @@ impl Transport for Account {
                 }]})
             } else if path.ends_with("/configuration") {
                 json!({"configurationParameters": []})
+            } else if path.starts_with("/metadata/") {
+                json!({"items": [{"partId": "a",
+                    "properties": [{"name": "Supplier code", "value": "7"}]}]})
             } else if path.ends_with("/bom") {
                 json!({"headers": [{"id": "n", "name": "Name"}],
                     "rows": [{"headerIdToValue": {"n": "Bracket"}}]})
@@ -597,7 +610,7 @@ fn decoded(link: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-fn check(account: &Account, opts: &Options, at: &str) {
+pub(super) fn check(account: &Account, opts: &Options, at: &str) {
     let out = &account.out;
     let there = marks(out);
     let twice: Vec<&String> = there
@@ -666,10 +679,11 @@ fn check(account: &Account, opts: &Options, at: &str) {
 }
 
 /// What happens to documents on each of the first five days.
-fn change(account: &mut Account, day: usize, random: Option<&mut Random>) {
+fn change(account: &mut Account, day: usize, random: Option<&mut Random>, killed_hard: bool) {
     let (what, documents) = match random {
         Some(r) => {
-            let what = r.below(4);
+            // After a hard kill the page may not know a document yet, so none disappears.
+            let what = r.below(if killed_hard { 3 } else { 4 });
             // A version can be listed for a while, so only documents without one disappear.
             let first = if what == 3 { 12 } else { 0 };
             let mut pick = || first + r.below(DOCUMENTS - first);
@@ -727,26 +741,44 @@ fn story(seed: u64, shapes_first: bool, random: bool) {
     };
     let mut day = 0;
     let mut quiet = false;
+    let mut killed_hard = false;
     for run in 1..=40 {
         account.start_run();
         // A kill at a random moment, or at the second request of its phase.
         account.kill_at = if random { 1 + r.below(3) } else { 2 };
         let cancel = account.cancel.clone();
-        let result =
-            export_all_with_transport(&opts, &events, cancel, &mut account, &clock, &|_| true);
+        // A power cut or a killed app, just before or after a file gets its name.
+        if random && r.one_in(3) {
+            fault::DIE.with(|die| die.set(Some(r.below(80))));
+        }
+        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            export_all_with_transport(&opts, &events, cancel, &mut account, &clock, &|_| true)
+        }));
+        fault::DIE.with(|die| die.set(None));
+        fault::revive();
+        let result = match ran {
+            Ok(result) => Some(result),
+            Err(panic) if panic.is::<fault::Died>() => {
+                killed_hard = true;
+                account.killed = Some("a file getting its name");
+                None
+            }
+            Err(panic) => std::panic::resume_unwind(panic),
+        };
         let at = format!(
             "seed {seed}, shapes first {shapes_first}, run {run}, closed in {:?}",
             account.killed
         );
         assert_eq!(sign_ins.get(), 0, "{at}: asked to sign in again");
         match result {
-            Ok(summary) => {
+            None => {}
+            Some(Ok(summary)) => {
                 assert!(summary.halted.is_none(), "{at}: {:?}", summary.halted);
                 quiet = account.killed.is_none()
                     && !account.troubled
                     && (summary.saved, summary.failed) == (0, 0);
             }
-            Err(e) => assert!(account.killed.is_some(), "{at}: {e}"),
+            Some(Err(e)) => assert!(account.killed.is_some(), "{at}: {e}"),
         }
         assert!(
             account.again.is_empty(),
@@ -760,7 +792,7 @@ fn story(seed: u64, shapes_first: bool, random: bool) {
         );
         if account.killed.is_some() && day < 5 {
             clock.sleep(DAY);
-            change(&mut account, day, random.then_some(&mut r));
+            change(&mut account, day, random.then_some(&mut r), killed_hard);
             day += 1;
         }
         if quiet {

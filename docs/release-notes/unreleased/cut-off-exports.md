@@ -1,0 +1,1 @@
+- **A power cut or a closed app costs nothing**: when an export is cut off just as a file is saved, the next export now takes that file over. Before, an assembly, drawing, uploaded file, or other file could be downloaded again and saved a second time with a number in its name.

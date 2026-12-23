@@ -100,7 +100,7 @@ pub(crate) fn save_as(
     PendingFile::new(&path)
         .and_then(|mut pending| {
             pending.file().write_all(&data)?;
-            pending.commit_new(&path)
+            f.publish(vec![(pending, path.clone())])
         })
         .map_err(bundle::save_error)?;
     Ok(path)

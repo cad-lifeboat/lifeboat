@@ -524,16 +524,19 @@ impl Lists {
                     // Nothing new to say since we wrote it, also when the person has changed it.
                     Ok(_) if written == sha256 => return,
                     Ok(there) if digest(&there) == written => {
-                        if atomic_write(&path, bytes).is_ok() {
+                        if write_new_over(f, &key, &sha256, &path, bytes) {
                             self.note_file(key, name, sha256);
+                            f.noted();
                         }
                         return;
                     }
                     Ok(there) if there == bytes => return self.note_file(key, name, sha256),
                     Err(e)
-                        if e.kind() == std::io::ErrorKind::NotFound && write_new(&path, bytes) =>
+                        if e.kind() == std::io::ErrorKind::NotFound
+                            && write_new(f, &key, &sha256, &path, bytes) =>
                     {
                         self.note_file(key, name, sha256);
+                        f.noted();
                         return;
                     }
                     _ => {}
@@ -549,13 +552,14 @@ impl Lists {
             let Ok(free) = f.output_file(&dir, &stem, Some("csv")) else {
                 return;
             };
-            if !write_new(&free, bytes) {
+            if !write_new(f, &key, &sha256, &free, bytes) {
                 return;
             }
             path = free;
         }
         if let Some(name) = below_folder(&path, &self.out_dir) {
             self.note_file(key, name, sha256);
+            f.noted();
         }
     }
 
@@ -606,13 +610,27 @@ fn document_of(key: &Key) -> (String, String) {
     (key[0].clone(), key[1].clone())
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> bool {
+fn note_as(key: &Key, sha256: &str) -> arriving::Note {
+    arriving::Note::List {
+        key: key.clone(),
+        sha256: sha256.into(),
+    }
+}
+
+fn write_new(f: &mut Fetcher<'_>, key: &Key, sha256: &str, path: &Path, bytes: &[u8]) -> bool {
+    f.expect(note_as(key, sha256));
     PendingFile::new(path)
         .and_then(|mut pending| {
             pending.file().write_all(bytes)?;
-            pending.commit_new(path)
+            f.publish(vec![(pending, path.to_path_buf())])
         })
         .is_ok()
+}
+
+/// The same for a file of ours that is written again where it is.
+fn write_new_over(f: &mut Fetcher<'_>, key: &Key, sha256: &str, path: &Path, bytes: &[u8]) -> bool {
+    f.expect(note_as(key, sha256));
+    f.publish_over(path, bytes).is_ok()
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -872,4 +890,19 @@ fn csv(columns: &[String], rows: &[Vec<String>]) -> Vec<u8> {
         out.push_str("\r\n");
     }
     out.into_bytes()
+}
+
+/// Notes a CSV file that was written and not noted.
+pub(crate) fn take_over(
+    state_file: &Path,
+    key: Key,
+    name: String,
+    sha256: String,
+) -> Result<(), String> {
+    let mut lists = Lists {
+        path: Some(side_path(state_file)),
+        ..Lists::default()
+    };
+    lists.read();
+    lists.append(&Line::File { key, name, sha256 })
 }

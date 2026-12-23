@@ -93,6 +93,7 @@ pub(crate) fn save_as(
 
     bundle::still_at(f, link, mid)?;
     f.check()?;
-    pending.commit_new(&path).map_err(bundle::save_error)?;
+    f.publish(vec![(pending, path.clone())])
+        .map_err(bundle::save_error)?;
     Ok(path)
 }

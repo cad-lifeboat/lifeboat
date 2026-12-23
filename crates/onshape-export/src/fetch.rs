@@ -226,6 +226,10 @@ pub struct Fetcher<'a> {
     refused: HashSet<String>,
     /// Kinds of requests that Onshape refused to an account that is signed in.
     no_access: HashSet<String>,
+    /// Where a file is written down before it gets its name. None without a progress file.
+    pub(crate) arriving: Option<arriving::List>,
+    /// What the next published file is to be noted as.
+    pub(crate) expected: Option<arriving::Note>,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -291,6 +295,8 @@ impl<'a> Fetcher<'a> {
             told_limits: Vec::new(),
             refused: Default::default(),
             no_access: Default::default(),
+            arriving: None,
+            expected: None,
             last: None,
             requests: 0,
             allowance_day: String::new(),

@@ -313,6 +313,7 @@ impl Formats {
                     files,
                 });
                 resume::store(self.path.as_deref(), &self.rows)?;
+                run.f.noted();
                 item_log(
                     &mut run.log.borrow_mut(),
                     run.clock,
@@ -477,6 +478,7 @@ fn translate(f: &mut Fetcher<'_>, job: &Job) -> Result<Vec<SavedFile>, String> {
     f.check()?;
     let count = pending.len();
     let mut files = Vec::new();
+    let mut arrivals = Vec::new();
     for (n, (file, size, extension)) in pending.into_iter().enumerate() {
         let mut stem = stem.to_string();
         if count > 1 {
@@ -487,8 +489,47 @@ fn translate(f: &mut Fetcher<'_>, job: &Job) -> Result<Vec<SavedFile>, String> {
             stem = format!("{stem} Parasolid");
         }
         let path = f.output_path(dir, &stem, extension)?;
-        file.commit_new(&path).map_err(bundle::save_error)?;
+        arrivals.push((file, path.clone()));
         files.push(SavedFile { path, size });
     }
+    f.expect(arriving::Note::Shape {
+        tab: [
+            job.link.host.clone(),
+            job.link.document_id.clone(),
+            job.element().into(),
+            job.mid.clone(),
+        ],
+    });
+    f.publish(arrivals).map_err(bundle::save_error)?;
     Ok(files)
+}
+
+/// Notes the files of a shape that were published and not noted.
+pub(crate) fn take_over(
+    state_file: &Path,
+    tab: [String; 4],
+    files: Vec<(PathBuf, u64)>,
+) -> Result<(), String> {
+    let path = Beside::Formats.path(state_file);
+    let mut rows = read_rows(&path);
+    let [host, document, element, microversion] = tab;
+    rows.retain(|row| {
+        row.format != FORMAT
+            || row.element != element
+            || row.microversion != microversion
+            || row.document != document
+            || row.host != host
+    });
+    rows.push(Row {
+        host,
+        document,
+        element,
+        microversion,
+        format: FORMAT.into(),
+        files: files
+            .into_iter()
+            .map(|(path, size)| SavedFile { path, size })
+            .collect(),
+    });
+    resume::store(Some(&path), &rows)
 }

@@ -241,6 +241,7 @@ pub(crate) fn save_as(
     if empty {
         return Ok(None);
     }
-    pending.commit_new(&path).map_err(bundle::save_error)?;
+    f.publish(vec![(pending, path.clone())])
+        .map_err(bundle::save_error)?;
     Ok(Some(path))
 }

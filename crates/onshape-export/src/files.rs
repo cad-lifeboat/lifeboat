@@ -127,7 +127,8 @@ pub(crate) fn save_as(
     let size = pending.file().metadata().map_err(bundle::save_error)?.len();
     bundle::still_at(f, link, mid)?;
     f.check()?;
-    pending.commit_new(&path).map_err(bundle::save_error)?;
+    f.publish(vec![(pending, path.clone())])
+        .map_err(bundle::save_error)?;
     Ok((path, size))
 }
 

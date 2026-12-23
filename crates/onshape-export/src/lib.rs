@@ -11,6 +11,7 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+mod arriving;
 mod assembly;
 mod beside;
 mod browser;
@@ -823,6 +824,11 @@ fn export_source(
     f.own_list = matches!(source, Source::Owned(_));
     f.company_documents = opts.company_documents;
     f.listing = f.own_list;
+    if let Some(state_file) = opts.state_file.as_deref() {
+        // Before any list is loaded, and before temporary files are cleaned up.
+        arriving::take_over(&opts.out_dir, state_file)?;
+        f.arriving = Some(arriving::List::new(&opts.out_dir, state_file));
+    }
     let mut about = document_info::Documents::new(opts);
     let mut lists = parts::Lists::new(opts);
     // What is saved, also for the page written after the run.
@@ -2093,6 +2099,14 @@ fn export_source(
                         let place = layout.options(opts, &link.host, &link.document_id, &name);
                         // Used only when the folder could be made: see the error below.
                         let at: &Options = place.as_deref().unwrap_or(opts);
+                        f.expect(arriving::Note::Tab {
+                            host: link.host.clone(),
+                            document: link.document_id.clone(),
+                            element: eid.into(),
+                            microversion: mid.clone(),
+                            uploaded,
+                            workspace: workspace.map(|_| link.workspace_or_version_id.clone()),
+                        });
                         let single = match &place {
                             Err(e) => Some(Err(e.clone())),
                             Ok(_) if tab["elementType"] == "ASSEMBLY" => Some(assembly::save(
@@ -2280,6 +2294,7 @@ fn export_source(
                             f.saved_items = summary.saved;
                             report.borrow_mut().item_done(Ok(true), clock.monotonic());
                             resume::store(opts.state_file.as_deref(), &state)?;
+                            f.noted();
                             item_log(
                                 &mut log.borrow_mut(),
                                 clock,
@@ -3163,6 +3178,8 @@ impl PendingFile {
         self.file().sync_all()?;
         drop(self.file.take());
         if no_replace {
+            #[cfg(test)]
+            fault::step();
             // A link appears whole or not at all and never replaces a file, also when the app is
             // killed here. Dropping self removes the temporary name.
             if let Err(error) = std::fs::hard_link(&self.path, destination) {
@@ -3180,6 +3197,10 @@ impl PendingFile {
         }
         #[cfg(test)]
         fault::point();
+        #[cfg(test)]
+        if no_replace {
+            fault::step();
+        }
         // Make publication durable (Unix; Windows has no directory handle for this).
         #[cfg(unix)]
         {
@@ -3195,6 +3216,11 @@ impl PendingFile {
 impl Drop for PendingFile {
     fn drop(&mut self) {
         drop(self.file.take());
+        // A killed app cleans up nothing.
+        #[cfg(test)]
+        if fault::dead() {
+            return;
+        }
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -3218,6 +3244,30 @@ mod fault {
     thread_local! {
         pub static COUNTER: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
         pub static CANCEL: RefCell<Option<CancelPoint>> = const { RefCell::new(None) };
+    }
+    thread_local! {
+        /// The app dies, hard, at this many steps from now: before or after a file gets its name.
+        pub static DIE: Cell<Option<usize>> = const { Cell::new(None) };
+        static DEAD: Cell<bool> = const { Cell::new(false) };
+    }
+    /// What a test catches. Nothing is written after it.
+    pub struct Died;
+    pub fn step() {
+        DIE.with(|die| match die.get() {
+            Some(0) => {
+                die.set(None);
+                DEAD.with(|dead| dead.set(true));
+                std::panic::resume_unwind(Box::new(Died));
+            }
+            Some(left) => die.set(Some(left - 1)),
+            None => {}
+        });
+    }
+    pub fn dead() -> bool {
+        DEAD.with(Cell::get)
+    }
+    pub fn revive() {
+        DEAD.with(|dead| dead.set(false));
     }
     pub fn point() {
         CANCEL.with(|slot| {
@@ -3285,6 +3335,8 @@ mod parts_tests;
 mod all_documents_tests;
 #[cfg(test)]
 mod all_on_tests;
+#[cfg(test)]
+mod arriving_tests;
 
 #[cfg(test)]
 mod unattended_review_tests;

@@ -144,9 +144,10 @@ impl Definitions {
         // Into the folder of the STEP file, which can be the one of its document.
         let dir = step.parent().unwrap_or(&opts.out_dir);
         let path = f.output_file(dir, &stem, Some("json"))?;
+        f.expect(arriving::Note::Definition { tab: key(item) });
         let written = PendingFile::new(&path).and_then(|mut pending| {
             pending.file().write_all(&data)?;
-            pending.commit_new(&path)
+            f.publish(vec![(pending, path.clone())])
         });
         if let Err(e) = written {
             let e = bundle::save_error(e);
@@ -158,6 +159,7 @@ impl Definitions {
         self.failures_in_a_row = 0;
         let size = data.len() as u64;
         self.remember(key(item), Some((path, size)))?;
+        f.noted();
         Ok(Some(Done {
             result: "definition",
             bytes: Some(size),
@@ -311,4 +313,14 @@ pub(crate) fn saved_file(
         .chain(bundles)
         .find(|path| path.is_file())?;
     below_folder(&path, out_dir)
+}
+
+/// Notes a list that was published and not noted.
+pub(crate) fn take_over(
+    state_file: &Path,
+    tab: Key,
+    path: PathBuf,
+    size: u64,
+) -> Result<(), String> {
+    Definitions::load(Some(state_file)).remember(tab, Some((path, size)))
 }

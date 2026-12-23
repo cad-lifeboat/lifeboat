@@ -19,6 +19,7 @@ Beside the state file, at the same path plus a suffix:
 | --- | --- |
 | `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The app window checks it first and refuses at once. The app's check of a saved backup holds a shared lock on it while it reads, and creates no file. The file stays after the run and is reused. |
 | `<state>.rename` | The rename journal. It exists only while a rename is in progress or was interrupted. See below. |
+| `<state>.pending` | What the file that is getting its name will be noted as: the list it belongs to, and each file's name, temporary name, and size, below the output folder. Written before the file has its name, and removed once the file is noted. When an export was cut off in between, the next one notes a file that is there with that size, without a request. An entry without its file is dropped, and a file with another size is left alone. Older versions ignore it. Safe to delete: a file that no list names is then saved again beside it under a new name. |
 | `<state>.limits` | What was seen of Onshape's limits: for each kind of request the numbers left, the planned next look, and how long waits took. It holds no names. Written only once a kind falls below half. Safe to delete: the next run learns again. |
 | `<state>.shapes` | Part Studios of which only the STEP file is saved so far, with its path, size, and checksum. Used by an export that saves all shapes before the first history. A tab in the state file itself is always complete. Safe to delete: those STEP files are then asked for again and saved under a new name. |
 | `<state>.documents` | The [document files](document-file.md) that the export wrote: for each, its document, file name, and checksum. Safe to delete: those documents are then asked about again, and new files get new names. |
@@ -43,7 +44,7 @@ The lists name files with their full paths. When the state file is in the output
 file outside of that folder, the next export first rewrites that path to the file of the same name in this folder,
 in its document folder if it was in one. This covers the state file, the rename journal, `.shapes`, `.definitions`,
 `.drawings`, `.formats`, `.configurations`, and `.versions`, also for paths written on another system. `.parts`, `.documents`,
-and `.folders` name files below the output folder, so they need no change. The format does not change, so older
+`.pending`, and `.folders` name files below the output folder, so they need no change. The format does not change, so older
 versions read the lists as before. A file that is not in this folder, or that a link puts outside of it, then
 counts as missing. It is saved again. A state file kept outside of the output folder is not rewritten.
 
@@ -122,6 +123,7 @@ Only while no export is running.
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
 | The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, studios, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
+| `<state>.pending` | Better not | It exists only after an export was cut off. Without it, a saved file that is not yet noted is saved again under a numbered name. |
 | `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
 | `parts.csv` and `.bom.csv` | Yes | The next run writes them again from `<state>.parts`, without a request. |
 | `.assembly.json` | Yes | It is asked for again by the next run, without another STEP export. |
