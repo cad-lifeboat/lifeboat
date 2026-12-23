@@ -115,7 +115,8 @@ impl Fetcher<'_> {
     pub(crate) fn publish(&mut self, files: Vec<(PendingFile, PathBuf)>) -> std::io::Result<()> {
         let note = self.expected.take();
         let entry = match (&self.arriving, note) {
-            (Some(list), Some(note)) => list.write(note, &files)?,
+            // Without an entry the file is still worth saving.
+            (Some(list), Some(note)) => list.write(note, &files).unwrap_or(false),
             _ => false,
         };
         for (file, path) in files {
@@ -138,7 +139,7 @@ impl Fetcher<'_> {
         pending.file().write_all(bytes)?;
         let files = [(pending, path.to_path_buf())];
         if let (Some(list), Some(note)) = (&self.arriving, note) {
-            list.write(note, &files)?;
+            let _ = list.write(note, &files);
         }
         #[cfg(test)]
         fault::step();
