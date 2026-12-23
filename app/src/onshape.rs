@@ -152,6 +152,7 @@ impl Exporter for Library {
             dwg: request.drawing_dwg,
             dxf: request.drawing_dxf,
         };
+        options.configurations = request.configurations;
         options.all_workspaces = request.all_workspaces;
         options.document_info = true;
         options.documents = onshape_export::Choice {
@@ -507,6 +508,7 @@ pub fn onshape_start(
     step: bool,
     drawings: Option<bool>,
     drawing_formats: Option<String>,
+    configurations: Option<bool>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
     all_documents: Option<bool>,
@@ -544,6 +546,7 @@ pub fn onshape_start(
         drawings: drawings.unwrap_or(true),
         drawing_dwg: formats.dwg,
         drawing_dxf: formats.dxf,
+        configurations: configurations.unwrap_or(false),
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
         all_documents,
@@ -940,6 +943,7 @@ mod tests {
             drawings: true,
             drawing_dwg: false,
             drawing_dxf: false,
+            configurations: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: true,
@@ -1073,6 +1077,7 @@ mod tests {
             drawings: true,
             drawing_dwg: false,
             drawing_dxf: false,
+            configurations: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: false,
@@ -1237,6 +1242,7 @@ mod tests {
             drawings: true,
             drawing_dwg: false,
             drawing_dxf: false,
+            configurations: false,
             slow: false,
             wait_for_allowance: true,
             all_documents: false,

@@ -210,6 +210,8 @@
           <label class="check"><input id="o-wait" type="checkbox" checked> Carry on by itself when Onshape allows it again</label>
           <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list. Closing the app is safe. An export that was running goes on when you open it again.</p>
           <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
+          <label class="check"><input id="o-configurations" type="checkbox" aria-describedby="o-configurations-hint"> Also save every configuration</label>
+          <p id="o-configurations-hint" class="hint">One more STEP file for each size or variant of a Part Studio or assembly, from the lists and checkboxes of its configuration, at most 50 for each tab. Number and text inputs stay at their defaults. Each file is one more translation, from your daily allowance. A file is kept only when its shape differs from the ones already saved.</p>
           <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings</label>
           <label class="field">Drawings as
             <select id="o-drawing-formats" aria-describedby="o-drawing-formats-hint">

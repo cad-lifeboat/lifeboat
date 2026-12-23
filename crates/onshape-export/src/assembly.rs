@@ -173,6 +173,15 @@ pub(crate) fn empty_file(file: &mut std::fs::File) -> bool {
         && is_empty_step(&data)
 }
 
+/// What is asked for when an assembly is exported to STEP.
+pub(crate) fn step_request() -> Value {
+    json!({
+        "formatName": "STEP", "storeInDocument": false, "notifyUser": false,
+        "triggerAutoDownload": false, "includeExportIds": false,
+        "stepVersionString": "AP242", "stepUnit": "METER"
+    })
+}
+
 // POST /assemblies/d/{did}/{w|v}/{wvid}/e/{eid}/translations.
 // This request shape is verified against Onshape only during a real export.
 fn translate(
@@ -188,11 +197,7 @@ fn translate(
             "/assemblies/d/{}/{}/{}/e/{eid}/translations",
             link.document_id, link.kind, link.workspace_or_version_id
         ),
-        json!({
-            "formatName": "STEP", "storeInDocument": false, "notifyUser": false,
-            "triggerAutoDownload": false, "includeExportIds": false,
-            "stepVersionString": "AP242", "stepUnit": "METER"
-        }),
+        step_request(),
         "STEP",
         file,
     )

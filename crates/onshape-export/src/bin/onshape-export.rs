@@ -67,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings | --drawing-formats LIST] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -104,6 +104,8 @@ folders. --flat puts new files straight into DIR. Without either, DIR keeps its 
 DIR gets folders, and one with saved files stays flat. Saved files never move.
 --drawing-formats pdf,dwg,dxf also saves each drawing as DWG, DXF, or both. The list always
 includes pdf. Each extra format is one more translation per drawing.
+--configurations also saves one STEP file for each configuration of a Part Studio or assembly,
+at most 50 for each tab. Each is one more translation.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -123,6 +125,7 @@ enum Command {
         save_step: bool,
         save_drawings: bool,
         drawing_formats: DrawingFormats,
+        configurations: bool,
         wait_for_allowance: bool,
         /// Every document the account owns; `links` is then empty.
         all: bool,
@@ -189,6 +192,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut save_drawings = true;
     let mut folders = None;
     let mut drawing_formats = None;
+    let mut configurations = false;
     let mut named_versions = NamedVersions::None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
@@ -270,6 +274,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--no-step" => save_step = false,
             "--no-drawings" if !save_drawings => return Err("Pass --no-drawings only once.".into()),
             "--no-drawings" => save_drawings = false,
+            "--configurations" if configurations => {
+                return Err("Pass --configurations only once.".into())
+            }
+            "--configurations" => configurations = true,
             "--folders" | "--flat" if folders.is_some() => {
                 return Err("Pass --folders or --flat only once.".into())
             }
@@ -287,6 +295,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || !save_step
             || !save_drawings
             || drawing_formats.is_some()
+            || configurations
             || wait_for_allowance
             || all
             || all_workspaces
@@ -306,6 +315,9 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     }
     if drawing_formats.is_some() && !save_drawings {
         return Err("Use either --no-drawings or --drawing-formats.".into());
+    }
+    if configurations && !save_step {
+        return Err("Use either --no-step or --configurations.".into());
     }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
     if all && (file.is_some() || !links.is_empty()) {
@@ -355,6 +367,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         save_step,
         save_drawings,
         drawing_formats: drawing_formats.unwrap_or_default(),
+        configurations,
         wait_for_allowance,
         all,
         all_workspaces,
@@ -591,6 +604,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         save_step,
         save_drawings,
         drawing_formats,
+        configurations,
         wait_for_allowance,
         all,
         all_workspaces,
@@ -622,6 +636,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.assembly_definitions = true;
     opts.save_drawings = save_drawings;
     opts.drawing_formats = drawing_formats;
+    opts.configurations = configurations;
     opts.all_workspaces = all_workspaces;
     opts.document_info = true;
     opts.documents = Choice {
@@ -1026,11 +1041,26 @@ mod tests {
             vec!["--verify", "a", "--no-step"],
             vec!["--verify", "a", "--no-drawings"],
             vec!["--verify", "a", "--drawing-formats", "pdf,dwg"],
+            vec!["--verify", "a", "--configurations"],
             vec!["--verify", "a", "--profile", "p"],
             vec!["--verify", "a", LINK],
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn configurations_are_opt_in_and_need_step_files() {
+        for (values, wanted) in [
+            (vec!["--out", "out", LINK], false),
+            (vec!["--out", "out", "--configurations", LINK], true),
+        ] {
+            assert!(matches!(
+                args(&values).unwrap(),
+                Command::Export { configurations, .. } if configurations == wanted
+            ));
+        }
+        assert!(args(&["--out", "out", "--no-step", "--configurations", LINK]).is_err());
+        assert!(HELP.contains("--configurations"));
     }
     #[test]
     fn drawings_are_on_unless_turned_off() {

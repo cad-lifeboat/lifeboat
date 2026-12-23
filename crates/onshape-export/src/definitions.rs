@@ -233,7 +233,7 @@ pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
 }
 
 /// Answers that will be the same in a later run.
-fn would_not_give(error: &str) -> bool {
+pub(crate) fn would_not_give(error: &str) -> bool {
     error.starts_with(fetch::NOT_FOUND)
         || error.contains("refused access")
         || error.ends_with("(Onshape answered 410)")

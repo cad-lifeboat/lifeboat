@@ -266,6 +266,14 @@ pub(crate) fn joined_name<const N: usize>(parts: [&str; N]) -> String {
     }
 }
 
+/// What is asked for when a Part Studio is exported to STEP.
+pub(crate) fn step_request() -> Value {
+    json!({
+        "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
+        "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"
+    })
+}
+
 /// Has Onshape make the STEP file of a Part Studio, and loads it into a new file beside `out`.
 fn export_step(
     f: &mut Fetcher<'_>,
@@ -276,9 +284,12 @@ fn export_step(
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
     let kind = &link.kind;
-    let job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
-        "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
-        "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"})))?;
+    let job = f.json(
+        "POST",
+        &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"),
+        "",
+        Some(step_request()),
+    )?;
     let job = f.translated(job).map_err(|e| {
         // The messages of the wait itself begin with a space, to follow this sentence.
         if e.starts_with(' ') {

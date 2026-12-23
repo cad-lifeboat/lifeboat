@@ -240,10 +240,12 @@ pub(crate) struct SideFile {
     pub uploaded: bool,
 }
 
-/// The lists of parts, the drawings in other formats, and the files of named versions.
+/// The lists of parts, the drawings in other formats, the other configurations, and the files of
+/// named versions.
 pub(crate) fn side_files(state_file: &Path) -> Vec<SideFile> {
     let mut files = definitions::side_files(state_file);
     files.extend(drawing_formats::side_files(state_file));
+    files.extend(configurations::side_files(state_file));
     files.extend(named_versions::side_files(state_file));
     files
 }
@@ -544,7 +546,7 @@ fn listed_targets(
             });
         }
     }
-    // Lists of parts, other drawing formats, and version files.
+    // Lists of parts, other drawing formats, other configurations, and version files.
     for file in side_files(state_file) {
         let own = sorted.get(&folders::document_key(&file.host, &file.document));
         let (inner, moved) = below(&file.path, folder, own.map(String::as_str));

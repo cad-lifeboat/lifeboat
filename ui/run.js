@@ -608,6 +608,7 @@ async function resumeUnfinished(tries = 60) {
   $('o-versions').value = versions || '';
   const formats = request.drawingFormats;
   $('o-drawing-formats').value = formats || 'pdf';
+  $('o-configurations').checked = !!request.configurations;
   updateScope();
   $('o-folder').value = request.outputDir;
   show('onshape');

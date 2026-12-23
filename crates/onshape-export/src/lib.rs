@@ -15,6 +15,7 @@ mod assembly;
 mod browser;
 mod bundle;
 mod choose;
+mod configurations;
 mod definitions;
 mod disk;
 mod document_info;
@@ -228,6 +229,9 @@ pub struct Options {
     /// before the first history. Onshape allows only about 100 histories, then it needs hours. Only
     /// with `save_step` and `wait_for_allowance`.
     pub shapes_first: bool,
+    /// Also save one STEP file for each configuration of a Part Studio or assembly, at most 50 for
+    /// each tab. Each is one more translation. Only with `save_step`.
+    pub configurations: bool,
     /// Save drawing tabs as PDF. Each drawing costs several requests.
     pub save_drawings: bool,
     /// Formats to save each drawing in beside PDF, one more translation each. Only with
@@ -275,6 +279,7 @@ impl Options {
             save_step: true,
             assembly_definitions: false,
             shapes_first: false,
+            configurations: false,
             save_drawings: true,
             drawing_formats: DrawingFormats::default(),
             all_workspaces: false,
@@ -640,6 +645,7 @@ fn export_source(
         save_step: opts.save_step,
         assembly_definitions: opts.assembly_definitions,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
+        configurations: opts.configurations && opts.save_step,
         save_drawings: opts.save_drawings,
         drawing_formats: opts.drawing_formats,
         all_workspaces: opts.all_workspaces,
@@ -804,6 +810,8 @@ fn export_source(
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
         let mut versions = named_versions::Saver::new(opts);
+        let mut configured =
+            configurations::Configurations::load(opts.state_file.as_deref(), opts.configurations);
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1341,6 +1349,22 @@ fn export_source(
                     }
                     show(true);
                     continue;
+                } else if let Some(item) = configured.pop() {
+                    let mut lent = configurations::Run {
+                        f: &mut f,
+                        opts,
+                        events,
+                        log: &log,
+                        clock,
+                        free_space,
+                        own_limits: &mut own_limits,
+                        host: &mut current_host,
+                        state: &state,
+                        shapes: &shapes,
+                    };
+                    configured.save(&mut lent, item)?;
+                    show(true);
+                    continue;
                 } else if versions.pending() {
                     disk::check(&opts.out_dir, free_space, events, false)?;
                     versions.step(&mut named_versions::Run {
@@ -1699,6 +1723,7 @@ fn export_source(
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
                     if result.is_ok() {
+                        configured.queue(&link, &mid, &name, &tab);
                         about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
                     }
                     report.borrow_mut().shape_done(
@@ -2103,6 +2128,9 @@ fn export_source(
                         document,
                         tab: tab.clone(),
                     });
+                }
+                if counted.is_some() {
+                    configured.queue(&link, &mid, &name, &tab);
                 }
                 if counted.is_some() && drawing::is_drawing(&tab) {
                     // The other formats get the name of the PDF.
@@ -2605,7 +2633,10 @@ fn item_log(
     let result = if result.starts_with("summary ")
         || matches!(result, "saved" | "shape" | "empty" | "skipped" | "renamed")
         || matches!(result, "definition" | "no definition" | "definition later")
-    {
+        || matches!(
+            result,
+            "configuration" | "same shape" | "no configuration" | "configuration later"
+        ) {
         result
     } else {
         "failed"
@@ -2958,6 +2989,8 @@ mod files_tests;
 
 #[cfg(test)]
 mod combined_tests;
+#[cfg(test)]
+mod configurations_tests;
 
 #[cfg(test)]
 mod waiting_tests;

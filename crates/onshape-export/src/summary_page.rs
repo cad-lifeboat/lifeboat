@@ -386,10 +386,12 @@ impl Summaries {
             ];
             early.insert(key, shape);
         }
-        // Lists of parts and other drawing formats. The key is the tab and its revision.
+        // Lists of parts, other drawing formats, and other configurations. The key is the tab and
+        // its revision.
         let beside = self.state_file.as_deref().map(|state_file| {
             let mut all = definitions::side_files(state_file);
             all.extend(drawing_formats::side_files(state_file));
+            all.extend(configurations::side_files(state_file));
             all
         });
         let beside = beside.unwrap_or_default();
@@ -744,6 +746,7 @@ const BODY: &str = r#"</style>
 <summary>What are these files, and how do I open them?</summary>
 <ul>
 <li><b>.step</b> is the shape of a part or an assembly. Most 3D design programs open it. Use Open or Import there.</li>
+<li><b>(…).step</b>, with names in parentheses, is the shape of one configuration of a part or an assembly.</li>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
 <li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>

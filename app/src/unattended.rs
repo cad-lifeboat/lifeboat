@@ -42,6 +42,9 @@ fn record(request: &Request) -> Value {
     if !formats.is_empty() {
         record["drawingFormats"] = json!(format!("pdf,{}", formats.join(",")));
     }
+    if request.configurations {
+        record["configurations"] = json!(true);
+    }
     record
 }
 
@@ -322,6 +325,7 @@ mod tests {
             drawings: false,
             drawing_dwg: false,
             drawing_dxf: false,
+            configurations: false,
             slow: true,
             wait_for_allowance: true,
             all_documents: true,
