@@ -710,6 +710,12 @@ impl<'a> Fetcher<'a> {
                 || matches!(r.status, 200 | 204) && r.text.trim().is_empty()
         }))
     }
+    /// Whether Onshape names the account that is signed in. No answer does not mean that.
+    fn signed_in(&mut self) -> Result<bool, String> {
+        Ok(self
+            .ask_session()?
+            .is_ok_and(|r| r.status == 200 && account_id(&r.text).is_some()))
+    }
     /// Waits before the same page of the account's list is asked for again.
     pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
         let text = format!(
@@ -1165,6 +1171,11 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 && optional {
                 return Ok(None);
             }
+            // Said about one deleted or no longer shared tab. Asking to sign in, or asking for it
+            // again, would not help while somebody is signed in.
+            if r.status == 403 && item_path(path) && says_missing(&r.text) && self.signed_in()? {
+                return Err(missing_message(path, &self.account, r.status));
+            }
             let over_limit = (400..500).contains(&r.status) && limit_message(&r.text);
             if matches!(r.status, 401 | 403) && !over_limit {
                 // Session probes report signed-out state without recursively waiting.
@@ -1283,7 +1294,7 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 {
                 // Onshape answers 404 for a wrong link, a deleted document, and one not shared
                 // with this account alike, so the message cannot claim one cause.
-                return Err(not_found_message(path, &self.account));
+                return Err(missing_message(path, &self.account, r.status));
             }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide the requested document or tab; try again later. (Onshape answered {})", r.status));
@@ -1426,7 +1437,20 @@ fn account_id(body: &str) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-pub(crate) fn not_found_message(path: &str, account: &str) -> String {
+/// Whether the request is about one document or something in it, not about the account.
+fn item_path(path: &str) -> bool {
+    path.starts_with("/documents/") || path.contains("/d/")
+}
+
+/// Onshape's answer for something that was deleted or is no longer shared, sent as a 403. Compared
+/// whole, so that a notice about the account or a limit is never taken for it.
+fn says_missing(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|v| {
+        v["message"] == "Resource does not exist, or you do not have permission to access it."
+    })
+}
+
+fn missing_message(path: &str, account: &str, status: u16) -> String {
     let (what, deleted) = if path.starts_with("/documents/") {
         ("", "the document may have been deleted")
     } else {
@@ -1434,7 +1458,7 @@ pub(crate) fn not_found_message(path: &str, account: &str) -> String {
     };
     format!(
         "{NOT_FOUND}{what}. The link may be wrong, {deleted}, or it isn't shared with the Onshape \
-         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered 404)"
+         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered {status})"
     )
 }
 
@@ -1603,6 +1627,7 @@ fn public_diagnostic(text: &str) -> String {
 /// An assembly's or drawing's message wraps the cause, so look inside it.
 pub(crate) fn only_this_item(error: &str) -> bool {
     error.ends_with(TRANSLATION_FAILED)
+        || error.contains(NOT_FOUND)
         || [404, 410, 422]
             .iter()
             .any(|status| error.ends_with(&format!("(Onshape answered {status})")))
