@@ -14,7 +14,7 @@ An Onshape export saves one small JSON file for each document, `<document> - doc
 | `tags`, `labels` | Only when the document has them. |
 | `workspace` | The workspace (or version) that was exported: `id`, `kind`, and `name` when known. |
 | `microversion` | The revision of that workspace when the file was last completed. |
-| `versions` | Each version: `id`, `name`, `description`, `created`, and `microversion`. |
+| `versions` | Each version: `id`, `name`, `description`, `created`, and `microversion`. A version that was saved also has `files`: each with the `tab` and the `file` that holds it, below the output folder and with `/`. The file of a tab that did not change can be named after another version or be one of the current state. |
 | `tabs` | Each tab: `id`, `name`, `kind`, `saved`, and a `note` that says why not. `folder` when the list of tabs names one. `workspace` and `workspaceId` for another workspace. |
 | `missing` | What could not be asked, and why. Empty when the file is complete. |
 | `onshape` | A few more fields of Onshape's answer. |

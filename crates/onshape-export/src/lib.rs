@@ -188,6 +188,15 @@ pub fn output_folder(path: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// The name of `path` below the folder `root`, with "/", or None outside it. Windows knows two
+/// forms of the same path, and an earlier version may have noted the other one.
+pub(crate) fn below_folder(path: &Path, root: &Path) -> Option<String> {
+    let path = output_folder(path).ok()?;
+    let name = path.strip_prefix(output_folder(root).ok()?).ok()?;
+    let parts: Vec<_> = name.iter().map(|part| part.to_string_lossy()).collect();
+    Some(parts.join("/"))
+}
+
 #[derive(Clone)]
 pub struct Options {
     pub profile_dir: PathBuf,

@@ -393,6 +393,11 @@ impl Summaries {
         let mut used: HashSet<&Path> = HashSet::new();
         let details = self.state_file.as_deref().map(document_info::saved);
         let details = details.unwrap_or_default();
+        let versions = self
+            .state_file
+            .as_deref()
+            .map(named_versions::saved_versions);
+        let versions = versions.unwrap_or_default();
         let mut rows = Vec::new();
         let mut documents = 0;
         for doc in &self.docs {
@@ -492,6 +497,37 @@ impl Summaries {
                     b: 0,
                     m: String::new(),
                     f: Vec::new(),
+                });
+            }
+            // The files of each saved version, also those that another tab or version names.
+            let own = versions
+                .iter()
+                .filter(|v| v.host == doc.host && v.document == doc.id);
+            for version in own {
+                let mut links = Vec::new();
+                let (mut bytes, mut date) = (0, String::new());
+                for (tab, path) in &version.files {
+                    if let Some(found) = files.add(path, false, &mut links) {
+                        bytes += found.0;
+                        date = date.max(found.1);
+                        if let Some(link) = links.last_mut() {
+                            link.n = format!("{tab}: {}", link.n);
+                        }
+                    }
+                }
+                rows.push(Row {
+                    d: name.clone(),
+                    t: format!("Version {}", version.name),
+                    k: "version",
+                    s: if version.complete {
+                        "complete"
+                    } else {
+                        "waiting"
+                    },
+                    r: None,
+                    b: bytes,
+                    m: date,
+                    f: links,
                 });
             }
             // The file that says what the document is.
@@ -605,7 +641,13 @@ impl Files<'_> {
 /// anything but a file beside the page.
 fn relative(out_dir: &Path, path: &Path) -> Option<String> {
     let mut address = String::from(".");
-    for part in path.strip_prefix(out_dir).ok()?.components() {
+    // Both in the same form: see `below_folder`.
+    let path = output_folder(path).ok()?;
+    for part in path
+        .strip_prefix(output_folder(out_dir).ok()?)
+        .ok()?
+        .components()
+    {
         match part {
             std::path::Component::CurDir => {}
             std::path::Component::Normal(name) => {
@@ -675,6 +717,8 @@ const BODY: &str = r#"</style>
 <li><b>.step</b> is the shape of a part or an assembly. Most 3D design programs open it. Use Open or Import there.</li>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
+<li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>
+<li><b>.dwg</b> and <b>.dxf</b> are drawings for working on further. Most 2D design programs open them. Some come in a ZIP file.</li>
 <li><b>document.json</b> says what a document is: its name, versions, tabs, and more. A text editor opens it.</li>
 <li>Other files are the ones you uploaded. They open with the program you made them for.</li>
 </ul>

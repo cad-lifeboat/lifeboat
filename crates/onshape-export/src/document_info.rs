@@ -101,6 +101,9 @@ pub(crate) struct Documents {
     save_drawings: bool,
     out_dir: PathBuf,
     record: Option<PathBuf>,
+    state_file: Option<PathBuf>,
+    /// The saved named versions and their files.
+    saved_versions: Vec<named_versions::SavedVersion>,
     rows: Vec<Row>,
     /// Where each row is: host, then document.
     row_places: HashMap<(String, String), usize>,
@@ -126,6 +129,8 @@ impl Documents {
             return all;
         }
         all.record = opts.state_file.as_deref().map(record_file);
+        all.state_file = opts.state_file.clone();
+        all.load_versions();
         let rows: Vec<Row> = all
             .record
             .as_ref()
@@ -342,8 +347,59 @@ impl Documents {
 
     /// Writes every file whose content changed. No requests.
     pub(crate) fn flush(&mut self, f: &mut Fetcher<'_>) {
+        self.load_versions();
         for place in 0..self.docs.len() {
             self.write(f, place);
+        }
+    }
+
+    fn load_versions(&mut self) {
+        let saved = self.state_file.as_deref();
+        self.saved_versions = saved
+            .map(named_versions::saved_versions)
+            .unwrap_or_default();
+    }
+
+    /// Says for each saved version which files belong to it. A version that the list in the file
+    /// does not have yet is added.
+    fn version_files(&self, doc: &Doc, versions: &mut Value) {
+        for row in versions.as_array_mut().into_iter().flatten() {
+            if let Some(row) = row.as_object_mut() {
+                row.remove("files");
+            }
+        }
+        let own = self
+            .saved_versions
+            .iter()
+            .filter(|v| v.host == doc.host && v.document == doc.id);
+        for version in own {
+            let files: Vec<Value> = version
+                .files
+                .iter()
+                .filter_map(|(tab, path)| {
+                    let file = below_folder(path, &self.out_dir)?;
+                    Some(json!({"tab": tab, "file": file}))
+                })
+                .collect();
+            if files.is_empty() {
+                continue;
+            }
+            if !versions.is_array() {
+                *versions = json!([]);
+            }
+            let Some(rows) = versions.as_array_mut() else {
+                return;
+            };
+            match rows.iter_mut().find(|row| row["id"] == version.id.as_str()) {
+                Some(row) => row["files"] = files.into(),
+                None => rows.push(json!({
+                    "id": version.id,
+                    "name": version.name,
+                    "created": version.created,
+                    "microversion": version.microversion,
+                    "files": files,
+                })),
+            }
         }
     }
 
@@ -424,13 +480,15 @@ impl Documents {
                 }
             }
         }
+        let mut versions = doc.versions.clone();
+        self.version_files(doc, &mut versions);
         let mut value = json!({
             "schema": SCHEMA,
             "id": doc.id,
             "url": format!("https://{}/documents/{}", doc.host, doc.id),
             "workspace": doc.workspace,
             "microversion": doc.mid,
-            "versions": doc.versions,
+            "versions": versions,
             "tabs": tabs,
             "missing": doc.missing,
         });

@@ -254,6 +254,40 @@ fn the_list_of_versions_is_asked_for_once_for_the_details_and_the_versions() {
 }
 
 #[test]
+fn the_document_file_and_the_page_say_which_files_a_version_has() {
+    let dir = tmp_dir("versions-listed");
+    run_with(&dir, &mut account(), NamedVersions::All, true);
+    let out = dir.join("out");
+    let file: Value =
+        serde_json::from_slice(&std::fs::read(out.join("Doc - document.json")).unwrap()).unwrap();
+    let files = |id: &str| -> Vec<(String, String)> {
+        let versions = file["versions"].as_array().unwrap().iter();
+        let version = versions.clone().find(|v| v["id"] == id).unwrap();
+        let rows = version["files"].as_array().into_iter().flatten();
+        let text = |row: &Value, key: &str| row[key].as_str().unwrap().to_owned();
+        rows.map(|row| (text(row, "tab"), text(row, "file")))
+            .collect()
+    };
+    let has =
+        |id: &str, tab: &str, name: &str| files(id).contains(&(tab.to_owned(), name.to_owned()));
+    assert!(has("v1", "Gear", "Doc - V1 - Gear.step"), "{file}");
+    // Unchanged, so the file of the current state belongs to the older version too.
+    assert!(has("v1", "notes.txt", "notes.txt"), "{file}");
+    assert!(has("v2", "Gear", "Doc - Gear.step"), "{file}");
+    assert!(files("v0").is_empty());
+
+    let page = std::fs::read_to_string(summary_page_in(&out).unwrap()).unwrap();
+    for text in [
+        "Version V1",
+        "notes.txt: notes.txt",
+        "./Doc%20-%20V1%20-%20Gear.step",
+    ] {
+        assert!(page.contains(text), "{text}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_newest_versions_without_the_automatic_start() {
     let ids = |which| {
         let chosen = named_versions::chosen(&versions(), which).unwrap();

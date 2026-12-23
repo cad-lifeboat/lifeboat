@@ -292,9 +292,5 @@ fn saved_file(
         .chain(shape)
         .chain(bundles)
         .find(|path| path.is_file())?;
-    // Windows knows two forms of the same path, and an earlier version may have noted the other one.
-    let path = output_folder(&path).ok()?;
-    let name = path.strip_prefix(output_folder(out_dir).ok()?).ok()?;
-    let parts: Vec<_> = name.iter().map(|part| part.to_string_lossy()).collect();
-    Some(parts.join("/"))
+    below_folder(&path, out_dir)
 }

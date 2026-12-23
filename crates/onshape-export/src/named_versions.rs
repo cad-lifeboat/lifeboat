@@ -146,6 +146,53 @@ pub(crate) fn listed_files(state_file: &Path) -> Vec<(PathBuf, u64, bool)> {
         .collect()
 }
 
+/// One saved version, and the files that belong to it.
+pub(crate) struct SavedVersion {
+    pub host: String,
+    pub document: String,
+    pub id: String,
+    pub name: String,
+    pub created: String,
+    pub microversion: String,
+    /// The name of each tab and its file. The file can be named after another version, or be one
+    /// of the current state.
+    pub files: Vec<(String, PathBuf)>,
+    /// Every tab with something in it has its file.
+    pub complete: bool,
+}
+
+/// The saved versions that are listed beside this state file. Only files that are there. Only
+/// reads.
+pub(crate) fn saved_versions(state_file: &Path) -> Vec<SavedVersion> {
+    load(&list_file(state_file))
+        .into_iter()
+        .filter_map(|row| {
+            let complete = row
+                .tabs
+                .iter()
+                .all(|tab| tab.empty || tab.file.as_deref().is_some_and(Path::is_file));
+            let files: Vec<_> = row
+                .tabs
+                .into_iter()
+                .filter_map(|tab| {
+                    let file = tab.file.filter(|file| file.is_file())?;
+                    Some((tab.name, file))
+                })
+                .collect();
+            (!files.is_empty()).then(|| SavedVersion {
+                host: row.host,
+                document: row.document,
+                id: row.version.id,
+                name: row.version.name,
+                created: row.version.created,
+                microversion: row.version.microversion,
+                files,
+                complete,
+            })
+        })
+        .collect()
+}
+
 /// The versions to save from Onshape's list, newest first, without the automatic "Start".
 pub(crate) fn chosen(answer: &Value, which: NamedVersions) -> Option<Vec<Version>> {
     let rows = answer.as_array()?;
