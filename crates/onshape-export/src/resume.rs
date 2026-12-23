@@ -134,6 +134,9 @@ impl Shapes {
         self.put(shape);
         store(self.path.as_deref(), &self.rows)
     }
+    pub(crate) fn rows(&self) -> &[Shape] {
+        &self.rows
+    }
     /// The saved shape of a tab at one revision, if its file is still there with its size.
     pub(crate) fn get(&self, host: &str, d: &str, e: &str, m: &str) -> Option<&Shape> {
         let place = self.places.get(&[host, d, e, m].map(str::to_owned))?;
@@ -274,6 +277,18 @@ fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
 /// this only refuses a second one before it starts.
 pub fn in_use(path: &Path) -> bool {
     open_lock(path).is_ok_and(|file| file.try_lock().is_err())
+}
+/// Hold off exports while a folder is only read, without writing anything: a shared lock on a lock
+/// file that is already there. `Ok(None)` without that file. `Err` while an export holds it.
+pub(crate) fn hold_for_reading(lock_file: &Path) -> Result<Option<std::fs::File>, ()> {
+    let Ok(file) = std::fs::File::open(lock_file) else {
+        return Ok(None);
+    };
+    match file.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => Err(()),
+        // Some drives cannot lock. The check only reads, so it goes on.
+        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(file)),
+    }
 }
 pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
     let Some(path) = path else {

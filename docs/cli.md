@@ -146,6 +146,10 @@ If an export was interrupted while renaming a saved pair, a `.rename` plan sits 
 calling it missing, and sets `rename_pending` to `true` (in plain mode it prints one sentence on
 stderr). Run the export again to finish the rename. A damaged plan is ignored.
 
+The app's **Check a saved backup** uses the same checks. It also compares the contents of each bundle with their
+checksums, checks the files in the chosen folder also when that folder was moved or copied, and works without a
+state file.
+
 ## JSON output
 
 Each stdout line is one JSON object with a `type`. Ignore types and fields you do

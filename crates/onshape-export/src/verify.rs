@@ -1,5 +1,5 @@
-//! Checks of saved files against the saved-progress file: of a whole folder, which only reads, and
-//! of the tabs of one export at its end.
+//! Checks of saved files against the saved-progress file: of a whole folder, which only reads (for
+//! the command and for the window), and of the tabs of one export at its end.
 use super::*;
 use std::io::{Read, Seek, SeekFrom};
 
@@ -229,6 +229,41 @@ pub(crate) fn check_tab(
     Ok(tab)
 }
 
+/// One file a progress file lists.
+struct Listed {
+    path: PathBuf,
+    size: Option<u64>,
+    uploaded: bool,
+}
+
+/// The files of the rows of a progress file, each path once.
+fn listed(rows: &[Value]) -> Result<Vec<Listed>, String> {
+    let mut seen = HashSet::new();
+    let mut files = Vec::new();
+    for row in rows {
+        let path = row
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| UNREADABLE.to_owned())?;
+        let step = row.get("step_path").and_then(Value::as_str);
+        let size = row.get("file_size").and_then(Value::as_u64);
+        let uploaded = row.get("uploaded").and_then(Value::as_bool) == Some(true);
+        for (path, size) in [(Some(path), size), (step, None)] {
+            let Some(path) = path.map(PathBuf::from) else {
+                continue;
+            };
+            if seen.insert(path.clone()) {
+                files.push(Listed {
+                    path,
+                    size,
+                    uploaded,
+                });
+            }
+        }
+    }
+    Ok(files)
+}
+
 /// Check every file recorded in `state_file`. Reads only; counts files, never names.
 pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
     // Windows long paths need a full path, so a relative folder is resolved first.
@@ -241,35 +276,322 @@ pub fn verify(state_file: &Path) -> Result<VerifyReport, String> {
         rename_pending: plan.is_some(),
         ..Default::default()
     };
-    let mut seen = std::collections::HashSet::new();
-    for row in &rows {
-        let path = row
-            .get("path")
-            .and_then(Value::as_str)
-            .ok_or_else(|| UNREADABLE.to_owned())?;
-        let step = row.get("step_path").and_then(Value::as_str);
-        let size = row.get("file_size").and_then(Value::as_u64);
-        let uploaded = row.get("uploaded").and_then(Value::as_bool) == Some(true);
-        for (path, size) in [(Some(path), size), (step, None)] {
-            let Some(path) = path.map(PathBuf::from) else {
-                continue;
-            };
-            if !seen.insert(path.clone()) {
-                continue;
-            }
-            report.checked += 1;
-            let path = locate(path, plan.as_ref());
-            match problem(&path, size, uploaded) {
-                None => {}
-                Some(Problem::Missing) => report.missing += 1,
-                Some(Problem::Changed) => report.changed += 1,
-                Some(Problem::Bundle) => report.bad_bundles += 1,
-                Some(Problem::Step) => report.bad_step += 1,
-                Some(Problem::Pdf) => report.bad_pdf += 1,
-            }
+    for file in listed(&rows)? {
+        report.checked += 1;
+        let path = locate(file.path, plan.as_ref());
+        match problem(&path, file.size, file.uploaded) {
+            None => {}
+            Some(Problem::Missing) => report.missing += 1,
+            Some(Problem::Changed) => report.changed += 1,
+            Some(Problem::Bundle) => report.bad_bundles += 1,
+            Some(Problem::Step) => report.bad_step += 1,
+            Some(Problem::Pdf) => report.bad_pdf += 1,
         }
     }
     Ok(report)
+}
+
+/// What a check of a folder could compare the files with.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileList {
+    /// The progress file says which files there should be, and their sizes.
+    Read,
+    /// No progress file: the files in the folder are checked by how they are built.
+    #[default]
+    Missing,
+    /// A progress file that cannot be read. The same checks as without one.
+    Unreadable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    Missing,
+    /// Not the size it had when it was saved.
+    Size,
+    Damaged,
+}
+
+/// A file that is not right.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BadFile {
+    /// Its name, from the folder.
+    pub file: String,
+    pub fault: Fault,
+    /// The person's own file, saved as it is.
+    pub uploaded: bool,
+    /// An export into this folder saves it again.
+    pub replaced: bool,
+}
+
+/// What [`check_folder`] found. A file is in `bad` at most once.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderCheck {
+    pub list: FileList,
+    /// Files to look at.
+    pub total: usize,
+    pub checked: usize,
+    pub bad: Vec<BadFile>,
+    /// The progress file names the files in another folder: this one was moved or copied.
+    pub moved: bool,
+    pub rename_pending: bool,
+    pub stopped: bool,
+    /// Without a progress file: files of kinds that cannot be checked.
+    pub not_checked: usize,
+    /// Without a progress file: folders inside that could not be opened.
+    pub folders_not_opened: usize,
+}
+
+const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
+const FOLDER_IN_USE: &str =
+    "An export is using this folder. Wait for it to finish, or stop it, then check again.";
+
+/// One file for [`check_folder`] to look at.
+struct Target {
+    path: PathBuf,
+    size: Option<u64>,
+    uploaded: bool,
+    /// Only the shape of a Part Studio so far: an export takes a file of the right size as it is.
+    shape: bool,
+}
+
+/// The file name of a recorded path, also of one written on another system.
+fn recorded_name(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    text.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Whether a recorded file belongs to another folder than the one being checked.
+fn elsewhere(path: &Path, folder: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return true;
+    };
+    if parent == folder {
+        return false;
+    }
+    match (std::fs::canonicalize(parent), std::fs::canonicalize(folder)) {
+        (Ok(parent), Ok(folder)) => parent != folder,
+        _ => true,
+    }
+}
+
+/// Where a listed file is in the chosen folder: under its own name, or under the other one of an
+/// interrupted rename. Never the recorded folder, which can hold another copy.
+fn place(recorded: &Path, folder: &Path, plan: Option<&resume::Rename>) -> PathBuf {
+    let name = recorded_name(recorded);
+    let path = folder.join(&name);
+    if std::fs::metadata(&path).is_ok() {
+        return path;
+    }
+    plan.and_then(|plan| {
+        plan.moves.iter().find_map(|(old, new)| {
+            let (old, new) = (recorded_name(old), recorded_name(new));
+            let other = if old == name {
+                new
+            } else if new == name {
+                old
+            } else {
+                return None;
+            };
+            Some(folder.join(other)).filter(|other| other.is_file())
+        })
+    })
+    .unwrap_or(path)
+}
+
+/// The files that a progress file and the list of shapes beside it name.
+fn listed_targets(
+    rows: &[Value],
+    state_file: &Path,
+    folder: &Path,
+    check: &mut FolderCheck,
+) -> Result<Vec<Target>, String> {
+    let plan = pending_rename(state_file);
+    check.rename_pending = plan.is_some();
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    for file in listed(rows)? {
+        check.moved |= elsewhere(&file.path, folder);
+        let path = place(&file.path, folder, plan.as_ref());
+        if seen.insert(path.clone()) {
+            targets.push(Target {
+                path,
+                size: file.size,
+                uploaded: file.uploaded,
+                shape: false,
+            });
+        }
+    }
+    // A tab in the progress file is complete. Its entry in the list of shapes may be out of date.
+    let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    let complete: HashSet<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                text(row, "host").unwrap_or_else(|| "cad.onshape.com".into()),
+                text(row, "document"),
+                text(row, "element"),
+                text(row, "microversion"),
+            )
+        })
+        .collect();
+    for shape in resume::Shapes::load(Some(state_file)).rows() {
+        let key = (
+            shape.host.clone(),
+            Some(shape.document.clone()),
+            Some(shape.element.clone()),
+            Some(shape.microversion.clone()),
+        );
+        let Some(step) = shape.step.as_ref().filter(|_| !complete.contains(&key)) else {
+            continue;
+        };
+        check.moved |= elsewhere(&step.path, folder);
+        let path = place(&step.path, folder, plan.as_ref());
+        if seen.insert(path.clone()) {
+            targets.push(Target {
+                path,
+                size: Some(step.size),
+                uploaded: false,
+                shape: true,
+            });
+        }
+    }
+    Ok(targets)
+}
+
+/// The files in a folder without a progress file whose format can be checked. Links are not
+/// followed.
+fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) -> Vec<Target> {
+    let mut paths = Vec::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Ok(entries) = std::fs::read_dir(&next) else {
+            check.folders_not_opened += 1;
+            continue;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            // Hidden files and the export's own logs are not saved designs.
+            if name.starts_with('.') || name.starts_with("lifeboat-onshape") {
+                continue;
+            }
+            let path = entry.path();
+            if kind.is_dir() {
+                folders.push(path);
+            } else if kind.is_file() {
+                if ["onshape-bundle", "step", "pdf"]
+                    .iter()
+                    .any(|wanted| has_extension(&path, wanted))
+                {
+                    paths.push(path);
+                } else {
+                    check.not_checked += 1;
+                }
+            }
+        }
+    }
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| Target {
+            path,
+            size: None,
+            uploaded: false,
+            shape: false,
+        })
+        .collect()
+}
+
+/// Look at one file of a folder check, with the checksums inside a bundle. `None` when stopped
+/// before the file was read to its end.
+fn fault(target: &Target, cancel: &AtomicBool) -> Option<Option<(Fault, bool)>> {
+    Some(match problem(&target.path, target.size, target.uploaded) {
+        Some(Problem::Missing) => Some((Fault::Missing, true)),
+        Some(Problem::Changed) => Some((Fault::Size, true)),
+        Some(Problem::Bundle | Problem::Pdf) => Some((Fault::Damaged, true)),
+        Some(Problem::Step) => Some((Fault::Damaged, !target.shape)),
+        None if !target.uploaded && has_extension(&target.path, "onshape-bundle") => {
+            // The end of an export does not read the members, so it would keep this file.
+            (!bundle::members_match(&target.path, cancel)?).then_some((Fault::Damaged, false))
+        }
+        None => None,
+    })
+}
+
+/// Check the files of a backup folder for a person: every file the progress file named
+/// `state_name` lists, or, without it, every file whose format can be checked. Reads only, needs no
+/// sign-in, and writes nothing. `progress` gets the number of files looked at and the total.
+pub fn check_folder(
+    folder: &Path,
+    state_name: &str,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<FolderCheck, String> {
+    let folder = std::path::absolute(folder).map_err(|_| NO_FOLDER.to_owned())?;
+    let folder = output_folder(&folder)?;
+    std::fs::read_dir(&folder).map_err(|_| NO_FOLDER.to_owned())?;
+    let state_file = folder.join(state_name);
+    // Held to the end, so that no export starts in this folder meanwhile.
+    let in_use = |()| FOLDER_IN_USE.to_owned();
+    let _state_lock =
+        resume::hold_for_reading(&folder.join(format!("{state_name}.lock"))).map_err(in_use)?;
+    // An export that was given no progress file holds only the lock of its log.
+    let _log_lock =
+        resume::hold_for_reading(&folder.join("lifeboat-onshape.log.lock")).map_err(in_use)?;
+    let mut check = FolderCheck::default();
+    let rows: Option<Vec<Value>> = std::fs::read(&state_file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let targets = match rows.map(|rows| listed_targets(&rows, &state_file, &folder, &mut check)) {
+        Some(Ok(targets)) => {
+            check.list = FileList::Read;
+            targets
+        }
+        _ => {
+            if state_file.exists() {
+                check = FolderCheck {
+                    list: FileList::Unreadable,
+                    ..Default::default()
+                };
+            }
+            found_targets(&folder, cancel, &mut check)
+        }
+    };
+    check.total = targets.len();
+    progress(0, check.total);
+    for target in targets {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(found) = fault(&target, cancel) else {
+            break;
+        };
+        check.checked += 1;
+        if let Some((fault, replaced)) = found {
+            let name = target.path.strip_prefix(&folder).unwrap_or(&target.path);
+            check.bad.push(BadFile {
+                file: name.to_string_lossy().into_owned(),
+                fault,
+                uploaded: target.uploaded,
+                replaced: replaced && check.list == FileList::Read,
+            });
+        }
+        progress(check.checked, check.total);
+    }
+    check.stopped = cancel.load(Ordering::SeqCst);
+    // A folder that went away says nothing about the files in it.
+    std::fs::read_dir(&folder).map_err(|_| NO_FOLDER.to_owned())?;
+    Ok(check)
 }
 
 #[cfg(test)]
@@ -563,6 +885,129 @@ mod tests {
         );
         assert!(!report.rename_pending);
         assert_eq!(snapshot(&dir), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const NAME: &str = "state.json";
+    fn check(dir: &Path) -> FolderCheck {
+        check_folder(dir, NAME, &AtomicBool::new(false), &mut |_, _| {}).unwrap()
+    }
+    fn bad(file: &str, fault: Fault, replaced: bool) -> BadFile {
+        BadFile {
+            file: file.to_owned(),
+            fault,
+            uploaded: false,
+            replaced,
+        }
+    }
+    /// A bundle with one byte of a member changed: its size and directory stay right.
+    fn flipped() -> Vec<u8> {
+        let mut bytes = bundle_bytes();
+        let at = bytes.windows(2).position(|w| w == b"{}").unwrap();
+        bytes[at] = b'[';
+        bytes
+    }
+
+    #[test]
+    fn a_folder_check_reads_the_members_and_changes_nothing() {
+        let dir = tmp_dir("check-members");
+        let good = dir.join("good.onshape-bundle");
+        let flip = dir.join("flip.onshape-bundle");
+        let size = bundle_bytes().len() as u64;
+        std::fs::write(&good, bundle_bytes()).unwrap();
+        std::fs::write(&flip, flipped()).unwrap();
+        state(
+            &dir,
+            vec![
+                row(&good, None, Some(size)),
+                row(&flip, None, Some(size)),
+                row(&dir.join("gone.step"), None, Some(3)),
+            ],
+        );
+        let before = snapshot(&dir);
+        let found = check(&dir);
+        assert_eq!(found.list, FileList::Read);
+        assert_eq!((found.checked, found.total, found.moved), (3, 3, false));
+        assert_eq!(
+            found.bad,
+            [
+                bad("flip.onshape-bundle", Fault::Damaged, false),
+                bad("gone.step", Fault::Missing, true),
+            ]
+        );
+        // No lock file or anything else was made.
+        assert_eq!(snapshot(&dir), before);
+        // The command does not read the members.
+        let report = verify(&dir.join(NAME)).unwrap();
+        assert_eq!((report.missing, report.bad_bundles), (1, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_copied_folder_is_checked_where_it_is() {
+        let original = tmp_dir("check-original");
+        let copy = tmp_dir("check-copy");
+        let step = original.join("a.step");
+        std::fs::write(&step, STEP).unwrap();
+        state(&copy, vec![row(&step, None, Some(STEP.len() as u64))]);
+        // The file is only in the folder that was copied from.
+        let found = check(&copy);
+        assert!(found.moved);
+        assert_eq!(found.bad, [bad("a.step", Fault::Missing, true)]);
+        std::fs::write(copy.join("a.step"), STEP).unwrap();
+        // A path written on Windows.
+        state(&copy, vec![row(Path::new(r"C:\Backup\a.step"), None, None)]);
+        let found = check(&copy);
+        assert!(found.moved && found.bad.is_empty());
+        std::fs::remove_dir_all(original).unwrap();
+        std::fs::remove_dir_all(copy).unwrap();
+    }
+
+    #[test]
+    fn a_folder_without_a_progress_file_is_checked_by_format() {
+        let dir = tmp_dir("check-plain");
+        std::fs::create_dir(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("inner").join("cut.step"), b"ISO-10303-21;").unwrap();
+        std::fs::write(dir.join("flip.onshape-bundle"), flipped()).unwrap();
+        std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+        std::fs::write(dir.join("lifeboat-onshape.log"), b"x").unwrap();
+        let cut = Path::new("inner").join("cut.step");
+        let expected = [
+            bad("flip.onshape-bundle", Fault::Damaged, false),
+            bad(&cut.to_string_lossy(), Fault::Damaged, false),
+        ];
+        let found = check(&dir);
+        assert_eq!(found.list, FileList::Missing);
+        assert_eq!((found.checked, found.not_checked), (2, 1));
+        assert_eq!(found.bad, expected);
+        std::fs::write(dir.join(NAME), b"[{").unwrap();
+        let found = check(&dir);
+        assert_eq!(found.list, FileList::Unreadable);
+        assert_eq!(found.bad, expected);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_a_running_export_is_refused_and_stop_ends_the_check() {
+        let dir = tmp_dir("check-lock");
+        std::fs::write(dir.join("a.step"), STEP).unwrap();
+        let lock = std::fs::File::create(dir.join(format!("{NAME}.lock"))).unwrap();
+        lock.try_lock().unwrap();
+        let cancel = AtomicBool::new(false);
+        let refused = check_folder(&dir, NAME, &cancel, &mut |_, _| {});
+        assert_eq!(refused, Err(FOLDER_IN_USE.to_owned()));
+        drop(lock);
+        // While the check runs, an export cannot take the folder.
+        let mut taken = Vec::new();
+        check_folder(&dir, NAME, &cancel, &mut |_, _| {
+            taken.push(resume::in_use(&dir.join(NAME)));
+        })
+        .unwrap();
+        assert_eq!(taken, [true, true]);
+        cancel.store(true, Ordering::SeqCst);
+        let found = check_folder(&dir, NAME, &cancel, &mut |_, _| {}).unwrap();
+        assert!(found.stopped);
+        assert_eq!(found.checked, 0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

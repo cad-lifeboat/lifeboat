@@ -936,6 +936,53 @@ pub(crate) fn valid_tail(path: &Path) -> bool {
         && u32_at(12) + u32_at(16) == len - 22
 }
 
+/// Whether every member of a stored archive has the checksum written beside it. Reads in pieces.
+/// `None` when `cancel` is set before the end.
+pub(crate) fn members_match(path: &Path, cancel: &AtomicBool) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Some(false);
+    };
+    let mut buffer = [0u8; 65536];
+    let mut members = 0usize;
+    loop {
+        let mut h = [0; 30];
+        if file.read_exact(&mut h[..4]).is_err() {
+            return Some(false);
+        }
+        if h[..4] == 0x02014b50u32.to_le_bytes() {
+            return Some(members > 0);
+        }
+        if h[..4] != 0x04034b50u32.to_le_bytes() || file.read_exact(&mut h[4..]).is_err() {
+            return Some(false);
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
+        let u32_at = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+        let skip = i64::from(u16_at(26)) + i64::from(u16_at(28));
+        // Only stored members are written.
+        if u16_at(8) != 0 || file.seek(SeekFrom::Current(skip)).is_err() {
+            return Some(false);
+        }
+        let mut left = u64::from(u32_at(18));
+        let mut crc = 0xffff_ffff;
+        while left > 0 {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            let want = left.min(buffer.len() as u64) as usize;
+            if file.read_exact(&mut buffer[..want]).is_err() {
+                return Some(false);
+            }
+            crc = crc32_update(crc, &buffer[..want]);
+            left -= want as u64;
+        }
+        if !crc != u32_at(14) {
+            return Some(false);
+        }
+        members += 1;
+    }
+}
+
 /// Read one stored member, seeking past other payloads.
 pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     use std::io::{Read, Seek, SeekFrom};

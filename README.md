@@ -119,6 +119,19 @@ Onshape's daily allowance.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
+**Check a saved backup.** On the Onshape page, click **Choose a folder…** under **Check a saved backup**. CAD Lifeboat
+reads the folder on your computer only: no sign-in, no browser, and nothing is changed, so a read-only drive works too.
+
+- With the folder's `.onshape-export-state.json`, it checks every file on that list. The file must be there and have its
+  saved size. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must begin and end
+  properly, and a PDF must have its header and ending. Your own uploaded files are checked for presence and size only.
+- Without that list, it looks at how every `.onshape-bundle`, `.step`, and `.pdf` file in the folder is built. It cannot
+  tell whether a file is missing.
+- The result names what is missing or damaged. When you last exported into that folder from this computer, **Export again
+  into this folder** repeats that export, which saves the missing files. Nothing is deleted. A bundle whose contents no
+  longer match their checksums is kept by an export: move it out of the folder first.
+- A folder that an export is using is not checked.
+
 ### During a Fusion export
 
 Fusion may show **Not Responding** for a few seconds while exporting one design. This is normal.
@@ -140,6 +153,8 @@ from where it stopped.
   and company sign-in data. It keeps your exports, resume file, and usual browser profile.
 - To resume an unfinished export, CAD Lifeboat keeps its document links, folder, and options on this computer. It removes them
   when the export is done or you dismiss it. No password, cookie, or token is among them.
+- For **Export again into this folder** after a check, CAD Lifeboat also keeps the last export of up to 20 folders
+  (the same links, folder, and options) on this computer.
 - The exported files go only to the folder you choose.
 
 ## For other programs

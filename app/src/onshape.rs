@@ -31,6 +31,18 @@ struct Running {
     pace: Option<Arc<AtomicU64>>,
     /// While true, the export asks Onshape for nothing. The browser stays open.
     pause: Arc<AtomicBool>,
+    /// Where it saves, once that is known.
+    folder: Option<PathBuf>,
+}
+
+/// Whether the export that runs now, also one of a job, saves into this folder. Its lock is taken
+/// only after its browser window has opened.
+pub fn exports_into(app: &AppHandle, folder: &std::path::Path) -> bool {
+    let state = app.state::<OnshapeState>();
+    let running = state.running.lock().unwrap();
+    let used = running.as_ref().and_then(|running| running.folder.as_ref());
+    used.and_then(|used| onshape_export::output_folder(used).ok())
+        .is_some_and(|used| used == folder)
 }
 
 pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -108,6 +120,10 @@ impl Exporter for Library {
         events: &dyn Fn(Value),
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), String> {
+        let state = self.app.state::<OnshapeState>();
+        if let Some(running) = state.running.lock().unwrap().as_mut() {
+            running.folder = Some(request.output_dir.clone());
+        }
         let mut options =
             onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
         options.window_geometry = window_geometry(&self.app);
@@ -410,6 +426,7 @@ pub fn onshape_start(
         return Err("Choose a folder to save into.".into());
     }
     lifeboat_core::require_output_folder(&output_dir)?;
+    crate::check::refuse_export(&app, &output_dir)?;
     // Another app window or the command can be exporting into this folder.
     if onshape_export::progress_in_use(&output_dir.join(STATE_FILE)) {
         return Err(
@@ -430,6 +447,7 @@ pub fn onshape_start(
             cancel: cancel.clone(),
             pace: Some(pace),
             pause,
+            folder: Some(output_dir.clone()),
         });
     }
     let request = Request {
@@ -604,6 +622,7 @@ pub fn start_job_watcher(app: AppHandle) {
                             cancel: cancel_bridge.clone(),
                             pace: None,
                             pause,
+                            folder: None,
                         });
                         state.history.lock().unwrap().start(None);
                         true

@@ -187,7 +187,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 /* The page of a running export: everything in one view, in columns that scroll inside themselves.
    Narrow or low windows, and enlarged text, get fewer columns and scroll as a page. */
 .run-page { max-width: none; padding: 14px 24px 12px; }
-.run-page #onshape > .fine { display: none; }
+.run-page #onshape > .fine, .run-page #c-panel { display: none; }
 .run-page .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
 .run-page .screen-head h2 { margin: 0; font-size: 18px; }
 #o-view { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "now" "middle" "right" "left" "foot"; }

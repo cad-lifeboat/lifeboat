@@ -14,6 +14,7 @@ const commandLabels = {
   onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export', onshape_forget_unfinished: 'Dismissing the unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
+  onshape_check_stop: 'Stopping the check',
 };
 const commandWaits = new Map();
 function renderCommandWaits() {
@@ -607,6 +608,33 @@ function touchUnfinished(changes = {}) {
 // A closed app or a power cut sends no last event, so the time is kept up to date during a run.
 setInterval(() => { if (onshapeRunning) touchUnfinished(); }, 60000);
 
+// The last request for each folder, for "Export again into this folder" after a check.
+const REQUESTS_KEY = 'onshape-requests';
+const REQUESTS_MAX = 20;
+const folderKey = folder => plainFolder(folder).replace(/([^:\\/])[\\/]+$/, '$1');
+
+function storedRequests() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(REQUESTS_KEY));
+    return Array.isArray(stored) ? stored.map(checkedRequest).filter(Boolean) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function rememberRequest(request) {
+  const checked = checkedRequest(request);
+  if (!checked) return;
+  const others = storedRequests().filter(r => folderKey(r.outputDir) !== folderKey(checked.outputDir));
+  try {
+    localStorage.setItem(REQUESTS_KEY, JSON.stringify([...others, checked].slice(-REQUESTS_MAX)));
+  } catch (_) {}
+}
+
+function knownRequest(folder) {
+  return storedRequests().find(r => folderKey(r.outputDir) === folderKey(folder)) || null;
+}
+
 function forgetUnfinished() {
   try { localStorage.removeItem(UNFINISHED_KEY); return true; } catch (_) { return false; }
 }
@@ -719,6 +747,7 @@ async function startOnshape(request, fromLine = false) {
   try {
     await eventsReady;
     await invoke('onshape_start', request);
+    rememberRequest(request);
     if (fromLine && $('onshape').hidden) show('onshape');
   } catch (e) {
     onshapeRunning = false;
