@@ -254,6 +254,8 @@ pub struct Fetcher<'a> {
     account: String,
     /// The signed-in account's id, from the same check, or None when unknown.
     pub(crate) user_id: Option<String>,
+    /// The account this run began with.
+    first_user: Option<String>,
 }
 impl<'a> Fetcher<'a> {
     pub fn new(
@@ -313,6 +315,7 @@ impl<'a> Fetcher<'a> {
             short_waits: Default::default(),
             account: String::new(),
             user_id: None,
+            first_user: None,
         }
     }
     /// Waits after a translation that failed because of a limit. Onshape does not say until when,
@@ -637,12 +640,17 @@ impl<'a> Fetcher<'a> {
             let held = self.held();
             if held != shown {
                 match &held {
+                    // The missing sign-in matters more than a new reason or time of the hold.
+                    Some(_) if signed_out => {}
                     Some((reason, until)) => (self.events)(Event::Held {
                         reason: reason.clone(),
                         until: until.map(time::iso),
                     }),
-                    // Without a sign-in, the next request asks for it.
-                    None if signed_out => {}
+                    // Asked for already. Not asked for again.
+                    None if signed_out => {
+                        signed_out = false;
+                        self.wait_for_sign_in(true)?;
+                    }
                     None => self.waiting("", None),
                 }
                 shown = held;
@@ -661,15 +669,19 @@ impl<'a> Fetcher<'a> {
                 && self.clock.monotonic().saturating_sub(asked) >= every
             {
                 asked = self.clock.monotonic();
-                let out = self.ask_session_now()?.is_ok_and(|r| says_signed_out(&r));
-                if out && !signed_out {
-                    self.announce_sign_in();
-                } else if signed_out && !out {
-                    // The window notes the sign-in, and shows the hold again.
-                    self.waiting("", None);
-                    shown = None;
+                match sign_in(&self.ask_session_now()?) {
+                    SignIn::Out if !signed_out => {
+                        self.announce_sign_in();
+                        signed_out = true;
+                    }
+                    SignIn::In(id) if signed_out && !self.other_account(&id) => {
+                        // The window notes the sign-in, and shows the hold again.
+                        self.waiting("", None);
+                        (signed_out, shown) = (false, None);
+                    }
+                    // No clear answer changes nothing.
+                    _ => {}
                 }
-                signed_out = out;
             }
             self.sleep(Duration::from_millis(200))?;
         }
@@ -693,9 +705,14 @@ impl<'a> Fetcher<'a> {
             self.sleep(self.interval().saturating_sub(elapsed))?;
         }
         self.while_paused()?;
-        self.ask_session_now()
+        let result = self.ask_session_now()?;
+        if result.as_ref().is_ok_and(not_loaded) {
+            // A failure shows as another page that did not load.
+            let _ = self.load_page();
+        }
+        Ok(result)
     }
-    /// The same, also while the export is held.
+    /// Only the request, also while the export is held.
     fn ask_session_now(&mut self) -> Result<Result<Response, String>, String> {
         self.check()?;
         self.last = Some(self.clock.monotonic());
@@ -710,10 +727,6 @@ impl<'a> Fetcher<'a> {
             .call_origin(&origin, "GET", SESSION, "", None, false);
         self.check()?;
         self.answered();
-        if result.as_ref().is_ok_and(not_loaded) {
-            // A failure shows as another page that did not load.
-            let _ = self.load_page();
-        }
         Ok(result)
     }
     fn reachable(&mut self) -> Result<bool, String> {
@@ -731,13 +744,27 @@ impl<'a> Fetcher<'a> {
     }
     /// Whether Onshape says that nobody is signed in. No answer at all does not mean that.
     fn signed_out(&mut self) -> Result<bool, String> {
-        Ok(self.ask_session()?.is_ok_and(|r| says_signed_out(&r)))
+        Ok(matches!(sign_in(&self.ask_session()?), SignIn::Out))
     }
-    /// Whether Onshape names the account that is signed in. No answer does not mean that.
-    fn signed_in(&mut self) -> Result<bool, String> {
-        Ok(self
-            .ask_session()?
-            .is_ok_and(|r| r.status == 200 && account_id(&r.text).is_some()))
+    /// Whether an export of an account's own documents now meets another account.
+    fn other_account(&self, id: &Option<String>) -> bool {
+        self.own_list && self.first_user.is_some() && id.is_some() && *id != self.first_user
+    }
+    /// Who is signed in, asked until Onshape says it. With waiting off, only a few times.
+    fn sign_in_for_sure(&mut self) -> Result<SignIn, String> {
+        let mut tries = 0;
+        loop {
+            let now = sign_in(&self.ask_session()?);
+            if !matches!(now, SignIn::Unknown) || tries == 3 && !self.wait_for_allowance {
+                return Ok(now);
+            }
+            if self.wait_for_allowance {
+                self.try_later(&mut tries, "Onshape did not say whether you are signed in.")?;
+            } else {
+                tries += 1;
+                self.sleep(Duration::from_secs(5))?;
+            }
+        }
     }
     /// Waits before the same page of the account's list is asked for again.
     pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
@@ -959,6 +986,7 @@ impl<'a> Fetcher<'a> {
     ) -> Result<Option<String>, String> {
         let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
         let (mut sign_ins, mut signed_in) = (0, UNIX_EPOCH);
+        let mut asked_again = false;
         let group = format!("{}{}", self.host, endpoint_group(path));
         loop {
             self.check()?;
@@ -1194,10 +1222,29 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 && optional {
                 return Ok(None);
             }
-            // Said about one deleted or no longer shared tab. Asking to sign in, or asking for it
-            // again, would not help while somebody is signed in.
-            if r.status == 403 && item_path(path) && says_missing(&r.text) && self.signed_in()? {
-                return Err(missing_message(path, &self.account, r.status));
+            // Said about one deleted or no longer shared tab, and about every tab when nobody is
+            // signed in. Asking to sign in, or asking for the tab again, does not help in the first.
+            if r.status == 403 && item_path(path) && says_missing(&r.text) {
+                let answered = self.clock.monotonic();
+                match self.sign_in_for_sure()? {
+                    SignIn::In(id) if self.other_account(&id) => {
+                        self.wait_for_sign_in(false)?;
+                        continue;
+                    }
+                    SignIn::In(_) => {
+                        // After a wait, the answer may be from before a new sign-in.
+                        let waited = self.clock.monotonic().saturating_sub(answered);
+                        if waited >= Duration::from_secs(20) && !asked_again {
+                            asked_again = true;
+                            continue;
+                        }
+                        return Err(missing_message(path, &self.account, r.status));
+                    }
+                    SignIn::Out => {}
+                    SignIn::Unknown => {
+                        return Err("Onshape could not provide the requested document or tab; try again later. (Onshape answered 403)".into());
+                    }
+                }
             }
             let over_limit = (400..500).contains(&r.status) && limit_message(&r.text);
             if matches!(r.status, 401 | 403) && !over_limit {
@@ -1331,6 +1378,7 @@ impl<'a> Fetcher<'a> {
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
         let (mut looks, mut tries) = (0, 0);
+        let mut other = false;
         let began = self.clock.now();
         loop {
             looks += 1;
@@ -1342,9 +1390,22 @@ impl<'a> Fetcher<'a> {
                 }
                 Err(e) => return Err(e),
             };
-            if !body.trim().is_empty() {
+            // Every document would look missing to another account.
+            if self.other_account(&account_id(&body)) {
+                if !announced {
+                    self.announce_sign_in();
+                    announced = true;
+                }
+                if !other {
+                    self.waiting("other_account", None);
+                    other = true;
+                }
+            } else if !body.trim().is_empty() {
                 self.account = account_label(&body);
                 self.user_id = account_id(&body);
+                if self.first_user.is_none() {
+                    self.first_user.clone_from(&self.user_id);
+                }
                 // A wait like any other: the list of documents may have changed meanwhile.
                 let waited = self.clock.now().duration_since(began).unwrap_or_default();
                 self.pauses += usize::from(waited >= MINUTE);
@@ -1460,9 +1521,25 @@ fn account_id(body: &str) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-/// The answer about the sign-in when nobody is signed in.
-fn says_signed_out(r: &Response) -> bool {
-    matches!(r.status, 401 | 403) || matches!(r.status, 200 | 204) && r.text.trim().is_empty()
+/// What an answer to [`SESSION`] says.
+enum SignIn {
+    /// Somebody is signed in: the id of the account, when Onshape sent one.
+    In(Option<String>),
+    Out,
+    /// No answer, a fault, or a limit.
+    Unknown,
+}
+fn sign_in(answer: &Result<Response, String>) -> SignIn {
+    match answer {
+        Ok(r) if (400..500).contains(&r.status) && limit_message(&r.text) => SignIn::Unknown,
+        Ok(r) if matches!(r.status, 401 | 403) => SignIn::Out,
+        Ok(r) if matches!(r.status, 200 | 204) && r.text.trim().is_empty() => SignIn::Out,
+        Ok(r) if r.status == 200 => match serde_json::from_str::<Value>(&r.text) {
+            Ok(Value::Object(_)) => SignIn::In(account_id(&r.text)),
+            _ => SignIn::Unknown,
+        },
+        _ => SignIn::Unknown,
+    }
 }
 
 /// Whether the request is about one document or something in it, not about the account.

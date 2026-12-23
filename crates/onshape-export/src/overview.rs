@@ -194,6 +194,9 @@ pub struct Overview {
     pub eta_after: usize,
     /// Enough documents are done, but the limit's break has not been seen yet.
     pub eta_after_break: bool,
+    /// Somebody signed in with another account than the one the export began with.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub other_account: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
     /// Long breaks for Onshape so far.
@@ -282,6 +285,7 @@ impl Default for Report<'_> {
                 eta: None,
                 eta_after: ENOUGH,
                 eta_after_break: false,
+                other_account: false,
                 wait: None,
                 waits: 0,
                 last_saved: None,
@@ -808,7 +812,9 @@ impl<'a> Report<'a> {
                 self.happened("waited", Some(seconds), Some(wait.kind));
             }
         }
-        if std::mem::replace(&mut self.signing_in, cause == "sign_in") && cause.is_empty() {
+        self.view.other_account = cause == "other_account";
+        let signing_in = matches!(cause, "sign_in" | "other_account");
+        if std::mem::replace(&mut self.signing_in, signing_in) && cause.is_empty() {
             self.happened("signed_in", None, None);
         }
         self.view.state = "running";
@@ -818,6 +824,7 @@ impl<'a> Report<'a> {
                 self.view.state = "sign_in";
                 self.happened("sign_in_needed", None, None);
             }
+            "other_account" => self.view.state = "sign_in",
             _ => {
                 self.waiting_since = Some(now);
                 self.view.state = "waiting";
