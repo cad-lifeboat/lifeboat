@@ -182,3 +182,60 @@ fn a_page_that_cannot_be_written_is_no_error_and_the_wait_is_ten_minutes() {
     assert!(!summaries.due(Duration::from_secs(606)));
     std::fs::remove_dir_all(out).unwrap();
 }
+
+#[test]
+fn a_shape_saved_before_an_edit_and_its_files_are_listed_and_counted() {
+    let out = dir();
+    let state_file = out.join("state.json");
+    let mut summaries = Summaries::load(Some(&state_file));
+    listed(&mut summaries, &out, "Doc", &[("a", "Tab")]);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("Tab (2).step"));
+    // The tab changed after its shape and Parasolid file, and before its history.
+    let step = out.join("Tab.step");
+    std::fs::write(&step, b"saved").unwrap();
+    let mut shapes = resume::Shapes::load(Some(&state_file));
+    shapes
+        .add(resume::Shape {
+            host: "cad.onshape.com".into(),
+            document: DOC.into(),
+            element: "a".into(),
+            microversion: "before".into(),
+            step: Some(resume::StepFile {
+                path: step,
+                size: 5,
+                crc32: 0,
+            }),
+        })
+        .unwrap();
+    let parasolid = out.join("Tab.x_t");
+    std::fs::write(&parasolid, b"saved").unwrap();
+    let row = json!([{"host": "cad.onshape.com", "document": DOC, "element": "a",
+        "microversion": "before", "format": "parasolid",
+        "files": [{"path": parasolid, "size": 5}]}]);
+    std::fs::write(Beside::Formats.path(&state_file), row.to_string()).unwrap();
+    summaries.write(
+        &out,
+        &state,
+        &shapes,
+        &resume::Empties::default(),
+        UNIX_EPOCH,
+    );
+    let rows = rows(&out.join("index.html"));
+    assert_eq!(rows[0]["s"], "complete");
+    let files: Vec<(&str, bool)> = rows[0]["f"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| (file["n"].as_str().unwrap(), file["old"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        files,
+        [
+            ("Tab (2).step", false),
+            ("Tab.step", true),
+            ("Tab.x_t", true)
+        ]
+    );
+    std::fs::remove_dir_all(out).unwrap();
+}

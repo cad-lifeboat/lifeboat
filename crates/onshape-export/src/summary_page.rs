@@ -375,7 +375,10 @@ impl Summaries {
             records.entry(key).or_default().push(record);
         }
         let mut early: HashMap<[&str; 4], &resume::Shape> = HashMap::new();
+        let mut early_of_tab: HashMap<[&str; 3], Vec<&resume::Shape>> = HashMap::new();
         for shape in shapes.rows() {
+            let tab = [shape.host.as_str(), &shape.document, &shape.element];
+            early_of_tab.entry(tab).or_default().push(shape);
             let key = [
                 shape.host.as_str(),
                 &shape.document,
@@ -495,6 +498,40 @@ impl Summaries {
                             bytes += found.0;
                             date = date.max(found.1);
                             shape_only = true;
+                        }
+                    }
+                }
+                // A tab that changed before its history was saved: the shape of that revision,
+                // and the files beside it, have no record.
+                for shape in early_of_tab.get(&key).into_iter().flatten() {
+                    if all.iter().any(|r| r.microversion == shape.microversion) {
+                        continue;
+                    }
+                    let Some(step) = shape.step.as_ref() else {
+                        continue;
+                    };
+                    let old = shape.microversion != tab.revision;
+                    // An earlier one is shown once, however many workspaces have the tab.
+                    if old {
+                        if !used.insert(&step.path) {
+                            continue;
+                        }
+                        if let Some(found) = files.add(&step.path, true, &mut links) {
+                            bytes += found.0;
+                            date = date.max(found.1);
+                            earlier = true;
+                        }
+                    }
+                    let at = [
+                        doc.host.as_str(),
+                        &doc.id,
+                        tab.element.as_str(),
+                        &shape.microversion,
+                    ];
+                    for path in more.get(&at).into_iter().flatten() {
+                        if let Some(found) = files.add(path, old, &mut links) {
+                            bytes += found.0;
+                            date = date.max(found.1);
                         }
                     }
                 }
