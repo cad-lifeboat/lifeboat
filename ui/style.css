@@ -312,3 +312,17 @@ button { max-width: 100%; overflow-wrap: anywhere; }
   .r-where, .r-limits { flex-shrink: 0; }
   #r-list, #r-history { flex: 1 1 0; min-height: 0; max-height: none; }
 }
+
+/* "Choose documents": a list that stays fast with thousands of rows. */
+.check-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+.check-row .check { margin: 0; }
+.check-row button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
+#o-docs h3:focus { outline: none; }
+#o-docs .field { display: block; }
+#o-docs input[type=search] { width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+#o-docs .actions { margin: 10px 0; }
+#o-docs-list { list-style: none; margin: 0; padding: 0 8px 0 0; max-height: 45vh; overflow: auto; }
+#o-docs-list li { content-visibility: auto; contain-intrinsic-size: auto 32px; }
+#o-docs-list label { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; }
+#o-docs-list .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#o-docs-list .note-saved { color: var(--muted); font-size: 13px; }

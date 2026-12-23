@@ -2,6 +2,9 @@
 use super::*;
 use std::cell::{Cell, RefCell};
 
+#[path = "choose_tests.rs"]
+mod choose_tests;
+
 const ME: &str = "00000000000000000000aaaa";
 const OTHER: &str = "00000000000000000000bbbb";
 const NEXT: &str = "https://cad.onshape.com/api/v10/documents?filter=0&sortColumn=createdAt&sortOrder=asc&offset=20&limit=20";

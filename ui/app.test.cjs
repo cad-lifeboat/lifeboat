@@ -1275,7 +1275,7 @@ test('Fusion damaged manifest offers repair through update and an unwritable fol
 
 test('Onshape state table shows the right buttons, at most one primary, visible focus, and failure guidance', async t => {
   const back = 'onshape[data-back]';
-  const form = [back, 'o-choose', 'o-start', 'o-forget'];
+  const form = [back, 'o-choose', 'o-pick', 'o-start', 'o-forget'];
   const running = [back, 'o-stop', 'o-forget'];
   const stopped = [back, 'o-resume', 'o-open', 'o-again', 'o-forget'];
   const rows = [
@@ -1308,8 +1308,8 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-all', 'o-workspaces', 'o-message'].includes(id) ? 'o-form'
-        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('r-') ? 'o-view' : null;
+      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-all', 'o-workspaces', 'o-message'].includes(id) ? 'o-form'
+        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('o-docs-') ? 'o-docs' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
@@ -1527,7 +1527,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-start', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    onshape: ['back', 'o-choose', 'o-pick', 'o-start', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -2753,4 +2753,148 @@ test('Dismiss also stops what would start the export at the next login', async (
   const a = await reopened(new Map([[UNFINISHED, record()]]), async cmd => { used.push(cmd); return {}; });
   await a.el('unfinished-dismiss').click();
   assert.equal(used.filter(cmd => cmd === 'onshape_forget_unfinished').length, 1);
+});
+
+// "Choose documents", with a fake of the fragment the page uses.
+function picker(found, more = async () => ({})) {
+  const calls = [];
+  const events = {};
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, args ? plain(args) : {}]);
+    return cmd === 'onshape_list_documents' ? found() : more(cmd, args);
+  }, async (name, fn) => { events[name] = fn; return () => {}; });
+  a.context.document.createDocumentFragment = () => ({ children: [], append(node) { this.children.push(node); } });
+  for (const id of ['o-docs-body', 'o-docs-export', 'o-docs-newest-field']) a.el(id).hidden = true;
+  a.el('o-docs').hidden = true;
+  vm.runInContext(fs.readFileSync(__dirname + '/choose.js', 'utf8'), a.context);
+  a.el('o-folder').value = '/out';
+  const names = () => a.el('o-docs-list').children[0].children.map(li => li.children[0].children[1].textContent);
+  const rows = () => a.run('picking.rows');
+  const started = () => calls.filter(c => c[0] === 'onshape_start').map(c => c[1]);
+  const finish = async () => { await a.run('eventsReady'); await new Promise(setImmediate); };
+  return { a, calls, events, names, rows, started, finish };
+}
+const listed = {
+  folders_not_opened: 0,
+  documents: [
+    { id: 'aa', name: 'Bracket', modified: '2026-01-01', saved: true },
+    { id: 'bb', name: 'Gear box', modified: '2026-03-01', saved: false },
+    { id: 'cc', name: 'gear cover' },
+  ],
+};
+
+test('the page has the button beside All documents, and the list in the Onshape screen', () => {
+  assert.match(html, /All documents I own<\/label>\s*<button id="o-pick" type="button">Choose documents<\/button>/);
+  assert.match(html, /<div id="o-docs" class="panel" role="region" aria-labelledby="o-docs-title" hidden>/);
+  assert.match(html, /<script src="run\.js"><\/script>\s*<script src="choose\.js"><\/script>/);
+  assert.match(html, /<span class="label">Search by name<\/span>\s*<input id="o-docs-search" type="search"/);
+});
+
+test('Choose documents lists without exporting, and Export leaves the unchecked ones out', async () => {
+  const p = picker(async () => listed);
+  await p.a.el('o-pick').click();
+  assert.equal(p.a.el('o-docs').hidden, false);
+  assert.equal(p.a.el('o-form').hidden, true);
+  assert.deepEqual(p.calls.find(c => c[0] === 'onshape_list_documents')[1], { outputDir: '/out', slow: false });
+  assert.equal(p.started().length, 0);
+  assert.deepEqual(p.names(), ['Bracket', 'Gear box', 'gear cover']);
+  assert.ok(p.rows().every(row => row.box.checked));
+  assert.deepEqual(p.rows().map(row => row.li.children[0].children[2]?.textContent), ['Has saved files', 'Nothing saved yet', undefined]);
+  assert.equal(p.a.el('o-docs-export').textContent, 'Export 3 documents');
+
+  // Searching narrows the list and what the two buttons change.
+  p.a.el('o-docs-search').value = 'GEAR';
+  p.a.el('o-docs-search').input();
+  assert.deepEqual(p.rows().map(row => row.li.hidden), [true, false, false]);
+  assert.equal(p.a.el('o-docs-uncheck').textContent, 'Uncheck shown');
+  p.a.el('o-docs-uncheck').click();
+  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown.');
+  assert.equal(p.a.el('o-docs-export').textContent, 'Export 1 document');
+
+  assert.equal(p.a.el('o-docs-newest-field').hidden, false);
+  p.a.el('o-docs-newest').checked = true;
+  p.a.el('o-docs-newest').change();
+  assert.deepEqual(p.names(), ['Gear box', 'Bracket', 'gear cover']);
+
+  p.a.el('o-docs-export').click();
+  await p.finish();
+  assert.equal(p.a.el('o-docs').hidden, true);
+  const [start] = p.started();
+  assert.equal(start.allDocuments, true);
+  assert.deepEqual(start.links, []);
+  assert.deepEqual(start.skipDocuments, ['bb', 'cc']);
+  assert.equal(start.newestFirst, true);
+});
+
+test('with every document checked the request is that of All documents, and none cannot start', async () => {
+  const p = picker(async () => ({ folders_not_opened: 0, documents: [{ id: 'cc', name: 'gear cover' }] }));
+  await p.a.el('o-pick').click();
+  assert.equal(p.a.el('o-docs-newest-field').hidden, true);
+  p.a.el('o-docs-uncheck').click();
+  assert.equal(p.a.el('o-docs-export').disabled, true);
+  p.a.el('o-docs-export').click();
+  assert.equal(p.a.el('o-docs').hidden, false);
+  assert.equal(p.a.el('o-form').hidden, true);
+  p.a.el('o-docs-check').click();
+  p.a.el('o-docs-export').click();
+  await p.finish();
+  const [start] = p.started();
+  assert.equal('skipDocuments' in start, false);
+  assert.equal('newestFirst' in start, false);
+});
+
+test('closing while the list is read stops it, and Start waits for it to end', async () => {
+  let reply;
+  const p = picker(() => new Promise(r => reply = r));
+  const opened = p.a.el('o-pick').click();
+  p.events['onshape-list']({ payload: { type: 'sign_in_needed' } });
+  assert.match(p.a.el('o-docs-status').textContent, /Sign in to Onshape/);
+  let prevented = false;
+  await p.a.el('o-docs').keydown({ key: 'Escape', preventDefault() { prevented = true; } });
+  // So the page's own handler does not also leave the screen.
+  assert.equal(prevented, true);
+  assert.equal(p.a.el('o-form').hidden, false);
+  assert.equal(p.a.el('o-docs').hidden, true);
+  assert.ok(p.calls.some(c => c[0] === 'onshape_stop'));
+  assert.equal(p.a.el('o-start').disabled, true);
+  reply(listed);
+  await opened;
+  assert.equal(p.a.el('o-start').disabled, false);
+  assert.equal(p.a.el('o-pick').disabled, false);
+  assert.equal(p.started().length, 0);
+});
+
+test('a list that cannot be read says why', async () => {
+  const p = picker(async () => { throw 'An export is already running.'; });
+  await p.a.el('o-pick').click();
+  assert.match(p.a.el('o-docs-status').textContent, /already running/);
+  assert.equal(p.a.el('o-docs-export').hidden, true);
+  assert.equal(p.a.el('o-docs-cancel').textContent, 'Close');
+});
+
+test('Resume and a restart keep the chosen documents', async () => {
+  const storage = new Map();
+  const request = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, skipDocuments: ['bb'], newestFirst: true };
+  const a = app(undefined, undefined, undefined, storage);
+  a.run(`storeUnfinished(${JSON.stringify(request)})`);
+  assert.deepEqual(plain(a.run('readUnfinished().request')), request);
+  a.run('renderUnfinished()');
+  assert.match(a.el('unfinished-text').textContent, /the documents you chose/);
+  const history = {
+    request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, skip_documents: ['bb'], newest_first: true },
+    events: [],
+  };
+  const reloaded = app(undefined, undefined, history);
+  await reloaded.run('eventsReady');
+  assert.deepEqual(plain(reloaded.run('lastRequest.skipDocuments')), ['bb']);
+  assert.equal(reloaded.run('lastRequest.newestFirst'), true);
+});
+
+test('5,000 documents are listed and searched', async () => {
+  const documents = Array.from({ length: 5000 }, (_, n) => ({ id: 'id' + n, name: 'Part ' + n }));
+  const p = picker(async () => ({ folders_not_opened: 0, documents }));
+  await p.a.el('o-pick').click();
+  p.a.el('o-docs-search').value = 'part 4999';
+  p.a.el('o-docs-search').input();
+  assert.equal(p.a.el('o-docs-count').textContent, '5000 of 5000 documents chosen, 1 shown.');
 });

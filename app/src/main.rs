@@ -267,6 +267,7 @@ fn main() {
             onshape::onshape_history,
             onshape::onshape_available,
             onshape::onshape_start,
+            onshape::list::onshape_list_documents,
             onshape::onshape_unfinished,
             onshape::onshape_forget_unfinished,
             onshape::onshape_stop,

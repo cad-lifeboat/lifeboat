@@ -1,8 +1,9 @@
 //! `--json` writes one JSON object per stdout line, tagged by `type` with snake_case
 //! event names. `paused.until` is UTC in `YYYY-MM-DDTHH:MM:SSZ` format, for example
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
-use onshape_export::{Event, Options};
+use onshape_export::{Choice, Event, Options};
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     path::PathBuf,
     sync::{
@@ -66,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--no-drawings] [--all [--all-workspaces] [--only-documents FILE] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -76,6 +77,8 @@ their number first. The workspace Onshape opens by default is saved of each docu
 --all-workspaces, with --all, also saves the other workspaces (branches) of each document,
 after the default ones. It costs one more request for each document, two for each other
 workspace, and what all tabs of a workspace with changes of its own need.
+--only-documents FILE, with --all, exports only the documents that FILE names, with a document
+id or link on each line.
 A large account can take several days of Onshape's daily allowance: add --wait-for-allowance
 to carry on by itself. The state file defaults to the app's in DIR.
 Missing output folders are created. -- ends options before links.
@@ -112,6 +115,8 @@ enum Command {
         all: bool,
         /// With `all`: also the workspaces beside the default one of each document.
         all_workspaces: bool,
+        /// With `all`: only these documents, by id.
+        only: Option<BTreeSet<String>>,
         links: Vec<String>,
     },
 }
@@ -154,6 +159,7 @@ fn full_path(value: String, option: &str) -> Result<PathBuf, String> {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let mut verify = None;
+    let mut only_file = None;
     let mut wait_for_allowance = false;
     let mut all = false;
     let mut all_workspaces = false;
@@ -174,7 +180,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" | "--verify" => {
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify"
+            | "--only-documents" => {
                 let value = args
                     .next()
                     .filter(|v| !v.starts_with('-'))
@@ -184,6 +191,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--profile" => &mut profile,
                     "--state" => &mut state,
                     "--verify" => &mut verify,
+                    "--only-documents" => &mut only_file,
                     _ => &mut file,
                 };
                 if slot.replace(full_path(value, &a)?).is_some() {
@@ -217,6 +225,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || wait_for_allowance
             || all
             || all_workspaces
+            || only_file.is_some()
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -233,6 +242,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     if all_workspaces && !all {
         return Err("Use --all-workspaces only with --all. A link names its workspace.".into());
     }
+    if only_file.is_some() && !all {
+        return Err("Use --only-documents only with --all.".into());
+    }
+    let only = match only_file {
+        Some(file) => Some(only_documents(&file)?),
+        None => None,
+    };
     if let Some(file) = file {
         if !links.is_empty() {
             return Err("Use either --links-file or command-line links.".into());
@@ -263,8 +279,39 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         wait_for_allowance,
         all,
         all_workspaces,
+        only,
         links,
     })
+}
+/// The documents of an --only-documents file: a document id or a link on each line.
+fn only_documents(file: &std::path::Path) -> Result<BTreeSet<String>, String> {
+    let input = std::fs::read(file)
+        .map_err(|_| "Use --only-documents with a readable text file.".to_owned())?;
+    let text = links_file_text(&input)?;
+    let mut ids = BTreeSet::new();
+    for (n, line) in text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .enumerate()
+    {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let id = if line.len() == 24 && line.bytes().all(|c| c.is_ascii_hexdigit()) {
+            line.to_owned()
+        } else {
+            onshape_export::parse_link(line)
+                .ok_or_else(|| format!("Invalid document id or link on line {}.", n + 1))?
+                .document_id
+        };
+        ids.insert(id.to_ascii_lowercase());
+    }
+    if ids.is_empty() {
+        return Err("The --only-documents file names no document.".into());
+    }
+    Ok(ids)
 }
 fn prepare_output(out: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(out)
@@ -453,6 +500,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         wait_for_allowance,
         all,
         all_workspaces,
+        only,
         links,
     } = command
     else {
@@ -476,6 +524,10 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.save_drawings = save_drawings;
     opts.all_workspaces = all_workspaces;
     opts.document_info = true;
+    opts.documents = Choice {
+        only,
+        ..Choice::default()
+    };
     opts.wait_for_allowance = wait_for_allowance;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
@@ -904,6 +956,34 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn only_documents_takes_ids_and_links_with_all() {
+        let file = std::env::temp_dir().join(format!("onshape-only-{}", std::process::id()));
+        std::fs::write(&file, format!("\u{feff}{}\n\n  {LINK}  \n", "A".repeat(24))).unwrap();
+        let path = file.to_str().unwrap();
+        let only = match args(&["--all", "--out", "out", "--only-documents", path]).unwrap() {
+            Command::Export { only, .. } => only.unwrap(),
+            _ => panic!("export"),
+        };
+        let linked = onshape_export::parse_link(LINK).unwrap().document_id;
+        assert_eq!(
+            only,
+            BTreeSet::from(["a".repeat(24), linked.to_ascii_lowercase()])
+        );
+        for bad in [
+            vec!["--out", "out", "--only-documents", path, LINK],
+            vec!["--verify", "out", "--only-documents", path],
+            vec!["--all", "--out", "out", "--only-documents", "absent"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        for text in ["", "not a document\n"] {
+            std::fs::write(&file, text).unwrap();
+            assert!(args(&["--all", "--out", "out", "--only-documents", path]).is_err());
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

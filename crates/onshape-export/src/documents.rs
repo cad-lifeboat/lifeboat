@@ -18,6 +18,8 @@ pub(crate) struct OwnedDocument {
     pub(crate) link: Option<Link>,
     /// The list's whole entry for the document.
     pub(crate) entry: Value,
+    /// When it was last changed, if the list says so.
+    pub(crate) modified: Option<String>,
 }
 
 /// Start of the message when the other workspaces of a document could not be listed; also how
@@ -383,6 +385,7 @@ fn read_page(
             id,
             link,
             entry: item.clone(),
+            modified: item["modifiedAt"].as_str().map(str::to_owned),
         });
     }
     Ok(())

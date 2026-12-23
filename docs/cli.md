@@ -11,6 +11,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--links-file FILE` | Reads the links from a file, one per line. |
 | `--all` | Exports every document the signed-in account owns, instead of links. |
 | `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
+| `--only-documents FILE` | With `--all`: exports only the documents the file names. Each line holds a document id or link. See [Only some documents](#only-some-documents). |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
@@ -64,6 +65,15 @@ exports them. It cannot be combined with links or `--links-file`.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
   The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
+
+### Only some documents
+
+`onshape-export --all --only-documents FILE --out DIR` exports only the documents named in `FILE`. Each line holds one
+document id (24 characters) or one document link; blank lines are ignored. Of a link only the document counts and not its
+workspace or tab: the default workspace is saved, and the others only with `--all-workspaces`. The list of your documents
+is read as usual, so a document that is not in it (a shared or company document, or one in the trash) counts as failed
+and is named in `lifeboat-onshape-failed.txt`. Export such a document with its link. `listed` and the printed count
+still name all your documents.
 
 ### Other workspaces
 

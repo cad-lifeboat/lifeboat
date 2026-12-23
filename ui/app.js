@@ -570,6 +570,8 @@ function checkedRequest(r) {
     slow: r.slow, waitForAllowance: r.waitForAllowance,
     ...(all ? { allDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
+    ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
+    ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
   };
 }
 
@@ -618,8 +620,8 @@ function renderUnfinished() {
   $('unfinished').hidden = !saved;
   message($('unfinished-message'), '');
   if (!saved) return;
-  const { links, outputDir, allDocuments, allWorkspaces } = saved.request;
-  const what = allDocuments ? 'all documents you own' + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments } = saved.request;
+  const what = allDocuments ? (skipDocuments ? 'the documents you chose' : 'all documents you own') + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
   $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
     + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
 }
@@ -672,6 +674,7 @@ async function onshapeOpen() {
   const available = await invoke('onshape_available');
   $('o-unavailable').hidden = available;
   $('o-start').disabled = !available || onshapeRunning;
+  $('o-pick').disabled = !available || onshapeRunning;
   if (!$('o-folder').value) {
     $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
     updateFolderText();
@@ -696,8 +699,12 @@ $('o-links').addEventListener('input', () => message($('o-message'), ''));
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  const all = $('o-all').checked;
-  startOnshape({
+  startOnshape(formRequest($('o-all').checked));
+});
+
+// What the form asks for. "all": every document of the account instead of the links.
+function formRequest(all) {
+  return {
     links: all ? [] : $('o-links').value.split(/\r?\n/),
     outputDir: $('o-folder').value,
     step: $('o-step').checked,
@@ -706,8 +713,8 @@ $('o-form').addEventListener('submit', (e) => {
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
-  });
-});
+  };
+}
 
 // fromLine: resumed from the line about an unfinished export, which then also shows a refusal.
 async function startOnshape(request, fromLine = false) {
@@ -769,6 +776,7 @@ function beginRun(job) {
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
   $('o-form').hidden = true;
+  $('o-docs').hidden = true;
   $('o-run').hidden = false;
   $('o-result-title').hidden = true;
   $('o-paused').hidden = true;
@@ -1053,6 +1061,8 @@ const eventsReady = listen('onshape-event', payload => {
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
       ...(history.request.all_documents ? { allDocuments: true } : {}),
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
+      ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),
+      ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
