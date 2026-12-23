@@ -148,7 +148,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. For the versions you named, add `--versions 3` or `--versions all`. `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. Add `--versions 3` or `--versions all` to save the versions you named too. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building
