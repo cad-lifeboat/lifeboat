@@ -334,25 +334,6 @@ fn started_event(request: &Request) -> Value {
     json!({"type": "started", "documents": request.documents})
 }
 
-/// A request under the names the window starts one with, for an export it did not start.
-fn window_request(request: &Request) -> Value {
-    json!({
-        "links": request.documents,
-        "outputDir": request.output_dir,
-        "step": request.step,
-        "drawings": request.drawings,
-        "slow": request.slow,
-        "waitForAllowance": request.wait_for_allowance,
-        "allDocuments": request.all_documents,
-        "allWorkspaces": request.all_workspaces,
-        "skipDocuments": request.skip_documents,
-        "newestFirst": request.newest_first,
-        "folders": request.folders,
-        "companyDocuments": request.company_documents,
-        "address": request.address,
-    })
-}
-
 /// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
 fn ended_event(result: Result<(), String>, stopped: bool) -> Value {
     match result {
@@ -622,7 +603,7 @@ pub fn start_export(
         };
         let mut started = started_event(&request);
         if announce {
-            started["request"] = window_request(&request);
+            started["request"] = unattended::record(&request);
         }
         emit(started);
         let began = Instant::now();
@@ -938,7 +919,7 @@ mod tests {
             output_dir: PathBuf::from("exports"),
             step: true,
             drawings: true,
-            drawing_dwg: false,
+            drawing_dwg: true,
             drawing_dxf: false,
             slow: false,
             wait_for_allowance: true,
@@ -949,14 +930,16 @@ mod tests {
             folders: Some(true),
             company_documents: true,
             address: Some("acme.onshape.com".into()),
-            versions: None,
+            versions: Some("all".into()),
         };
-        let window = window_request(&request);
+        let window = unattended::record(&request);
         assert_eq!(window["skipDocuments"], json!(["left out"]));
         assert_eq!(window["newestFirst"], true);
         assert_eq!(window["folders"], true);
         assert_eq!(window["companyDocuments"], true);
         assert_eq!(window["address"], "acme.onshape.com");
+        assert_eq!(window["drawingFormats"], "pdf,dwg");
+        assert_eq!(window["versions"], "all");
     }
 
     #[test]
