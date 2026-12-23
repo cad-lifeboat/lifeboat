@@ -184,7 +184,7 @@ fn one_deleted_part_studio_is_named_and_the_export_goes_on() {
     // The page says so too, with its name and the reason.
     let page = page.into_inner().unwrap();
     assert_eq!(page.failed, 1);
-    let line = page.happened.iter().find(|h| h.what == "failed").unwrap();
+    let line = page.history.iter().find(|h| h.what == "failed").unwrap();
     assert!(line.name.as_ref().unwrap().contains("Shaft"));
     assert!(line.detail.as_ref().unwrap().contains("couldn't find"));
     let list = std::fs::read_to_string(dir.join("out/lifeboat-onshape-failed.txt")).unwrap();

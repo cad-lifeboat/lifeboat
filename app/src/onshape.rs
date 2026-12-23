@@ -684,7 +684,7 @@ pub fn onshape_pace(app: AppHandle, state: State<'_, OnshapeState>, slow: bool) 
 }
 
 /// Pause or resume the running export. It takes effect before the next request; the browser and
-/// the sign-in stay. False when nothing runs.
+/// the browser stay. False when nothing runs.
 #[tauri::command]
 pub fn onshape_pause(app: AppHandle, state: State<'_, OnshapeState>, paused: bool) -> bool {
     match state.running.lock().unwrap().as_ref() {

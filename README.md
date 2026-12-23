@@ -74,7 +74,9 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
 Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
 starts as soon as it has counted your documents. A large account can take several days of
-Onshape's daily allowance.
+Onshape's daily allowance. In that time Onshape may end your sign-in, in our tests about a day after you signed in. The
+app then waits, sends a notification, and goes on by itself when you have signed in again. It never stores your password.
+The shapes are saved first, so they are safe long before the histories.
 To save only some documents, or some of them first, click **Choose documents** beside **All documents I own**. After the
 sign-in the app lists your documents and saves nothing yet. All are checked. Uncheck the ones to leave out, or search by
 name and use **Uncheck all** or **Check shown**. **Most recently changed first** is there when the list says when
