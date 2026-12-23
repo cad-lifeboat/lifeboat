@@ -174,3 +174,41 @@ fn no_other_site_is_ever_asked() {
     assert!(sites.asked.is_empty() && sites.account.calls.is_empty());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn choosing_documents_uses_the_chosen_address_and_the_company_choice() {
+    let folder = tests::dir();
+    let mut sites = Sites::new(three_owners());
+    let mut opts = options(&folder);
+    opts.host = Some(HOST.into());
+    opts.company_documents = true;
+    let list = |sites: &mut Sites| {
+        list_documents_with_transport(
+            &opts,
+            &|_| {},
+            Arc::new(AtomicBool::new(false)),
+            sites,
+            &TestClock(RefCell::new(UNIX_EPOCH)),
+        )
+        .unwrap()
+        .documents
+    };
+    let listed = list(&mut sites);
+    let ids: Vec<&str> = listed.iter().map(|d| d.id.as_str()).collect();
+    assert_eq!(ids, [id(1), id(2)]);
+    // A missing id fails with a link at that address, and the other one is exported.
+    let mut chosen = opts.clone();
+    chosen.documents.only = Some([id(2), id(9)].into());
+    let (summary, events) = export(&chosen, &mut sites);
+    assert_eq!((summary.saved, summary.failed), (1, 1));
+    assert_eq!(sites.only(), [format!("https://{HOST}")]);
+    let link = events.iter().find_map(|event| match event {
+        Event::FailedItem { link, .. } => Some(link.clone()),
+        _ => None,
+    });
+    assert_eq!(link, Some(format!("https://{HOST}/documents/{}", id(9))));
+    // The list knows what is saved at that address.
+    let saved: Vec<_> = list(&mut sites).iter().map(|d| d.saved).collect();
+    assert_eq!(saved, [Some(false), Some(true)]);
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -107,13 +107,18 @@ pub fn list_documents_with_transport(
     f.hold_file = opts.hold_file.clone();
     f.own_list = true;
     f.listing = true;
-    f.use_host(documents::LIST_HOST)?;
+    f.company_documents = opts.company_documents;
+    f.use_host(opts.host.as_deref().unwrap_or(documents::LIST_HOST))?;
+    let host = f.host().to_owned();
     f.wait_for_sign_in(false)?;
     forward(Event::Step {
         text: "Reading the list of your documents…".into(),
     });
     let list = documents::list_owned(&mut f, &forward)?;
-    let saved = opts.state_file.as_deref().and_then(saved_documents);
+    let saved = opts
+        .state_file
+        .as_deref()
+        .and_then(|state_file| saved_documents(state_file, &host));
     Ok(DocumentChoices {
         folders_not_opened: list.folders_not_opened,
         documents: list
@@ -131,14 +136,13 @@ pub fn list_documents_with_transport(
 
 /// The documents with a file in the list of saved files. Only read: a list that an export left in
 /// the middle of a change is for the next export to finish.
-fn saved_documents(state_file: &Path) -> Option<HashSet<String>> {
+fn saved_documents(state_file: &Path, listed_at: &str) -> Option<HashSet<String>> {
     let rows: Vec<Value> = serde_json::from_slice(&std::fs::read(state_file).ok()?).ok()?;
     Some(
         rows.iter()
             .filter(|row| {
-                row["host"]
-                    .as_str()
-                    .is_none_or(|host| host == documents::LIST_HOST)
+                // A record without a host is one of cad.onshape.com.
+                row["host"].as_str().unwrap_or(documents::LIST_HOST) == listed_at
             })
             .filter_map(|row| row["document"].as_str())
             .map(str::to_ascii_lowercase)

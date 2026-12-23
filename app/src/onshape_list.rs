@@ -9,12 +9,20 @@ pub async fn onshape_list_documents(
     app: AppHandle,
     output_dir: String,
     slow: Option<bool>,
+    company_documents: Option<bool>,
+    address: Option<String>,
 ) -> Result<DocumentChoices, String> {
     let out = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     let mut options = Options::new(profile_dir(&app)?, out.clone());
     options.window_geometry = window_geometry(&app);
     options.browser_cleanup = Some(app.state::<OnshapeState>().browser.clone());
     options.keep_browser_open = true;
+    // The list an export with these choices reads.
+    options.company_documents = company_documents.unwrap_or(false);
+    options.host = match address {
+        Some(text) => onshape_address(&text)?,
+        None => None,
+    };
     options.hold_file = options
         .profile_dir
         .parent()
@@ -33,6 +41,7 @@ pub async fn onshape_list_documents(
             cancel: cancel.clone(),
             pace: None,
             pause: Arc::new(AtomicBool::new(false)),
+            folder: None,
         });
     }
     let window = app.clone();

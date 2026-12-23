@@ -3303,3 +3303,13 @@ test('the count says own and company documents apart, and names the address', ()
     'You own 1 document on acme.onshape.com. Your company or school owns 3 more that you can open.');
   assert.equal(text({ documents: 0, company: 0 }), 'No documents were found on cad.onshape.com.');
 });
+
+test('Choose documents lists with the company choice and the address of the export', async () => {
+  const p = picker(async () => ({ folders_not_opened: 0, documents: [] }));
+  p.a.el('o-company').checked = true;
+  p.a.el('o-address').value = ' acme.onshape.com ';
+  await p.a.el('o-pick').click();
+  assert.deepEqual(p.calls.find(c => c[0] === 'onshape_list_documents')[1],
+    { outputDir: '/out', slow: false, companyDocuments: true, address: 'acme.onshape.com' });
+  assert.match(p.a.el('o-docs-status').textContent, /No documents were found on acme\.onshape\.com\./);
+});

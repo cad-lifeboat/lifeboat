@@ -34,7 +34,13 @@ async function openPicker() {
   $('o-docs-title').focus();
   try {
     // Not through invoke(): the dialog says what it waits for, and a sign-in may take long.
-    const found = await tauri.core.invoke('onshape_list_documents', { outputDir: $('o-folder').value, slow: $('o-pace').value === 'slow' });
+    // The company choice and the address are those of the export that follows.
+    const { companyDocuments, address } = formRequest(true);
+    const found = await tauri.core.invoke('onshape_list_documents', {
+      outputDir: $('o-folder').value, slow: $('o-pace').value === 'slow',
+      ...(companyDocuments ? { companyDocuments } : {}),
+      ...(address ? { address } : {}),
+    });
     if (picking === open) showDocuments(found);
   } catch (e) {
     if (picking === open) {
@@ -70,7 +76,7 @@ function showDocuments(found) {
     return { id: entry.id, li, box, search: searchable(entry.name), modified: entry.modified || '' };
   });
   const count = picking.rows.length;
-  message($('o-docs-status'), (count ? '' : 'No documents were found on cad.onshape.com.') + notOpenedText(found));
+  message($('o-docs-status'), (count ? '' : 'No documents were found on ' + ($('o-address').value.trim() || 'cad.onshape.com') + '.') + notOpenedText(found));
   $('o-docs-body').hidden = !count;
   $('o-docs-export').hidden = !count;
   $('o-docs-newest-field').hidden = !picking.rows.some(row => row.modified);

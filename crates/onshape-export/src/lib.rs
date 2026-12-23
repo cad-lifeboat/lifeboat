@@ -812,14 +812,14 @@ fn export_source(
                     item_log(
                         &mut log.borrow_mut(),
                         clock,
-                        (documents::LIST_HOST, id, ""),
+                        (&host, id, ""),
                         "failed",
                         None,
                         clock.now(),
                     )?;
                     summary.failed += 1;
                     summary.record_failure(e);
-                    let address = format!("https://{}/documents/{id}", documents::LIST_HOST);
+                    let address = format!("https://{host}/documents/{id}");
                     name_failure(&mut log.borrow_mut(), events, [id, "", &address], e);
                     events(Event::Error { plain: e.into() });
                 }
@@ -828,7 +828,7 @@ fn export_source(
                         .borrow_mut()
                         .document(&document.id, Some(&document.name));
                     page.borrow_mut()
-                        .document(documents::LIST_HOST, &document.id, &document.name);
+                        .document(&host, &document.id, &document.name);
                 }
                 show(false);
                 let mut group = VecDeque::new();
