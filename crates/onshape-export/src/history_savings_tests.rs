@@ -10,7 +10,8 @@ const DOCUMENTS: usize = 60;
 /// Sixty documents with a Part Studio that has a feature, and one that has nothing. The first ten
 /// hold copies of one tab. In the second run the later half has a new document revision: in
 /// documents 45 to 59 the first Part Studio changed, in the others only something else did.
-/// Documents 40 to 44 derive a part from elsewhere.
+/// Documents 35 to 39 got other workspace units, so the same tab has other bodies, and documents
+/// 40 to 44 derive a part from elsewhere.
 #[derive(Default)]
 struct Account {
     later: bool,
@@ -73,7 +74,8 @@ impl Transport for Account {
             } else if (40..45).contains(&document(path)) {
                 json!([{"featureType": "importDerived", "featureId": "d", "namespace": ""}])
             } else {
-                json!([{"featureType": "extrude", "featureId": "e", "namespace": ""}])
+                json!([{"featureType": "extrude", "featureId": "e", "namespace": "",
+                    "parameters": [{"parameterId": "operationType", "value": "NEW"}]}])
             };
             json!({"serializationVersion": "1.2.3", "features": features})
         } else if path.starts_with("/parts/") && path.ends_with("/blank") {
@@ -82,6 +84,10 @@ impl Transport for Account {
             json!([{"partId": "p"}])
         } else if path.ends_with("/featurescript") {
             json!({"result": {"bodies": path.split('/').nth(7)}})
+        } else if path.ends_with("/bodydetails") {
+            let mid = path.split('/').nth(5);
+            let units = self.later && (35..40).contains(&document(path));
+            json!({"sourceMicroversion": mid, "size": if units { 25.4 } else { 1.0 }})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else {
@@ -108,6 +114,9 @@ fn run(dir: &Path, account: &mut Account) {
     let summary =
         export_all_with_transport(&opts, &|_| {}, cancel, account, &clock, &|_| true).unwrap();
     assert_eq!((summary.failed, summary.halted), (0, None));
+    // The check of the saved files accepts what was reused.
+    assert!(summary.checked > 0);
+    assert_eq!(summary.not_right, 0);
 }
 
 /// Of each saved bundle: every member but the manifest, by document, tab, and revision.
@@ -138,10 +147,14 @@ fn bundles(dir: &Path) -> Bundles {
     all
 }
 
-/// The slow requests of both runs, as feature lists and evaluations, and what was saved.
-fn two_runs(dir: &Path) -> ([(usize, usize); 2], Bundles) {
+/// The requests of both runs for feature lists, evaluations, and body details, and what was saved.
+fn two_runs(dir: &Path) -> ([(usize, usize, usize); 2], Bundles) {
     let mut account = Account::default();
-    let slow = |account: &Account| (account.count("/features"), account.count("/featurescript"));
+    let slow = |account: &Account| {
+        let [features, traced, bodies] =
+            ["/features", "/featurescript", "/bodydetails"].map(|end| account.count(end));
+        (features, traced, bodies)
+    };
     run(dir, &mut account);
     let first = slow(&account);
     account.later = true;
@@ -157,9 +170,9 @@ fn the_same_histories_are_saved_with_fewer_slow_requests() {
     OFF.with(|off| off.set(false));
     let after_dir = tmp_dir("history-after");
     let (after, new) = two_runs(&after_dir);
-    // 360 slow requests before, 220 now.
-    assert_eq!(before, [(120, 120), (60, 60)]);
-    assert_eq!(after, [(120, 60), (20, 20)]);
+    // Feature lists and evaluations: 360 before, 260 now. No body details are asked for twice.
+    assert_eq!(before, [(120, 120, 120), (60, 60, 60)]);
+    assert_eq!(after, [(120, 60, 120), (55, 25, 60)]);
     assert_eq!(old.len(), 3 * DOCUMENTS);
     assert!(old.keys().eq(new.keys()));
     for (key, mut members) in old {

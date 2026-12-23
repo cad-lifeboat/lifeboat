@@ -450,9 +450,15 @@ pub(crate) fn save_with(
     let mut omitted = Vec::new();
 
     let revision = history_savings::tab_revision(tab_row, mid);
-    let (old_features, old_featurescript) = match revision
-        .and_then(|revision| history_savings::earlier(old_bundles, link, eid, revision))
-    {
+    let old =
+        revision.and_then(|revision| history_savings::earlier(old_bundles, link, eid, revision));
+    // Body details asked for to compare them with the earlier ones, by rollback bar.
+    let mut bodies = std::collections::HashMap::new();
+    let old = match old {
+        Some(old) if history_savings::same_bodies(f, &base, &old, &mut bodies)? => Some(old),
+        _ => None,
+    };
+    let (old_features, old_featurescript) = match old {
         Some(old) => (Some(old.features), old.featurescript),
         None => (None, None),
     };
@@ -509,17 +515,16 @@ pub(crate) fn save_with(
         }
     }
     for &i in &wanted {
-        let bar = if i >= list.len() {
-            "-1".to_owned()
-        } else {
-            i.to_string()
+        let bar = history_savings::rollback_bar(i, list.len());
+        let t = match bodies.remove(&bar) {
+            Some(asked) => asked,
+            None => f.text(
+                "GET",
+                &format!("{base}/bodydetails"),
+                &history_savings::bodydetails_query(&bar),
+                None,
+            )?,
         };
-        let t = f.text(
-            "GET",
-            &format!("{base}/bodydetails"),
-            &format!("rollbackBarIndex={bar}&includeGeometricData=true"),
-            None,
-        )?;
         files.push((
             format!("{prefix}/bodydetails/{i}.json"),
             t.into_bytes(),
@@ -765,6 +770,7 @@ pub(crate) fn save_with(
             if let Some(source) = sources.get_mut(&format!("{prefix}/{file}")) {
                 source["request_crc32"] = json!(crc32(request.as_bytes()));
                 if let Some((microversion, address)) = from {
+                    source["reused_from"] = json!(microversion);
                     source["microversion"] = json!(microversion);
                     source["source"] = json!(address);
                 }
