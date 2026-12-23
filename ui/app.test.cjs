@@ -75,6 +75,33 @@ test('completion before start reply stays completed', async () => {
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-stop').hidden, true);
 });
+test('the folders box shows what the output folder had, and is sent only when the person changes it', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => {
+    if (cmd === 'onshape_start') requests.push(plain(args));
+    if (cmd === 'onshape_folders') return args.outputDir !== '/old';
+    if (cmd === 'choose_folder') return '/old';
+    return {};
+  });
+  assert.match(html, /id="o-folders" type="checkbox" checked/);
+  await a.run('eventsReady');
+  a.el('o-folder').value = '/new';
+  a.el('o-links').value = 'https://a';
+  await a.run('showFolders()');
+  assert.equal(a.el('o-folders').checked, true);
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folders').checked, false);
+  a.el('o-form').submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal('folders' in requests[0], false);
+  a.run("handleEvent({type:'ended', state:'done'})");
+  a.el('o-folders').checked = true;
+  a.el('o-folders').change();
+  a.el('o-form').submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(requests[1].folders, true);
+});
+
 test('request events stay out of the interface', () => {
   const a = app();
   a.run("handleEvent({type:'request',count:42})");
@@ -2441,7 +2468,8 @@ test('an unfinished export shows one line with its time, and never starts by its
 test('Resume after a restart sends the same request, for links and for all documents', async () => {
   const requests = [linkRequest(), linkRequest({ links: [], allDocuments: true, step: true, slow: false }),
     linkRequest({ links: [], allDocuments: true, drawings: false, waitForAllowance: true }),
-    linkRequest({ links: [], allDocuments: true, allWorkspaces: true })];
+    linkRequest({ links: [], allDocuments: true, allWorkspaces: true }),
+    linkRequest({ folders: false })];
   for (const request of requests) {
     const storage = new Map();
     await exporting(storage, request);

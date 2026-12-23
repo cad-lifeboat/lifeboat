@@ -371,7 +371,8 @@ pub(crate) fn save_shape(
     still_at(f, link, mid)?;
     let (size, crc32) = measure(f, pending.file())?;
     // A name stays taken, so one that fails above must not have one yet.
-    let stem = tab_file_stem(
+    let stem = folders::stem(
+        opts.own_folder,
         name,
         workspace,
         tab_row["name"].as_str().unwrap_or("Part Studio"),
@@ -572,7 +573,8 @@ pub(crate) fn save_with(
                         Some("newSketch" | "assignVariable")
                     )
             });
-    let stem = tab_file_stem(
+    let stem = folders::stem(
+        opts.own_folder,
         name,
         workspace,
         tab_row["name"].as_str().unwrap_or("Part Studio"),

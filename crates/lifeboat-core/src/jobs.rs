@@ -364,6 +364,7 @@ impl Job {
             all_workspaces: false,
             skip_documents: Vec::new(),
             newest_first: false,
+            folders: None,
         }
     }
 }
@@ -861,6 +862,9 @@ pub struct Request {
     pub skip_documents: Vec<String>,
     /// The most recently changed documents first. Only with `all_documents`.
     pub newest_first: bool,
+    /// Sort the files into folders. None: what is stored for the output folder, or else folders
+    /// for a new one. A job makes no choice.
+    pub folders: Option<bool>,
 }
 
 /// What a finished job wrote: Part Studios, then assemblies, drawings, and uploaded files. A STEP

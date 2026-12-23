@@ -155,6 +155,7 @@ impl Exporter for Library {
             skip: request.skip_documents.iter().cloned().collect(),
             newest_first: request.newest_first,
         };
+        options.folders = request.folders.into();
         options.wait_for_allowance = request.wait_for_allowance;
         options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
@@ -457,6 +458,12 @@ pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>)
     }
 }
 
+/// Whether an export into this folder sorts its files into folders, for the checkbox.
+#[tauri::command]
+pub fn onshape_folders(output_dir: String) -> bool {
+    onshape_export::sorts_into_folders(&PathBuf::from(output_dir))
+}
+
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces,
 /// skip_documents (the ids of documents left unchecked), and newest_first count only with it.
@@ -475,6 +482,7 @@ pub fn onshape_start(
     skip_documents: Option<Vec<String>>,
     newest_first: Option<bool>,
     quiet: Option<bool>,
+    folders: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -497,6 +505,7 @@ pub fn onshape_start(
         all_workspaces: all_documents && all_workspaces.unwrap_or(false),
         skip_documents: skip_documents.filter(|_| all_documents).unwrap_or_default(),
         newest_first: all_documents && newest_first.unwrap_or(false),
+        folders,
     };
     start_export(&app, request, quiet.unwrap_or(false), false)
 }
@@ -969,6 +978,7 @@ mod tests {
             all_workspaces: false,
             skip_documents: Vec::new(),
             newest_first: false,
+            folders: None,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -1127,6 +1137,7 @@ mod tests {
             all_workspaces: false,
             skip_documents: Vec::new(),
             newest_first: false,
+            folders: None,
         };
         assert_eq!(
             started_event(&request),

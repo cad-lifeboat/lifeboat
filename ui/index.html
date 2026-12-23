@@ -200,6 +200,8 @@
         <p class="hint">The computer must be on and the app open to carry on. If the browser window closes, CAD Lifeboat opens it again. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list. Closing the app is safe. An export that was running goes on when you open it again.</p>
         <label class="check"><input id="o-step" type="checkbox" checked> Also save STEP files</label>
         <label class="check"><input id="o-drawings" type="checkbox" checked> Also save drawings as PDF</label>
+        <label class="check"><input id="o-folders" type="checkbox" checked aria-describedby="o-folders-hint"> Sort the files into folders</label>
+        <p id="o-folders-hint" class="hint">One folder for each document. With all documents you own, these are inside folders like yours in Onshape. Off for a folder that already has saved files; if you turn it on, only new files go into folders. Saved files never move.</p>
         <div class="actions">
           <button id="o-start" class="primary" type="submit">Start export</button>
           <span id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>

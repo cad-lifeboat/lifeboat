@@ -591,6 +591,7 @@ function checkedRequest(r) {
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
+    ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
   };
 }
 
@@ -716,6 +717,21 @@ $('o-all').addEventListener('change', () => {
   updateScope();
 });
 
+// The checkbox shows what the output folder had last, and is sent only once the person changed it.
+let foldersChosen = false;
+$('o-folders').checked = true;
+$('o-folders').addEventListener('change', () => { foldersChosen = true; });
+async function showFolders() {
+  if (foldersChosen) return;
+  const outputDir = $('o-folder').value;
+  try {
+    const sorted = await invoke('onshape_folders', { outputDir });
+    if (!foldersChosen && $('o-folder').value === outputDir) $('o-folders').checked = sorted !== false;
+  } catch (_) {
+    // The export decides by the folder then, as long as nothing was chosen.
+  }
+}
+
 async function onshapeOpen() {
   const available = await invoke('onshape_available');
   $('o-unavailable').hidden = available;
@@ -725,6 +741,7 @@ async function onshapeOpen() {
     $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
     updateFolderText();
   }
+  await showFolders();
 }
 
 function updateFolderText() {
@@ -737,6 +754,8 @@ $('o-choose').addEventListener('click', async () => {
   if (folder) {
     $('o-folder').value = folder;
     updateFolderText();
+    foldersChosen = false;
+    await showFolders();
   }
 });
 
@@ -759,6 +778,7 @@ function formRequest(all) {
     waitForAllowance: $('o-wait').checked,
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
+    ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
   };
 }
 
@@ -1117,6 +1137,7 @@ const eventsReady = listen('onshape-event', payload => {
       ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
       ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),
       ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
+      ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -1146,6 +1167,7 @@ $('o-again').addEventListener('click', () => {
   $('o-links').value = '';
   $('o-all').checked = false;
   $('o-workspaces').checked = false;
+  foldersChosen = false;
   updateScope();
   runPanelShown = false;
   renderUnfinished();

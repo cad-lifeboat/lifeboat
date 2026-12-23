@@ -107,8 +107,9 @@ made later count as checked. The app reads the list once to show it and once mor
 - Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in
   `lifeboat-onshape-failed.txt` in the output folder. It contains the names of your documents and tabs. The next export into
   that folder replaces it once it starts to save: until you confirm the number of documents, the last list stays.
-- All files go into the one folder you chose, without the names of your Onshape folders. The name of an uploaded file does not
-  include its document, so several documents with a `manual.pdf` give `manual.pdf`, `manual (2).pdf`, and so on.
+- **Sort the files into folders** gives each document a folder of its own. With **All documents I own**, these are inside
+  folders named like yours in Onshape. It is on for a new folder. A folder with saved files stays as it is unless you turn it
+  on, and then only new files go into folders. Saved files never move.
 - When a folder of **All documents I own** could not be opened, the export ends as not finished and says how many folders.
   What was saved is kept and counted, and **Resume** tries the folders again.
 - When you edit a document while one of its tabs is being saved, that tab is saved once more. If it changed again, it is

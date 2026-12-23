@@ -12,6 +12,8 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--all` | Exports every document the signed-in account owns, instead of links. |
 | `--all-workspaces` | With `--all`: also saves the other workspaces (branches) of each document. See [Other workspaces](#other-workspaces). Off by default. |
 | `--only-documents FILE` | With `--all`: exports only the documents the file names. Each line holds a document id or link. See [Only some documents](#only-some-documents). |
+| `--folders` | Sorts the files into folders. See [Folders](#folders). |
+| `--flat` | Puts new files straight into `DIR`. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives, or 24 hours after the first request when it gives none. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them: Onshape allows only so many histories at a time, so a large account takes days. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
@@ -39,8 +41,8 @@ exports them. It cannot be combined with links or `--links-file`.
   documents owned by another account or by a company: paste their links to export them. All are counted.
 - The workspace Onshape opens by default is saved of each document. Its other workspaces (branches) are neither saved
   nor counted without `--all-workspaces`. Tabs of types this command does not save are counted in `not_saved`.
-- All files go into `DIR` itself, without the names of your Onshape folders. The name of an uploaded file does not include its
-  document, so files with the same name get a number. The state file records which document each one came from.
+- In a new output folder, the files are sorted into your Onshape folders, with one folder for each document: see
+  [Folders](#folders).
 - Documents inside folders are included, and so are folders inside folders. Each document is exported once. Reading a
   folder costs one request, and one more for each further page (Onshape sends at most 20 entries a page).
   An account without folders costs no extra requests.
@@ -85,7 +87,7 @@ still name all your documents.
 - It costs one more request for each document, two for each other workspace, and what its tabs need. A workspace at a revision
   that is already saved is not downloaded again and costs only those two. A workspace with changes of its own is at another
   revision, so all its tabs are saved, also when only one was edited.
-- The file names say which workspace they are from: `<document> - workspace <workspace> - <tab>`, and
+- The file names say which workspace they are from (in a document's own folder without `<document> - `): `<document> - workspace <workspace> - <tab>`, and
   `<file> - workspace <workspace>.<type>` for an uploaded file. In a name that is too long, the longest parts are
   shortened. Files with the same name get a number. The files of default workspaces keep the names they have without the option.
 - A file that several workspaces share is saved once, under the name of the first one that was saved. It keeps that name when
@@ -94,6 +96,23 @@ still name all your documents.
   the document. Its default workspace is still saved. After five such failures in a row for the same reason, the command does
   not ask about the rest. Each of those counts as a failure too.
 - The option can be switched on or off between runs into the same folder.
+
+## Folders
+
+With folders, a file is saved as `DIR/<Onshape folder>/<subfolder>/<document>/<tab>.<type>`. With links, and for
+documents outside any Onshape folder, it is `DIR/<document>/<tab>.<type>`. The workspaces of a document share its
+folder.
+
+- A new output folder gets folders. An output folder with a progress file, a log, or bundles from an earlier export
+  stays flat: every file straight in `DIR`, named `<document> - <tab>.<type>`. `--folders` and `--flat` change that,
+  and the choice is kept for the next runs.
+- Saved files never move. After a switch, only new files go to the new place.
+- A renamed or moved document keeps its folder. A renamed tab renames its saved files inside it.
+- Two documents or folders with the same name get a number: `Bracket`, `Bracket (2)`. So does a name that something
+  else in `DIR` already has.
+- Characters that a disk does not take become `_`. Long names are cut, and folders nested very deeply share the last
+  level that fits, so that paths stay short enough for most programs.
+- The names of your Onshape folders come from the list of documents. They cost no extra request.
 
 ## What ends an export that waits
 

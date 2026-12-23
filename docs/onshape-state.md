@@ -22,11 +22,12 @@ Beside the state file, at the same path plus a suffix:
 | `<state>.limits` | What was seen of Onshape's limits: for each kind of request the numbers left, the planned next look, and how long waits took. It holds no names. Written only once a kind falls below half. Safe to delete: the next run learns again. |
 | `<state>.shapes` | Part Studios of which only the STEP file is saved so far, with its path, size, and checksum. Used by an export that saves all shapes before the first history. A tab in the state file itself is always complete. Safe to delete: those STEP files are then asked for again and saved under a new name. |
 | `<state>.documents` | The [document files](document-file.md) that the export wrote: for each, its document, file name, and checksum. Safe to delete: those documents are then asked about again, and new files get new names. |
+| `<state>.folders` | Whether new files are sorted into folders. It also lists the folder of each document and Onshape folder, relative to the output folder. Kept in the output folder, as `.onshape-export-state.json.folders`, when there is no state file. It holds names. Older versions ignore it and save new files straight into the output folder. Deleting it makes the next run treat the folder as flat, and documents in folders lose their place. |
 | `<state>.recent` | The last 20 lines of "What happened", so that the window still shows them after a restart. It holds names of tabs. Safe to delete. |
 | `<state>.names` | The names of documents and tabs, their kinds, and why one failed, for the overview page (`index.html`). Written at the end of an export, and at most every 10 minutes during one. Safe to delete: the next export lists the names again. Files of documents it no longer lists show under their file names. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 
-Without a state file the exporter stores nothing and renames nothing. It still finds bundles already in the output folder (see "What is safe to delete").
+Without a state file the exporter records no saved files and renames nothing. It still finds bundles already in the output folder and in the document folders (see "What is safe to delete").
 
 ## What each record holds
 
@@ -101,7 +102,7 @@ Only while no export is running.
 | `<state>.lock` | Yes | It is created again. |
 | `<state>.names` and `index.html` | Yes | The next export writes them again. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
-| The state file | Yes, but costly | Bundles in the output folder are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
+| The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
 | `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
 | `.onshape-bundle`, `.step`, `.pdf`, and uploaded files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
@@ -119,7 +120,7 @@ To move a folder with its history:
 2. Move the whole output folder, including the state file if it sits inside it.
 3. Next run, give the new location to `--out` (and `--state`).
 
-Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files, drawing PDFs, and uploaded files are not recovered: they are exported again. Moving back to the old location before the next run keeps every record.
+Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The paths in `<state>.folders` are relative, so the document folders are found. The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files, drawing PDFs, and uploaded files are not recovered: they are exported again. Moving back to the old location before the next run keeps every record.
 
 When `--out` is on another disk than the state file:
 

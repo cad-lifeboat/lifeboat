@@ -11,7 +11,7 @@ const NAME: &str = "io.github.cad-lifeboat.lifeboat.resume";
 
 /// Every choice of a started export, under the names the window starts one with.
 fn record(request: &Request) -> Value {
-    json!({
+    let mut record = json!({
         "links": request.documents,
         "outputDir": request.output_dir,
         "step": request.step,
@@ -23,7 +23,12 @@ fn record(request: &Request) -> Value {
         "skipDocuments": request.skip_documents,
         "newestFirst": request.newest_first,
         "paused": false,
-    })
+    });
+    // Only a choice the person made is kept: without one, the output folder decides again.
+    if let Some(folders) = request.folders {
+        record["folders"] = json!(folders);
+    }
+    record
 }
 
 /// Remember a started export, and have the app open at the next login while it is not done.
@@ -307,6 +312,7 @@ mod tests {
             all_workspaces: true,
             skip_documents: vec!["0123456789abcdef01234567".into()],
             newest_first: true,
+            folders: Some(false),
         };
         write(&dir, &record(&request));
         assert_eq!(
@@ -315,7 +321,7 @@ mod tests {
                 "drawings": false, "slow": true, "waitForAllowance": true,
                 "allDocuments": true, "allWorkspaces": true,
                 "skipDocuments": ["0123456789abcdef01234567"], "newestFirst": true,
-                "paused": false})
+                "folders": false, "paused": false})
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
