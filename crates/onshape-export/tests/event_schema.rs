@@ -131,6 +131,7 @@ fn every_event_matches_the_documented_schema() {
             halted: Some("limit"),
             folders_not_opened: 2,
             not_saved: [("drawing".to_owned(), 2)].into(),
+            empty_tabs: 12,
         },
         Event::Finished {
             renamed: 0,
@@ -141,6 +142,7 @@ fn every_event_matches_the_documented_schema() {
             halted: Some("browser_closed"),
             folders_not_opened: 0,
             not_saved: Default::default(),
+            empty_tabs: 0,
         },
         Event::Finished {
             renamed: 0,
@@ -151,6 +153,7 @@ fn every_event_matches_the_documented_schema() {
             halted: None,
             folders_not_opened: 0,
             not_saved: Default::default(),
+            empty_tabs: 0,
         },
     ];
     for event in events {
