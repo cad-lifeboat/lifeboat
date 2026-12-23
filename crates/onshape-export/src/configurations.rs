@@ -18,6 +18,12 @@ use std::{
 pub(crate) const MOST: u64 = 50;
 /// After this many refusals or failures in a row, no more are asked for.
 const GIVE_UP_AFTER: usize = 5;
+/// How the configuration is asked for. Raise this number when the request changes: tabs for
+/// which Onshape gave only the default shape are then asked about again.
+const REQUEST: u32 = 1;
+/// After this many tabs in a row where every configuration came back with the default shape, no
+/// more are asked for in this run: then it is most likely the answer and not the designs.
+const UNCHANGED_TABS: usize = 3;
 
 /// Host, document, tab, and revision.
 type Key = [String; 4];
@@ -192,6 +198,9 @@ struct Tab {
     /// None: Onshape does not give the configurations of this tab.
     choices: Option<Choices>,
     rows: Vec<Row>,
+    /// The request that only gave the default shape for this tab. It is not made again.
+    #[serde(default)]
+    tried: Option<u32>,
 }
 
 fn side_file(state_file: &Path) -> PathBuf {
@@ -238,6 +247,8 @@ pub(crate) struct Run<'a, 'f, 'l> {
     pub free_space: &'a dyn Fn(&Path) -> std::io::Result<u64>,
     /// Items in a row that failed with a limit although Onshape answered other requests.
     pub own_limits: &'a mut usize,
+    /// Tabs of this run whose configurations all came back with the default shape.
+    pub same_shape_tabs: &'a mut usize,
     /// The website the browser is on.
     pub host: &'a mut String,
     pub state: &'a resume::State,
@@ -255,6 +266,8 @@ pub(crate) struct Configurations {
     waiting: VecDeque<Item>,
     /// Refused requests in a row.
     refused: usize,
+    /// Tabs in a row where only the default shape came back.
+    unchanged: usize,
     told: bool,
 }
 
@@ -350,13 +363,20 @@ impl Configurations {
         let Some(default) = default_step(run.state, run.shapes, &key) else {
             return Ok(());
         };
-        if self.refused >= GIVE_UP_AFTER {
+        if self.refused >= GIVE_UP_AFTER || self.unchanged >= UNCHANGED_TABS {
             return Ok(());
         }
         let link = &item.document.link;
         let tab_name = item.tab["name"].as_str().unwrap_or("the tab");
         let first_time = !self.tabs.contains_key(&key);
         if first_time && !self.read_choices(run, &item, &key)? {
+            return Ok(());
+        }
+        if self
+            .tabs
+            .get(&key)
+            .is_some_and(|tab| tab.tried == Some(REQUEST))
+        {
             return Ok(());
         }
         let Some((choices, rows)) = self
@@ -412,14 +432,19 @@ impl Configurations {
             link.document_id.as_str(),
             key[2].as_str(),
         );
-        // Failed translations are noted only when another one of this tab worked: otherwise the
-        // request itself may be at fault, and a later run asks again.
+        // Whether Onshape has shown for this tab that it takes the choice. Failed translations are
+        // noted only then: otherwise the request itself may be at fault.
+        let mut differs = !rows.is_empty();
+        // Until then, the ones with the default shape are not noted, each with what to say of it.
+        let mut unchanged: Vec<(Row, String)> = Vec::new();
+        // Whether one is left for a later run.
+        let mut later = false;
         let mut cannot = Vec::new();
-        let mut worked = !rows.is_empty();
         let mut failed_in_a_row = 0;
         let count = missing.len();
         for (n, (configuration, label)) in missing.into_iter().enumerate() {
             if failed_in_a_row >= GIVE_UP_AFTER || self.refused >= GIVE_UP_AFTER {
+                later = true;
                 (run.events)(Event::Step {
                     text: format!("{tab_name}: {GIVE_UP_AFTER} configurations in a row were not saved, so the rest are left for a later run."),
                 });
@@ -444,10 +469,13 @@ impl Configurations {
                     let size = file.metadata().map_err(bundle::save_error)?.len();
                     let empty = assembly::empty_file(file);
                     let found = shape_of(file);
+                    // One that cannot be told from the default one.
+                    let as_default =
+                        !empty && found.as_ref().is_none_or(|found| *found == default_shape);
                     // The same shape as the default one, or as another file of this tab, may be
                     // a choice that Onshape did not take.
                     let new = found.filter(|found| {
-                        *found != default_shape
+                        !as_default
                             && !self.tabs.get(&key).is_some_and(|tab| {
                                 tab.rows.iter().any(|row| {
                                     row.configuration != configuration
@@ -458,7 +486,7 @@ impl Configurations {
                     });
                     self.refused = 0;
                     failed_in_a_row = 0;
-                    worked = true;
+                    differs |= !as_default;
                     let mut row = Row {
                         configuration,
                         outcome: Outcome::Same,
@@ -486,11 +514,16 @@ impl Configurations {
                         });
                         ("configuration", Some(size), None)
                     } else {
-                        self.note(&key, row)?;
                         let note = format!(
                             "{tab_name} ({label}): Onshape gave the same shape as for a file that is saved already, so this one is not saved."
                         );
-                        ("same shape", None, Some(note))
+                        if differs {
+                            self.note(&key, row)?;
+                            ("same shape", None, Some(note))
+                        } else {
+                            unchanged.push((row, note));
+                            ("same shape", None, None)
+                        }
                     }
                 }
                 Err(e) if e.ends_with(fetch::TRANSLATION_FAILED) => {
@@ -503,6 +536,7 @@ impl Configurations {
                 Err(e) => {
                     let changed = e.starts_with(bundle::CHANGED);
                     self.refused += usize::from(!changed);
+                    later = true;
                     let note = format!(
                         "{tab_name} ({label}): this configuration could not be saved this time. A later run tries again. {}",
                         e.trim()
@@ -526,7 +560,8 @@ impl Configurations {
                 started,
             )?;
         }
-        if worked {
+        if differs {
+            self.unchanged = 0;
             for configuration in cannot {
                 let row = Row {
                     configuration,
@@ -536,6 +571,51 @@ impl Configurations {
                 };
                 self.note(&key, row)?;
             }
+        }
+        if unchanged.is_empty() {
+            return Ok(());
+        }
+        if !differs && !later {
+            return self.only_default(run, &key, tab_name, unchanged.len());
+        }
+        for (row, text) in unchanged {
+            if differs {
+                self.note(&key, row)?;
+            }
+            (run.events)(Event::Step { text });
+        }
+        Ok(())
+    }
+
+    /// Every configuration that came back has the default shape: Onshape may not have taken the
+    /// choice. So none is noted as done, only that this request was tried for the tab.
+    fn only_default(
+        &mut self,
+        run: &mut Run<'_, '_, '_>,
+        key: &Key,
+        tab_name: &str,
+        count: usize,
+    ) -> Result<(), String> {
+        if let Some(tab) = self.tabs.get_mut(key) {
+            tab.tried = Some(REQUEST);
+        }
+        self.store()?;
+        *run.same_shape_tabs += 1;
+        self.unchanged += 1;
+        let what = if count == 1 {
+            format!("the other configuration of {tab_name}, so it was not saved")
+        } else {
+            format!("all {count} configurations of {tab_name}, so none was saved")
+        };
+        (run.events)(Event::Step {
+            text: format!(
+                "Onshape gave the same shape for {what}. Open the tab in Onshape and check that they differ."
+            ),
+        });
+        if self.unchanged == UNCHANGED_TABS {
+            (run.events)(Event::Step {
+                text: format!("That was so for {UNCHANGED_TABS} tabs in a row, so no more configurations are asked for in this export. This is most likely how Onshape answers the request, and not your designs."),
+            });
         }
         Ok(())
     }
@@ -616,6 +696,7 @@ impl Configurations {
                 tab: key.clone(),
                 choices,
                 rows: Vec::new(),
+                tried: None,
             },
         );
         self.store()?;

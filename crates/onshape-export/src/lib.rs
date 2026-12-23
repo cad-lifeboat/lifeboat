@@ -173,6 +173,10 @@ pub enum Event {
         /// Tabs with nothing in them. No STEP file is saved for them. Absent when none.
         #[serde(skip_serializing_if = "is_zero")]
         empty_tabs: usize,
+        /// Tabs whose configurations all came back with the default shape, so none was saved.
+        /// Absent when none.
+        #[serde(skip_serializing_if = "is_zero")]
+        same_shape_tabs: usize,
     },
 }
 fn is_zero(n: &usize) -> bool {
@@ -313,6 +317,8 @@ pub struct Summary {
     pub not_saved: BTreeMap<String, usize>,
     /// Tabs with nothing in them. They are not counted as saved or as failed.
     pub empty_tabs: usize,
+    /// Tabs whose configurations all came back with the default shape, so none was saved.
+    pub same_shape_tabs: usize,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -369,8 +375,12 @@ fn summary_outcome(summary: &Summary, halt_code: HaltCode) -> String {
         0 => String::new(),
         tabs => format!("empty_tabs={tabs};"),
     };
+    let same_shape = match summary.same_shape_tabs {
+        0 => String::new(),
+        tabs => format!("same_shape_tabs={tabs};"),
+    };
     format!(
-        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{state}",
+        "summary saved={};failed={};skipped={};renamed={};{not_saved}{empty}{same_shape}{state}",
         summary.saved, summary.failed, summary.skipped, summary.renamed,
     )
 }
@@ -509,6 +519,7 @@ fn export_in_browser(
             folders_not_opened: 0,
             not_saved: BTreeMap::new(),
             empty_tabs: 0,
+            same_shape_tabs: 0,
         });
     }
     result
@@ -1358,6 +1369,7 @@ fn export_source(
                         clock,
                         free_space,
                         own_limits: &mut own_limits,
+                        same_shape_tabs: &mut summary.same_shape_tabs,
                         host: &mut current_host,
                         state: &state,
                         shapes: &shapes,
@@ -2284,6 +2296,7 @@ fn export_source(
         folders_not_opened: summary.folders_not_opened,
         not_saved: summary.not_saved.clone(),
         empty_tabs: summary.empty_tabs,
+        same_shape_tabs: summary.same_shape_tabs,
     });
     Ok(summary)
 }

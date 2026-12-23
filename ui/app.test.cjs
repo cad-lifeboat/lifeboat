@@ -1715,6 +1715,15 @@ test('empty tabs are counted apart, and not as failures', async () => {
   }
 });
 
+test('tabs whose configurations all looked like the default one are said at the end', () => {
+  for (const [same_shape_tabs, text] of [[1, 'Configurations of 1 tab were not saved'], [3, 'Configurations of 3 tabs were not saved']]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, same_shape_tabs }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes(text));
+  }
+});
+
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");
