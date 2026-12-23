@@ -461,7 +461,7 @@ fn listed_targets(
         }
     }
     for file in listed(rows)? {
-        let document = documents.get(file.path.to_string_lossy().as_ref());
+        let document = documents.get(&*file.path.to_string_lossy());
         let own = document.and_then(|key| sorted.get(key));
         let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
         check.moved |= moved;
