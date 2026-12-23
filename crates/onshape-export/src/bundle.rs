@@ -67,6 +67,11 @@ impl OutputNames {
         })
     }
 
+    /// Never gives out these names (as keys) again.
+    pub(crate) fn keep(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.keys.extend(keys);
+    }
+
     /// Frees the names that were given out for files that never came: the save failed, or it was
     /// put aside and will ask for its name again. A file that is there keeps its name, and so does
     /// the other half of its pair.
@@ -1326,9 +1331,17 @@ mod unit_tests {
         names.give_back();
         assert_eq!(names.output_file("Part", Some("fs")), code);
         // A file that is there keeps its name, and that of its pair, also in another case.
+        assert_eq!(names.output_path("Part", "step"), dir.join("Part.step"));
         std::fs::write(dir.join("Part.step"), b"x").unwrap();
         std::fs::write(&code, b"x").unwrap();
         names.give_back();
+        // Our own names are never given out.
+        names.keep([name_key::key("State.json")]);
+        for _ in 0..2 {
+            let next = names.output_file("state", Some("json"));
+            assert_eq!(next, dir.join("state (2).json"));
+            names.give_back();
+        }
         let next = names.output_path("PART", "onshape-bundle");
         assert_eq!(next, dir.join("PART (2).onshape-bundle"));
         let next = names.output_file("PART", Some("fs"));
