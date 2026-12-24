@@ -1,1 +1,0 @@
-- **Clearer progress page**: the headline, the plan, and Onshape’s limits now say the same thing about what is being saved, and one line names what goes on while a limit is used up. The dates stand at the top of the plan, and a panel with more text than fits shows a scroll bar.

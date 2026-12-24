@@ -1,1 +1,0 @@
-- **A limit on one extra holds up only that extra**: when Onshape limits studios, other drawing formats, Parasolid files, lists of parts, configurations, or named versions, the export goes on with the rest. With **Carry on by itself** on, it comes back to them when the wait is over. With it off, it says which one it left out, and a later run gets it.

@@ -1,1 +1,0 @@
-- **An end date that counts the histories too**: Onshape gives out only so many shapes a day, and only so many histories. The date now comes from the slower of these. The page says which one that is.
