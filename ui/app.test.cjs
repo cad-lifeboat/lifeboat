@@ -3285,9 +3285,11 @@ async function checked(result, storage = new Map()) {
     if (cmd === 'onshape_check') { if (result instanceof Error) throw result; return result; }
     return {};
   }, async () => () => {}, undefined, storage);
+  const rows = [];
+  a.el('c-list').appendChild = row => rows.push(row);
   await a.run('eventsReady');
   await a.el('c-choose').click();
-  return { a, calls, rows: () => a.el('c-list').textContent };
+  return { a, calls, rows: () => rows.map(row => row.textContent) };
 }
 
 test('a check of a good folder says so and offers no export', async () => {
@@ -3322,7 +3324,7 @@ test('a moved folder is repaired where it is now', async () => {
   assert.match(advice, /Start an export of the same documents into this folder/);
   assert.match(advice, /Move them out of the folder \(do not delete them\)/);
   assert.doesNotMatch(advice, /put the folder back/);
-  assert.match(rows(), /move it first/);
+  assert.deepEqual(rows().map(row => /\(move it first\)$/.test(row)), [false, true]);
   assert.equal(a.el('c-again').hidden, true);
 });
 
