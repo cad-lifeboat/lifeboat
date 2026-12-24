@@ -60,6 +60,7 @@ pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, Wi
 pub use choose::{
     list_documents, list_documents_with_transport, Choice, DocumentChoices, ListedDocument,
 };
+pub use disk::NOT_ANSWERING;
 pub use documents::not_opened_text;
 pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};

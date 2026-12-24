@@ -598,7 +598,7 @@ fn a_list_is_kept_only_after_the_beginning_and_said_when_it_stays_unwritten() {
     std::fs::create_dir(out).unwrap();
     std::fs::write(&state_file, "[1]").unwrap();
     let free = |_: &Path| Ok(PLENTY);
-    let _watching = disk::watch(&opts, None, &Arc::default()).unwrap();
+    let _watching = disk::watch(&opts, None, &|_| {}, &Arc::default()).unwrap();
 
     std::fs::rename(out, &away).unwrap();
     assert!(atomic_write(&state_file, b"[1,2]").is_err());
@@ -624,7 +624,7 @@ fn a_used_up_quota_is_a_full_disk_only_for_an_export_that_waits() {
     let error = bundle::save_error(std::io::Error::from_raw_os_error(code));
     assert_eq!(disk::trouble(&error), None);
     assert_eq!(disk::halt_reason(&error), None);
-    let _watching = disk::watch(&opts, None, &Arc::default()).unwrap();
+    let _watching = disk::watch(&opts, None, &|_| {}, &Arc::default()).unwrap();
     assert_eq!(disk::trouble(&error), Some(disk::FULL));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -639,7 +639,7 @@ fn only_the_folder_of_this_export_is_the_right_one() {
     let free = |_: &Path| Ok(PLENTY);
     std::fs::write(&progress, r#"[{"of": "this export"}]"#).unwrap();
 
-    let watching = disk::watch(&opts, None, &Arc::default()).unwrap();
+    let watching = disk::watch(&opts, None, &|_| {}, &Arc::default()).unwrap();
     assert!(marker.is_file());
     assert_eq!(disk::look(&free), Ok(()));
     // A copy that is older, or the backup of another export.
@@ -666,7 +666,7 @@ fn without_waiting_there_is_no_marker_and_nothing_is_kept() {
     let mut opts = shapes_first(&dir);
     opts.wait_for_allowance = false;
     std::fs::create_dir(&opts.out_dir).unwrap();
-    let _watching = disk::watch(&opts, None, &Arc::default()).unwrap();
+    let _watching = disk::watch(&opts, None, &|_| {}, &Arc::default()).unwrap();
     assert!(!disk::watched());
     assert!(!opts.out_dir.join(disk::MARKER).exists());
     let missing = dir.join("not there/list.json");
@@ -761,7 +761,7 @@ fn an_answer_that_comes_too_late_is_dropped() {
     std::fs::create_dir(out).unwrap();
     std::fs::write(out.join("state.json"), "[1]").unwrap();
     let free = |_: &Path| Ok(PLENTY);
-    let watching = disk::watch(&opts, None, &Arc::default()).unwrap();
+    let watching = disk::watch(&opts, None, &|_| {}, &Arc::default()).unwrap();
     disk::started();
 
     let folder = Folder::begin(SHORT);
@@ -891,6 +891,8 @@ fn an_export_begins_when_a_slow_folder_answers() {
     let dir = tmp_dir("disk-slow-begin");
     let opts = shapes_first(&dir);
     let world = World::new(&dir, MINUTE);
+    // An earlier run was there.
+    std::fs::create_dir_all(&opts.out_dir).unwrap();
     let go = hang(&opts);
     let began = Instant::now();
     // It has two seconds for an answer, and takes three.

@@ -9,6 +9,9 @@ pub(crate) const UNAVAILABLE: &str = "The output folder is no longer available. 
 
 pub(crate) const UNWRITABLE: &str = "Nothing can be written into the output folder. The export stopped; finished files are kept. Check the folder's permissions or choose another folder, then run the export again.";
 
+/// What an export says that cannot begin yet.
+pub const NOT_ANSWERING: &str = "The output folder does not answer. Check the disk, or the connection to the network folder. The export begins when the folder answers.";
+
 /// The error of a folder that does not answer in time.
 fn no_answer() -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::TimedOut, UNAVAILABLE)
@@ -344,7 +347,8 @@ impl Drop for Watching {
 }
 
 /// Before anything else is done in the output folder of an export that waits: it begins when the
-/// folder answers. Whether the folder is there is looked at later. An error only after Stop.
+/// folder answers. One that was silent and is then not there is still away: it must not be made anew
+/// on another disk. An error only after Stop.
 pub(crate) fn reach(
     opts: &Options,
     events: &dyn Fn(Event),
@@ -354,35 +358,41 @@ pub(crate) fn reach(
         return Ok(());
     }
     let helper = Helper::of(&opts.out_dir);
-    until_answered(events, cancel, || {
+    until_answered(events, cancel, |was_silent| {
         let folder = opts.out_dir.clone();
         // The export before this one may still hang there.
-        helper.ask_again(limit(), &|| cancel.load(Ordering::Relaxed), move || {
-            let _ = folder.metadata();
-        })
+        helper
+            .ask_again(limit(), &|| cancel.load(Ordering::Relaxed), move || {
+                folder.is_dir()
+            })
+            .filter(|there| *there || !was_silent)
     })
     .ok_or_else(|| "Export stopped.".into())
 }
 
 /// Asks until the folder answers, and says once that it waits. None after Stop. A disk that needs
-/// long to wake up must not end an export that goes on by itself after a restart.
+/// long to wake up must not end an export that goes on by itself after a restart. `ask` hears whether
+/// the folder was silent before.
 fn until_answered<T>(
     events: &dyn Fn(Event),
     cancel: &AtomicBool,
-    ask: impl Fn() -> Option<T>,
+    ask: impl Fn(bool) -> Option<T>,
 ) -> Option<T> {
     let mut told = false;
     loop {
-        if let Some(answer) = ask() {
+        if let Some(answer) = ask(told) {
             return Some(answer);
         }
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
         if !told {
-            events(Event::Step { text: "The output folder does not answer. Check the disk, or the connection to the network folder. The export begins when the folder answers.".into() });
+            events(Event::Step {
+                text: NOT_ANSWERING.into(),
+            });
             told = true;
         }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
@@ -420,7 +430,7 @@ pub(crate) fn watch(
         just_back: false,
         starting: true,
     };
-    let begun = until_answered(events, cancel, || {
+    let begun = until_answered(events, cancel, |_| {
         let look = watch.at(|place| {
             if let Some(bytes) = place.progress_inside().and_then(|p| std::fs::read(p).ok()) {
                 place.know(&bytes);

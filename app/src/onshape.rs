@@ -288,6 +288,11 @@ impl Exporter for Library {
         let disk_told = std::cell::Cell::new(false);
         let begun = std::cell::Cell::new(false);
         let forward = |event: onshape_export::Event| {
+            // Before the first overview, also when a backup started by itself.
+            let silent = matches!(&event, onshape_export::Event::Step { text } if text == onshape_export::NOT_ANSWERING);
+            if let Some((title, body)) = disk_message("disk_gone").filter(|_| silent) {
+                notify(&self.app, title, body);
+            }
             if let onshape_export::Event::Overview(view) = &event {
                 reminder.set(self.quiet.is_none() && view.state == "sign_in");
                 let kind = view.wait.as_ref().map(|wait| wait.kind.as_str());
