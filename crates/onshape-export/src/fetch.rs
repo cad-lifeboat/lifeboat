@@ -864,7 +864,11 @@ impl<'a> Fetcher<'a> {
             match disk::look(free) {
                 Ok(()) if self.clock.monotonic().saturating_sub(began) >= least => break,
                 Ok(()) => {}
-                Err(now) => reason = now,
+                Err(now) => {
+                    // Stop ends a look too, and then it says nothing about the folder.
+                    self.check()?;
+                    reason = now;
+                }
             }
         }
         disk::back();

@@ -144,6 +144,8 @@ struct Watch {
     /// Files without a note, to be removed when the disk is back.
     leftovers: Vec<PathBuf>,
     trouble: Option<&'static str>,
+    /// At the end, the last lists or the page were left out, because the folder did not answer.
+    left_out: bool,
     /// Waits in a row without a saved file, and how many of them were for a full disk.
     faults: usize,
     full: u32,
@@ -425,6 +427,7 @@ pub(crate) fn watch(
         kept: Vec::new(),
         leftovers: Vec::new(),
         trouble: None,
+        left_out: false,
         faults: 0,
         full: 0,
         needed: 0,
@@ -494,11 +497,18 @@ pub(crate) fn heard() -> std::io::Result<()> {
 }
 
 /// Whether the folder answers at all, also when it is not there. With waiting off, always true.
+/// This is asked at the end. After a false, the last lists and the page are left out, and
+/// [`unwritten`] knows it, also when the folder answers again right after.
 pub(crate) fn answers() -> bool {
     let look = |place: &Place| {
         let _ = place.out_dir.metadata();
     };
-    with(|watch| watch.ask(look).is_some()).unwrap_or(true)
+    with(|watch| {
+        let answered = watch.ask(look).is_some();
+        watch.left_out |= !answered;
+        answered
+    })
+    .unwrap_or(true)
 }
 
 /// Whether there is no folder at this place. One that does not answer is not there.
@@ -837,7 +847,7 @@ pub(crate) fn finish(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> bool {
 /// Whether something of ours is still not written. Asked at the very end. In a folder that does not
 /// answer, the last lists, the log, and the overview are not even tried.
 pub(crate) fn unwritten() -> bool {
-    with(|watch| !watch.kept.is_empty() || watch.helper.stuck()).unwrap_or(false)
+    with(|watch| !watch.kept.is_empty() || watch.left_out || watch.helper.stuck()).unwrap_or(false)
 }
 
 /// What a person hears then.
