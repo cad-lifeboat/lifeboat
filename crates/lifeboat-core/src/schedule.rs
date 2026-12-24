@@ -2,14 +2,14 @@
 //! seconds since 1970 in UTC, so a time zone or a change to summer time moves nothing. The caller
 //! brings the clock.
 use crate::jobs::{self, Request};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "backup-schedule.json";
 const VERSION: u32 = 1;
-const HOUR: u64 = 3600;
-const DAY: u64 = 24 * HOUR;
+pub(crate) const HOUR: u64 = 3600;
+pub(crate) const DAY: u64 = 24 * HOUR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -73,38 +73,56 @@ pub struct Backup {
     pub last: Option<Last>,
 }
 
+/// The Onshape backup, or the Fusion one (fusion_backup.rs). Each has a file of its own.
 #[derive(Debug, PartialEq)]
-pub enum Stored {
+pub enum Stored<T = Backup> {
     Off,
     /// The file is there and cannot be used: no backup runs, and the person is told.
     Damaged,
-    On(Backup),
+    On(T),
 }
 
 pub fn load(dir: &Path) -> Stored {
-    let bytes = match std::fs::read(dir.join(FILE)) {
+    read_file(&dir.join(FILE), |backup: &Backup| {
+        backup.version == VERSION && backup.output_dir.is_absolute()
+    })
+}
+
+pub fn save(dir: &Path, backup: &Backup) -> std::io::Result<()> {
+    write_file(&dir.join(FILE), backup)
+}
+
+/// Switch off. It is fine when there was nothing to switch off.
+pub fn remove(dir: &Path) -> std::io::Result<()> {
+    remove_file(&dir.join(FILE))
+}
+
+pub(crate) fn read_file<T: DeserializeOwned>(
+    path: &Path,
+    usable: impl FnOnce(&T) -> bool,
+) -> Stored<T> {
+    let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Stored::Off,
         Err(_) => return Stored::Damaged,
     };
-    match serde_json::from_slice::<Backup>(&bytes) {
-        Ok(backup) if backup.version == VERSION && backup.output_dir.is_absolute() => {
-            Stored::On(backup)
-        }
+    match serde_json::from_slice::<T>(&bytes) {
+        Ok(backup) if usable(&backup) => Stored::On(backup),
         _ => Stored::Damaged,
     }
 }
 
 /// Written beside the old file first: a power cut leaves one or the other.
-pub fn save(dir: &Path, backup: &Backup) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let value: Value = serde_json::to_value(backup).map_err(std::io::Error::other)?;
-    jobs::write_atomic(&dir.join(FILE), &value)
+pub(crate) fn write_file<T: Serialize>(path: &Path, backup: &T) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let value = serde_json::to_value(backup).map_err(std::io::Error::other)?;
+    jobs::write_atomic(path, &value)
 }
 
-/// Switch off. It is fine when there was nothing to switch off.
-pub fn remove(dir: &Path) -> std::io::Result<()> {
-    match std::fs::remove_file(dir.join(FILE)) {
+pub(crate) fn remove_file(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
         _ => Ok(()),
     }

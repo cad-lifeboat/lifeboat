@@ -19,6 +19,7 @@ const commandLabels = {
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
   onshape_check_stop: 'Stopping the check',
   backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
+  fusion_backup_on: 'Switching the Fusion backup on', fusion_backup_off: 'Switching the Fusion backup off', fusion_backup_answer: 'Passing your answer on', fusion_backup_by_itself: 'Changing the Fusion backup',
 };
 const commandWaits = new Map();
 function renderCommandWaits() {
@@ -73,6 +74,8 @@ function show(id) {
   if (id === 'fusion') fusionOpen();
   else fusionStopWatching();
   if (id === 'onshape') onshapeOpen();
+  // fusion-backup.js loads later. Its offer is only on the Fusion page.
+  if (typeof fusionBackupRefresh === 'function') fusionBackupRefresh();
 }
 
 let sessionZoom = 1;
@@ -473,6 +476,9 @@ function fusionOutcome(result) {
   const code = result.stopped_code || result.reason || result.state;
   if (code === 'done' && result.counts?.failed > 0) {
     return ['The export finished with failures.', 'Export again to retry them; the export report says why each failed.'];
+  }
+  if (code === 'done' && result.unread) {
+    return ['The export finished, but Fusion could not read every folder or tool library, so designs may be missing.', 'Export again to retry; the export report says what is missing.'];
   }
   if (!code) return [];
   return typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error;

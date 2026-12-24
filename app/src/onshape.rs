@@ -89,7 +89,7 @@ struct Library {
 }
 
 /// A message for a person who is not looking at the window, and a mark on the app's icon.
-fn notify(app: &AppHandle, title: &str, body: &str) {
+pub fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));

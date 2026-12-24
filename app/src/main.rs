@@ -3,6 +3,7 @@
 
 mod backup;
 mod check;
+mod fusion_backup;
 mod fusion_export;
 mod onshape;
 mod unattended;
@@ -327,10 +328,16 @@ fn main() {
             backup::backup_on,
             backup::backup_off,
             backup::backup_now,
+            fusion_backup::fusion_backup_status,
+            fusion_backup::fusion_backup_on,
+            fusion_backup::fusion_backup_off,
+            fusion_backup::fusion_backup_answer,
+            fusion_backup::fusion_backup_by_itself,
         ])
         .setup(|app| {
             onshape::start_job_watcher(app.handle().clone());
             backup::start_timer(app.handle().clone());
+            fusion_backup::start_timer(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())

@@ -1483,6 +1483,7 @@ for (const cmd of [
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
   'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
+  'fusion_backup_on', 'fusion_backup_off', 'fusion_backup_answer', 'fusion_backup_by_itself',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -3841,6 +3842,184 @@ test('exports of another program and of the button in Fusion get no Stop', async
     assert.equal(a.el('fv-stop').hidden, true, busy);
     assert.doesNotMatch(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
   }
+});
+
+// "Keep this backup up to date" for Fusion. `box.view` is what the app's side says, changed by a test.
+const fusionOn = (over = {}) => ({ state: 'on', phase: 'not_due', every: 'week', start_by_itself: false, next: NEXT, later: null, starts: null,
+  last: { at: NEXT - 604800, outcome: 'done', reason: null }, output_dir: '/exports', offer: null, ...over });
+const fusionOff = (over = {}) => ({ ...fusionOn(), state: 'off', phase: null, every: null, next: null, last: null, output_dir: null, ...over });
+async function withFusionBackup(view, storage = new Map()) {
+  const calls = [], heard = {};
+  const box = { view, refuse: null };
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, plain(args ?? {})]);
+    if (cmd === 'fusion_backup_status') return box.view;
+    if (cmd.startsWith('fusion_backup_') && box.refuse) throw box.refuse;
+    if (cmd === 'fusion_backup_on') box.view = fusionOn();
+    if (cmd === 'fusion_backup_off') box.view = fusionOff({ offer: 'job-1' });
+    if (cmd === 'fusion_backup_answer') box.view = fusionOn({ phase: { start: 'running', hour: 'later', skip: 'not_due' }[args.answer], later: NEXT });
+    if (cmd === 'fusion_status') return fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent: { state: 'running', version: '1.2.0', busy: null } });
+    if (cmd === 'fusion_agent') return { state: 'running', version: '1.2.0', busy: null };
+    return cmd.startsWith('fusion_') ? null : {};
+  }, async (name, fn) => { heard[name] = fn; return () => {}; }, undefined, storage);
+  a.el('f-view').hidden = true;
+  a.run(fs.readFileSync(__dirname + '/backup.js', 'utf8'));
+  a.run(fs.readFileSync(__dirname + '/fusion-backup.js', 'utf8'));
+  await settle();
+  return { a, box, storage, heard, sent: name => calls.filter(c => c[0] === name).map(c => c[1]), shown: id => !a.el(id).hidden, text: id => a.el(id).textContent };
+}
+
+test('the Fusion backup is offered on the Fusion page only, and switched on with both choices', async () => {
+  assert.match(html, /<input id="fb-by-itself" type="checkbox" aria-describedby="fb-by-itself-hint"> Start by itself/);
+  const { a, sent, shown } = await withFusionBackup(fusionOff({ offer: 'job-1' }));
+  assert.equal(shown('fusion-backup'), false);
+  a.run("show('fusion')");
+  await settle();
+  assert.equal(shown('fb-offer'), true);
+  assert.equal(a.el('fb-by-itself').checked, false);
+  a.el('fb-every').value = 'month';
+  a.el('fb-by-itself').checked = true;
+  await a.el('fb-on').click();
+  assert.deepEqual(sent('fusion_backup_on'), [{ every: 'month', startByItself: true }]);
+  assert.equal(shown('fb-offer'), false);
+  assert.equal(shown('fb-on-state'), true);
+  assert.equal(a.active(), 'fb-now');
+});
+
+test('Not now is remembered for that Fusion export, and Switch off asks nothing again', async () => {
+  const storage = new Map();
+  const { a, box, shown } = await withFusionBackup(fusionOff({ offer: 'job-1' }), storage);
+  a.run("show('fusion')");
+  await settle();
+  a.el('fb-not-now').click();
+  assert.equal(shown('fusion-backup'), false);
+  assert.equal(storage.get('fusion-backup-declined'), 'job-1');
+  box.view = fusionOff({ offer: 'job-2' });
+  await a.run('fusionBackupRefresh()');
+  assert.equal(shown('fb-offer'), true);
+  const on = await withFusionBackup(fusionOn());
+  on.a.run("show('fusion')");
+  await settle();
+  await on.a.el('fb-off').click();
+  assert.equal(on.sent('fusion_backup_off').length, 1);
+  assert.equal(on.shown('fusion-backup'), false);
+});
+
+test('the message counts the minutes, and a screen reader hears it once', async () => {
+  const starts = Math.floor(Date.now() / 1000) + 600;
+  const { a, box, shown, text } = await withFusionBackup(fusionOn({ phase: 'asking', start_by_itself: true, starts }));
+  assert.equal(shown('fb-ask'), true);
+  assert.equal(shown('fb-now'), false);
+  assert.equal(text('fb-ask-text'), 'The Fusion backup starts in 10 minutes. Fusion can’t be used while it runs.');
+  const said = text('fb-ask-said');
+  assert.match(said, /^The Fusion backup starts at .+\. Fusion can’t be used while it runs\.$/);
+  a.run('renderFusionAsk(' + (starts * 1000 - 61000) + ')');
+  assert.match(text('fb-ask-text'), /in 2 minutes\./);
+  a.run('renderFusionAsk(' + (starts * 1000 + 5000) + ')');
+  assert.match(text('fb-ask-text'), /in 1 minute\./);
+  assert.equal(text('fb-ask-said'), said);
+  assert.match(html, /<p id="fb-ask-text" aria-live="off"/);
+  assert.match(html, /<p id="fb-ask-said" class="unseen" role="status"/);
+  // Without the checkbox, no time is promised.
+  box.view = fusionOn({ phase: 'asking' });
+  await a.run('fusionBackupRefresh()');
+  assert.equal(text('fb-ask-text'), 'The Fusion backup is ready to start. Fusion can’t be used while it runs.');
+});
+
+test('every answer to the message is passed on, and the focus stays on the page', async () => {
+  for (const [button, answer, focus] of [['fb-start', 'start', 'fusionh1, h2'], ['fb-later', 'hour', 'fb-now'], ['fb-skip', 'skip', 'fb-now']]) {
+    const { a, sent, shown } = await withFusionBackup(fusionOn({ phase: 'asking' }));
+    await a.el(button).click();
+    assert.deepEqual(sent('fusion_backup_answer'), [{ answer }]);
+    assert.equal(shown('fb-ask'), false, button);
+    assert.equal(a.active(), focus, button);
+    assert.equal(a.el('fusion').hidden, answer !== 'start');
+  }
+  const refused = await withFusionBackup(fusionOn());
+  refused.box.refuse = 'Open Fusion first.';
+  await refused.a.el('fb-now').click();
+  assert.equal(refused.text('fb-message'), 'Error: Open Fusion first.');
+  assert.equal(refused.a.el('fusion').hidden, true);
+});
+
+test('the Fusion backup says what it waits for and how the last one ended', async () => {
+  const { a, box, heard, text, shown } = await withFusionBackup(fusionOn());
+  assert.equal(text('fb-text'), 'Your Fusion designs are backed up every week into /exports.\nNext backup: ' + backupDay(NEXT)
+    + '.\nLast backup: ' + backupDay(NEXT - 604800) + '. It finished.');
+  const last = (outcome, reason = null) => ({ last: { at: 0, outcome, reason } });
+  for (const [over, expected] of [
+    [{ phase: 'closed' }, /The backup is due\. Open Fusion/],
+    [{ phase: 'too_old' }, /Update the add-in/],
+    [{ phase: 'busy' }, /waits until Fusion has finished its export/],
+    [{ phase: 'later', later: NEXT }, /asks again at /],
+    [{ phase: 'no_folder' }, /That folder is not there now\./],
+    [{ phase: 'running' }, /It is running now\./],
+    [last('stopped'), /It was stopped\./],
+    [last('failed', 'memory'), /The export stopped because Fusion is using too much memory\./],
+    [last('failed', 'interrupted'), /Fusion closed before the export finished\./],
+    [last('failed', 'lost'), /Fusion stopped answering\. Fusion was closed, or the add-in was switched off\./],
+    [last('failed', 'failures'), /The export finished with failures\./],
+    [last('failed', 'unread'), /could not read every folder or tool library, so designs may be missing\./],
+    [last('failed', 'not_known_here'), /The export could not finish\./],
+  ]) {
+    box.view = fusionOn(over);
+    // As the app does it when something happened.
+    await heard['fusion-backup']({ payload: null });
+    assert.match(text('fb-text'), expected);
+    assert.equal(a.el('fb-now').disabled, over.phase === 'running');
+  }
+  box.view = { ...fusionOff(), state: 'damaged' };
+  await a.run('fusionBackupRefresh()');
+  assert.equal(shown('fb-damaged'), true);
+  assert.equal(shown('fb-on-state'), false);
+});
+
+test('an offer for another folder says that it replaces the backup that is on', async () => {
+  const { a, box, shown, text } = await withFusionBackup(fusionOn({ offer: 'job-2', output_dir: '\\\\?\\D:\\Exports' }));
+  a.run("show('fusion')");
+  await settle();
+  assert.equal(shown('fb-offer'), true);
+  assert.equal(shown('fb-replaces'), true);
+  assert.match(text('fb-replaces'), /^This replaces your backup into D:\\Exports\. Its saved files stay/);
+  assert.match(html, /<button id="fb-on" type="button" aria-describedby="fb-replaces">/);
+  box.view = fusionOff({ offer: 'job-2' });
+  await a.run('fusionBackupRefresh()');
+  assert.equal(shown('fb-offer'), true);
+  assert.equal(shown('fb-replaces'), false);
+  assert.equal(text('fb-replaces'), '');
+});
+
+test('a Fusion export that could not read every folder is not shown as clean', () => {
+  const a = app();
+  const words = result => plain(a.run('fusionOutcome(' + JSON.stringify(result) + ')'));
+  const clean = result => a.run('fusionClean(' + JSON.stringify(result) + ')');
+  assert.match(words({ state: 'done', unread: true })[0], /designs may be missing\.$/);
+  assert.equal(clean({ state: 'done', unread: true }), false);
+  assert.equal(words({ state: 'done', unread: false })[0], 'The export finished.');
+  assert.equal(clean({ state: 'done', unread: false }), true);
+  // What stopped it, or failed, is said first.
+  assert.match(words({ state: 'failed', reason: 'memory', unread: true })[0], /too much memory/);
+  assert.match(words({ state: 'done', counts: { failed: 2 }, unread: true })[0], /finished with failures/);
+});
+
+test('Start by itself can be changed while the Fusion backup is on, and an error puts it back', async () => {
+  const { a, box, sent, text } = await withFusionBackup(fusionOn({ start_by_itself: true }));
+  const checkbox = a.el('fb-by-itself-on');
+  assert.equal(checkbox.checked, true);
+  checkbox.checked = false;
+  box.refuse = 'This could not be saved.';
+  await checkbox.change();
+  assert.deepEqual(sent('fusion_backup_by_itself'), [{ startByItself: false }]);
+  assert.equal(checkbox.checked, true);
+  assert.equal(text('fb-message'), 'Error: This could not be saved.');
+});
+
+test('the page of a running export says that it is the backup', async () => {
+  const { a, text } = await withFusionBackup(fusionOn({ phase: 'running' }));
+  a.el('fusion').hidden = false;
+  Object.assign(a.context, { agent: busyWithJob, job: progress(true) });
+  a.run('fusionMine = { waiting: false, stopping: false }; renderAgent(agent); renderFusionJob(job); fusionRun()');
+  assert.match(text('fv-why'), /^This is your Fusion backup\. You cannot use Fusion until it ends/);
 });
 
 test('all documents are checked for somebody who has not exported yet, and only for them', async () => {
