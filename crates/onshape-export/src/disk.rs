@@ -496,8 +496,8 @@ pub(crate) fn heard() -> std::io::Result<()> {
     }
 }
 
-/// Whether the folder answers at all, also when it is not there. With waiting off, always true. Asked
-/// at the end, before the last lists and the page: false means that they are left out, and
+/// Whether the folder answers at all, also when it is not there. With waiting off, always true.
+/// This is asked at the end. After a false, the last lists and the page are left out, and
 /// [`unwritten`] knows it, also when the folder answers again right after.
 pub(crate) fn answers() -> bool {
     let look = |place: &Place| {
@@ -847,8 +847,7 @@ pub(crate) fn finish(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> bool {
 /// Whether something of ours is still not written. Asked at the very end. In a folder that does not
 /// answer, the last lists, the log, and the overview are not even tried.
 pub(crate) fn unwritten() -> bool {
-    with(|watch| !watch.kept.is_empty() || watch.left_out || watch.helper.stuck())
-        .unwrap_or(false)
+    with(|watch| !watch.kept.is_empty() || watch.left_out || watch.helper.stuck()).unwrap_or(false)
 }
 
 /// What a person hears then.
