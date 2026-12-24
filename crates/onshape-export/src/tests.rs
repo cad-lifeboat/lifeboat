@@ -5140,7 +5140,7 @@ mod unattended {
                 return None;
             }
             limited = true;
-            let job = json!({"requestState": "FAILED", "failureReason": "Daily limit reached"});
+            let job = json!({"requestState": "FAILED", "failureReason": "Hourly limit reached"});
             answer(200, job.to_string(), None)
         });
         let run = run(&mut transport, &clock, true, None);

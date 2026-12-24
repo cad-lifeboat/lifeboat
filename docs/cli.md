@@ -178,10 +178,19 @@ document list, and refusals do not end the export:
   export comes back to it when its wait is over. The histories are put aside the same way while one of these waits for
   less time. When nothing else is left, the export waits. When Onshape also refuses to say who is signed in, everything
   waits.
+- A limit that Onshape reports only in the answer about a file it was to make: this counts as a refusal too. When it is
+  the account's, nothing of that kind is asked for until 24 hours and 10 minutes later, also after a restart. STEP files
+  of Part Studios and assemblies share one day. When the answer names a shorter time, such as an hour, the export looks
+  again every 20 minutes, and after 6 hours every hour. A limit on one item, such as its size, fails only that item.
+  When the answer does not say which it is, the first item fails, and a second one in a row counts as the account's
+  limit. A history that needs a STEP file on such a day waits alone, and the other histories go on.
 - No connection, or Onshape not available: tried again every minute for an hour, then every 20 minutes.
 - Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
   refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,
   each further one gets one more try after an hour.
+
+Without `--wait-for-allowance`, a wait that an earlier run saved still counts: the command ends with the message about the
+limit and sends nothing of that kind.
 
 These still end it:
 

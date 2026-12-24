@@ -807,6 +807,9 @@ impl Once<'_> {
                     seen.held.insert(kind.clone(), Some(due));
                 }
             }
+            if let Some(until) = seen.limits.held(group, now) {
+                seen.held.insert(kind.clone(), Some(until));
+            }
         }
         let wait = match seen.held.get(&kind) {
             None => return Ok(()),

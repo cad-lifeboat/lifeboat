@@ -138,8 +138,6 @@ pub(crate) struct Run<'a, 'f, 'l> {
     pub clock: &'a dyn Clock,
     pub free_space: &'a dyn Fn(&Path) -> std::io::Result<u64>,
     pub summary: &'a mut Summary,
-    /// Items in a row that failed with a limit although Onshape answered other requests.
-    pub own_limits: &'a mut usize,
     pub not_repaired: &'a mut usize,
     /// The website the browser is on.
     pub host: &'a mut String,
@@ -298,15 +296,12 @@ impl Formats {
                 name_failure(&mut run.log.borrow_mut(), run.events, names, reason);
                 return Err(if gone.is_some() { e } else { reason.to_owned() });
             }
-            // The same rules as for a whole tab: one limit can be that of the item, a second one
-            // in a row is the account's.
+            // The same rules as for a whole tab: see `Fetcher::only_this_limit`.
             if fetch::translation_limit(&e) {
-                let wait = run.opts.wait_for_allowance;
-                if run.f.session_works()? && (waited || *run.own_limits == 0 || !wait) {
-                    *run.own_limits += 1;
+                if run.f.only_this_limit(&e, waited)? {
                     break Err(fetch::item_limit(&e, waited));
                 }
-                if wait {
+                if run.opts.wait_for_allowance {
                     waited = true;
                     run.f.wait_for_limit()?;
                     continue;
@@ -366,7 +361,6 @@ impl Formats {
                     Some(size),
                     started,
                 )?;
-                *run.own_limits = 0;
                 self.refused.remove(format);
                 Ok(true)
             }

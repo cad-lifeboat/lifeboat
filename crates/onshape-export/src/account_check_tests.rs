@@ -805,6 +805,27 @@ fn a_wait_that_an_export_planned_is_kept_and_its_file_stays_as_it_is() {
 }
 
 #[test]
+fn a_day_that_an_export_waits_after_a_refusal_holds_here_too() {
+    let dir = tmp_dir("account-check-refused");
+    let opts = options(&dir);
+    std::fs::create_dir_all(&opts.out_dir).unwrap();
+    let clock = TestClock::new();
+    clock.sleep(Duration::from_secs(1_000_000));
+    let group = "cad.onshape.com/partstudios/d/*/w/*/e/*/export/step";
+    let mut limits = limits::Limits::load(opts.state_file.as_deref());
+    limits.refused_later(group, clock.now(), true);
+    let mut account = Account::default();
+    let (result, said) = check_with(&opts, &mut account, false, &clock, Arc::default());
+    assert_eq!(result, Ok(false));
+    // Onshape counts both together.
+    for kind in ["STEP of a Part Studio", "STEP of an assembly"] {
+        assert_eq!(account.count(kind), 0, "{kind}");
+        assert!(line(&said, kind).contains(": refused, Onshape's limit: wait "));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn stopping_ends_it_at_once() {
     let dir = tmp_dir("account-check-stop");
     let cancel = Arc::new(AtomicBool::new(false));

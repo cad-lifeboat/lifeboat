@@ -75,6 +75,9 @@ pub(crate) struct Limits {
     unread: HashSet<String>,
     /// The planned look of a kind that was low when the last run ended.
     due: HashMap<String, SystemTime>,
+    /// Kinds with a wait that also counts without waiting: one that an earlier run saved, or one
+    /// that Onshape said in the answer about a file.
+    held: HashSet<String>,
 }
 
 /// Where the numbers are kept for this progress file.
@@ -151,6 +154,12 @@ impl Kind {
     }
 }
 
+/// Whether Onshape makes a file for this kind of request. These have a limit a day even when no
+/// number is told.
+pub(crate) fn makes_files(group: &str) -> bool {
+    group.ends_with("/translations") || group.ends_with("/export/step")
+}
+
 /// The kinds that Onshape counts together in a day. In a real export the STEP files of Part Studios
 /// ran out, the first assembly was refused hours later, and both came back in the same second.
 fn same_day_as(key: String) -> Vec<String> {
@@ -194,15 +203,18 @@ impl Limits {
             if kind.seen >= known.seen {
                 std::mem::swap(known, &mut kind);
             }
-            if kind.until > known.until {
+            // One that was over when the newer entry was written has been waited for.
+            if kind.until > known.until && kind.until > Some(known.seen) {
                 (known.until, known.same_day) = (kind.until, kind.same_day);
             }
             known.refused = known.refused.max(kind.refused);
             known.used |= kind.used;
         }
+        let waiting = kinds.iter().filter(|(_, kind)| kind.until.is_some());
         Self {
             path,
             unread: kinds.keys().cloned().collect(),
+            held: waiting.map(|(key, _)| key.clone()).collect(),
             kinds,
             due: HashMap::new(),
         }
@@ -335,9 +347,9 @@ impl Limits {
     pub(crate) fn rest(&mut self, group: &str, now: SystemTime) -> Option<SystemTime> {
         let now = seconds(now);
         let key = key(group);
-        // These have a limit a day even when no number is told. The others without a number cost
-        // Onshape little, such as the check who is signed in: a stop there would hold up everything.
-        let makes_files = key.ends_with("/translations") || key.ends_with("/export/step");
+        // The others without a number cost Onshape little, such as the check who is signed in: a stop
+        // there would hold up everything.
+        let makes_files = makes_files(&key);
         let kind = self.kinds.get_mut(&key)?;
         // A clock that was set back must not turn this into weeks.
         if kind.until.is_some_and(|until| until > now + STALE) {
@@ -368,6 +380,18 @@ impl Limits {
         (until > now).then(|| UNIX_EPOCH + Duration::from_secs(until))
     }
 
+    /// With waiting off: until when nothing of this kind is asked for. Only a wait that is known
+    /// already counts, and none begins here.
+    pub(crate) fn held(&self, group: &str, now: SystemTime) -> Option<SystemTime> {
+        let key = key(group);
+        if !self.held.contains(&key) {
+            return None;
+        }
+        let (now, until) = (seconds(now), self.kinds.get(&key)?.until?);
+        // A clock that was set back must not turn this into weeks.
+        (until > now && until <= now + STALE).then(|| UNIX_EPOCH + Duration::from_secs(until))
+    }
+
     /// The next look of a kind that is low.
     pub(crate) fn planned(
         &mut self,
@@ -393,6 +417,26 @@ impl Limits {
         (kind.used, kind.last_low, kind.seen) = (true, now, now);
         for key in same_day_as(key(group)) {
             self.kinds.entry(key).or_default().refused(now, end);
+        }
+        self.save();
+    }
+
+    /// Onshape took this request, and refused it in the answer about its file: that is a refusal,
+    /// and nothing was given out. `for_a_day`: this kind then rests for 24 hours and the margin.
+    /// Onshape did not say when its day began, so this tells nothing about the number of a day.
+    pub(crate) fn refused_later(&mut self, group: &str, now: SystemTime, for_a_day: bool) {
+        let now = seconds(now);
+        for key in same_day_as(key(group)) {
+            let kind = self.kinds.entry(key.clone()).or_default();
+            kind.given = kind.given.saturating_sub(1);
+            (kind.used, kind.seen, kind.refused) = (true, now, Some(now));
+            if for_a_day {
+                kind.until = kind.until.max(Some(now + DAY + MARGIN));
+                kind.same_day = false;
+                kind.low_since.get_or_insert(now);
+                kind.last_low = now;
+                self.held.insert(key);
+            }
         }
         self.save();
     }
@@ -882,6 +926,88 @@ mod tests {
         }
         assert!(limits.rest(STEP, at(next + 81)).is_some());
         assert!(limits.rest(assembly, at(next + 81)).is_some());
+    }
+
+    #[test]
+    fn a_refusal_in_the_answer_about_a_file_stops_the_kind_for_a_day() {
+        let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
+        let drawing = "cad.onshape.com/drawings/d/*/w/*/e/*/translations";
+        let dir = tmp_dir("limits-answer");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load(Some(&state));
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        for n in 0..3 {
+            limits.given(STEP, at(n));
+        }
+        limits.refused_later(STEP, at(60), true);
+        assert_eq!(limits.kinds[&key(STEP)].given, 2);
+        // The same after a restart, for both kinds of the day, with waiting on and off.
+        let back = at(60 + DAY + MARGIN);
+        let just_before = back - Duration::from_secs(1);
+        for mut limits in [limits, Limits::load(Some(&state))] {
+            for group in [STEP, assembly] {
+                assert_eq!(limits.held(group, just_before), Some(back));
+                assert_eq!(limits.rest(group, just_before), Some(back));
+                assert_eq!(limits.held(group, back), None);
+                assert_eq!(limits.rest(group, back), None);
+            }
+            assert_eq!(limits.rest(drawing, at(61)), None);
+            // It tells nothing about the number of a day. A new day begins after it.
+            assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+            limits.given(STEP, back);
+            let kind = &limits.kinds[&key(STEP)];
+            assert_eq!((kind.given, kind.until), (1, None));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_that_names_a_shorter_time_does_not_stop_the_day() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        limits.given(STEP, at(0));
+        limits.refused_later(STEP, at(5), false);
+        let kind = &limits.kinds[&key(STEP)];
+        assert_eq!((kind.given, kind.refused), (0, Some(START + 5)));
+        assert_eq!(limits.rest(STEP, at(6)), None);
+    }
+
+    #[test]
+    fn without_waiting_only_a_wait_from_before_counts() {
+        let dir = tmp_dir("limits-held");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load(Some(&state));
+        limits.told(STEP, at(0), hours(2));
+        assert_eq!(limits.held(STEP, at(1)), None);
+        let limits = Limits::load(Some(&state));
+        assert_eq!(limits.held(STEP, at(1)), Some(at(2 * HOUR + MARGIN)));
+        assert_eq!(limits.held(STEP, at(2 * HOUR + MARGIN)), None);
+        // A clock that was wrong does not stop anything for weeks.
+        assert_eq!(limits.held(STEP, UNIX_EPOCH), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_old_wait_for_versions_counts_only_when_it_ends_after_the_newer_entry() {
+        let versions = "cad.onshape.com/partstudios/d/*/v/*/e/*/export/step";
+        let dir = tmp_dir("limits-old-wait");
+        let state = dir.join("state.json");
+        let end = START + 7200;
+        for (seen, carried) in [(end - 60, true), (end, false), (end + 60, false)] {
+            let mut saved = json!({"version": 1, "kinds": {}});
+            saved["kinds"][key(versions)] =
+                json!({"seen": START, "day": START, "until": end, "refused": START, "used": true});
+            saved["kinds"][key(STEP)] =
+                json!({"seen": seen, "day": START, "given": 5, "used": true});
+            std::fs::write(file(&state), saved.to_string()).unwrap();
+            let limits = Limits::load(Some(&state));
+            let kind = &limits.kinds[&key(STEP)];
+            assert_eq!(kind.until, carried.then_some(end), "{seen}");
+            assert_eq!((kind.given, kind.refused), (5, Some(START)), "{seen}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

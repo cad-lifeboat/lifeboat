@@ -304,6 +304,14 @@ pub(crate) fn step_request() -> Value {
     })
 }
 
+/// Where the STEP file of a Part Studio is asked for.
+fn step_path(link: &Link, eid: &str) -> String {
+    format!(
+        "/partstudios/d/{}/{}/{}/e/{eid}/export/step",
+        link.document_id, link.kind, link.workspace_or_version_id
+    )
+}
+
 /// Has Onshape make the STEP file of a Part Studio, and loads it into a new file beside `out`.
 fn export_step(
     f: &mut Fetcher<'_>,
@@ -312,14 +320,7 @@ fn export_step(
     out: &Path,
 ) -> Result<PendingFile, String> {
     let did = &link.document_id;
-    let wid = &link.workspace_or_version_id;
-    let kind = &link.kind;
-    let job = f.json(
-        "POST",
-        &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"),
-        "",
-        Some(step_request()),
-    )?;
+    let job = f.json("POST", &step_path(link, eid), "", Some(step_request()))?;
     let job = f.translated(job).map_err(|e| {
         // The messages of the wait itself begin with a space, to follow this sentence.
         if e.starts_with(' ') {
@@ -493,6 +494,10 @@ pub(crate) fn save_with(
     let mut paths = serde_json::Map::new();
     let mut omitted = Vec::new();
 
+    // Without waiting, a STEP file that cannot come yet ends the run: nothing is asked for before.
+    if shape.is_none() {
+        f.may_ask(&step_path(link, eid))?;
+    }
     let revision = history_savings::tab_revision(tab_row, mid);
     let old =
         revision.and_then(|revision| history_savings::earlier(old_bundles, link, eid, revision));
@@ -688,7 +693,7 @@ pub(crate) fn save_with(
         step = match reused {
             Some(pending) => Some(pending),
             None => {
-                let mut pending = export_step(f, link, eid, &out)?;
+                let mut pending = f.for_step(|f| export_step(f, link, eid, &out))?;
                 // Only when Onshape did not list any part: a file without a shape is left out.
                 shapeless = !some_parts && assembly::empty_file(pending.file());
                 (!shapeless).then_some(pending)
