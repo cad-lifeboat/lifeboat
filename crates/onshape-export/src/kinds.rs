@@ -14,6 +14,10 @@ macro_rules! kinds {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Kind {
             $($kind,)+
+            /// The shapes of Part Studios, in an export that saves them first.
+            Shapes,
+            Assemblies,
+            Drawings,
         }
 
         impl Kind {
@@ -24,6 +28,9 @@ macro_rules! kinds {
             pub(crate) const fn name(self) -> &'static str {
                 match self {
                     $(Self::$kind => $name,)+
+                    Self::Shapes => "the STEP files of Part Studios",
+                    Self::Assemblies => "the STEP files of assemblies",
+                    Self::Drawings => "the drawings",
                 }
             }
 
@@ -31,6 +38,8 @@ macro_rules! kinds {
             pub(crate) const fn message(self) -> &'static str {
                 match self {
                     $(Self::$kind => $message,)+
+                    // These are the export itself: a limit ends the run, or it is waited for.
+                    Self::Shapes | Self::Assemblies | Self::Drawings => "Onshape's request limit is reached. A later run goes on.",
                 }
             }
         }
@@ -51,6 +60,16 @@ kinds! {
     VersionDrawings => "the drawings of named versions", "Onshape's request limit is reached, so the remaining drawings of named versions are left for a later run. The current state is saved.",
     VersionFiles => "the files of named versions", "Onshape's request limit is reached, so the remaining uploaded files of named versions are left for a later run. The current state is saved.",
     Versions => "the named versions", "Onshape's request limit is reached, so the remaining named versions are left for a later run. The current state is saved.",
+}
+
+/// What a tab of the first round waits for by itself. None: nothing that Onshape limits as strictly.
+pub(crate) fn main_lane(tab: &Value) -> Option<Kind> {
+    match tab["elementType"].as_str() {
+        Some("PARTSTUDIO") => Some(Kind::Shapes),
+        Some("ASSEMBLY") => Some(Kind::Assemblies),
+        _ if drawing::is_drawing(tab) => Some(Kind::Drawings),
+        _ => None,
+    }
 }
 
 /// The message to end `kind` with, when this error is a request limit.
@@ -83,6 +102,23 @@ impl Aside {
         !self.0.iter().any(|w| w.lane == lane && w.until > now)
     }
 
+    /// The first tab of the first round whose kind is not waiting, or that asks for nothing because
+    /// it is `saved`.
+    pub(crate) fn main(
+        &self,
+        queue: &mut VecDeque<Item>,
+        now: SystemTime,
+        saved: impl Fn(&Item) -> bool,
+    ) -> Option<Item> {
+        if self.0.is_empty() {
+            return queue.pop_front();
+        }
+        let at = queue.iter().position(|item| {
+            main_lane(&item.tab).is_none_or(|kind| self.open(Some(kind), now)) || saved(item)
+        })?;
+        queue.remove(at)
+    }
+
     /// The first studio whose kind is not waiting.
     pub(crate) fn studio(&self, queue: &mut VecDeque<Item>, now: SystemTime) -> Option<Item> {
         let at = queue
@@ -92,8 +128,8 @@ impl Aside {
     }
 
     /// Before one thing of `lane` is asked for. The histories are only put aside while something
-    /// else waits, and only when that is over sooner.
-    pub(crate) fn begin(&mut self, f: &mut Fetcher<'_>, lane: Option<Kind>) {
+    /// else is `left`, or waits and is over sooner.
+    pub(crate) fn begin(&mut self, f: &mut Fetcher<'_>, lane: Option<Kind>, left: bool) {
         let before = self.0.iter().position(|w| w.lane == lane);
         f.waited_before = before.is_some_and(|at| self.0.remove(at).after_limit);
         // What was prepared before a wait may be gone after it.
@@ -101,6 +137,7 @@ impl Aside {
         f.others_from = match lane {
             _ if !f.wait_for_allowance => None,
             Some(_) => Some(f.time()),
+            None if left => Some(f.time()),
             None => {
                 let now = f.time();
                 let ends = self.0.iter().map(|w| w.until);

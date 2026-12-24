@@ -363,6 +363,10 @@ impl Saver {
 
     /// The first thing to do whose kind of request is not waiting: where it is, and the lane
     /// that a limit on it puts aside.
+    pub(crate) fn left(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     pub(crate) fn next_open(&self, aside: &Aside, now: SystemTime) -> Option<(usize, Kind)> {
         self.jobs.iter().enumerate().find_map(|(at, job)| {
             let lane = match self.kind_of(job) {

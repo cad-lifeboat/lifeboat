@@ -360,6 +360,11 @@ impl Configurations {
         self.waiting.pop_front()
     }
 
+    /// Whether something is still to be asked for.
+    pub(crate) fn left(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+
     /// One that was put aside, to be taken first again.
     pub(crate) fn put_back(&mut self, item: Item) {
         self.waiting.push_front(item);

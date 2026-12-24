@@ -346,6 +346,9 @@ impl<'a> Fetcher<'a> {
         self.aside_until = Some(until);
         Ok(true)
     }
+    pub(crate) fn is_aside(&self) -> bool {
+        self.aside_until.is_some()
+    }
     /// Until when the last thing was put aside, and whether for a translation's limit. Given once.
     pub(crate) fn take_aside(&mut self) -> Option<(SystemTime, bool)> {
         let after_limit = std::mem::take(&mut self.aside_after_limit);
@@ -1015,6 +1018,15 @@ impl<'a> Fetcher<'a> {
                 self.allowance_day = day.clone();
             }
             self.restore(&group);
+            if self.wait_for_allowance {
+                if let Some(until) = self.limits.rest(&group, self.clock.now()) {
+                    self.tell_limits();
+                    let waited = self.wait_allowance(until);
+                    waited.inspect_err(|_| self.keep_off(&group))?;
+                    self.refill(&group);
+                    continue;
+                }
+            }
             // Onshape counts each kind of request by itself. In a real export some numbers were
             // full again within a minute (10 STEP exports) and others only fell for 17 minutes
             // (100 feature lists). The answer does not say which, so below the reserve first pause
@@ -1093,6 +1105,7 @@ impl<'a> Fetcher<'a> {
                 count: self.requests,
             });
             self.asking(doing(path, self.now.doing), network.max(server) + 1);
+            let sent = self.clock.now();
             let result = if let Some(file) = output.as_deref_mut() {
                 let mut file = Watched {
                     file,
@@ -1167,8 +1180,10 @@ impl<'a> Fetcher<'a> {
                         .checked_add(delay)
                         .unwrap_or(self.clock.now());
                     self.limits.told(&group, self.clock.now(), delay);
+                    self.tell_limits();
                     if self.wait_for_allowance {
-                        let waited = self.wait_allowance(reset);
+                        let waited =
+                            self.wait_allowance(reset + Duration::from_secs(limits::MARGIN));
                         waited.inspect_err(|_| self.keep_off(&group))?;
                         continue;
                     }
@@ -1177,6 +1192,11 @@ impl<'a> Fetcher<'a> {
             }
             if (1..500).contains(&r.status) {
                 self.outage_since = None;
+            }
+            let refused =
+                r.status == 429 || (400..500).contains(&r.status) && limit_message(&r.text);
+            if (1..500).contains(&r.status) && !refused {
+                self.limits.given(&group, sent);
             }
             // Recorded here, checked before the next request to this endpoint group: the answer
             // just received is still used.

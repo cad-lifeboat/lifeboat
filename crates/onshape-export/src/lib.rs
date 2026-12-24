@@ -864,6 +864,7 @@ fn export_source(
         loaded = true;
         let mut definitions = definitions::Definitions::load(opts.state_file.as_deref());
         let mut told_histories = false;
+        let mut told_meanwhile = false;
         let mut refused_studios = studios::Refused::default();
         let mut formats =
             drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
@@ -1127,7 +1128,34 @@ fn export_source(
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
                 // allowance runs out, it was not spent on them.
                 let (mut history, mut second_try) = (false, false);
-                let item = if let Some(item) = found.models.pop_front() {
+                let mut from = Queue::Models;
+                // Only with the shapes first: a history asks for more kinds than its shape.
+                let lanes = opts.shapes_first && opts.wait_for_allowance;
+                let now = clock.now();
+                let saved = |item: &Item| {
+                    let link = &item.document.link;
+                    let revision = revisions.get(&document_key(link));
+                    let mid = revision.map_or(&item.document.mid, |(mid, _)| mid);
+                    let eid = item.tab["id"].as_str().unwrap_or("");
+                    let known = shapes.get(&link.host, &link.document_id, eid, mid);
+                    known.is_some()
+                        || resume::saved_host(&state, &link.host, &link.document_id, eid, mid)
+                };
+                let main = |queue: &mut VecDeque<Item>| {
+                    if lanes {
+                        aside.main(queue, now, saved)
+                    } else {
+                        queue.pop_front()
+                    }
+                };
+                // What every design needs once comes before a second format, a configuration, or an
+                // earlier version of it. Those are for the time the histories have to wait. Without
+                // waiting, a limit on the histories ends the run, so the others go first.
+                let extras_left = lanes
+                    && (formats.left() || shapes_as.left() || configured.left() || versions.left());
+                let histories_now = lanes && !found.histories.is_empty() && aside.open(None, now);
+                let extra = |kind| !histories_now && aside.open(Some(kind), now);
+                let item = if let Some(item) = main(&mut found.models) {
                     item
                 } else if let Some(look) = to_look.pop_front() {
                     let started = clock.now();
@@ -1361,21 +1389,22 @@ fn export_source(
                         }
                     }
                     continue;
-                } else if let Some(item) = found.drawings.pop_front() {
+                } else if let Some(item) = main(&mut found.drawings) {
+                    from = Queue::Drawings;
                     item
-                } else if let Some(item) = found.workspace_drawings.pop_front() {
+                } else if let Some(item) = main(&mut found.workspace_drawings) {
+                    from = Queue::WorkspaceDrawings;
                     item
-                } else if let Some(item) = found.failed_shapes.pop_front() {
-                    second_try = true;
+                } else if let Some(item) = main(&mut found.failed_shapes) {
+                    (from, second_try) = (Queue::FailedShapes, true);
                     item
                 } else if let Some(item) = aside.studio(&mut found.studios, clock.now()) {
+                    from = Queue::Studios;
                     item
-                } else if let Some(job) = aside
-                    .open(Some(Kind::DrawingFormats), clock.now())
-                    .then(|| formats.pop())
-                    .flatten()
+                } else if let Some(job) =
+                    extra(Kind::DrawingFormats).then(|| formats.pop()).flatten()
                 {
-                    aside.begin(&mut f, Some(Kind::DrawingFormats));
+                    aside.begin(&mut f, Some(Kind::DrawingFormats), false);
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
                         opts,
@@ -1396,12 +1425,10 @@ fn export_source(
                     saved?;
                     show(true);
                     continue;
-                } else if let Some(job) = aside
-                    .open(Some(Kind::ShapeFormats), clock.now())
-                    .then(|| shapes_as.pop())
-                    .flatten()
+                } else if let Some(job) =
+                    extra(Kind::ShapeFormats).then(|| shapes_as.pop()).flatten()
                 {
-                    aside.begin(&mut f, Some(Kind::ShapeFormats));
+                    aside.begin(&mut f, Some(Kind::ShapeFormats), false);
                     let mut lent = drawing_formats::Run {
                         f: &mut f,
                         opts,
@@ -1443,7 +1470,7 @@ fn export_source(
                         text: format!("Saving the list of parts of {tab_name}…"),
                     });
                     let started = clock.now();
-                    aside.begin(&mut f, Some(Kind::Definitions));
+                    aside.begin(&mut f, Some(Kind::Definitions), false);
                     let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts);
                     if aside.end(&mut f, Some(Kind::Definitions), events) {
                         found.definitions.push_front(item);
@@ -1485,7 +1512,7 @@ fn export_source(
                             text: format!("Saving the part properties of {tab_name}…"),
                         });
                         let started = clock.now();
-                        aside.begin(&mut f, Some(Kind::Parts));
+                        aside.begin(&mut f, Some(Kind::Parts), false);
                         let done = lists.ask(&mut f, &item, &state, &shapes);
                         if aside.end(&mut f, Some(Kind::Parts), events) {
                             found.parts.push_front(item);
@@ -1510,12 +1537,11 @@ fn export_source(
                     }
                     show(true);
                     continue;
-                } else if let Some(item) = aside
-                    .open(Some(Kind::Configurations), clock.now())
+                } else if let Some(item) = extra(Kind::Configurations)
                     .then(|| configured.pop())
                     .flatten()
                 {
-                    aside.begin(&mut f, Some(Kind::Configurations));
+                    aside.begin(&mut f, Some(Kind::Configurations), false);
                     let mut lent = configurations::Run {
                         f: &mut f,
                         opts,
@@ -1537,9 +1563,12 @@ fn export_source(
                     saved?;
                     show(true);
                     continue;
-                } else if let Some((at, lane)) = versions.next_open(&aside, clock.now()) {
+                } else if let Some((at, lane)) = (!histories_now)
+                    .then(|| versions.next_open(&aside, clock.now()))
+                    .flatten()
+                {
                     disk::check(&opts.out_dir, free_space, events, false)?;
-                    aside.begin(&mut f, Some(lane));
+                    aside.begin(&mut f, Some(lane), false);
                     let stepped = versions.step(
                         at,
                         &mut named_versions::Run {
@@ -1571,11 +1600,25 @@ fn export_source(
                     continue;
                 } else if let Some(item) = aside
                     .open(None, clock.now())
-                    .then(|| found.histories.pop_front())
+                    .then(|| found.next_history(lanes.then_some(&shapes)))
                     .flatten()
                 {
-                    history = true;
-                    if !told_histories {
+                    (from, history) = (Queue::Histories, true);
+                    // Some of the first round can still wait for a limit of its own.
+                    let first_round = [
+                        &found.models,
+                        &found.drawings,
+                        &found.workspace_drawings,
+                        &found.failed_shapes,
+                    ];
+                    if first_round.iter().any(|queue| !queue.is_empty()) {
+                        if !told_meanwhile {
+                            told_meanwhile = true;
+                            events(Event::Step {
+                                text: "Meanwhile, the histories of the Part Studios follow. Onshape counts them by themselves.".into(),
+                            });
+                        }
+                    } else if !told_histories {
                         told_histories = true;
                         about.flush(&mut f);
                         report.borrow_mut().histories(clock.monotonic());
@@ -1835,7 +1878,10 @@ fn export_source(
                     let known = shapes
                         .get(&link.host, &link.document_id, eid, &mid)
                         .is_some();
-                    let mut waited_for_limit = false;
+                    if !known && lanes {
+                        aside.begin(&mut f, Some(Kind::Shapes), false);
+                    }
+                    let mut waited_for_limit = std::mem::take(&mut f.waited_before);
                     // The list of parts that comes with the shape.
                     let mut listed = None;
                     let result = loop {
@@ -1913,8 +1959,14 @@ fn export_source(
                                 break Err(e);
                             }
                             waited_for_limit = true;
-                            f.wait_for_limit()?;
+                            match f.wait_for_limit() {
+                                Err(e) if f.is_aside() => break Err(e),
+                                waited => waited?,
+                            }
                             continue;
+                        }
+                        if f.is_aside() {
+                            break Err(e);
                         }
                         if fetch::ends_run(&e) {
                             return Err(e);
@@ -1927,6 +1979,18 @@ fn export_source(
                         refused_items.stops_run(&mut f, &e, &reason)?;
                         break Err(e);
                     };
+                    if !known && lanes && aside.end(&mut f, Some(Kind::Shapes), events) {
+                        done -= 1;
+                        let workspace = workspace.map(str::to_owned);
+                        let document = Document {
+                            link,
+                            mid: listed_mid,
+                            name,
+                            workspace,
+                        };
+                        found.queue(from).push_front(Item { document, tab });
+                        continue;
+                    }
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
@@ -2095,14 +2159,16 @@ fn export_source(
                     // What Onshape was preparing before a long wait may be gone after it: an item that
                     // fails across a wait gets one more try. So does one whose document changed.
                     let mut tried_again = false;
-                    // Studios and histories can be put aside for their limits.
+                    // Everything with a limit of its own can be put aside for it.
                     let lane = if studios::is_studio(&tab) {
                         Some(Some(studios::kind(&tab)))
+                    } else if history {
+                        Some(None)
                     } else {
-                        history.then_some(None)
+                        kinds::main_lane(&tab).filter(|_| lanes).map(Some)
                     };
                     if let Some(lane) = lane {
-                        aside.begin(&mut f, lane);
+                        aside.begin(&mut f, lane, extras_left);
                     }
                     let mut waited_for_limit = std::mem::take(&mut f.waited_before);
                     let mut holds_nothing = false;
@@ -2249,11 +2315,7 @@ fn export_source(
                             name,
                             workspace,
                         };
-                        let queue = if history {
-                            &mut found.histories
-                        } else {
-                            &mut found.studios
-                        };
+                        let queue = found.queue(from);
                         queue.push_front(Item { document, tab });
                         continue;
                     }
@@ -2666,6 +2728,16 @@ struct Item {
     document: Document,
     tab: Value,
 }
+/// The queue of [`Found`] that an item was taken from, for one that is put aside.
+#[derive(Clone, Copy)]
+enum Queue {
+    Models,
+    Drawings,
+    WorkspaceDrawings,
+    FailedShapes,
+    Studios,
+    Histories,
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Counted {
     Saved,
@@ -2711,6 +2783,31 @@ struct Found {
     new: Vec<(String, overview::Tab)>,
 }
 impl Found {
+    fn queue(&mut self, queue: Queue) -> &mut VecDeque<Item> {
+        match queue {
+            Queue::Models => &mut self.models,
+            Queue::Drawings => &mut self.drawings,
+            Queue::WorkspaceDrawings => &mut self.workspace_drawings,
+            Queue::FailedShapes => &mut self.failed_shapes,
+            Queue::Studios => &mut self.studios,
+            Queue::Histories => &mut self.histories,
+        }
+    }
+
+    /// The next history. With `shaped`, first those whose shape is saved: the others also ask for
+    /// STEP files, and a limit on those would then hold up every history.
+    fn next_history(&mut self, shaped: Option<&resume::Shapes>) -> Option<Item> {
+        let at = shaped.and_then(|shapes| {
+            self.histories.iter().position(|item| {
+                let Document { link, mid, .. } = &item.document;
+                let eid = item.tab["id"].as_str().unwrap_or("");
+                let shape = shapes.get(&link.host, &link.document_id, eid, mid);
+                shape.is_some()
+            })
+        });
+        self.histories.remove(at.unwrap_or(0))
+    }
+
     /// Adds the tabs of a document that are not known yet: those to save, and those of other types.
     fn add(
         &mut self,

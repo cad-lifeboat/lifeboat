@@ -59,19 +59,19 @@ function readOwned(request) {
 }
 
 // Measured on one real account: about 6 Part Studios per document, 27 seconds for the STEP file of
-// each, and about 100 feature histories a day before Onshape asks for a break.
-const STUDIOS = 6, STEP_SECONDS = 27, HISTORIES_A_DAY = 100;
+// each. Onshape gives out about 90 STEP files a day, beside about 100 feature histories.
+const STUDIOS = 6, STEP_SECONDS = 27, STEPS_A_DAY = 90, HISTORIES_A_DAY = 100;
 
 function roughTime(documents) {
   const about = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
-  const hours = documents * STUDIOS * STEP_SECONDS / 3600;
-  const shapes = hours < 1 ? about(Math.max(5, Math.ceil(hours * 12) * 5), 'minute') : hours < 36 ? about(Math.round(hours), 'hour') : about(Math.round(hours / 24), 'day');
-  const days = documents * STUDIOS / HISTORIES_A_DAY;
-  if (days <= 1) return $('o-step').checked ? 'roughly ' + shapes : 'less than an hour';
-  const histories = about(Math.ceil(days), 'day') + ' for all feature histories';
+  const tabs = documents * STUDIOS, step = $('o-step').checked;
+  const hours = tabs * STEP_SECONDS / 3600;
+  // Both go on side by side, so the slower one decides.
+  const days = Math.ceil(Math.max(tabs / HISTORIES_A_DAY, step ? tabs / STEPS_A_DAY : 0));
+  if (days <= 1) return !step ? 'less than an hour' : 'roughly ' + (hours < 1 ? about(Math.max(5, Math.ceil(hours * 12) * 5), 'minute') : about(Math.round(hours), 'hour'));
   // Without carrying on after a break, the export ends at Onshape's limit.
-  if (!$('o-wait').checked) return $('o-step').checked ? 'roughly ' + shapes + ' for all shapes' : 'more than one export, because Onshape asks for a break';
-  return 'roughly ' + ($('o-step').checked ? shapes + ' for all shapes, and ' : '') + histories;
+  if (!$('o-wait').checked) return 'more than one export, because Onshape allows only so many files a day';
+  return 'roughly ' + about(days, 'day') + ', because Onshape allows only so many files a day';
 }
 
 const listed = items => items.length > 2 ? items.slice(0, -1).join(', ') + ', and ' + items[items.length - 1] : items.join(' and ');

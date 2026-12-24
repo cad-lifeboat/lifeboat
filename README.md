@@ -103,7 +103,8 @@ are not sure you may keep copies. If your company or school signs in at its own 
 - Onshape limits how often each kind of request may be sent, shared with your own work. Some of these limits
   reset within a minute. Before one runs out, CAD Lifeboat pauses for about a minute and carries on. When that
   does not help for about 7 minutes, it takes the allowance as used up: it waits, says when it carries on, and then carries on by itself.
-  When Onshape gives a time itself, it waits until then. Leave the computer on and the app open. A limit never ends the export.
+  When Onshape gives a time itself, it waits until then and 10 minutes more. STEP files and histories have a limit
+  for each day: while one of them waits, the other goes on. Leave the computer on and the app open. A limit never ends the export.
 - Closing the app or restarting the computer is safe. An export that was running then goes on by itself when CAD
   Lifeboat opens again, and CAD Lifeboat opens when you log in while such an export is left. It keeps its links, folder,
   and options, and saved items are skipped. For an export that you stopped or that failed, a line says that it was not

@@ -2267,6 +2267,18 @@ test('shapes and histories have their own counts, times, and places in the plan'
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'waiting', wait: { kind: 'onshape' }, limits: [LIMIT], history: [{ at: 1, what: 'shape', name: 'Gear' }] });
   assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
   assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
+  // Used-up STEP files do not stop the histories, and the page says how many come each day.
+  const step = { kind: 'step', left: 0, highest: 10, waiting: true, used_up: true, per_day: 90, back_at: Date.now() + 7200000 };
+  const days = { low_hours: 270, high_hours: 290, mostly_waiting: true, rough: false };
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
+  assert.equal(text('r-headline'), 'Saving the histories meanwhile');
+  assert.match(text('r-why'), /Onshape allows about 90 STEP files a day\. Everything should be here around \w+ \d+\.$/);
+  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
+  assert.equal(text('r-why').match(/about 90 STEP files a day/g).length, 1);
+  // The 10 of a minute are never called the number of a day.
+  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
+  assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);
+  assert.doesNotMatch(text('r-why'), /10/);
   // Nothing is called safe while a shape is missing.
   send({ ...VIEW, shapes: { ...shapes, saved: 311, done: true } });
   assert.doesNotMatch(text('r-why'), /safe/);
@@ -3847,11 +3859,11 @@ test('the number of documents and a rough time stand in the band once they were 
   const text = () => a.el('o-count').textContent + ' | ' + a.el('o-owned').textContent;
   assert.match(text(), /^Counted after you sign in \| A large account can take several days\. /);
   a.run('rememberOwned(formRequest(true), 187)');
-  assert.match(text(), /^187 documents \| Roughly 8 hours for all shapes, and 12 days for all feature histories\. Counted .+\.$/);
+  assert.match(text(), /^187 documents \| Roughly 13 days, because Onshape allows only so many files a day\. Counted .+\.$/);
   // Without carrying on after Onshape's breaks, no time is promised for the histories.
   a.el('o-wait').checked = false;
   changed();
-  assert.doesNotMatch(text(), /histories/);
+  assert.match(text(), /More than one export/);
   a.el('o-wait').checked = true;
   // The count belongs to the choices it was made with.
   a.el('o-company').checked = true;

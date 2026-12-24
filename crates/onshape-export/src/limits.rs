@@ -17,6 +17,12 @@ const SLACK: u64 = 10 * MINUTE;
 /// Numbers older than this say nothing about the account anymore. Learned waits are kept.
 const STALE: u64 = 7 * 24 * HOUR;
 const VERSION: u64 = 1;
+const DAY: u64 = 24 * HOUR;
+/// Waited beyond the time that Onshape gave, or that a day needs.
+pub(crate) const MARGIN: u64 = 10 * MINUTE;
+/// A kind with a number this low can run out within a day, so what is given out is counted. The
+/// number itself can be that of a minute.
+const COUNTED: u64 = 200;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -36,6 +42,14 @@ struct Kind {
     waits: Vec<(u64, u64)>,
     /// Less than half was left once: from then on it is worth remembering.
     used: bool,
+    /// When the day began that Onshape counts: with the first request after the last one ended.
+    day: Option<u64>,
+    /// What was given out since then.
+    given: u64,
+    /// What Onshape gave out in a day before it refused.
+    per_day: Option<u64>,
+    /// Nothing is asked for before this: Onshape said so, or the day's number is nearly reached.
+    until: Option<u64>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -114,13 +128,21 @@ impl Limits {
     /// A missing or damaged file is the same as none.
     pub(crate) fn load(state: Option<&Path>) -> Self {
         let path = state.map(file);
-        let kinds = path
+        let mut kinds = path
             .as_deref()
             .and_then(|path| std::fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok())
             .filter(|saved| saved.version == VERSION)
             .map(|saved| saved.kinds)
             .unwrap_or_default();
+        // Earlier versions kept a time that Onshape gave only as a length, with equal ends.
+        for kind in kinds.values_mut().filter(|kind| kind.day.is_none()) {
+            if let (None, Some(since), Some(&(after, by))) =
+                (kind.until, kind.low_since, kind.waits.last())
+            {
+                kind.until = (after == by).then(|| since.saturating_add(by) + MARGIN);
+            }
+        }
         Self {
             path,
             unread: kinds.keys().cloned().collect(),
@@ -217,6 +239,51 @@ impl Limits {
         }
     }
 
+    /// An answer that was no refusal, to a request sent at `sent`.
+    pub(crate) fn given(&mut self, group: &str, sent: SystemTime) {
+        let sent = seconds(sent);
+        let kind = self.kinds.entry(key(group)).or_default();
+        let over = kind.until.take().is_some();
+        if kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
+            (kind.day, kind.given) = (Some(sent), 0);
+        }
+        kind.given += 1;
+        // Onshape's number is lower at another time, so what was learned long ago is forgotten.
+        if sent.saturating_sub(kind.seen) >= STALE {
+            kind.per_day = None;
+        }
+        let low = (1..=COUNTED).contains(&kind.highest) || kind.per_day.is_some();
+        if over || low {
+            (kind.used, kind.seen) = (true, sent);
+            self.save();
+        }
+    }
+
+    /// Until when nothing of this kind is asked for: what Onshape said, also to an earlier run, or
+    /// the end of the day once nine tenths of what it gives out in one are used.
+    pub(crate) fn rest(&mut self, group: &str, now: SystemTime) -> Option<SystemTime> {
+        let now = seconds(now);
+        let kind = self.kinds.get_mut(&key(group))?;
+        // A clock that was set back must not turn this into weeks.
+        if kind.until.is_some_and(|until| until > now + STALE) {
+            kind.until = None;
+        }
+        if kind.until.is_none() {
+            let full = kind
+                .per_day
+                .is_some_and(|all| kind.given >= (all * 9 / 10).max(1));
+            let end = kind.day.map(|day| day + DAY + MARGIN);
+            kind.until = end.filter(|&end| full && end > now && end <= now + DAY + MARGIN);
+            if kind.until.is_some() {
+                kind.low_since.get_or_insert(now);
+                (kind.used, kind.seen) = (true, now);
+                self.save();
+            }
+        }
+        let until = self.kinds.get(&key(group))?.until?;
+        (until > now).then(|| UNIX_EPOCH + Duration::from_secs(until))
+    }
+
     /// The next look of a kind that is low.
     pub(crate) fn planned(
         &mut self,
@@ -238,6 +305,17 @@ impl Limits {
         let since = *kind.low_since.get_or_insert(now);
         let whole = now.saturating_sub(since).saturating_add(delay.as_secs());
         kind.observe(whole, whole);
+        let end = now.saturating_add(delay.as_secs());
+        kind.until = Some(end.saturating_add(MARGIN));
+        // The end is a day after the first request that was counted here: then all of that day
+        // are known, and their number is what Onshape gives out.
+        if kind
+            .day
+            .is_some_and(|day| (day + DAY).abs_diff(end) <= SLACK)
+            && kind.given > 0
+        {
+            kind.per_day = Some(kind.given);
+        }
         (kind.used, kind.last_low, kind.seen) = (true, now, now);
         self.save();
     }
@@ -277,9 +355,11 @@ impl Limits {
                     waiting: kind.low_since.is_some(),
                     low_since: kind.low_since.map(|since| since * 1000),
                     back_at: kind
-                        .low_since
-                        .zip(learned)
-                        .map(|(since, length)| (since + length) * 1000),
+                        .until
+                        .or_else(|| Some(kind.low_since? + learned?))
+                        .map(|at| at * 1000),
+                    used_up: kind.until.is_some(),
+                    per_day: kind.per_day,
                     learned_seconds: learned,
                     last_wait: kind.waits.last().copied(),
                 })
@@ -618,6 +698,70 @@ mod tests {
         assert_eq!(length(&[(100, 200), (150, 300), (5000, 6000)]), None);
         let waits = [(100, 200), (5000, 6000), (5500, 6200)];
         assert_eq!(length(&waits), Some(6000));
+    }
+
+    const STEP: &str = "cad.onshape.com/partstudios/d/*/w/*/e/*/export/step";
+
+    #[test]
+    fn a_day_that_ended_with_a_refusal_shows_how_many_there_are() {
+        let dir = tmp_dir("limits-day");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load(Some(&state));
+        // What the number of a minute looks like.
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        for n in 0..80 {
+            assert_eq!(limits.rest(STEP, at(n * 20)), None);
+            limits.given(STEP, at(n * 20));
+        }
+        // Onshape gives a day from the first one.
+        limits.told(STEP, at(1600), Duration::from_secs(DAY - 1600));
+        let back = at(DAY + MARGIN);
+        assert_eq!(limits.rest(STEP, at(1601)), Some(back));
+        let view = limits.view("cad.onshape.com");
+        assert_eq!((view[0].per_day, view[0].used_up), (Some(80), true));
+        assert_eq!(view[0].back_at, Some((START + DAY + MARGIN) * 1000));
+        // The next day it stops by itself, also when it was started again in between.
+        for n in 0..72 {
+            let mut limits = Limits::load(Some(&state));
+            let now = DAY + MARGIN + n * 20;
+            assert_eq!(limits.rest(STEP, at(now)), None, "{n}");
+            limits.given(STEP, at(now));
+        }
+        let mut limits = Limits::load(Some(&state));
+        let now = at(DAY + MARGIN + 72 * 20);
+        assert_eq!(limits.rest(STEP, now), Some(at(2 * (DAY + MARGIN))));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_part_of_a_day_does_not_show_how_many_there_are() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        limits.given(STEP, at(0));
+        // Others were made hours before the first one here.
+        limits.told(STEP, at(60), hours(10));
+        assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+        assert!(limits.rest(STEP, at(120)).is_some());
+        // A clock that was wrong does not stop the export for weeks.
+        assert_eq!(limits.rest(STEP, UNIX_EPOCH), None);
+    }
+
+    #[test]
+    fn a_time_from_an_earlier_version_is_still_waited_for() {
+        let dir = tmp_dir("limits-earlier");
+        let state = dir.join("state.json");
+        let saved = json!({"version": 1, "kinds": {key(STEP): {
+            "remaining": 5, "highest": 10, "tried": 0, "seen": START, "low_since": START,
+            "last_low": START, "due": null, "waits": [[85007, 85007]], "used": true}}});
+        std::fs::write(file(&state), saved.to_string()).unwrap();
+        let mut limits = Limits::load(Some(&state));
+        let now = UNIX_EPOCH + Duration::from_secs(START + 3600);
+        let back = UNIX_EPOCH + Duration::from_secs(START + 85007 + MARGIN);
+        assert_eq!(limits.rest(STEP, now), Some(back));
+        assert_eq!(limits.rest(STEP, back), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
