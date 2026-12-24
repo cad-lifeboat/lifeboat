@@ -1141,7 +1141,8 @@ fn export_source(
                     known.is_some()
                         || resume::saved_host(&state, &link.host, &link.document_id, eid, mid)
                 };
-                let one_each = to_look.len() >= kinds::MANY_DOCUMENTS;
+                let ahead = found.models.len() + kinds::EACH * to_look.len();
+                let one_each = !to_look.is_empty() && ahead > kinds::MANY;
                 let main = |queue: &mut VecDeque<Item>| {
                     if lanes {
                         aside.main(queue, now, &found.with_shape, one_each, saved)

@@ -76,8 +76,8 @@ pub(crate) fn main_lane(tab: &Value) -> Option<Kind> {
 /// gets its second.
 pub(crate) const MANY: usize = 90;
 
-/// With more documents than this still to be looked at, there are [`MANY`] shapes.
-pub(crate) const MANY_DOCUMENTS: usize = 15;
+/// About how many tabs a document has, while it was not looked at yet.
+pub(crate) const EACH: usize = 6;
 
 /// The place of the next item that `open` lets through. `begun`: the documents that have one.
 pub(crate) fn next_place(

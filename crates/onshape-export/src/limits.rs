@@ -23,6 +23,9 @@ pub(crate) const MARGIN: u64 = 10 * MINUTE;
 /// A kind with a number this low can run out within a day, so what is given out is counted. The
 /// number itself can be that of a minute.
 const COUNTED: u64 = 200;
+/// While the number of a day is not known, this many are taken as safe. Measured on one account:
+/// Onshape refused after 80 to 100 STEP files, and after 100 feature lists.
+const SAFE: u64 = 80;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,6 +55,10 @@ struct Kind {
     learned: u64,
     /// Nothing is asked for before this: Onshape said so, or the day's number is nearly reached.
     until: Option<u64>,
+    /// When Onshape refused last, and what was given out in that day before, as far as it was seen.
+    refused: Option<(u64, u64)>,
+    /// `until` is only 24 hours after that refusal: Onshape's day goes on after it.
+    same_day: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -142,7 +149,10 @@ impl Limits {
             if let (None, Some(since), Some(&(after, by))) =
                 (kind.until, kind.low_since, kind.waits.last())
             {
-                kind.until = (after == by).then(|| since.saturating_add(by) + MARGIN);
+                if after == by {
+                    kind.until = Some(since.saturating_add(by) + MARGIN);
+                    kind.refused = Some((kind.last_low, 0));
+                }
             }
         }
         Self {
@@ -247,7 +257,8 @@ impl Limits {
         let kind = self.kinds.entry(key(group)).or_default();
         let over = kind.until.take().is_some();
         // A wait that is over ends the day too, also one that began before the first one counted here.
-        if over || kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
+        let same_day = std::mem::take(&mut kind.same_day);
+        if over && !same_day || kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
             (kind.day, kind.given) = (Some(sent), 0);
         }
         kind.given += 1;
@@ -277,6 +288,16 @@ impl Limits {
                 .is_some_and(|all| kind.given >= (all * 9 / 10).max(1));
             let end = kind.day.map(|day| day + DAY + MARGIN);
             kind.until = end.filter(|&end| full && end > now && end <= now + DAY + MARGIN);
+            // The number is not known, and a second refusal within 24 hours is not wanted: go on only
+            // up to a number that is safe.
+            if let (None, None, Some((refused, given))) = (kind.until, kind.per_day, kind.refused) {
+                let end = refused + DAY + MARGIN;
+                let low = (1..=COUNTED).contains(&kind.highest);
+                if low && kind.given >= given.max(SAFE) && (now..=now + DAY + MARGIN).contains(&end)
+                {
+                    (kind.until, kind.same_day) = (Some(end), true);
+                }
+            }
             if kind.until.is_some() {
                 kind.low_since.get_or_insert(now);
                 (kind.used, kind.seen) = (true, now);
@@ -310,6 +331,8 @@ impl Limits {
         kind.observe(whole, whole);
         let end = now.saturating_add(delay.as_secs());
         kind.until = Some(end.saturating_add(MARGIN));
+        kind.same_day = false;
+        kind.refused = Some((now, kind.day.map_or(0, |_| kind.given)));
         // The end is a day after the first request that was counted here: then all of that day
         // are known, and their number is what Onshape gives out.
         if kind
@@ -747,18 +770,30 @@ mod tests {
         limits.told(STEP, at(60), hours(10));
         assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
         assert!(limits.rest(STEP, at(120)).is_some());
-        // The next day begins when that wait is over, so the second refusal shows the number.
+        // The next day begins when that wait is over. Not more is asked for than is safe, until 24
+        // hours after the refusal.
         let next = 60 + 10 * HOUR + MARGIN;
-        for n in 0..50 {
+        for n in 0..SAFE {
             assert_eq!(limits.rest(STEP, at(next + n)), None);
             limits.given(STEP, at(next + n));
         }
-        limits.told(STEP, at(next + 50), Duration::from_secs(DAY - 50));
-        assert_eq!(limits.view("cad.onshape.com")[0].per_day, Some(50));
+        let safe = 60 + DAY + MARGIN;
+        assert_eq!(limits.rest(STEP, at(next + SAFE)), Some(at(safe)));
+        // Then the day goes on, and the second refusal shows its number.
+        for n in 0..15 {
+            assert_eq!(limits.rest(STEP, at(safe + n)), None);
+            limits.given(STEP, at(safe + n));
+        }
+        limits.told(
+            STEP,
+            at(safe + 50),
+            Duration::from_secs(next + DAY - safe - 50),
+        );
+        assert_eq!(limits.view("cad.onshape.com")[0].per_day, Some(95));
         // A clock that was wrong does not stop the export for weeks.
         assert_eq!(limits.rest(STEP, UNIX_EPOCH), None);
         // After a week the number is learned again.
-        limits.given(STEP, at(next + 50 + STALE));
+        limits.given(STEP, at(safe + 50 + STALE));
         assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
     }
 
@@ -775,6 +810,14 @@ mod tests {
         let back = UNIX_EPOCH + Duration::from_secs(START + 85007 + MARGIN);
         assert_eq!(limits.rest(STEP, now), Some(back));
         assert_eq!(limits.rest(STEP, back), None);
+        // Not more than is safe before 24 hours after the refusal.
+        for _ in 0..SAFE {
+            assert_eq!(limits.rest(STEP, back), None);
+            limits.given(STEP, back);
+        }
+        let safe = UNIX_EPOCH + Duration::from_secs(START + DAY + MARGIN);
+        assert_eq!(limits.rest(STEP, back), Some(safe));
+        assert_eq!(limits.rest(STEP, safe), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
