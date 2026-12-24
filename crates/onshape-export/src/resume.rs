@@ -841,6 +841,45 @@ mod unit_tests {
     }
 
     #[test]
+    fn files_are_found_by_the_revision_of_their_tab() {
+        let dir = tmp_dir("of-tab");
+        let paths = ["a.txt", "b.txt"].map(|name| dir.join(name));
+        let tab = SavedTab {
+            revision: "r".into(),
+            name: "notes.txt".into(),
+        };
+        let mut state = State::default();
+        for path in &paths {
+            std::fs::write(path, b"abc").unwrap();
+            let mut row = record(path);
+            row.uploaded = true;
+            state.push(row);
+        }
+        let found = |state: &State| -> Vec<PathBuf> {
+            let rows = state.of_tab("cad.onshape.com", "d", "e", "r");
+            rows.iter().map(|(row, _)| row.path.clone()).collect()
+        };
+        assert!(found(&state).is_empty());
+        state.note_tab(0, tab.clone());
+        state.note_tab(1, tab.clone());
+        assert_eq!(found(&state), paths);
+        // The same after the list was written and read again.
+        let progress = dir.join("progress.json");
+        store(Some(&progress), &state).unwrap();
+        let mut state = load(Some(&progress)).unwrap();
+        assert_eq!(state[1].tab.as_ref(), Some(&tab));
+        assert_eq!(found(&state), paths);
+        // The places of the records change when one is taken out.
+        state.take_out(&HashSet::from([paths[0].clone()]));
+        assert_eq!(found(&state), paths[1..]);
+        // Another size: not the file that was saved.
+        std::fs::write(&paths[1], b"abcd").unwrap();
+        assert!(found(&state).is_empty());
+        assert!(state.of_tab("cad.onshape.com", "d", "e", "x").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn store_without_a_path_is_a_no_op_and_with_one_round_trips() {
         store(None, &vec![1, 2, 3]).unwrap();
         let dir = tmp_dir("store");

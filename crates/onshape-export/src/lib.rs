@@ -1859,6 +1859,9 @@ fn export_source(
                 // looks. A version or a microversion never changes.
                 let first_drawing =
                     drawing::is_drawing(&tab) && drawings_begun.insert(document_key(&link));
+                let mut list_first = false;
+                // The row of now of the one tab that a link names.
+                let mut fresh = None;
                 if let Some((current, waits)) = revisions.get_mut(&document_key(&link)) {
                     if (*waits != f.waits || first_drawing) && link.kind == "w" {
                         let now = f.waits;
@@ -1866,6 +1869,20 @@ fn export_source(
                             Ok(revision) => {
                                 if *current != revision {
                                     edited = look_again(&link, &name, workspace, &revision);
+                                    let kind = tab["elementType"].as_str().unwrap_or("");
+                                    list_first = unchanged::own_content(kind);
+                                }
+                                if list_first && edited.is_none() {
+                                    match list_elements(&mut f, &link, &revision) {
+                                        Ok((tabs, _)) => fresh = tabs.into_iter().next(),
+                                        Err(e) if fetch::ends_run(&e) => return Err(e),
+                                        // The item itself gives the reason.
+                                        Err(_) => f.check()?,
+                                    }
+                                    if let Some(row) = &mut fresh {
+                                        row["listedAt"] = json!(revision);
+                                    }
+                                    list_first = fresh.is_some();
                                 }
                                 (*current, *waits) = (revision, now);
                             }
@@ -1875,6 +1892,28 @@ fn export_source(
                         }
                     }
                     mid.clone_from(current);
+                }
+                // The edit may have been elsewhere in the document: the new list of tabs tells
+                // whether this one has to be fetched at all.
+                if list_first {
+                    done -= 1;
+                    let queue = if studios::is_studio(&tab) {
+                        &mut found.studios
+                    } else {
+                        &mut found.models
+                    };
+                    let document = Document {
+                        workspace: workspace.map(str::to_owned),
+                        link,
+                        mid: listed_mid,
+                        name,
+                    };
+                    let tab = fresh.unwrap_or(tab);
+                    queue.push_front(Item { document, tab });
+                    continue;
+                }
+                if unchanged::carry_tab(&mut state, &link, &mid, workspace, &tab) {
+                    resume::store(opts.state_file.as_deref(), &state)?;
                 }
                 page.borrow_mut().trying(&link, eid, &mid);
                 let shape_only = opts.shapes_first
@@ -2925,6 +2964,7 @@ impl Found {
                 ]
             });
             if !self.seen.insert(by_link) {
+                self.listed_again(document, tab);
                 continue;
             }
             // The revision of the tab in this row is that of this document revision only.
@@ -2945,6 +2985,30 @@ impl Found {
             if self.left_out.insert(key) {
                 *not_saved.entry(files::tab_type(&tab)).or_default() += 1;
             }
+        }
+    }
+    /// A tab that is known was listed again after an edit. An uploaded file or a Feature Studio that
+    /// still waits for its turn is saved as it is now, so its name and revision are those of now.
+    /// The other kinds keep the row they were found with.
+    fn listed_again(&mut self, document: &Document, mut tab: Value) {
+        if !unchanged::own_content(tab["elementType"].as_str().unwrap_or("")) {
+            return;
+        }
+        let link = &document.link;
+        let waiting = self
+            .models
+            .iter_mut()
+            .chain(&mut self.studios)
+            .find(|item| {
+                let other = &item.document.link;
+                item.tab["id"] == tab["id"]
+                    && other.document_id == link.document_id
+                    && other.workspace_or_version_id == link.workspace_or_version_id
+                    && other.host == link.host
+            });
+        if let Some(item) = waiting {
+            tab["listedAt"] = json!(document.mid);
+            item.tab = tab;
         }
     }
     fn queue(&mut self, item: Item) {
