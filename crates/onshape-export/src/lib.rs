@@ -52,6 +52,7 @@ mod resume;
 mod test_support;
 mod time;
 mod translation;
+mod unchanged;
 mod verify;
 pub use account_check::{check_account, check_account_with_transport};
 use beside::Beside;
@@ -1070,21 +1071,22 @@ fn export_source(
                 if let Some(document) = edited.take() {
                     match list_elements(&mut f, &document.link, &document.mid) {
                         Ok(tabs) => {
+                            let seen = document_info::Seen {
+                                link: &document.link,
+                                mid: &document.mid,
+                                name: &document.name,
+                                workspace: document.workspace.as_deref(),
+                                tabs: &tabs,
+                            };
+                            if unchanged::carry_over(&mut state, &layout, &seen) {
+                                resume::store(opts.state_file.as_deref(), &state)?;
+                            }
                             let local = document_info::Local {
                                 state: &state,
                                 shapes: &shapes,
                                 empties: &empties,
                             };
-                            about.add_tabs(
-                                &local,
-                                &document_info::Seen {
-                                    link: &document.link,
-                                    mid: &document.mid,
-                                    name: &document.name,
-                                    workspace: document.workspace.as_deref(),
-                                    tabs: &tabs,
-                                },
-                            );
+                            about.add_tabs(&local, &seen);
                             page.borrow_mut().listed(&document, &tabs, opts);
                             found.add(&document, tabs, opts, events, &mut summary.not_saved)
                         }
@@ -1273,17 +1275,20 @@ fn export_source(
                                 refused_documents.clear();
                             }
                             revisions.insert(document_key(&link), (mid.clone(), waits));
-                            let local = document_info::Local {
-                                state: &state,
-                                shapes: &shapes,
-                                empties: &empties,
-                            };
                             let seen = document_info::Seen {
                                 link: &link,
                                 mid: &mid,
                                 name: &name,
                                 workspace: workspace.as_deref(),
                                 tabs: &tabs,
+                            };
+                            if unchanged::carry_over(&mut state, &layout, &seen) {
+                                resume::store(opts.state_file.as_deref(), &state)?;
+                            }
+                            let local = document_info::Local {
+                                state: &state,
+                                shapes: &shapes,
+                                empties: &empties,
                             };
                             let listed = about.look(&mut f, &mut layout, &local, &seen, answer)?;
                             versions.listed(&link, listed);
@@ -2043,7 +2048,8 @@ fn export_source(
                             continue;
                         }
                     };
-                    if opts.save_step {
+                    // An uploaded file or a studio stands alone: nothing of it is written here.
+                    if opts.save_step && !uploaded {
                         let record = state
                             .saved_record_mut(&link.host, &link.document_id, eid, &mid)
                             .unwrap();
@@ -2119,6 +2125,7 @@ fn export_source(
                             microversion: mid.clone(),
                             uploaded,
                             workspace: workspace.map(|_| link.workspace_or_version_id.clone()),
+                            tab: unchanged::saved_tab(&tab, &mid),
                         });
                         let single = match &place {
                             Err(e) => Some(Err(e.clone())),
@@ -2295,6 +2302,7 @@ fn export_source(
                                         uploaded,
                                         workspace: workspace
                                             .map(|_| link.workspace_or_version_id.clone()),
+                                        tab: unchanged::saved_tab(&tab, &mid),
                                     },
                                 },
                                 file_size,
@@ -3525,6 +3533,8 @@ mod shapes_tests;
 mod studios_tests;
 #[cfg(test)]
 mod unattended_tests;
+#[cfg(test)]
+mod unchanged_tests;
 
 #[cfg(test)]
 mod failure_summary_tests {
