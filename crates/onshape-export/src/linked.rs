@@ -253,6 +253,9 @@ pub(crate) fn count(others: &[Other]) -> Option<LinkedDocuments> {
     })
 }
 
+/// The versions of a document: the id of each, and its revision.
+type VersionIds = Vec<[String; 2]>;
+
 /// What the backup has, and what its lists say about versions.
 struct Backup<'a> {
     local: &'a document_info::Local<'a>,
@@ -262,7 +265,7 @@ struct Backup<'a> {
     /// The document files. The key is a host and a document.
     details: BTreeMap<(String, String), String>,
     /// Version and revision ids from those files, once they were read.
-    listed: RefCell<HashMap<(String, String), Vec<[String; 2]>>>,
+    listed: RefCell<HashMap<(String, String), VersionIds>>,
     documents: HashSet<(&'a str, &'a str)>,
     /// Tabs whose shape or history Onshape refused in this run: see [`Refused`].
     refused: &'a Refused,

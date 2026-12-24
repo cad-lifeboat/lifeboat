@@ -128,6 +128,7 @@ impl Transport for Account {
                 .collect();
             json!({"items": items, "next": null})
         } else if path.ends_with("/currentmicroversion") {
+            assert!(!path.contains("/m/"), "{path}");
             json!({"microversion": NOW})
         } else if path.ends_with("/elements") {
             json!([

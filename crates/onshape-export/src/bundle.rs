@@ -742,15 +742,17 @@ pub(crate) fn save_with(
         ));
     }
 
-    let final_mid = f.json(
-        "GET",
-        &format!("/documents/d/{did}/{kind}/{wid}/currentmicroversion"),
-        "",
-        None,
-    )?["microversion"]
-        .clone();
-    if final_mid != mid {
-        return Err(changed());
+    // A revision never changes, and Onshape has no such address for one.
+    if link.kind != "m" {
+        let now = f.json(
+            "GET",
+            &format!("/documents/d/{did}/{kind}/{wid}/currentmicroversion"),
+            "",
+            None,
+        )?;
+        if now["microversion"] != mid {
+            return Err(changed());
+        }
     }
 
     let mut sources = serde_json::Map::new();
