@@ -2275,6 +2275,8 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.match(text('r-why'), /Onshape allows about 90 STEP files a day\. Everything should be here around \w+ \d+\.$/);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
   assert.equal(text('r-why').match(/about 90 STEP files a day/g).length, 1);
+  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
+  assert.match(text('r-why'), /As a rough guess, everything is here around/);
   // The 10 of a minute are never called the number of a day.
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);

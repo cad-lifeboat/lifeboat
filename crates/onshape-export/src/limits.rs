@@ -48,6 +48,8 @@ struct Kind {
     given: u64,
     /// What Onshape gave out in a day before it refused.
     per_day: Option<u64>,
+    /// When that was seen.
+    learned: u64,
     /// Nothing is asked for before this: Onshape said so, or the day's number is nearly reached.
     until: Option<u64>,
 }
@@ -244,12 +246,13 @@ impl Limits {
         let sent = seconds(sent);
         let kind = self.kinds.entry(key(group)).or_default();
         let over = kind.until.take().is_some();
-        if kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
+        // A wait that is over ends the day too, also one that began before the first one counted here.
+        if over || kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
             (kind.day, kind.given) = (Some(sent), 0);
         }
         kind.given += 1;
-        // Onshape's number is lower at another time, so what was learned long ago is forgotten.
-        if sent.saturating_sub(kind.seen) >= STALE {
+        // The person's own work can have made it too low, so it is learned again after a week.
+        if sent.saturating_sub(kind.learned) >= STALE {
             kind.per_day = None;
         }
         let low = (1..=COUNTED).contains(&kind.highest) || kind.per_day.is_some();
@@ -314,7 +317,7 @@ impl Limits {
             .is_some_and(|day| (day + DAY).abs_diff(end) <= SLACK)
             && kind.given > 0
         {
-            kind.per_day = Some(kind.given);
+            (kind.per_day, kind.learned) = (Some(kind.given), now);
         }
         (kind.used, kind.last_low, kind.seen) = (true, now, now);
         self.save();
@@ -744,8 +747,19 @@ mod tests {
         limits.told(STEP, at(60), hours(10));
         assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
         assert!(limits.rest(STEP, at(120)).is_some());
+        // The next day begins when that wait is over, so the second refusal shows the number.
+        let next = 60 + 10 * HOUR + MARGIN;
+        for n in 0..50 {
+            assert_eq!(limits.rest(STEP, at(next + n)), None);
+            limits.given(STEP, at(next + n));
+        }
+        limits.told(STEP, at(next + 50), Duration::from_secs(DAY - 50));
+        assert_eq!(limits.view("cad.onshape.com")[0].per_day, Some(50));
         // A clock that was wrong does not stop the export for weeks.
         assert_eq!(limits.rest(STEP, UNIX_EPOCH), None);
+        // After a week the number is learned again.
+        limits.given(STEP, at(next + 50 + STALE));
+        assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
     }
 
     #[test]

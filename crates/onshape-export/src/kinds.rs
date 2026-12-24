@@ -76,6 +76,9 @@ pub(crate) fn main_lane(tab: &Value) -> Option<Kind> {
 /// gets its second.
 pub(crate) const MANY: usize = 90;
 
+/// With more documents than this still to be looked at, there are [`MANY`] shapes.
+pub(crate) const MANY_DOCUMENTS: usize = 15;
+
 /// The place of the next item that `open` lets through. `begun`: the documents that have one.
 pub(crate) fn next_place(
     queue: &VecDeque<Item>,
@@ -121,16 +124,20 @@ impl Aside {
     }
 
     /// The first tab of the first round whose kind is not waiting, or that asks for nothing because
-    /// it is `saved`.
+    /// it is `saved`. `one_each`: no second shape of a document yet.
     pub(crate) fn main(
         &self,
         queue: &mut VecDeque<Item>,
         now: SystemTime,
         begun: &HashSet<String>,
+        one_each: bool,
         saved: impl Fn(&Item) -> bool,
     ) -> Option<Item> {
-        let at = next_place(queue, begun, |item| {
-            main_lane(&item.tab).is_none_or(|kind| self.open(Some(kind), now)) || saved(item)
+        let second = |item: &Item| begun.contains(&item.document.link.document_id);
+        let at = next_place(queue, begun, |item| match main_lane(&item.tab) {
+            None => true,
+            Some(Kind::Shapes) if one_each && second(item) => saved(item),
+            Some(kind) => self.open(Some(kind), now) || saved(item),
         })?;
         queue.remove(at)
     }
@@ -242,5 +249,16 @@ mod tests {
         let all = ["a", "b", "c"].map(str::to_owned).into();
         assert_eq!(next_place(&many, &all, |_| true), Some(0));
         assert_eq!(next_place(&many, &begun, |_| false), None);
+        // While many documents are still to be looked at, no second shape is taken, however few
+        // tabs are known.
+        let (aside, now) = (Aside::default(), UNIX_EPOCH);
+        let mut few = queue(&[("a", "2"), ("a", "3"), ("b", "1")]);
+        let mut next = |one_each| {
+            let item = aside.main(&mut few, now, &begun, one_each, |_| false);
+            item.map(|item| item.document.link.document_id)
+        };
+        assert_eq!(next(true).as_deref(), Some("b"));
+        assert_eq!(next(true), None);
+        assert_eq!(next(false).as_deref(), Some("a"));
     }
 }

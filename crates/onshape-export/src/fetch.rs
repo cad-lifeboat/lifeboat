@@ -335,12 +335,19 @@ impl<'a> Fetcher<'a> {
         self.clock.now()
     }
     /// Whether a wait until then is handed back instead of sat out here. Never when Onshape also
-    /// refuses to say who is signed in: then the whole account waits.
+    /// refuses to say who is signed in: then the whole account waits. No answer, or nobody signed in,
+    /// is no such refusal: what comes next deals with that.
     fn put_aside(&mut self, until: SystemTime) -> Result<bool, String> {
         let Some(others) = self.others_from else {
             return Ok(false);
         };
-        if until <= others.max(self.clock.now() + SHORT) || !self.session_works()? {
+        if until <= others.max(self.clock.now() + SHORT) {
+            return Ok(false);
+        }
+        let limited = |r: &Response| {
+            r.status == 429 || r.remaining == Some(0) || r.status >= 400 && limit_message(&r.text)
+        };
+        if self.ask_session()?.is_ok_and(|r| limited(&r)) {
             return Ok(false);
         }
         self.aside_until = Some(until);
@@ -1666,6 +1673,8 @@ pub(crate) fn raw_retry_after(value: Option<&str>, now: SystemTime) -> Option<Du
         .map(Duration::from_secs)
         .or_else(|| http_date(s).map(|t| t.duration_since(now).unwrap_or_default()))
 }
+/// The kind of request: its path without ids. That of a version is the same kind as that of a
+/// workspace, so a limit on one is taken to be one on both.
 pub(crate) fn endpoint_group(path: &str) -> String {
     let mut previous = "";
     path.split('/')
@@ -1677,6 +1686,8 @@ pub(crate) fn endpoint_group(path: &str) -> String {
             previous = part;
             if id {
                 "*"
+            } else if part == "v" {
+                "w"
             } else {
                 part
             }

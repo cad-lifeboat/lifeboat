@@ -1141,9 +1141,10 @@ fn export_source(
                     known.is_some()
                         || resume::saved_host(&state, &link.host, &link.document_id, eid, mid)
                 };
+                let one_each = to_look.len() >= kinds::MANY_DOCUMENTS;
                 let main = |queue: &mut VecDeque<Item>| {
                     if lanes {
-                        aside.main(queue, now, &found.with_shape, saved)
+                        aside.main(queue, now, &found.with_shape, one_each, saved)
                     } else {
                         queue.pop_front()
                     }
@@ -1874,6 +1875,20 @@ fn export_source(
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
                     && !resume::saved_host(&state, &link.host, &link.document_id, eid, &mid);
+                // The document changed since its shape was saved. The new shape is asked for with the
+                // others: a limit on those would hold up every history.
+                if history && lanes && found.needs_shape(&shapes, &state, &link, eid, &mid) {
+                    done -= 1;
+                    let workspace = workspace.map(str::to_owned);
+                    let document = Document {
+                        link,
+                        mid: listed_mid,
+                        name,
+                        workspace,
+                    };
+                    found.models.push_back(Item { document, tab });
+                    continue;
+                }
                 if shape_only {
                     let known = shapes
                         .get(&link.host, &link.document_id, eid, &mid)
@@ -1994,7 +2009,8 @@ fn export_source(
                     found.begun(&link, &tab, false);
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
-                    let again = result.is_err() && !second_try;
+                    let failed = result.is_err();
+                    let again = failed && !second_try;
                     if opts.part_properties && result.is_ok() {
                         let document = Document {
                             link: link.clone(),
@@ -2045,6 +2061,11 @@ fn export_source(
                     let item = Item { document, tab };
                     if again {
                         found.failed_shapes.push_back(item);
+                    } else if failed {
+                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        let shown = shown_tab(&item.document.link, eid);
+                        found.without_shape.insert(shown);
+                        found.histories.push_back(item);
                     } else {
                         found.histories.push_back(item);
                     }
@@ -2174,6 +2195,7 @@ fn export_source(
                     }
                     let mut waited_for_limit = std::mem::take(&mut f.waited_before);
                     let mut holds_nothing = false;
+                    let mut new_shape = false;
                     let result = loop {
                         let waits = f.waits;
                         // The folder is made only for a tab that is saved now.
@@ -2291,6 +2313,13 @@ fn export_source(
                                         Err(_) => f.check()?,
                                     }
                                 }
+                                // See above: a changed document needs a new shape first.
+                                new_shape = history
+                                    && lanes
+                                    && found.needs_shape(&shapes, &state, &link, eid, &mid);
+                                if new_shape {
+                                    break result;
+                                }
                                 continue;
                             }
                             if opts.wait_for_allowance
@@ -2308,7 +2337,7 @@ fn export_source(
                         }
                         break result;
                     };
-                    if lane.is_some_and(|lane| aside.end(&mut f, lane, events)) {
+                    if lane.is_some_and(|lane| aside.end(&mut f, lane, events)) || new_shape {
                         done -= 1;
                         let workspace = workspace.map(str::to_owned);
                         let document = Document {
@@ -2317,8 +2346,11 @@ fn export_source(
                             name,
                             workspace,
                         };
-                        let queue = found.queue_of(from);
-                        queue.push_front(Item { document, tab });
+                        if new_shape {
+                            found.models.push_back(Item { document, tab });
+                        } else {
+                            found.queue_of(from).push_front(Item { document, tab });
+                        }
                         continue;
                     }
                     found.begun(&link, &tab, true);
@@ -2773,6 +2805,8 @@ struct Found {
     histories: VecDeque<Item>,
     /// The documents of which one Part Studio has its shape, and its history.
     with_shape: HashSet<String>,
+    /// Part Studios whose shape failed twice: it is asked for once more with the history.
+    without_shape: HashSet<String>,
     with_history: HashSet<String>,
     /// Tabs to export, finished ones included.
     count: usize,
@@ -2812,6 +2846,21 @@ impl Found {
             })
         });
         self.histories.remove(at.unwrap_or(0))
+    }
+
+    /// Whether the shape at this revision is still to be asked for in the first round.
+    fn needs_shape(
+        &self,
+        shapes: &resume::Shapes,
+        state: &resume::State,
+        link: &Link,
+        eid: &str,
+        mid: &str,
+    ) -> bool {
+        let (host, document) = (&link.host, &link.document_id);
+        shapes.get(host, document, eid, mid).is_none()
+            && !resume::saved_host(state, host, document, eid, mid)
+            && !self.without_shape.contains(&shown_tab(link, eid))
     }
 
     /// This document has the shape of one of its Part Studios, or also its history. One that

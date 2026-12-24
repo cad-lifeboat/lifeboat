@@ -21,6 +21,8 @@ struct Account<'a> {
     steps_a_day: Option<usize>,
     /// When each STEP file was asked for, and whether it was refused.
     steps: Vec<(Duration, bool)>,
+    /// The first document is changed once there is a history.
+    edited: bool,
     /// Histories that were given out.
     given: usize,
     /// The app is closed at this history.
@@ -39,6 +41,7 @@ impl<'a> Account<'a> {
             no_steps_before: Duration::ZERO,
             steps_a_day: None,
             steps: Vec::new(),
+            edited: false,
             given: 0,
             closed_at: None,
             cancel: Arc::default(),
@@ -127,7 +130,8 @@ impl Transport for Account<'_> {
                 .collect();
             json!({"items": items, "next": null})
         } else if path.ends_with("/currentmicroversion") {
-            json!({"microversion": "mid"})
+            let changed = self.edited && self.given > 0 && path.contains(&id(0));
+            json!({"microversion": if changed { "changed" } else { "mid" }})
         } else if path.ends_with("/elements") {
             json!([
                 {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
@@ -347,6 +351,24 @@ fn step_files_that_take_days_do_not_hold_up_the_histories() {
     let step = |p: &String| p.ends_with("/export/step");
     assert!(history < account.asked.iter().rposition(step));
     assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_changed_document_waits_for_its_new_shape_without_the_other_histories() {
+    let dir = tmp_dir("shapes-changed");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    (account.steps_a_day, account.edited) = (Some(2), true);
+    let run = run(&dir, &mut account, true);
+    assert_eq!(run.summary.failed, 0);
+    let refused = account.steps.iter().filter(|(_, refused)| *refused);
+    assert_eq!(refused.count(), 1, "{:?}", account.steps);
+    for n in 0..DOCUMENTS {
+        assert!(dir
+            .join(format!("out/Doc {n} - Gear.onshape-bundle"))
+            .is_file());
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

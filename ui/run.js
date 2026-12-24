@@ -61,7 +61,7 @@ function dayWords(view, now = Date.now()) {
   const known = (view.limits || []).filter(l => l.per_day).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
   const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day.' : '';
   const ends = view.eta && view.eta.high_hours > 36 ? new Date(now + view.eta.high_hours * 3600000) : null;
-  return allows + (ends ? ' Everything should be here around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
+  return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 
 // Which limit a wait is for, and only what was measured about it.
