@@ -1126,7 +1126,8 @@ impl Page {
             .map(|parameter| parameter.get("message").unwrap_or(parameter))
             .filter_map(|body| {
                 let name = body["parameterName"].as_str()?;
-                Some((body["parameterId"].as_str()?, name)).filter(|_| !name.trim().is_empty())
+                let id = body["parameterId"].as_str()?;
+                (!name.trim().is_empty()).then_some((id, name))
             })
             .collect();
         for (key, value) in answer.as_object().into_iter().flatten() {
