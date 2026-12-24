@@ -774,7 +774,7 @@ struct Seen {
     session: String,
     /// Refused kinds of request, and until when. None: for the rest of the check.
     held: HashMap<String, Option<SystemTime>>,
-    /// Waits that an export with this folder has planned. Only read.
+    /// Waits that Onshape stated to an export with this folder, or that it planned. Only read.
     limits: limits::Limits,
 }
 
@@ -807,8 +807,11 @@ impl Once<'_> {
                     seen.held.insert(kind.clone(), Some(due));
                 }
             }
-            if let Some(until) = seen.limits.held(group, now) {
-                seen.held.insert(kind.clone(), Some(until));
+            // What Onshape said to an export holds here too. A refusal in this check without a time
+            // still holds to the end.
+            if let Some(until) = seen.limits.rest(group, now) {
+                let held = seen.held.entry(kind.clone()).or_insert(Some(until));
+                *held = held.map(|known| known.max(until));
             }
         }
         let wait = match seen.held.get(&kind) {
@@ -1571,7 +1574,7 @@ pub fn check_account_with_transport(
     let scratch = Scratch::new(&out)?;
     let state = opts.state_file.as_deref().map(output_folder).transpose()?;
     let seen = RefCell::new(Seen {
-        limits: limits::Limits::load(state.as_deref()),
+        limits: limits::Limits::only_read(state.as_deref()),
         ..Seen::default()
     });
     let mut once = Once {
