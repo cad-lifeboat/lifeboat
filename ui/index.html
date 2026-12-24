@@ -19,7 +19,7 @@
       </div>
     </div>
     <!-- "Keep this backup up to date": offered after an export of all documents, and its dates. -->
-    <div id="backup" class="panel info" role="region" aria-label="Backup" hidden>
+    <div id="backup" class="panel info" role="region" aria-label="Onshape backup" hidden>
       <div id="backup-offer" hidden>
         <p><b>Keep this backup up to date.</b> CAD Lifeboat saves what is new or changed into the same folder with the same options. It must be running for that, so it opens when you log in.</p>
         <div class="actions">
@@ -42,6 +42,48 @@
       </div>
       <p id="backup-damaged" role="status" hidden>The backup settings could not be read, so the backup is off. To switch it on again, finish an export of all documents you own.</p>
       <span id="backup-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+    </div>
+    <!-- The same for Fusion. Fusion cannot be used while it exports, so a message comes first. -->
+    <div id="fusion-backup" class="panel info" role="region" aria-label="Fusion backup" hidden>
+      <p id="fb-ask-said" class="unseen" role="status" aria-live="polite" aria-atomic="true"></p>
+      <div id="fb-ask" role="group" aria-labelledby="fb-ask-text" hidden>
+        <!-- Counts the minutes, so it is not announced; the line above is. -->
+        <p id="fb-ask-text" aria-live="off" style="font-weight: 600"></p>
+        <div class="actions">
+          <button id="fb-start" type="button" aria-describedby="fb-ask-text">Start now</button>
+          <button id="fb-later" type="button" aria-describedby="fb-ask-text">In an hour</button>
+          <button id="fb-skip" type="button" aria-describedby="fb-ask-text">Skip this time</button>
+        </div>
+      </div>
+      <div id="fb-offer" hidden>
+        <p><b>Keep this backup up to date.</b> CAD Lifeboat asks Fusion to export into the same folder again. Fusion saves only what is new or changed. CAD Lifeboat must be running for that, so it opens when you log in. It never opens Fusion.</p>
+        <p id="fb-replaces" hidden></p>
+        <div class="actions">
+          <label for="fb-every">How often</label>
+          <select id="fb-every">
+            <option value="day">Every day</option>
+            <option value="week" selected>Every week</option>
+            <option value="month">Every month</option>
+          </select>
+        </div>
+        <label class="check"><input id="fb-by-itself" type="checkbox" aria-describedby="fb-by-itself-hint"> Start by itself</label>
+        <p id="fb-by-itself-hint" class="hint">Fusion can’t be used while it exports, so a message comes 10 minutes before. With this checked, the backup starts even if you don’t answer. Otherwise it waits for you to click Start now.</p>
+        <div class="actions">
+          <button id="fb-on" type="button" aria-describedby="fb-replaces">Keep it up to date</button>
+          <button id="fb-not-now" type="button">Not now</button>
+        </div>
+      </div>
+      <div id="fb-on-state" hidden>
+        <p id="fb-text" role="status" aria-live="polite" aria-atomic="true" style="white-space: pre-line"></p>
+        <div class="actions">
+          <button id="fb-now" type="button" aria-describedby="fb-text">Back up now</button>
+          <button id="fb-off" type="button" aria-describedby="fb-text">Switch off</button>
+        </div>
+        <label class="check"><input id="fb-by-itself-on" type="checkbox" aria-describedby="fb-by-itself-on-hint"> Start by itself</label>
+        <p id="fb-by-itself-on-hint" class="hint">10 minutes after the message, if you don’t answer.</p>
+      </div>
+      <p id="fb-damaged" role="status" hidden>The settings of the Fusion backup could not be read, so it is off. To switch it on again, finish a Fusion export that you started here.</p>
+      <span id="fb-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
     </div>
     <!-- Home -->
     <section id="home" class="screen">
@@ -461,5 +503,6 @@
   <script src="choose.js"></script>
   <script src="check.js"></script>
   <script src="backup.js"></script>
+  <script src="fusion-backup.js"></script>
 </body>
 </html>

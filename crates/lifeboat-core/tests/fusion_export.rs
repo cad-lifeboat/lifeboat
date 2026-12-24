@@ -58,7 +58,7 @@ impl Home {
         self.addin(None, &["export", "cancel"]);
     }
 
-    fn start(&self) -> Result<(), String> {
+    fn start(&self) -> Result<String, String> {
         start_at(self.path(), Some("0.8.0"), &self.out(), now(), &alive)
     }
 
