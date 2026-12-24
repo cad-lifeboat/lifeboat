@@ -35,6 +35,25 @@
   let page = 0;
   let shown = rows;
 
+  const fileList = files => {
+    const list = make('ul');
+    for (const file of files) {
+      const item = make('li');
+      const inside = make('bdi', file.n);
+      // Only addresses beside this page are ever links.
+      if (file.h && file.h.startsWith('./')) {
+        const link = make('a');
+        link.setAttribute('href', file.h);
+        link.append(inside);
+        item.append(link);
+      } else {
+        item.append(inside);
+      }
+      if (file.old) item.append(' (earlier version)');
+      list.append(item);
+    }
+    return list;
+  };
   const cell = (row, key, label) => {
     const td = make('td');
     td.setAttribute('data-label', label);
@@ -47,23 +66,7 @@
       td.textContent = row.f.length ? size(row.b) : '';
     } else if (key === 'f') {
       if (!row.f.length) return td;
-      const list = make('ul');
-      for (const file of row.f) {
-        const item = make('li');
-        const inside = make('bdi', file.n);
-        // Only addresses beside this page are ever links.
-        if (file.h && file.h.startsWith('./')) {
-          const link = make('a');
-          link.setAttribute('href', file.h);
-          link.append(inside);
-          item.append(link);
-        } else {
-          item.append(inside);
-        }
-        if (file.old) item.append(' (earlier version)');
-        list.append(item);
-      }
-      td.append(list);
+      td.append(fileList(row.f));
     } else {
       td.textContent = row[key];
     }
@@ -98,6 +101,45 @@
     });
     page = 0;
     render();
+  }
+
+  // Documents that saved designs use and that are not in the backup. The only links of this page
+  // that leave it, so only to Onshape's own addresses.
+  const ONSHAPE = /^https:\/\/(?:[a-z0-9-]+\.)+onshape\.com\/documents\/[A-Za-z0-9/]+$/;
+  const otherDocument = other => {
+    const item = make('li');
+    item.append(make('bdi', other.n || (other.o ? 'A document whose name isn’t known' : 'A document that isn’t in this backup')));
+    if (other.o) item.append('. This backup has it, but at another revision');
+    if (other.a) item.append('. Onshape didn’t let your account save it');
+    item.append('. ');
+    const links = other.u.filter(address => ONSHAPE.test(address)).slice(0, 5);
+    links.forEach((address, n) => {
+      const link = make('a', links.length > 1 ? 'Open in Onshape (' + (n + 1) + ')' : 'Open in Onshape');
+      link.setAttribute('href', address);
+      link.setAttribute('rel', 'noreferrer');
+      item.append(link, ' ');
+    });
+    const designs = make('details');
+    designs.append(make('summary', 'Used by ' + plural(other.d.length, 'design')));
+    const list = make('ul');
+    for (const design of other.d) {
+      const row = make('li');
+      if (design.d) row.append(make('bdi', design.d), ', ');
+      row.append(make('bdi', design.t), fileList(design.f));
+      list.append(row);
+    }
+    designs.append(list);
+    item.append(designs);
+    return item;
+  };
+  if (data.others && data.others.length) {
+    const list = make('ul');
+    list.append(...data.others.map(otherDocument));
+    byId('others').append(
+      make('h2', 'Parts from other documents'),
+      make('p', 'Some of your designs use parts from these documents. The STEP file of an assembly already has the shape of these parts. Only their own history is missing.'),
+      list,
+    );
   }
 
   const headers = COLUMNS.map(([key, label]) => {

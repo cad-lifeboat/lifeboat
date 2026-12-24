@@ -123,7 +123,7 @@ function runWords(view) {
   const checked = check && check.files ? ' Saved files: ' + checkResult(check) + (check.not_right ? '; those were saved once more.' : '.') : '';
   // After the first round, a wait costs no shape any more.
   const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
-  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '');
+  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '') + (onshapeSummary?.linked ? ' ' + onshapeSummary.linked + '.' : '');
   switch (view.state) {
     case 'sign_in':
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
@@ -664,6 +664,7 @@ async function resumeUnfinished(tries = 60) {
   foldersChosen = request.folders === true || request.folders === false;
   if (foldersChosen) $('o-folders').checked = request.folders;
   $('o-company').checked = !!request.companyDocuments;
+  $('o-linked').checked = !!request.linkedDocuments;
   $('o-address').value = [request.address].join(''); // Empty when there is none.
   const versions = request.versions;
   $('o-versions').value = versions || '';

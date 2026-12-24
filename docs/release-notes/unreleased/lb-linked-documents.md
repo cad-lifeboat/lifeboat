@@ -1,0 +1,1 @@
+- After an Onshape export, CAD Lifeboat tells you which of your designs use parts from documents that aren't in your backup. The overview page lists these documents, with links. To save the parts too, check **Also save documents my designs use** under **More options**, or use `--linked-documents` in the command.

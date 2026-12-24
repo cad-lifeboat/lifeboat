@@ -370,6 +370,7 @@ impl Job {
             newest_first: false,
             folders: None,
             company_documents: false,
+            linked_documents: false,
             address: None,
             versions: None,
         }
@@ -881,6 +882,8 @@ pub struct Request {
     pub folders: Option<bool>,
     /// Also the documents a company or school owns. Only with `all_documents`.
     pub company_documents: bool,
+    /// Also the tabs of other documents that the saved designs use. Only with `all_documents`.
+    pub linked_documents: bool,
     /// The Onshape address of the list, when it is not cad.onshape.com. Only with `all_documents`.
     pub address: Option<String>,
     /// Named versions to save too: a number for the newest ones, or "all". Only the window asks

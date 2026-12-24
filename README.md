@@ -87,6 +87,10 @@ Check **Also documents my company or school owns** under **More options** to sav
 are not sure you may keep copies. If your company or school signs in at its own address, type it in **Onshape address**
 (like `name.onshape.com`).
 
+Assemblies and Part Studios can use parts from other documents. After an export, CAD Lifeboat says how many of your designs
+use documents that are not in the backup, and the overview page lists those documents. Check **Also save documents my designs
+use** under **More options** to save the parts too.
+
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
   It opens beside the CAD Lifeboat window when there is room. On a small screen it covers as little of
