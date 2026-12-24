@@ -19,6 +19,7 @@ const commandLabels = {
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
   onshape_check_stop: 'Stopping the check',
   backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
+  fusion_backup_on: 'Switching the Fusion backup on', fusion_backup_off: 'Switching the Fusion backup off', fusion_backup_answer: 'Passing your answer on',
 };
 const commandWaits = new Map();
 function renderCommandWaits() {
@@ -73,6 +74,8 @@ function show(id) {
   if (id === 'fusion') fusionOpen();
   else fusionStopWatching();
   if (id === 'onshape') onshapeOpen();
+  // fusion-backup.js loads later. Its offer is only on the Fusion page.
+  if (typeof fusionBackupRefresh === 'function') fusionBackupRefresh();
 }
 
 let sessionZoom = 1;
