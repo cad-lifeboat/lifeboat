@@ -340,7 +340,10 @@ fn without_a_revision_of_the_tab_the_document_decides() {
     row["listedAt"] = json!("before");
     assert!(unchanged::saved_tab(&row, "now").is_none());
     let saved = unchanged::saved_tab(&row, "before").unwrap();
-    assert_eq!((saved.revision.as_str(), &*saved.name), ("f0-000", "f0.txt"));
+    assert_eq!(
+        (saved.revision.as_str(), &*saved.name),
+        ("f0-000", "f0.txt")
+    );
     // Other kinds of tabs can change through other tabs.
     for kind in ["PARTSTUDIO", "ASSEMBLY", "DRAWING", "VARIABLESTUDIO"] {
         row["elementType"] = json!(kind);
