@@ -1126,8 +1126,9 @@ mod tests {
                 assert_eq!(value["halted"], "limit");
                 assert_eq!(value["not_saved"]["drawing"], 2);
                 assert_eq!(value["folders_not_opened"], 1);
-                assert!(plain_event(&event)
-                    .ends_with(", folders not opened: 1, not saved: 2 drawing tabs"));
+                assert!(plain_event(&event).contains(
+                    ", folders not opened: 1, not saved: 2 drawing tabs. 3 designs use parts"
+                ));
             }
         }
     }
