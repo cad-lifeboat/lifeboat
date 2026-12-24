@@ -1135,13 +1135,28 @@ pub(crate) fn members_match(path: &Path, cancel: &AtomicBool) -> Option<bool> {
 
 /// Read one stored member, seeking past other payloads.
 pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
+    read_member_within(path, name, u64::MAX)
+}
+
+/// The error of [`read_member_within`] for a member that is too large.
+pub(crate) const TOO_LARGE: &str = "The saved bundle holds a file that is too large.";
+/// The most members an archive can say it has.
+const MOST_MEMBERS: usize = 65_535;
+
+/// The same, for a member of at most `most` bytes. A larger one is not read.
+pub(crate) fn read_member_within(
+    path: &Path,
+    name: &str,
+    most: u64,
+) -> Result<Option<Vec<u8>>, String> {
     use std::io::{Read, Seek, SeekFrom};
     let invalid = || "The saved bundle cannot be read.".to_owned();
     #[cfg(test)]
     BUNDLE_OPENS.with(|count| count.set(count.get() + 1));
     let mut file = std::fs::File::open(path).map_err(|_| invalid())?;
     let len = file.metadata().map_err(|_| invalid())?.len();
-    loop {
+    // One more than the members: after the last one comes the list of them.
+    for _ in 0..=MOST_MEMBERS {
         let mut h = [0; 30];
         file.read_exact(&mut h[..4]).map_err(|_| invalid())?;
         if h[..4] == 0x02014b50u32.to_le_bytes() {
@@ -1166,6 +1181,9 @@ pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, St
             return Err(invalid());
         }
         if entry == name.as_bytes() {
+            if size > most {
+                return Err(TOO_LARGE.into());
+            }
             let mut data = Vec::new();
             file.take(size)
                 .read_to_end(&mut data)
@@ -1178,6 +1196,7 @@ pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, St
         file.seek(SeekFrom::Current(size as i64))
             .map_err(|_| invalid())?;
     }
+    Err(invalid())
 }
 
 #[cfg(test)]

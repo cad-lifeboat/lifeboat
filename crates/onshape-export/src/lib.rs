@@ -30,6 +30,7 @@ pub use empty::empty_tabs_text;
 mod fetch;
 mod files;
 mod folders;
+mod history_page;
 mod history_savings;
 mod kinds;
 mod limits;
@@ -64,6 +65,7 @@ pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
+pub use history_page::{make_history_pages, HistoryPages, NotMade};
 use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use named_versions::NamedVersions;
@@ -2323,6 +2325,16 @@ fn export_source(
                                 Some(file_size),
                                 started,
                             )?;
+                            if !uploaded && history_page::is_history(&path) {
+                                let own = |page: &Path| {
+                                    state.iter().any(|r| r.uploaded && r.path == page)
+                                };
+                                if let Err(trouble) = history_page::make(&path, &own) {
+                                    let outcome = trouble.outcome();
+                                    let mut log = log.borrow_mut();
+                                    item_log(&mut log, clock, identity, outcome, None, started)?;
+                                }
+                            }
                             refused_items.clear();
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
@@ -2557,6 +2569,20 @@ fn export_source(
                 events(Event::Error { plain: e });
             }
         }
+    }
+    // Before the overview is written, which links to these pages. A failed one costs a log line.
+    let writable = opts.out_dir.is_dir() && !matches!(halt_code, HaltCode::DiskFull);
+    if loaded && !summary.stopped && writable {
+        let mut failed = |record: &resume::HostedRecord, trouble: &history_page::Trouble| {
+            let identity = (
+                record.host.as_str(),
+                record.document.as_str(),
+                record.element.as_str(),
+            );
+            let (outcome, now) = (trouble.outcome(), clock.now());
+            let _ = item_log(&mut log.borrow_mut(), clock, identity, outcome, None, now);
+        };
+        history_page::make_missing(&opts.out_dir, &state, &cancel, events, &mut failed);
     }
     if log.borrow().has_failed_items() {
         events(Event::Step {
@@ -2978,7 +3004,9 @@ fn item_log(
         || matches!(
             result,
             "configuration" | "same shape" | "no configuration" | "configuration later"
-        ) {
+        )
+        || history_page::OUTCOMES.contains(&result)
+    {
         result
     } else {
         "failed"

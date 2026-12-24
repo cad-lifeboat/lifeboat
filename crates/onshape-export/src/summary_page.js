@@ -61,6 +61,11 @@
           item.append(inside);
         }
         if (file.old) item.append(' (earlier version)');
+        if (file.p && file.p.startsWith('./')) {
+          const page = make('a', 'Read the history');
+          page.setAttribute('href', file.p);
+          item.append(' · ', page);
+        }
         list.append(item);
       }
       td.append(list);
