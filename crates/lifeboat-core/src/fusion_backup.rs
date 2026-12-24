@@ -131,13 +131,18 @@ pub enum Phase {
 /// Something the person should hear about, or the window should show at once.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
-    Ask { by_itself: bool },
+    Ask {
+        by_itself: bool,
+    },
     /// Fusion is closed, the add-in is too old, or the folder is not there.
     Remind(Phase),
     Started,
     NotStarted(String),
     /// `ran`: seconds.
-    Ended { last: Last, ran: u64 },
+    Ended {
+        last: Last,
+        ran: u64,
+    },
 }
 
 impl Event {

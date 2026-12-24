@@ -89,14 +89,18 @@ pub fn fusion_backup_by_itself(app: AppHandle, start_by_itself: bool) -> Result<
 
 /// The Start button of the Fusion page wrote this job.
 pub fn started(app: &AppHandle, id: &str, folder: &Path) {
-    let ended = with(app, |place, asking| fusion_backup::started(place, asking, id, folder));
+    let ended = with(app, |place, asking| {
+        fusion_backup::started(place, asking, id, folder)
+    });
     tell(app, ended.ok().flatten());
 }
 
 /// "Start now" or "Back up now", "In an hour", and "Skip this time".
 #[tauri::command]
 pub fn fusion_backup_answer(app: AppHandle, answer: Answer) -> Result<(), String> {
-    with(&app, |place, asking| fusion_backup::answer(place, asking, answer))?
+    with(&app, |place, asking| {
+        fusion_backup::answer(place, asking, answer)
+    })?
 }
 
 /// Looks every 30 seconds. The wall clock is read each time, so a date that passed while the

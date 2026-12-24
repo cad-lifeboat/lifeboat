@@ -310,7 +310,10 @@ fn while_fusion_is_closed_there_is_one_notification_a_day() {
         }
         assert_eq!(events, vec![Event::Remind(Phase::Closed); 3]);
         assert_eq!(test.phase(), Phase::Closed);
-        assert!(test.answer(Answer::Start).unwrap_err().starts_with("Open Fusion"));
+        assert!(test
+            .answer(Answer::Start)
+            .unwrap_err()
+            .starts_with("Open Fusion"));
         test.fusion = Fusion::Ready;
         assert_eq!(test.look(), Some(TOLD));
     }
@@ -321,7 +324,10 @@ fn an_add_in_that_is_too_old_is_said() {
     let mut test = Test::due(true);
     test.fusion = Fusion::Old;
     assert_eq!(test.pass(HOUR), [Event::Remind(Phase::TooOld)]);
-    assert!(test.answer(Answer::Start).unwrap_err().starts_with("Update"));
+    assert!(test
+        .answer(Answer::Start)
+        .unwrap_err()
+        .starts_with("Update"));
 }
 
 #[test]
@@ -416,10 +422,28 @@ fn every_end_is_noted_with_its_reason_and_the_next_date() {
     for (state, reason, failed, outcome, noted) in [
         ("done", null.clone(), 0, Outcome::Done, None),
         ("done", null, 2, Outcome::Failed, Some("failures")),
-        ("failed", json!("memory"), 0, Outcome::Failed, Some("memory")),
-        ("failed", json!("interrupted"), 0, Outcome::Failed, Some("interrupted")),
+        (
+            "failed",
+            json!("memory"),
+            0,
+            Outcome::Failed,
+            Some("memory"),
+        ),
+        (
+            "failed",
+            json!("interrupted"),
+            0,
+            Outcome::Failed,
+            Some("interrupted"),
+        ),
         // Never a text: it could hold a name.
-        ("failed", json!("My lamp"), 0, Outcome::Failed, Some("error")),
+        (
+            "failed",
+            json!("My lamp"),
+            0,
+            Outcome::Failed,
+            Some("error"),
+        ),
         ("canceled", json!("canceled"), 0, Outcome::Stopped, None),
     ] {
         let mut test = Test::due(false);
@@ -471,7 +495,10 @@ fn an_export_that_could_not_read_every_folder_is_not_done() {
         // The page of the export says the same, and it can still be kept up to date.
         let page = latest_job_result(test.root.path()).unwrap();
         assert_eq!(page.unread, noted.is_some());
-        assert!(fusion_export::last_finished(test.root.path()).unwrap().ended.is_whole());
+        assert!(fusion_export::last_finished(test.root.path())
+            .unwrap()
+            .ended
+            .is_whole());
 
         // A later export into the folder wrote its own result over this one: it says nothing here.
         if result.is_object() {
