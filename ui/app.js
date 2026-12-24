@@ -19,7 +19,7 @@ const commandLabels = {
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
   onshape_check_stop: 'Stopping the check',
   backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
-  fusion_backup_on: 'Switching the Fusion backup on', fusion_backup_off: 'Switching the Fusion backup off', fusion_backup_answer: 'Passing your answer on',
+  fusion_backup_on: 'Switching the Fusion backup on', fusion_backup_off: 'Switching the Fusion backup off', fusion_backup_answer: 'Passing your answer on', fusion_backup_by_itself: 'Changing the Fusion backup',
 };
 const commandWaits = new Map();
 function renderCommandWaits() {

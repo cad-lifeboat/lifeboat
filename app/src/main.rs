@@ -332,6 +332,7 @@ fn main() {
             fusion_backup::fusion_backup_on,
             fusion_backup::fusion_backup_off,
             fusion_backup::fusion_backup_answer,
+            fusion_backup::fusion_backup_by_itself,
         ])
         .setup(|app| {
             onshape::start_job_watcher(app.handle().clone());

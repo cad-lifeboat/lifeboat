@@ -1483,7 +1483,7 @@ for (const cmd of [
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
   'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
-  'fusion_backup_on', 'fusion_backup_off', 'fusion_backup_answer',
+  'fusion_backup_on', 'fusion_backup_off', 'fusion_backup_answer', 'fusion_backup_by_itself',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -3952,6 +3952,18 @@ test('the Fusion backup says what it waits for and how the last one ended', asyn
   await a.run('fusionBackupRefresh()');
   assert.equal(shown('fb-damaged'), true);
   assert.equal(shown('fb-on-state'), false);
+});
+
+test('Start by itself can be changed while the Fusion backup is on, and an error puts it back', async () => {
+  const { a, box, sent, text } = await withFusionBackup(fusionOn({ start_by_itself: true }));
+  const checkbox = a.el('fb-by-itself-on');
+  assert.equal(checkbox.checked, true);
+  checkbox.checked = false;
+  box.refuse = 'This could not be saved.';
+  await checkbox.change();
+  assert.deepEqual(sent('fusion_backup_by_itself'), [{ startByItself: false }]);
+  assert.equal(checkbox.checked, true);
+  assert.equal(text('fb-message'), 'Error: This could not be saved.');
 });
 
 test('the page of a running export says that it is the backup', async () => {

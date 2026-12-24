@@ -6,6 +6,7 @@ use crate::{fusion_export, onshape, unattended};
 use lifeboat_core::fusion;
 use lifeboat_core::fusion_backup::{self, Answer, Ask, Event, Place, View};
 use lifeboat_core::schedule::{Every, Stored};
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
@@ -67,6 +68,18 @@ pub fn fusion_backup_off(app: AppHandle) -> Result<(), String> {
     with(&app, fusion_backup::switch_off)??;
     update_login(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub fn fusion_backup_by_itself(app: AppHandle, start_by_itself: bool) -> Result<(), String> {
+    with(&app, |place, asking| {
+        fusion_backup::set_start_by_itself(place, asking, start_by_itself)
+    })?
+}
+
+/// The Start button of the Fusion page wrote this job.
+pub fn started(app: &AppHandle, id: &str, folder: &Path) {
+    let _ = with(app, |place, asking| fusion_backup::started(place, asking, id, folder));
 }
 
 /// "Start now" or "Back up now", "In an hour", and "Skip this time".

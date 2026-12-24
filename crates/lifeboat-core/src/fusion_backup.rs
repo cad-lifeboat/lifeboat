@@ -267,6 +267,36 @@ pub fn switch_off(place: &Place, asking: &mut Option<Ask>) -> Result<(), String>
     Ok(())
 }
 
+/// Change "Start by itself". A message on the screen begins again, with or without its ten minutes.
+pub fn set_start_by_itself(
+    place: &Place,
+    asking: &mut Option<Ask>,
+    start_by_itself: bool,
+) -> Result<(), String> {
+    let Stored::On(mut backup) = load(place.dir) else {
+        return Err(OFF.into());
+    };
+    backup.start_by_itself = start_by_itself;
+    save(place.dir, &backup).map_err(|e| format!("This could not be saved. ({e})"))?;
+    *asking = None;
+    Ok(())
+}
+
+/// The person started an export on the Fusion page. Into the folder of the backup, it is the
+/// backup, however soon it ends.
+pub fn started(place: &Place, asking: &mut Option<Ask>, id: &str, folder: &Path) {
+    let Stored::On(mut backup) = load(place.dir) else {
+        return;
+    };
+    if backup.job.is_some() || backup.output_dir != folder {
+        return;
+    }
+    backup.begin(id.to_owned(), place.seconds());
+    *asking = None;
+    // When this fails, the running export is found by its folder.
+    let _ = save(place.dir, &backup);
+}
+
 /// See how the running backup is doing, and whether the next one is due.
 pub fn look(place: &Place, asking: &mut Option<Ask>) -> Option<Event> {
     let Stored::On(mut backup) = load(place.dir) else {

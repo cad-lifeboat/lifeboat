@@ -500,6 +500,31 @@ fn an_export_started_on_the_page_into_the_same_folder_is_the_backup() {
 }
 
 #[test]
+fn an_export_from_the_page_that_ends_at_once_is_still_noted() {
+    let mut test = Test::due(false);
+    let (out, other) = (test.out(), test.root.path().join("other"));
+    test.with(|place, asking| fusion_backup::started(place, asking, "elsewhere", &other));
+    assert!(!test.started());
+    test.export("short", &out);
+    test.with(|place, asking| fusion_backup::started(place, asking, "short", &out));
+    test.end("short", "failed", json!("folder_busy"), 0);
+    assert!(matches!(test.look(), Some(Event::Ended { .. })));
+    let last = test.backup().last.unwrap();
+    assert_eq!(last.reason.as_deref(), Some("folder_busy"));
+}
+
+#[test]
+fn start_by_itself_can_be_changed_during_the_message() {
+    let mut test = Test::due(false);
+    assert_eq!(test.pass(HOUR), [ASKED]);
+    test.with(|place, asking| fusion_backup::set_start_by_itself(place, asking, true))
+        .unwrap();
+    // Never at once: the ten minutes begin now.
+    assert_eq!(test.pass(10 * MINUTE), [TOLD]);
+    assert_eq!(test.pass(30), [Event::Started]);
+}
+
+#[test]
 fn switching_off_takes_back_only_what_fusion_has_not_started() {
     let mut test = Test::due(false);
     test.answer(Answer::Start).unwrap();

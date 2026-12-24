@@ -1,15 +1,15 @@
 //! The window's Start and Stop for a Fusion export (lifeboat-core's fusion_export.rs).
 
+use crate::fusion_backup;
 use lifeboat_core::{fusion, fusion_export};
 use std::path::PathBuf;
+use tauri::AppHandle;
 
 #[tauri::command]
-pub fn fusion_export_start(output_dir: String) -> Result<(), String> {
-    fusion_export::start(
-        &super::home()?,
-        installed_version().as_deref(),
-        &PathBuf::from(output_dir),
-    )?;
+pub fn fusion_export_start(app: AppHandle, output_dir: String) -> Result<(), String> {
+    let folder = PathBuf::from(output_dir);
+    let id = fusion_export::start(&super::home()?, installed_version().as_deref(), &folder)?;
+    fusion_backup::started(&app, &id, &folder);
     Ok(())
 }
 

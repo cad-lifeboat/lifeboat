@@ -74,6 +74,7 @@ function renderFusionBackup() {
   // "Start now" does the same.
   $('fb-now').hidden = view.phase === 'asking';
   $('fb-now').disabled = view.phase === 'running';
+  $('fb-by-itself-on').checked = view.start_by_itself;
 }
 
 async function fusionBackupRefresh() {
@@ -133,6 +134,8 @@ $('fb-off').addEventListener('click', async () => {
   renderFusionBackup();
   fusionBackupFocus();
 });
+// After an error, the refresh shows what is still set.
+$('fb-by-itself-on').addEventListener('change', () => fusionBackupCommand('fusion_backup_by_itself', { startByItself: $('fb-by-itself-on').checked }));
 $('fb-now').addEventListener('click', fusionBackupStart);
 $('fb-start').addEventListener('click', fusionBackupStart);
 for (const [id, answer] of [['fb-later', 'hour'], ['fb-skip', 'skip']]) {
