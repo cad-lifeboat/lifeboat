@@ -648,6 +648,8 @@ impl<'a> Fetcher<'a> {
                     asked = self.clock.monotonic();
                 }
                 looked = self.clock.monotonic();
+                // The wait of another kind can end before this one.
+                self.tell_limits();
             }
         }
         self.waiting("", None);
@@ -796,6 +798,7 @@ impl<'a> Fetcher<'a> {
                 }
             }
             self.sleep(Duration::from_millis(200))?;
+            self.tell_limits();
         }
         // The list of documents may have changed meanwhile.
         self.pauses += usize::from(self.clock.monotonic().saturating_sub(since) >= MINUTE);
@@ -1161,6 +1164,7 @@ impl<'a> Fetcher<'a> {
         while self.wait_for_allowance && left > MINUTE {
             self.sleep(MINUTE)?;
             self.look_after_browser()?;
+            self.tell_limits();
             left -= MINUTE;
         }
         self.sleep(left)
@@ -2258,6 +2262,42 @@ mod carry_on_tests {
         drop(f);
         assert!(transport.times[1] >= UNIX_EPOCH + Duration::from_secs(60));
         assert!(transport.times[1] < UNIX_EPOCH + Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_limit_that_is_back_during_a_longer_wait_is_told() {
+        const STEP: &str = "cad.onshape.com/partstudios/d/*/w/*/e/*/export/step";
+        let clock = clock(None, None);
+        let mut transport = Replies {
+            clock: clock.clone(),
+            times: vec![],
+            replies: Default::default(),
+        };
+        let told = RefCell::new(Vec::new());
+        let events = |event| {
+            if let Event::Limits(limits) = event {
+                told.borrow_mut().push((clock.now(), limits[0].used_up));
+            }
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &events,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.limits.answered(STEP, UNIX_EPOCH, (0, 10), true, 0);
+        f.limits.told(STEP, UNIX_EPOCH, HOUR);
+        f.tell_limits();
+        // Something else has to wait for 3 hours. The STEP files are back after 1 hour and the 10
+        // minutes that are added to each wait, and the page is told within the next minute.
+        f.wait_until(UNIX_EPOCH + 3 * HOUR, "").unwrap();
+        let told = told.borrow();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0], (UNIX_EPOCH, true));
+        assert!(!told[1].1);
+        let back = UNIX_EPOCH + HOUR + 10 * MINUTE;
+        assert!(told[1].0 >= back && told[1].0 <= back + 2 * MINUTE);
     }
 
     /// Numbers from a real export that were full again within about a minute.
