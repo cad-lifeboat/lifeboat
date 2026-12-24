@@ -338,7 +338,7 @@ impl<'a> Fetcher<'a> {
     /// Whether the limit that a translation failed with is one of this item only. If not, it is
     /// noted as a refusal of its kind.
     ///
-    /// The text decides where it can: a size is the item's, and a day or a number of requests is the
+    /// The text decides where it can. A size is the item's. A day or a number of requests is the
     /// account's. Otherwise the others decide. It is the account's when Onshape also refuses to say
     /// who is signed in, or when another item of the same kind failed like this and none was made
     /// since. After a wait it is the item's.
