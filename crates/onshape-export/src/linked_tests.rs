@@ -26,6 +26,10 @@ struct Account {
     refused: HashSet<usize>,
     /// Documents whose shapes this account may not export.
     view_only: HashSet<usize>,
+    /// Documents whose histories this account may not read.
+    no_history: HashSet<usize>,
+    /// Requests whose path has this in it are refused, such as those about a deleted version.
+    refused_at: Option<String>,
     /// The person stops the export when this is asked for.
     stop_at: Option<String>,
     cancel: Arc<AtomicBool>,
@@ -98,6 +102,12 @@ impl Transport for Account {
             return answer(404, String::new(), None).unwrap();
         }
         let n = document.unwrap_or(0);
+        let gone = self.refused_at.as_deref();
+        if gone.is_some_and(|gone| path.contains(gone))
+            || path.ends_with("/features") && self.no_history.contains(&n)
+        {
+            return answer(404, String::new(), None).unwrap();
+        }
         let value = if path == "/users/sessioninfo" {
             json!({"id": "me", "name": "Test"})
         } else if path == "/documents" {
@@ -400,6 +410,68 @@ fn tabs_that_may_only_be_viewed_are_a_note_and_end_nothing() {
 }
 
 #[test]
+fn a_refused_history_after_its_shape_is_still_named() {
+    let dir = tmp_dir("linked-no-history");
+    let mut account = Account::new(1, &[(0, &[(5, "gear", "rev5")])]);
+    account.no_history.insert(5);
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    assert_eq!(summary.saved, 2);
+    assert!(there(&dir, "Doc 5 - Gear.step"));
+    assert!(!there(&dir, "Doc 5 - Gear.onshape-bundle"));
+    // The shape is in the backup and the history is not.
+    assert_eq!(summary.linked_documents, linked(1, 0, 1));
+    assert_eq!(steps(&events, "does not let your account save this tab"), 1);
+    let others = others_on_page(&dir);
+    assert_eq!(others.len(), 1);
+    assert_eq!(
+        (&others[0]["n"], &others[0]["o"], &others[0]["a"]),
+        (&json!("Doc 5"), &json!(true), &json!(true))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_deleted_state_does_not_cost_the_other_states_of_a_document() {
+    let dir = tmp_dir("linked-deleted-state");
+    let uses: &[Use] = &[(5, "gear", "bad"), (5, "gear", "good")];
+    let mut account = Account::new(1, &[(0, uses)]);
+    account.refused_at = Some("/m/bad/".into());
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    assert_eq!(summary.saved, 3);
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
+    assert_eq!(account.count(5, &format!("/documents/{}", id(5))), 1);
+    assert_eq!(summary.linked_documents, linked(1, 0, 1));
+    let address = format!("https://cad.onshape.com/documents/{}/m/bad/e/gear", id(5));
+    assert_eq!(others_on_page(&dir)[0]["u"], json!([address]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_a_tab_that_a_design_uses_is_held_also_after_giving_up() {
+    let link = |kind: &str| Link {
+        host: "cad.onshape.com".into(),
+        document_id: id(5),
+        kind: kind.into(),
+        workspace_or_version_id: "r".into(),
+        element_id: None,
+    };
+    let mut follow = Follow {
+        on: true,
+        ..Follow::default()
+    };
+    let key = ["cad.onshape.com".to_owned(), id(5), "r".into(), "gear".into()];
+    follow.depths.insert(key, 1);
+    follow.give_up();
+    // What is still queued stays a note when it is refused.
+    assert!(follow.holds(&link("m"), "gear"));
+    // Another tab of the same state, or a workspace, is the person's own.
+    assert!(!follow.holds(&link("m"), "asm"));
+    assert!(!follow.holds(&link("w"), "gear"));
+}
+
+#[test]
 fn a_long_chain_ends_at_the_limit_and_says_so_once() {
     let dir = tmp_dir("linked-depth");
     let chain: Vec<(usize, Vec<Use>)> = (0..9)
@@ -486,11 +558,12 @@ fn only_ids_and_other_documents_are_taken_from_saved_files() {
         element: element.into(),
         at,
     };
-    let expected = [
+    let set = |all: Vec<Reference>| all.into_iter().collect::<BTreeSet<Reference>>();
+    let expected = set(vec![
         reference("d1", "a", At::Revision("r".into())),
         reference("d2", "b", At::Unknown),
-    ];
-    assert_eq!(of_assembly(&file), expected.into_iter().collect());
+    ]);
+    assert_eq!(of_assembly(&file), expected);
 
     let (document, version, element) = (id(1), id(2), id(3));
     let history = |namespace: &str, path: String| {
@@ -503,10 +576,10 @@ fn only_ids_and_other_documents_are_taken_from_saved_files() {
     let code = reference(&document, &element, At::Version(version));
     // A tab of the same document names no document.
     let found = of_history(&history("e123::m456", path.clone()), "own");
-    assert_eq!(found, [code.clone()].into_iter().collect());
+    assert_eq!(found, set(vec![code.clone()]));
     let found = of_history(&history("dd9::vv8::ee7::mm6", path), "own");
     let derived = reference("d9", "e7", At::Version("v8".into()));
-    assert_eq!(found, [code, derived].into_iter().collect());
+    assert_eq!(found, set(vec![code, derived]));
     assert!(of_history(&history("down::ee7", String::new()), "own").is_empty());
 }
 
@@ -529,10 +602,10 @@ fn the_sentence_fits_every_count() {
     );
     assert_eq!(
         text(2, 0, 1),
-        "2 designs use parts from 1 document that is in this backup only at another revision"
+        "2 designs use parts from 1 document that this backup has only in part or at another revision"
     );
     assert_eq!(
         text(4, 1, 2),
-        "4 designs use parts from 1 document that isn't in this backup, and from 2 that are in it only at another revision"
+        "4 designs use parts from 1 document that isn't in this backup, and from 2 that it has only in part or at another revision"
     );
 }

@@ -239,3 +239,78 @@ fn a_shape_saved_before_an_edit_and_its_files_are_listed_and_counted() {
     );
     std::fs::remove_dir_all(out).unwrap();
 }
+
+#[test]
+fn a_design_that_uses_a_document_does_not_hide_why_that_document_failed() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let failed = |at: &str| Event::FailedItem {
+        document: "Doc".into(),
+        tab: String::new(),
+        reason: format!("Refused {at}."),
+        link: format!("https://cad.onshape.com/documents/{DOC}/{at}"),
+    };
+    let used = Document {
+        link: Link {
+            kind: "m".into(),
+            workspace_or_version_id: "old".into(),
+            ..link()
+        },
+        mid: "old".into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Tab", "elementType": "PARTSTUDIO"});
+    let tabs = (vec![tab], Vec::new());
+
+    // The document itself failed: that stays when an older revision of it is opened.
+    let mut summaries = Summaries::default();
+    summaries.note(&failed(&format!("w/{AT}")));
+    assert!(summaries.failed_itself("cad.onshape.com", DOC));
+    summaries.listed_use(&used, &tabs, &opts);
+    assert!(summaries.docs[0].failed.is_some());
+    assert!(summaries.docs[0].tabs[0].used);
+
+    // Only the older revision failed: that is over once it opens.
+    let mut summaries = Summaries::default();
+    summaries.note(&failed("m/old"));
+    summaries.use_failed("cad.onshape.com", DOC);
+    assert!(!summaries.failed_itself("cad.onshape.com", DOC));
+    summaries.listed_use(&used, &tabs, &opts);
+    assert!(summaries.docs[0].failed.is_none());
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn the_page_counts_designs_whose_files_do_not_say_what_they_use() {
+    let out = dir();
+    let unread = |path: &Path| {
+        let html = std::fs::read_to_string(path).unwrap();
+        let data = html.split("type=\"application/json\">").nth(1).unwrap();
+        let data = data.split("</script>").next().unwrap();
+        let data: Value = serde_json::from_str(data).unwrap();
+        data["unread"].as_u64()
+    };
+    let document = Document {
+        link: link(),
+        mid: "mid".into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Box", "elementType": "ASSEMBLY"});
+    let opts = Options::new(out.join("profile"), out.clone());
+    let mut summaries = Summaries::default();
+    summaries.listed(&document, &(vec![tab.clone()], Vec::new()), &opts);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("Box.step"));
+    write(&summaries, &out, &state);
+    let page = out.join("index.html");
+    assert_eq!(unread(&page), Some(1));
+
+    let list = out.join("Box.assembly.json");
+    std::fs::write(&list, "{}").unwrap();
+    summaries.parts_list(&Item { document, tab }, Some(&list));
+    write(&summaries, &out, &state);
+    assert_eq!(unread(&page), None);
+    std::fs::remove_dir_all(out).unwrap();
+}
