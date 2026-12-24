@@ -395,6 +395,60 @@ fn after_a_daily_limit_in_an_answer_no_step_file_is_asked_for_that_day() {
 }
 
 #[test]
+fn a_daily_limit_at_the_first_shape_is_waited_for_once() {
+    let dir = tmp_dir("shapes-answer-first");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.no_steps_before = clock.monotonic() + HOUR;
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    let steps = &account.asked_steps;
+    assert_eq!(steps.len(), DOCUMENTS + 1, "{steps:?}");
+    assert!(steps[1].0 >= steps[0].0 + DAY, "{steps:?}");
+    // What needs no STEP file is saved before that wait.
+    let mut asked = account.asked.iter();
+    asked.find(|path| path.ends_with("/export/step"));
+    let meanwhile = asked.take_while(|path| !path.ends_with("/export/step"));
+    let drawings = meanwhile.filter(|path| path.starts_with("/drawings/"));
+    assert_eq!(drawings.count(), DOCUMENTS);
+    assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_second_history_that_needs_a_step_file_that_day_asks_for_none() {
+    let dir = tmp_dir("shapes-two-histories");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.closed_at = Some(1);
+    assert!(run(&dir, &mut account, true).summary.stopped);
+    for n in 0..2 {
+        let changed = dir.join(format!("out/Doc {n} - Gear.step"));
+        std::fs::write(&changed, "ISO-10303-21;\nEND-iso-10303-21;\n").unwrap();
+    }
+    account.no_steps_before = clock.monotonic() + HOUR;
+    account.asked.clear();
+    account.asked_steps.clear();
+    let second = run(&dir, &mut account, true);
+    let s = &second.summary;
+    assert_eq!((s.saved, s.failed), (2 * DOCUMENTS, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    // One refusal. The other history knows of it and waits too, without a request.
+    let steps = &account.asked_steps;
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert!(steps[1..].iter().all(|(at, _)| *at >= steps[0].0 + DAY));
+    for n in 0..2 {
+        let step = steps[1..].iter().filter(|(_, path)| path.contains(&id(n)));
+        assert_eq!(step.count(), 1, "{n}: {steps:?}");
+        let own = format!("/partstudios/d/{}/m/mid/e/gear/features", id(n));
+        assert_eq!(account.count(&own), 1, "{n}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_history_that_needs_a_step_file_waits_alone() {
     let dir = tmp_dir("shapes-history-step");
     let clock = TestClock::new();
