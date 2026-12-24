@@ -1613,7 +1613,7 @@ fn export_source(
                     if fetch::ends_run(&e) {
                         return Err(e);
                     }
-                    if definitions::would_not_give(&e) {
+                    if linked::no_access(&e) {
                         linked.no_access(&wanted);
                         page.borrow_mut().no_access(&wanted.host, &wanted.document);
                         events(Event::Step {
@@ -1885,7 +1885,7 @@ fn export_source(
                 ];
                 // Here only because a design uses it: then a refusal is a note, and no failure.
                 let used = linked.holds(&link);
-                let refused = |e: &str| used && definitions::would_not_give(e);
+                let refused = |e: &str| used && linked::no_access(e);
                 let not_given = || {
                     page.borrow_mut().not_given(&link, eid);
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());

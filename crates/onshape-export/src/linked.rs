@@ -740,6 +740,12 @@ impl Follow {
     }
 }
 
+/// Whether Onshape does not let this account have it. The message of an assembly has the reason at
+/// its end.
+pub(crate) fn no_access(error: &str) -> bool {
+    definitions::would_not_give(error) || error.contains(fetch::NOT_FOUND)
+}
+
 /// Where to open a document that could not be listed.
 pub(crate) fn address(wanted: &Wanted) -> String {
     let reference = Reference {

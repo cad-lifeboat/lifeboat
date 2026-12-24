@@ -12,6 +12,7 @@ function changedOptions() {
     all && $('o-company').checked && 'company documents',
     all && $('o-address').value.trim() && 'Onshape address',
     all && $('o-workspaces').checked && 'other workspaces',
+    all && $('o-linked').checked && 'documents my designs use',
     $('o-versions').value && 'named versions',
     !step && 'no STEP',
     step && $('o-shape-formats').value === 'step,parasolid' && 'Parasolid',
@@ -83,7 +84,7 @@ function showOwned() {
   const formats = { 'pdf,dwg': 'PDF and DWG', 'pdf,dxf': 'PDF and DXF', 'pdf,dwg,dxf': 'PDF, DWG, and DXF' }[request.drawingFormats] || 'PDF';
   $('o-band-title').textContent = all ? 'Save all your documents' : 'Save documents by link';
   const files = ['feature histories', request.step && 'STEP files', request.step && request.shapeFormats && 'Parasolid files', request.drawings && 'drawings as ' + formats, 'studios', 'uploaded files'].filter(Boolean);
-  const more = [request.companyDocuments && 'company documents', request.allWorkspaces && 'other workspaces', request.versions && 'named versions', request.configurations && 'every configuration'].filter(Boolean);
+  const more = [request.companyDocuments && 'company documents', request.allWorkspaces && 'other workspaces', request.linkedDocuments && 'documents your designs use', request.versions && 'named versions', request.configurations && 'every configuration'].filter(Boolean);
   $('o-band-what').textContent = 'You get ' + listed(files) + '.' + (more.length ? ' Also ' + listed(more) + '.' : '');
   const known = all && readOwned(request);
   const count = (n, what) => n + ' ' + what + (n === 1 ? '' : 's');

@@ -383,7 +383,9 @@ fn documents_without_access_are_a_note_and_end_nothing() {
 #[test]
 fn tabs_that_may_only_be_viewed_are_a_note_and_end_nothing() {
     let dir = tmp_dir("linked-view-only");
-    let uses: Vec<Use> = (10..17).map(|n| (n, "gear", "r")).collect();
+    let uses: Vec<Use> = (10..17)
+        .map(|n| (n, if n % 2 == 0 { "gear" } else { "asm" }, "r"))
+        .collect();
     let mut account = Account::new(2, &[(0, &uses)]);
     account.view_only = (10..17).collect();
     let (summary, events) = run(&dir, &mut account, true);
