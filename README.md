@@ -160,13 +160,15 @@ are not sure you may keep copies. If your company or school signs in at its own 
 reads the folder on your computer only: no sign-in, no browser, and nothing is changed, so a read-only drive works too.
 
 - With the folder's `.onshape-export-state.json`, it checks every file on that list. The file must be there and have its
-  saved size. For a STEP file beside an `.onshape-bundle`, a `.csv` file, and a `document.json` file, no size is compared. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must begin and end
-  properly, a PDF must have its header and ending, and an `.x_t` file must have its header. Your own uploaded files are checked for presence and size only.
+  saved size, except that no size is compared for a STEP file beside an `.onshape-bundle`, a `.csv` file, or a
+  `document.json` file. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must
+  begin and end properly. A PDF must have its header and ending. An `.x_t` file must have its header. Your own uploaded
+  files are checked for presence and size only.
   Files in folders are looked up in their folders, and the `document.json` files must be there too.
 - Without that list, it looks at how every `.onshape-bundle`, `.step`, `.pdf`, and `.x_t` file in the folder is built. It cannot
   tell whether a file is missing.
 - The result names what is missing or damaged. When you last exported into that folder from this computer, **Export again
-  into this folder** repeats that export, which saves the missing files. The button is not there for a folder that was moved or copied. Nothing is deleted. A bundle whose contents no
+  into this folder** repeats that export, which saves the missing files. Nothing is deleted. A bundle whose contents no
   longer match their checksums is kept by an export: move it out of the folder first.
 - A folder that an export is using is not checked.
 

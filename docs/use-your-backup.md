@@ -1,6 +1,7 @@
 # Use your backup
 
-This page is for the day you need your saved designs. You need no account and no CAD Lifeboat to open the files.
+This page is for the day you need your saved designs. You do not need CAD Lifeboat to open the files, and no
+Onshape account. Only Fusion's own files (`.f3d`, `.f3z`) need Fusion, and you must be signed in to it.
 
 - [Start with index.html](#start-with-indexhtml)
 - [What the files are](#what-the-files-are)
@@ -119,7 +120,7 @@ STEP and PDF files have their beginning and their end. An `.x_t` file has its be
 
 **What the check does not prove.** It does not see damage in the middle of a STEP or PDF file of the right size. It does not compare
 anything with Onshape, or tell you what was never saved. Without the list, it cannot see that a file is missing. In a Fusion
-backup it looks only at the STEP and PDF files, and not at the `.f3d` files.
+backup it looks only at the STEP, PDF, and `.x_t` files, and not at the `.f3d` files.
 
 **Go on in the moved folder.** Choose the new place under **Save into**, and export the same documents again. CAD Lifeboat sees
 that the folder was moved or copied, and goes on with the files in it. Only what is new, changed, or missing is saved. The first folder is

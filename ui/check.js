@@ -11,7 +11,7 @@ let checkAgain = null;
 // The document and tab are only told apart when the file name can be read in one way.
 function checkName(bad) {
   const base = bad.file.split(/[\\/]/).pop();
-  const stem = base.replace(/\.(onshape-bundle|step|pdf)$/i, '');
+  const stem = base.replace(/\.(onshape-bundle|step|pdf|x_t)$/i, '');
   const parts = stem.replace(/ \(\d+\)$/, '').split(' - ');
   // In a document's own folder, the file name leaves the document's name out.
   if (bad.uploaded || stem === base || base !== bad.file || parts.length !== 2) return bad.file;
@@ -44,7 +44,7 @@ function checkWords(result, known) {
     notes.push('Checked against the export’s list of saved files. Files that are not on it are not checked.');
   } else {
     notes.push((list === 'unreadable' ? 'The list of saved files in this folder cannot be read.' : 'This folder has no list of saved files.')
-      + ' So this check looks only at how the .onshape-bundle, STEP, and PDF files are built. It cannot tell whether a file is missing, or has the size it was saved with.');
+      + ' So this check looks only at how the .onshape-bundle, STEP, PDF, and Parasolid files are built. It cannot tell whether a file is missing, or has the size it was saved with.');
   }
   if (result.not_checked) notes.push(plural(result.not_checked, 'other file') + (result.not_checked === 1 ? ' was' : ' were') + ' not checked.');
   if (result.folders_not_opened) notes.push(plural(result.folders_not_opened, 'folder') + ' inside could not be opened.');
@@ -53,9 +53,7 @@ function checkWords(result, known) {
 
   const advice = [];
   let again = false;
-  if (bad.length && listed && moved) {
-    advice.push('To repair it, put the folder back where the export saved it, then check it again. An export into it here would not repair it properly.');
-  } else if (bad.length && listed) {
+  if (bad.length && listed) {
     const replaced = bad.filter(file => file.replaced);
     if (replaced.length) {
       again = !!known;
@@ -88,7 +86,7 @@ function showCheck(folder, result) {
     $(id).hidden = !text;
   }
   for (const bad of result.bad.slice(0, CHECK_LIST_MAX)) {
-    const move = result.list === 'read' && !result.moved && !bad.replaced ? ' (move it first)' : '';
+    const move = result.list === 'read' && !bad.replaced ? ' (move it first)' : '';
     $('c-list').appendChild(resultRow(checkName(bad) + ': ' + CHECK_FAULTS[bad.fault] + move));
   }
   if (result.bad.length > CHECK_LIST_MAX) $('c-list').appendChild(resultRow('And ' + (result.bad.length - CHECK_LIST_MAX) + ' more.'));

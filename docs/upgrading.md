@@ -63,8 +63,8 @@ skipping it. Changed revisions or missing or damaged files may be exported again
 Older records without a host default to `cad.onshape.com`; records without
 file sizes are still read and validated. An unreadable state file produces a
 notice and keeps saved designs, but some items may be saved again under new
-names. Do not move the folder expecting automatic path migration: records
-contain file paths. Upgrading does not resume an export automatically: click
+names. A folder that was moved or copied together with its state file goes on
+from where it was when you export into it at its new place. Upgrading does not resume an export automatically: click
 **Resume** when the app opens.
 
 ## Fusion is a separate update
