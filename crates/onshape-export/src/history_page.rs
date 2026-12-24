@@ -64,9 +64,9 @@ impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Damaged => f.write_str("The saved history is damaged, so it cannot be read."),
-            Self::Unknown => {
-                f.write_str("This file is not a history that this version of CAD Lifeboat can read.")
-            }
+            Self::Unknown => f.write_str(
+                "This file is not a history that this version of CAD Lifeboat can read.",
+            ),
             Self::TooLarge => f.write_str("The saved history is too large for a page."),
             Self::NotWritten(reason) => write!(f, "The page could not be written. {reason}"),
         }
@@ -537,7 +537,10 @@ fn sketch_data<'v>(
     let mut sort = |list: &str, items: &'v [Value]| {
         for (n, item) in items.iter().enumerate() {
             let feature = item["featureId"].as_str();
-            match (feature.filter(|id| sketches.contains(*id)), item.as_object()) {
+            match (
+                feature.filter(|id| sketches.contains(*id)),
+                item.as_object(),
+            ) {
                 (Some(id), Some(fields)) => of.entry(id).or_default().push(fields),
                 _ if nothing(item) => {}
                 _ => left.push((format!("{list} {}", n + 1), item)),
@@ -877,7 +880,11 @@ impl Page {
             text.filter(|text| !text.trim().is_empty())
         };
         let off = feature["suppressed"] == true || feature["parentSuppressed"] == true;
-        self.raw(if off { "<li class=\"off\"><h3>" } else { "<li><h3>" });
+        self.raw(if off {
+            "<li class=\"off\"><h3>"
+        } else {
+            "<li><h3>"
+        });
         match text("name") {
             Some(name) => self.name(name),
             None => self.raw("(no name)"),
@@ -973,7 +980,9 @@ impl Page {
     fn absent(&mut self, trouble: Option<&Trouble>) {
         self.note(match trouble {
             None => "Onshape did not give this part when the history was saved.",
-            Some(Trouble::TooLarge) => "This part is too large for this page. It is in the archive.",
+            Some(Trouble::TooLarge) => {
+                "This part is too large for this page. It is in the archive."
+            }
             Some(_) => "This part of the archive is damaged, so it cannot be shown.",
         });
     }
@@ -1034,8 +1043,16 @@ impl Page {
 
     /// Read as tolerantly as the choices of a configuration are: see `configurations::Choices`.
     fn configuration(&mut self, answer: &Value) {
-        let list = |key: &str| answer[key].as_array().map(Vec::as_slice).unwrap_or_default();
-        let (parameters, current) = (list("configurationParameters"), list("currentConfiguration"));
+        let list = |key: &str| {
+            answer[key]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_default()
+        };
+        let (parameters, current) = (
+            list("configurationParameters"),
+            list("currentConfiguration"),
+        );
         let mut more = Vec::new();
         for (key, value) in answer.as_object().into_iter().flatten() {
             let shown = matches!(
@@ -1246,7 +1263,11 @@ fn html(history: &Path) -> Result<String, Trouble> {
 
     let parts: [(&str, &str, fn(&mut Page, &Value)); 2] = [
         ("variables", "Variables", Page::variables),
-        ("configuration", "Configuration options", Page::configuration),
+        (
+            "configuration",
+            "Configuration options",
+            Page::configuration,
+        ),
     ];
     for (part, title, show) in parts {
         page.raw(&format!("<h2 id=\"{part}\">{title}</h2>\n"));
@@ -1281,9 +1302,8 @@ fn front(page: &mut Page, manifest: &Value, features: &[Value], history: &Path) 
     page.raw("</style>\n</head>\n<body>\n<main>\n<h1>History of ");
     page.name(&tab_name);
     page.raw("</h1>\n<dl>\n");
-    let off = |feature: &&Value| {
-        feature["suppressed"] == true || feature["parentSuppressed"] == true
-    };
+    let off =
+        |feature: &&Value| feature["suppressed"] == true || feature["parentSuppressed"] == true;
     let mut number = count(features.len(), "feature", "features");
     let suppressed = features.iter().filter(off).count();
     if suppressed > 0 {

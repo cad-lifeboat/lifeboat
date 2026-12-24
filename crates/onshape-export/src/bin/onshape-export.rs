@@ -228,8 +228,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" | "--verify"
-            | "--history-pages" | "--only-documents" => {
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify" | "--history-pages"
+            | "--only-documents" => {
                 let value = args
                     .next()
                     .filter(|v| !v.starts_with('-'))

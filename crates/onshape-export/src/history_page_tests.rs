@@ -19,7 +19,10 @@ fn save(dir: &Path, stem: &str, document: &str, parts: &[(&str, Value)]) -> Path
         "document": {"name": document},
         "elements": [{"id": "gear", "name": "Gear", "type": "PARTSTUDIO", "files": files}],
     });
-    let mut entries = vec![("manifest.json".to_owned(), manifest.to_string().into_bytes())];
+    let mut entries = vec![(
+        "manifest.json".to_owned(),
+        manifest.to_string().into_bytes(),
+    )];
     for (part, value) in parts {
         entries.push((place(part), value.to_string().into_bytes()));
     }
@@ -34,7 +37,12 @@ fn simple(dir: &Path, stem: &str) -> PathBuf {
         "featureId": "e", "featureType": "extrude", "name": "Body", "suppressed": false,
         "parameters": [{"parameterId": "depth", "expression": "12.5 mm"}],
     });
-    save(dir, stem, "Doc", &[("features", json!({"features": [feature]}))])
+    save(
+        dir,
+        stem,
+        "Doc",
+        &[("features", json!({"features": [feature]}))],
+    )
 }
 
 /// The page of a history, made now.
@@ -110,7 +118,10 @@ fn full_history(dir: &Path) -> PathBuf {
         "Gear",
         "Box & lid",
         &[
-            ("features", json!({"features": features, "libraryVersion": 42})),
+            (
+                "features",
+                json!({"features": features, "libraryVersion": 42}),
+            ),
             (
                 "sketches",
                 json!({"sketches": [{"featureId": "s", "lines": [{"typeName": "Line"}]}]}),
@@ -149,14 +160,20 @@ fn a_page_shows_the_whole_history() {
     // The sketch, with its lists by kind and what was typed.
     holds(&page, "<p class=\"kind\">Sketch · Not suppressed</p>");
     holds(&page, "<h4><bdi>constraints</bdi></h4>");
-    holds(&page, "<bdi>LENGTH</bdi></th><td>1</td><td><bdi>40 mm</bdi></td>");
+    holds(
+        &page,
+        "<bdi>LENGTH</bdi></th><td>1</td><td><bdi>40 mm</bdi></td>",
+    );
     holds(&page, "<bdi>COINCIDENT</bdi></th><td>2</td><td></td>");
     holds(&page, "<h4><bdi>sketch data › lines</bdi></h4>");
     holds(&page, "<bdi>Line</bdi></th><td>1</td>");
 
     holds(&page, "<h3><bdi>Body</bdi></h3>");
     holds(&page, "<p class=\"kind\">Extrude · Not suppressed</p>");
-    holds(&page, "<bdi>depth</bdi></th><td><bdi>12.5 mm</bdi></td></tr>");
+    holds(
+        &page,
+        "<bdi>depth</bdi></th><td><bdi>12.5 mm</bdi></td></tr>",
+    );
     holds(&page, "<bdi>oppositeDirection</bdi></th><td>yes</td></tr>");
     holds(&page, "<bdi>depth › isInteger</bdi></th><td>no</td></tr>");
     holds(&page, "<p class=\"kind\">Fillet · Not suppressed</p>");
@@ -169,13 +186,25 @@ fn a_page_shows_the_whole_history() {
     holds(&page, "<bdi>holePattern</bdi> (a custom feature)");
     holds(&page, "<b><bdi>pitch</bdi></b>: <bdi>8 mm</bdi>");
     holds(&page, "<p class=\"kind\">Variable · Not suppressed</p>");
-    holds(&page, "<p class=\"kind\"><bdi>futureThing</bdi> · Not suppressed</p>");
+    holds(
+        &page,
+        "<p class=\"kind\"><bdi>futureThing</bdi> · Not suppressed</p>",
+    );
     holds(&page, "<bdi>futureField</bdi></th><td><ul><li><span class=\"key\"><bdi>mode</bdi></span>: <bdi>spiral</bdi>");
     holds(&page, "<bdi>libraryVersion</bdi></th><td>42</td>");
 
-    holds(&page, "<bdi>wall</bdi></th><td><bdi>#t * 2</bdi></td><td><bdi>3 mm</bdi></td></tr>");
-    holds(&page, "<bdi>Size</bdi></th><td>List</td><td><bdi>Small</bdi></td>");
-    holds(&page, "<li><bdi>Large</bdi> <span class=\"note\">(<bdi>l</bdi>)</span></li>");
+    holds(
+        &page,
+        "<bdi>wall</bdi></th><td><bdi>#t * 2</bdi></td><td><bdi>3 mm</bdi></td></tr>",
+    );
+    holds(
+        &page,
+        "<bdi>Size</bdi></th><td>List</td><td><bdi>Small</bdi></td>",
+    );
+    holds(
+        &page,
+        "<li><bdi>Large</bdi> <span class=\"note\">(<bdi>l</bdi>)</span></li>",
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -202,9 +231,15 @@ fn names_and_values_are_only_ever_text() {
         "a",
         hostile,
         &[
-            ("features", json!({"features": [feature, sketch], hostile: hostile})),
+            (
+                "features",
+                json!({"features": [feature, sketch], hostile: hostile}),
+            ),
             ("sketches", json!({hostile: hostile})),
-            ("variables", json!([{"variables": [variable], hostile: hostile}])),
+            (
+                "variables",
+                json!([{"variables": [variable], hostile: hostile}]),
+            ),
             (
                 "configuration",
                 json!({"configurationParameters": [option], hostile: hostile}),
@@ -220,7 +255,10 @@ fn names_and_values_are_only_ever_text() {
     assert_eq!(page.matches("<a href=\"#").count(), 3);
     holds(&page, "<td><bdi>javascript:alert(1)</bdi></td>");
     holds(&page, "&lt;script&gt;alert(1)&lt;/script&gt;");
-    assert_eq!(page.matches("<bdi>").count(), page.matches("</bdi>").count());
+    assert_eq!(
+        page.matches("<bdi>").count(),
+        page.matches("</bdi>").count()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -264,14 +302,20 @@ fn absent_parts_are_named_and_damaged_histories_give_one_reason() {
         &dir,
         "part",
         "Doc",
-        &[("features", json!({"features": []})), ("variables", json!("odd-variables"))],
+        &[
+            ("features", json!({"features": []})),
+            ("variables", json!("odd-variables")),
+        ],
     );
     let mut bytes = std::fs::read(&odd).unwrap();
     let at = bytes.windows(13).position(|text| text == b"odd-variables");
     bytes[at.unwrap()] = b'O';
     std::fs::write(&odd, bytes).unwrap();
     let page = page_of(&odd);
-    holds(&page, "This part of the archive is damaged, so it cannot be shown.");
+    holds(
+        &page,
+        "This part of the archive is damaged, so it cannot be shown.",
+    );
     holds(&page, "This Part Studio has no features.");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -285,7 +329,12 @@ fn a_history_of_2000_features_has_them_all() {
                 "parameters": [{"parameterId": "depth", "expression": format!("{n} mm")}]})
         })
         .collect();
-    let history = save(&dir, "a", "Doc", &[("features", json!({"features": features}))]);
+    let history = save(
+        &dir,
+        "a",
+        "Doc",
+        &[("features", json!({"features": features}))],
+    );
     let page = page_of(&history);
     assert_eq!(page.matches("<li><h3>").count(), 2000);
     holds(&page, "<bdi>2000 features</bdi>");
@@ -311,7 +360,12 @@ fn nesting_and_size_have_an_end() {
 
     // Small in the archive, and huge in memory.
     let many = vec![json!({}); 700_000];
-    let history = save(&dir, "wide", "Doc", &[("features", json!({"features": many}))]);
+    let history = save(
+        &dir,
+        "wide",
+        "Doc",
+        &[("features", json!({"features": many}))],
+    );
     assert_eq!(make(&history, NOBODY), Err(Trouble::TooLarge));
 
     // Values, features, and pages that are longer than their places.
@@ -320,7 +374,12 @@ fn nesting_and_size_have_an_end() {
         .map(|n| json!({"parameterId": format!("p{n}"), "expression": long}))
         .collect();
     let features = vec![json!({"featureType": "extrude", "parameters": set}); 70];
-    let history = save(&dir, "long", "Doc", &[("features", json!({"features": features}))]);
+    let history = save(
+        &dir,
+        "long",
+        "Doc",
+        &[("features", json!({"features": features}))],
+    );
     let page = page_of(&history);
     holds(&page, "… (cut here; it has 2001 characters)");
     holds(&page, "more, only in the archive</td></tr>");
@@ -458,7 +517,10 @@ fn the_end_of_an_export_makes_what_is_missing_and_goes_on_after_a_failure() {
     assert!(!beside(&upload).exists());
     assert!(!beside(&elsewhere).exists());
     assert_eq!(failed, [(bad, "no history page: damaged")]);
-    assert_eq!(steps.borrow().last().unwrap(), "Writing pages to read 2 histories…");
+    assert_eq!(
+        steps.borrow().last().unwrap(),
+        "Writing pages to read 2 histories…"
+    );
 
     let quiet = |_: Event| {};
     let mut log = run_log::RunLog::open(&out, &quiet);
@@ -500,9 +562,8 @@ fn an_export_into_folders_makes_the_pages_and_the_overview_links_to_them() {
     // The pages are neither checked nor missed, and the links hold in a moved folder.
     let moved = dir.join("moved");
     std::fs::rename(&out, &moved).unwrap();
-    let check = |state: &str| {
-        check_folder(&moved, state, &AtomicBool::new(false), &mut |_, _| {}).unwrap()
-    };
+    let check =
+        |state: &str| check_folder(&moved, state, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
     let found = check("state.json");
     assert!(found.bad.is_empty(), "{:?}", found.bad);
     let without_a_list = check("absent.json").not_checked;
