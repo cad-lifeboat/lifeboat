@@ -2272,7 +2272,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
   const days = { low_hours: 270, high_hours: 290, mostly_waiting: true, rough: false };
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
   assert.equal(text('r-headline'), 'Saving the histories meanwhile');
-  assert.match(text('r-why'), /Onshape lets us save about 90 shapes a day, so this will take about 13 days, until around \w+ \d+\.$/);
+  assert.match(text('r-why'), /Onshape lets us save about 90 shapes a day, so this will take about 13 days, until around \w+ \d+\. Histories don’t count toward that\.$/);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
   assert.equal(text('r-why').match(/about 90 shapes a day/g).length, 1);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
