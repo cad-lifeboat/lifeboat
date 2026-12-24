@@ -1,1 +1,0 @@
-- **Check a saved backup**: on the Onshape page, choose a backup folder, and CAD Lifeboat checks every saved file on your computer, with no sign-in and without changing anything. It names what is missing or damaged, and can export into that folder again when it knows what you last exported there.

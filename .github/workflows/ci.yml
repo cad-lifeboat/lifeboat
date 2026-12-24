@@ -57,6 +57,10 @@ jobs:
       - name: Rust tests
         shell: bash
         timeout-minutes: 30
+        env:
+          # The tests write many small files. On Windows the usual folder for them is on the slow system drive.
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           leave_out=()
           if [ "$RUNNER_OS" = Windows ]; then

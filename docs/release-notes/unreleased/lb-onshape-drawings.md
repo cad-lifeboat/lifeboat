@@ -1,1 +1,0 @@
-- **Onshape drawings are saved as PDF.** Exporting a document now also saves its drawings, which come last; a link to one drawing tab saves only that drawing. Each drawing costs several requests of your daily allowance. Turn it off with "Also save drawings" in the app or `--no-drawings` in the command. `--verify` checks the PDFs too.
