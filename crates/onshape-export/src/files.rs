@@ -3,7 +3,7 @@ use super::*;
 
 /// The file's own name as a safe stem and extension. The extension is kept apart so that
 /// shortening a long name or numbering a duplicate never changes the file type.
-fn file_name(name: &str) -> (String, Option<String>) {
+pub(crate) fn file_name(name: &str) -> (String, Option<String>) {
     if let Some((stem, extension)) = split_extension(name.trim()) {
         return (bundle::safe_name(stem), Some(extension.to_owned()));
     }
@@ -16,7 +16,7 @@ fn file_name(name: &str) -> (String, Option<String>) {
     }
 }
 /// The same for a file of a workspace beside the default one: the name of the workspace is added.
-fn file_name_in(workspace: &str, name: &str) -> (String, Option<String>) {
+pub(crate) fn file_name_in(workspace: &str, name: &str) -> (String, Option<String>) {
     let (stem, extension) = file_name(name);
     let label = bundle::workspace_label(workspace);
     let stem = bundle::joined_name([stem.as_str(), label.as_str()]);

@@ -1,5 +1,13 @@
 use super::*;
-#[derive(Serialize, Deserialize)]
+/// What a tab was when its file was saved: see the module `unchanged`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SavedTab {
+    /// The revision of the tab itself, not that of its document.
+    pub revision: String,
+    /// Its name in Onshape.
+    pub name: String,
+}
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Record {
     pub document: String,
     pub element: String,
@@ -14,6 +22,9 @@ pub(crate) struct Record {
     /// The id of the workspace the file is named after, when that is not the default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Only for an uploaded file or a Feature Studio. Older versions of the app ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<SavedTab>,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -21,7 +32,7 @@ fn default_host() -> String {
 fn is_default_host(host: &String) -> bool {
     host == "cad.onshape.com"
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct HostedRecord {
     #[serde(default = "default_host", skip_serializing_if = "is_default_host")]
     pub host: String,
@@ -148,6 +159,8 @@ pub(crate) struct State {
     pub(crate) notice: Option<&'static str>,
     sizes: std::collections::HashMap<PathBuf, u64>,
     by_key: std::collections::HashMap<[String; 4], Vec<usize>>,
+    /// The records with a [`SavedTab`]: host, document, tab, and the revision of the tab itself.
+    by_tab: std::collections::HashMap<[String; 4], Vec<usize>>,
 }
 impl std::ops::Deref for State {
     type Target = Vec<HostedRecord>;
@@ -187,6 +200,42 @@ impl State {
             ])
             .or_default()
             .push(self.records.len());
+        if let Some(tab) = &record.tab {
+            self.index_tab(record, tab, self.records.len());
+        }
+    }
+    fn index_tab(&mut self, record: &HostedRecord, tab: &SavedTab, index: usize) {
+        let key = [
+            record.host.clone(),
+            record.document.clone(),
+            record.element.clone(),
+            tab.revision.clone(),
+        ];
+        self.by_tab.entry(key).or_default().push(index);
+    }
+    /// The saved files of this revision of the tab itself, whatever the revision of the document
+    /// was. Only those that are still there with their size, with that size, the oldest first.
+    pub(crate) fn of_tab(
+        &self,
+        host: &str,
+        d: &str,
+        e: &str,
+        revision: &str,
+    ) -> Vec<(&HostedRecord, u64)> {
+        self.by_tab
+            .get(&[host, d, e, revision].map(str::to_owned))
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.records[index])
+            .filter_map(|record| Some((record, self.size(&record.path)?)))
+            .filter(|(record, size)| valid_record(record, Some(*size)))
+            .collect()
+    }
+    /// Notes what the tab of a record was when its file was saved.
+    pub(crate) fn note_tab(&mut self, index: usize, tab: SavedTab) {
+        let record = self.records[index].clone();
+        self.index_tab(&record, &tab, index);
+        self.records[index].record.tab = Some(tab);
     }
 
     /// For tests only: changing a record's document, tab, or version would leave `by_key` wrong.
@@ -230,6 +279,7 @@ impl State {
         }
         let records = std::mem::take(&mut self.records);
         self.by_key.clear();
+        self.by_tab.clear();
         for record in records {
             if paths.contains(&record.path) {
                 self.sizes.remove(&record.path);
@@ -345,6 +395,13 @@ fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether this end of a file name is only the number that a further file of that name gets.
+pub(crate) fn is_number(end: &str) -> bool {
+    end.strip_prefix(" (")
+        .and_then(|end| end.strip_suffix(')'))
+        .is_some_and(|number| number.parse::<usize>().is_ok())
+}
+
 /// Move a saved pair without downloading or rewriting its payload. Persist the complete
 /// destination state first so a stopped run can finish either half of the pair.
 pub(crate) fn rename_saved(
@@ -370,13 +427,7 @@ pub(crate) fn rename_saved(
         .and_then(|s| s.to_str())
         .unwrap_or("");
     // Keep collision suffixes stable across runs.
-    if old_stem == stem
-        || old_stem.strip_prefix(stem).is_some_and(|s| {
-            s.strip_prefix(" (")
-                .and_then(|s| s.strip_suffix(')'))
-                .is_some_and(|s| s.parse::<usize>().is_ok())
-        })
-    {
+    if old_stem == stem || old_stem.strip_prefix(stem).is_some_and(is_number) {
         return Ok(false);
     }
     // Without a progress file there is no journal to make the move safe; keep the old name.
@@ -680,6 +731,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
                     step_path: None,
                     uploaded: false,
                     workspace,
+                    tab: None,
                 },
             });
         }
@@ -711,6 +763,7 @@ mod unit_tests {
                 step_path: None,
                 uploaded: false,
                 workspace: None,
+                tab: None,
             },
         }
     }
@@ -796,6 +849,45 @@ mod unit_tests {
         assert!(json[1].get("file_size").is_none());
         assert_eq!(json[2]["file_size"], 99);
         assert_eq!(state.size(&file), Some(5));
+    }
+
+    #[test]
+    fn files_are_found_by_the_revision_of_their_tab() {
+        let dir = tmp_dir("of-tab");
+        let paths = ["a.txt", "b.txt"].map(|name| dir.join(name));
+        let tab = SavedTab {
+            revision: "r".into(),
+            name: "notes.txt".into(),
+        };
+        let mut state = State::default();
+        for path in &paths {
+            std::fs::write(path, b"abc").unwrap();
+            let mut row = record(path);
+            row.uploaded = true;
+            state.push(row);
+        }
+        let found = |state: &State| -> Vec<PathBuf> {
+            let rows = state.of_tab("cad.onshape.com", "d", "e", "r");
+            rows.iter().map(|(row, _)| row.path.clone()).collect()
+        };
+        assert!(found(&state).is_empty());
+        state.note_tab(0, tab.clone());
+        state.note_tab(1, tab.clone());
+        assert_eq!(found(&state), paths);
+        // The same after the list was written and read again.
+        let progress = dir.join("progress.json");
+        store(Some(&progress), &state).unwrap();
+        let mut state = load(Some(&progress)).unwrap();
+        assert_eq!(state[1].tab.as_ref(), Some(&tab));
+        assert_eq!(found(&state), paths);
+        // The places of the records change when one is taken out.
+        state.take_out(&HashSet::from([paths[0].clone()]));
+        assert_eq!(found(&state), paths[1..]);
+        // Another size: not the file that was saved.
+        std::fs::write(&paths[1], b"abcd").unwrap();
+        assert!(found(&state).is_empty());
+        assert!(state.of_tab("cad.onshape.com", "d", "e", "x").is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1123,6 +1215,7 @@ mod rename_tests {
                 step_path: None,
                 uploaded: false,
                 workspace: None,
+                tab: None,
             },
         });
         store(Some(&progress), &state).unwrap();

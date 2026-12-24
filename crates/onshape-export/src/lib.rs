@@ -53,6 +53,7 @@ mod resume;
 mod test_support;
 mod time;
 mod translation;
+mod unchanged;
 mod verify;
 pub use account_check::{check_account, check_account_with_transport};
 use beside::Beside;
@@ -1142,21 +1143,22 @@ fn export_source(
                 if let Some(document) = edited.take() {
                     match list_elements(&mut f, &document.link, &document.mid) {
                         Ok(tabs) => {
+                            let seen = document_info::Seen {
+                                link: &document.link,
+                                mid: &document.mid,
+                                name: &document.name,
+                                workspace: document.workspace.as_deref(),
+                                tabs: &tabs,
+                            };
+                            if unchanged::carry_over(&mut state, &layout, &seen) {
+                                resume::store(opts.state_file.as_deref(), &state)?;
+                            }
                             let local = document_info::Local {
                                 state: &state,
                                 shapes: &shapes,
                                 empties: &empties,
                             };
-                            about.add_tabs(
-                                &local,
-                                &document_info::Seen {
-                                    link: &document.link,
-                                    mid: &document.mid,
-                                    name: &document.name,
-                                    workspace: document.workspace.as_deref(),
-                                    tabs: &tabs,
-                                },
-                            );
+                            about.add_tabs(&local, &seen);
                             page.borrow_mut().listed(&document, &tabs, opts);
                             found.add(&document, tabs, opts, events, &mut summary.not_saved)
                         }
@@ -1380,17 +1382,20 @@ fn export_source(
                                 refused_documents.clear();
                             }
                             revisions.insert(document_key(&link), (mid.clone(), waits));
-                            let local = document_info::Local {
-                                state: &state,
-                                shapes: &shapes,
-                                empties: &empties,
-                            };
                             let seen = document_info::Seen {
                                 link: &link,
                                 mid: &mid,
                                 name: &name,
                                 workspace: workspace.as_deref(),
                                 tabs: &tabs,
+                            };
+                            if unchanged::carry_over(&mut state, &layout, &seen) {
+                                resume::store(opts.state_file.as_deref(), &state)?;
+                            }
+                            let local = document_info::Local {
+                                state: &state,
+                                shapes: &shapes,
+                                empties: &empties,
                             };
                             let listed = about.look(&mut f, &mut layout, &local, &seen, answer)?;
                             versions.listed(&link, listed);
@@ -1950,6 +1955,9 @@ fn export_source(
                 // looks. A version or a microversion never changes.
                 let first_drawing =
                     drawing::is_drawing(&tab) && drawings_begun.insert(document_key(&link));
+                let mut list_first = false;
+                // The row of now of the one tab that a link names.
+                let mut fresh = None;
                 if let Some((current, waits)) = revisions.get_mut(&document_key(&link)) {
                     if (*waits != f.waits || first_drawing) && link.kind == "w" {
                         let now = f.waits;
@@ -1957,6 +1965,20 @@ fn export_source(
                             Ok(revision) => {
                                 if *current != revision {
                                     edited = look_again(&link, &name, workspace, &revision);
+                                    let kind = tab["elementType"].as_str().unwrap_or("");
+                                    list_first = unchanged::own_content(kind);
+                                }
+                                if list_first && edited.is_none() {
+                                    match list_elements(&mut f, &link, &revision) {
+                                        Ok((tabs, _)) => fresh = tabs.into_iter().next(),
+                                        Err(e) if fetch::ends_run(&e) => return Err(e),
+                                        // The item itself gives the reason.
+                                        Err(_) => f.check()?,
+                                    }
+                                    if let Some(row) = &mut fresh {
+                                        row["listedAt"] = json!(revision);
+                                    }
+                                    list_first = fresh.is_some();
                                 }
                                 (*current, *waits) = (revision, now);
                             }
@@ -1966,6 +1988,28 @@ fn export_source(
                         }
                     }
                     mid.clone_from(current);
+                }
+                // The edit may have been elsewhere in the document: the new list of tabs tells
+                // whether this one has to be fetched at all.
+                if list_first {
+                    done -= 1;
+                    let queue = if studios::is_studio(&tab) {
+                        &mut found.studios
+                    } else {
+                        &mut found.models
+                    };
+                    let document = Document {
+                        workspace: workspace.map(str::to_owned),
+                        link,
+                        mid: listed_mid,
+                        name,
+                    };
+                    let tab = fresh.unwrap_or(tab);
+                    queue.push_front(Item { document, tab });
+                    continue;
+                }
+                if unchanged::carry_tab(&mut state, &link, &mid, workspace, &tab) {
+                    resume::store(opts.state_file.as_deref(), &state)?;
                 }
                 page.borrow_mut().trying(&link, eid, &mid);
                 let saved_before = f.with_disk(|| {
@@ -2248,7 +2292,8 @@ fn export_source(
                             continue;
                         }
                     };
-                    if opts.save_step {
+                    // An uploaded file or a studio stands alone: nothing of it is written here.
+                    if opts.save_step && !uploaded {
                         let restored = loop {
                             // None: the file was removed in this moment. The check at the end finds
                             // that.
@@ -2338,6 +2383,7 @@ fn export_source(
                             microversion: mid.clone(),
                             uploaded,
                             workspace: workspace.map(|_| link.workspace_or_version_id.clone()),
+                            tab: unchanged::saved_tab(&tab, &mid),
                         });
                         let single = match &place {
                             Err(e) => Some(Err(e.clone())),
@@ -2522,6 +2568,7 @@ fn export_source(
                                         uploaded,
                                         workspace: workspace
                                             .map(|_| link.workspace_or_version_id.clone()),
+                                        tab: unchanged::saved_tab(&tab, &mid),
                                     },
                                 },
                                 file_size,
@@ -3135,6 +3182,7 @@ impl Found {
                 ]
             });
             if !self.seen.insert(by_link) {
+                self.listed_again(document, tab);
                 continue;
             }
             // The revision of the tab in this row is that of this document revision only.
@@ -3155,6 +3203,30 @@ impl Found {
             if self.left_out.insert(key) {
                 *not_saved.entry(files::tab_type(&tab)).or_default() += 1;
             }
+        }
+    }
+    /// A tab that is known was listed again after an edit. An uploaded file or a Feature Studio that
+    /// still waits for its turn is saved as it is now, so its name and revision are those of now.
+    /// The other kinds keep the row they were found with.
+    fn listed_again(&mut self, document: &Document, mut tab: Value) {
+        if !unchanged::own_content(tab["elementType"].as_str().unwrap_or("")) {
+            return;
+        }
+        let link = &document.link;
+        let waiting = self
+            .models
+            .iter_mut()
+            .chain(&mut self.studios)
+            .find(|item| {
+                let other = &item.document.link;
+                item.tab["id"] == tab["id"]
+                    && other.document_id == link.document_id
+                    && other.workspace_or_version_id == link.workspace_or_version_id
+                    && other.host == link.host
+            });
+        if let Some(item) = waiting {
+            tab["listedAt"] = json!(document.mid);
+            item.tab = tab;
         }
     }
     fn queue(&mut self, item: Item) {
@@ -3948,6 +4020,8 @@ mod shapes_tests;
 mod studios_tests;
 #[cfg(test)]
 mod unattended_tests;
+#[cfg(test)]
+mod unchanged_tests;
 
 #[cfg(test)]
 mod failure_summary_tests {

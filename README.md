@@ -138,8 +138,11 @@ are not sure you may keep copies. If your company or school signs in at its own 
   What was saved is kept and counted, and **Resume** tries the folders again.
 - When you edit a document while one of its tabs is being saved, that tab is saved once more. If it changed again, it is
   listed as failed.
-- When a document changed, the next export saves all its tabs again, uploaded files too, also when only one tab was edited.
-  The earlier files are kept, and the new ones get a number, so a document with large files takes more room each time.
+- When a document changed, the next export saves its Part Studios, assemblies, drawings, and Variable Studios again, also when
+  only one tab was edited: they can change through other tabs. An uploaded file or a Feature Studio is saved again only when it
+  was itself edited or renamed. The earlier files are kept, and the new ones get a number.
+- The first export after an update from an older version may save the uploaded files and Feature Studios of a changed document
+  once more, because the older version did not note which of them changed.
 - Each document's Part Studios, assemblies, and uploaded files are saved before the next document is looked at.
   Until all documents were looked at, the number of items is not known, and CAD Lifeboat shows only how many are done.
 - Drawings are exported last. Each one costs several requests of the daily allowance.
