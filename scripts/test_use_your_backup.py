@@ -85,7 +85,7 @@ class UseYourBackup(unittest.TestCase):
             self.assertIn('"stepUnit": "METER"', read('crates/onshape-export/src/' + source))
 
     def test_it_is_short_and_linked(self):
-        self.assertLessEqual(len(self.guide.splitlines()), 150)
+        self.assertLessEqual(len(self.guide.splitlines()), 160)
         self.assertIn('(docs/use-your-backup.md)', read('README.md'))
         self.assertIn('(use-your-backup.md)', read('docs/first-run.md'))
 

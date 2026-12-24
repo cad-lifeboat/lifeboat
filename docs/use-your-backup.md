@@ -3,7 +3,11 @@
 This page is for the day you need your saved designs. You do not need CAD Lifeboat to open the files, and no
 Onshape account. Only Fusion's own files (`.f3d`, `.f3z`) need Fusion, and you must be signed in to it.
 
-[Start with index.html](#start-with-indexhtml) · [What the files are](#what-the-files-are) · [I want to…](#i-want-to) · [Copy it to a second place](#copy-it-to-a-second-place) · [What a backup does not have](#what-a-backup-does-not-have)
+- [Start with index.html](#start-with-indexhtml)
+- [What the files are](#what-the-files-are)
+- [I want to…](#i-want-to)
+- [Copy it to a second place](#copy-it-to-a-second-place)
+- [What a backup does not have](#what-a-backup-does-not-have)
 
 ## Start with index.html
 
