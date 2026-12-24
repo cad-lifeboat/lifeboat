@@ -178,7 +178,28 @@ impl Exporter for Library {
         options.live_interval = self.pace.clone();
         let _awake = unattended::Awake::new();
         let started = Instant::now();
+        let disk_told = std::cell::Cell::new(false);
+        let begun = std::cell::Cell::new(false);
         let forward = |event: onshape_export::Event| {
+            if let onshape_export::Event::Overview(view) = &event {
+                let kind = view.wait.as_ref().map(|wait| wait.kind.as_str());
+                let message = kind.and_then(disk_message);
+                // Once each time, also when a disk that was away comes back full.
+                if let Some((title, body)) = message.filter(|_| !disk_told.get()) {
+                    notify(&self.app, title, body);
+                }
+                disk_told.set(message.is_some());
+                // Only the window's own export goes on after a restart.
+                if self.pace.is_some()
+                    && !begun.get()
+                    && request.output_dir.join(STATE_FILE).is_file()
+                {
+                    begun.set(true);
+                    if let Ok(dir) = self.app.path().app_data_dir() {
+                        unattended::begun(&dir);
+                    }
+                }
+            }
             // Nobody is there to sign in: end, and ask the person to come.
             if matches!(event, onshape_export::Event::SignInNeeded) {
                 if let Some(signed_out) = &self.quiet {
@@ -220,6 +241,26 @@ impl Exporter for Library {
             );
         }
         summary_outcome(&summary)
+    }
+}
+
+/// What a person can do when the export waits for its output folder: title and text of a
+/// notification. None for every other wait.
+fn disk_message(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "disk_gone" => Some((
+            "Connect your backup disk again",
+            "CAD Lifeboat cannot find the backup folder. The export waits, and goes on by itself when the disk is back.",
+        )),
+        "disk_full" => Some((
+            "Your backup disk is full",
+            "Free some space on it. The export waits, and then goes on by itself.",
+        )),
+        "disk_unwritable" => Some((
+            "Your backup folder takes no files",
+            "Check that the disk is not locked. The export waits, and then goes on by itself.",
+        )),
+        _ => None,
     }
 }
 
@@ -455,7 +496,7 @@ pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Opt
     if state.running.lock().unwrap().is_some() {
         return None;
     }
-    unattended::unfinished(&app.path().app_data_dir().ok()?)
+    unattended::to_go_on(&app.path().app_data_dir().ok()?, STATE_FILE)
 }
 
 /// The person does not want the unfinished export to go on: not now, and not at the next login.
@@ -1110,6 +1151,17 @@ mod tests {
         ];
         for (app, job, secs) in cases {
             assert_eq!(min_interval(app || job), Duration::from_secs(secs));
+        }
+    }
+
+    #[test]
+    fn a_wait_for_the_disk_has_a_notification_and_no_other_wait_has() {
+        for kind in ["disk_gone", "disk_full", "disk_unwritable"] {
+            let (title, body) = disk_message(kind).unwrap();
+            assert!(!title.is_empty() && body.contains("by itself"), "{kind}");
+        }
+        for kind in ["onshape", "network", "list", "refused", "held", ""] {
+            assert!(disk_message(kind).is_none(), "{kind}");
         }
     }
 

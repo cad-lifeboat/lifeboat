@@ -179,6 +179,12 @@ document list, and refusals do not end the export:
   less time. When nothing else is left, the export waits. When Onshape also refuses to say who is signed in, everything
   waits.
 - No connection, or Onshape not available: tried again every minute for an hour, then every 20 minutes.
+- The disk is full, the output folder is gone, or nothing can be written into it: the export says so and waits. It asks
+  nothing of Onshape meanwhile, and looks after 10 seconds, then less often, and at last once a minute. Free about 512 MB
+  (more when a very large file did not fit), or connect the disk again. The interrupted item is then saved once more, and
+  the export goes on. The folder must be the same one, with the progress of this run in it: an empty folder at that place,
+  such as a mount point without its disk, stays empty, and the folder is never made again. When the disk fails again
+  before one more file is saved, the next wait is longer: at least 1, 10, and then 30 minutes.
 - Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
   refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,
   each further one gets one more try after an hour.
@@ -186,8 +192,7 @@ document list, and refusals do not end the export:
 These still end it:
 
 - You stop it (Ctrl-C, or Stop in the app).
-- The disk is full, the output folder is gone, or nothing can be written into it. Free space, reconnect the disk, fix
-  the folder's permissions, or choose another folder, then run it again.
+- The disk is full or takes no files when a new export starts, before anything is saved.
 - The browser window cannot be opened, or opened again, for an hour. Check that Chrome, Edge, or Chromium starts.
 - No Chrome, Edge, or Chromium is found.
 - `--all` finds more than 2000 folders or more than 32 levels of them. Export with links then.
@@ -289,7 +294,7 @@ finished summary (or the requested help or version).
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
 | `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer) |
 
-`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
+`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full` (not with `--wait-for-allowance`, which waits for space), `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `empty_tabs` counts the tabs with nothing in them. They are not failures, and no file is missing for them. A STEP file that comes back without any shape is not kept. An assembly with nothing in it is not counted in `saved` or `skipped`. A Part Studio with no parts and no features is counted here in the run that saves its history, and in `skipped` in later runs. When unsure, the command saves what it got.
 

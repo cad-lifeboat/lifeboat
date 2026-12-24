@@ -103,7 +103,8 @@ pub enum Event {
     },
     SignInNeeded,
     /// Internal, never sent to the caller of an export; it ends up in the overview.
-    /// What the export waits for: `onshape`, `network`, `sign_in`, or empty when the wait is over.
+    /// What the export waits for: `onshape`, `network`, `sign_in`, a kind of [`overview::Wait`], or
+    /// empty when the wait is over.
     Waiting {
         cause: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
