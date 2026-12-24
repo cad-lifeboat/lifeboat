@@ -98,9 +98,11 @@ The file is rewritten whole by writing a temporary file and renaming it over the
 
 ## Files that did not change
 
-<!-- Code: `carry_over`, `learn`, `own_content` (unchanged.rs); `State::of_tab` (resume.rs); `saved_before` (named_versions.rs) -->
+<!-- Code: `carry_over`, `carry_tab`, `learn`, `own_content` (unchanged.rs); `State::of_tab` (resume.rs); `saved_before` (named_versions.rs) -->
 
 Each edit gives the whole document a new version id, but each tab also has a revision of its own. When a document is listed, every uploaded file and Feature Studio is looked up by that revision. When it and the name are those in `tab`, and the file is there with its `file_size`, the tab gets one more record with the new `microversion` and the same `path`. Nothing is fetched, and the tab counts as unchanged. Several records can therefore name one file. It is checked and shown once.
+
+The same lookup is made again when the turn of a tab comes, because another workspace can have saved the same content since then. When a document turns out to have been edited during the export, its tabs are listed again before the next uploaded file or Feature Studio is fetched.
 
 - This is never done for a Part Studio, an assembly, or a drawing, since these can change through another tab. It is not done for a Variable Studio either: nothing shows that its variables cannot depend on another tab.
 - A file named after a workspace beside the default one stands for that workspace only. A file with a plain name can stand for all workspaces.

@@ -1,6 +1,6 @@
 //! A document changed, but not each of its uploaded files and Feature Studios: only what is new is
 //! asked for and written.
-use super::waiting_tests::{answer, id, write_download, TestClock};
+use super::waiting_tests::{answer, id, limit, write_download, TestClock};
 use super::*;
 use crate::test_support::tmp_dir;
 
@@ -22,6 +22,11 @@ struct Account {
     edits: usize,
     /// The export is stopped when this many files were downloaded.
     stop: Option<(usize, Arc<AtomicBool>)>,
+    /// Tabs that the person edits right after the first file of a run was downloaded and found
+    /// current. Before that Onshape asks for a break of two hours. True: it did.
+    late: Option<(bool, Vec<&'static str>)>,
+    /// The same break before a list of tabs, and right after that list the Part Studio is edited.
+    late_list: Option<bool>,
 }
 
 fn tab(id: &str, name: &str, kind: &str) -> Value {
@@ -55,6 +60,8 @@ impl Account {
             asked: Vec::new(),
             edits: 0,
             stop: None,
+            late: None,
+            late_list: None,
         }
     }
     fn tab_mut(&mut self, place: usize, id: &str) -> &mut Value {
@@ -117,6 +124,37 @@ impl Transport for Account {
         _: bool,
     ) -> Result<Response, String> {
         self.asked.push(path.to_owned());
+        if path.ends_with("/currentmicroversion") && self.count("/blobelements/") > 0 {
+            match self.late.take() {
+                Some((false, tabs)) => {
+                    self.late = Some((true, tabs));
+                    return limit(7200).unwrap();
+                }
+                Some((true, tabs)) => {
+                    let before = self.place(path).mid.clone();
+                    for tab in tabs {
+                        self.edit(0, tab);
+                    }
+                    let text = json!({"microversion": before}).to_string();
+                    return answer(200, text, None).unwrap();
+                }
+                None => {}
+            }
+        }
+        if path.ends_with("/elements") {
+            match self.late_list.take() {
+                Some(false) => {
+                    self.late_list = Some(true);
+                    return limit(7200).unwrap();
+                }
+                Some(true) => {
+                    let before = json!(self.place(path).tabs).to_string();
+                    self.edit(0, "gear");
+                    return answer(200, before, None).unwrap();
+                }
+                None => {}
+            }
+        }
         if path.starts_with("/blobelements/") {
             if let Some((files, cancel)) = &self.stop {
                 if self.count("/blobelements/") > *files {
@@ -282,6 +320,73 @@ fn an_edited_file_is_saved_beside_the_earlier_one() {
 }
 
 #[test]
+fn an_edit_during_the_run_fetches_only_what_it_changed() {
+    let dir = tmp_dir("unchanged-late");
+    let mut account = Account::new(3);
+    run(&dir, &mut account);
+    account.edit(0, "f0");
+    account.late = Some((false, vec!["gear", "f2"]));
+    run(&dir, &mut account);
+    assert!(account.late.is_none());
+    // `f1` was next after the wait, and the document had another revision then.
+    assert_eq!(account.fetched(), (2, 0));
+    let saved = files(&dir);
+    assert_eq!(saved["f0 (2).txt"], "content of f0-001\n");
+    assert_eq!(saved["f2 (2).txt"], "content of f2-003\n");
+    assert_eq!(saved.len(), 6, "{saved:?}");
+    // `f2` was listed before its edit. What is noted is the revision that was saved.
+    let rows = rows(&dir);
+    let newest = rows.iter().rfind(|row| row["element"] == "f2").unwrap();
+    assert_eq!(newest["microversion"], "m-003");
+    assert_eq!(newest["tab"]["revision"], "f2-003");
+    account.edit(0, "gear");
+    run(&dir, &mut account);
+    assert_eq!(account.fetched(), (0, 0));
+    assert_eq!(files(&dir), saved);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_link_to_one_file_does_not_fetch_it_after_an_edit_elsewhere() {
+    let dir = tmp_dir("unchanged-link");
+    let mut opts = Options::new(dir.join("profile"), dir.join("out"));
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("out/state.json"));
+    opts.wait_for_allowance = true;
+    let link = format!(
+        "https://cad.onshape.com/documents/{}/w/{}/e/{}",
+        id(1),
+        id(2),
+        id(9)
+    );
+    let mut account = Account::new(2);
+    // A link needs an id of Onshape's kind.
+    let linked = tab(&id(9), "one.txt", "BLOB");
+    account.places[0].tabs.push(linked);
+    for (late, outcome) in [(None, (1, 0, 0)), (Some(false), (0, 1, 0))] {
+        account.late_list = late;
+        account.asked.clear();
+        let summary = export_with_transport(
+            std::slice::from_ref(&link),
+            &opts,
+            &|_| {},
+            Arc::default(),
+            &mut account,
+            &TestClock::new(),
+        )
+        .unwrap();
+        let counts = (summary.saved, summary.skipped, summary.failed);
+        assert_eq!(counts, outcome);
+        assert_eq!(account.fetched(), (outcome.0, 0));
+        assert!(account.late_list.is_none());
+    }
+    assert_eq!(files(&dir).into_keys().collect::<Vec<_>>(), ["one.txt"]);
+    let rows = rows(&dir);
+    assert_eq!(rows.last().unwrap()["microversion"], "m-001");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_renamed_file_is_saved_under_its_new_name() {
     let dir = tmp_dir("unchanged-renamed");
     let mut account = Account::new(2);
@@ -340,7 +445,10 @@ fn without_a_revision_of_the_tab_the_document_decides() {
     row["listedAt"] = json!("before");
     assert!(unchanged::saved_tab(&row, "now").is_none());
     let saved = unchanged::saved_tab(&row, "before").unwrap();
-    assert_eq!((saved.revision.as_str(), &*saved.name), ("f0-000", "f0.txt"));
+    assert_eq!(
+        (saved.revision.as_str(), &*saved.name),
+        ("f0-000", "f0.txt")
+    );
     // Other kinds of tabs can change through other tabs.
     for kind in ["PARTSTUDIO", "ASSEMBLY", "DRAWING", "VARIABLESTUDIO"] {
         row["elementType"] = json!(kind);
@@ -356,8 +464,10 @@ fn a_workspace_takes_a_plain_file_and_never_one_named_after_another() {
     account.copy(3, "B", false);
     account.edit(1, "gear");
     assert_eq!(run_with(&dir, &mut account, all).failed, 0);
-    // "B" has a revision of its own, but the same files.
+    // "B" has a revision of its own, but the same files. Its code is found when its turn comes:
+    // when "B" was listed, no code was saved yet.
     assert_eq!(account.fetched(), (2, 1));
+    assert!(!files(&dir).keys().any(|name| name.contains("workspace")));
     account.edit(1, "f0");
     run_with(&dir, &mut account, all);
     assert_eq!(account.fetched(), (1, 0));
