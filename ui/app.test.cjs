@@ -2279,7 +2279,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.match(text('r-why'), /about 90 shapes a day, so this will take about 13 days/);
   // The plan names the day when every document has something first, then that of everything.
   const planned = eta => { send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step], each_document: eta }); return shown('r-plan-dates') && text('r-plan-dates'); };
-  assert.match(planned({ low_hours: 44, high_hours: 68, mostly_waiting: true, rough: true }), /^Around \w+ \d+, every document has at least one shape and one history\. Everything is here around \w+ \d+\.$/);
+  assert.match(planned({ low_hours: 44, high_hours: 68, mostly_waiting: true, rough: true }), /^As a rough guess: around \w+ \d+, every document has at least one shape and one history\. Everything is here around \w+ \d+\.$/);
   assert.equal(planned(undefined), false);
   // The 10 of a minute are never called the number of a day.
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });

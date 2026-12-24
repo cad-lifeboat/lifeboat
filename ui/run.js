@@ -71,7 +71,7 @@ function dayWords(view, now = Date.now()) {
 function planDates(view, now = Date.now()) {
   if (!view.each_document || !view.eta || view.state === 'finished' || view.state === 'stopped') return '';
   const day = eta => new Date(now + eta.high_hours * 3600000).toLocaleDateString([], { month: 'long', day: 'numeric' });
-  return 'Around ' + day(view.each_document) + ', every document has at least one shape and one history. Everything is here around ' + day(view.eta) + '.';
+  return (view.eta.rough || view.each_document.rough ? 'As a rough guess: around ' : 'Around ') + day(view.each_document) + ', every document has at least one shape and one history. Everything is here around ' + day(view.eta) + '.';
 }
 
 // Which limit a wait is for, and only what was measured about it.

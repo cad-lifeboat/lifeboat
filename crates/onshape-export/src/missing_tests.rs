@@ -362,6 +362,25 @@ fn another_account_is_not_an_account_whose_designs_are_all_missing() {
 }
 
 #[test]
+fn a_missing_sign_in_is_still_shown_after_an_outage() {
+    let (result, _, said) = ask_unattended(&[
+        (403, GONE),
+        (204, ""),
+        (204, ""),
+        // Onshape is away for a minute, and then nobody is signed in still.
+        (503, ""),
+        (503, ""),
+        (503, ""),
+        (204, ""),
+        (204, ""),
+        (200, ME),
+        (200, "{}"),
+    ]);
+    assert_eq!(result.unwrap(), "{}");
+    assert_eq!(said, ["asked", "sign_in", "network", "", "sign_in", ""]);
+}
+
+#[test]
 fn a_deleted_tab_waits_for_a_clear_answer_about_the_sign_in() {
     let (result, asked, said) = ask_unattended(&[
         (403, GONE),

@@ -241,6 +241,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 :is(#o-view, #f-view) .r-now.is-sign_in h3 { font-size: 36px; }
 .is-sign_in .r-say p { font-size: 18px; }
 .is-sign_in .r-buttons button.calm { min-height: 54px; padding: 12px 24px; font-size: 19px; background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bg); }
+.r-now.is-sign_in :focus-visible { outline-color: var(--warn-bg); }
 .r-plan-dates { margin: 8px 0 0; font-size: 15px; }
 .r-live { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
 .r-live .label { display: block; font-size: 13px; font-weight: 550; }
