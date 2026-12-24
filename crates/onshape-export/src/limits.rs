@@ -144,13 +144,6 @@ impl Limits {
             .filter(|saved| saved.version == VERSION)
             .map(|saved| saved.kinds)
             .unwrap_or_default();
-        // Earlier versions took the request for a version for another kind.
-        for (key, kind) in std::mem::take(&mut kinds) {
-            let known = kinds.entry(key.replace("/v/*", "/w/*")).or_default();
-            if kind.seen >= known.seen {
-                *known = kind;
-            }
-        }
         // Earlier versions kept a time that Onshape gave only as a length, with equal ends.
         for kind in kinds.values_mut().filter(|kind| kind.day.is_none()) {
             if let (None, Some(since), Some(&(after, by))) =
@@ -161,6 +154,19 @@ impl Limits {
                     kind.refused = Some(kind.last_low);
                 }
             }
+        }
+        // Earlier versions took the request for a version for another kind. The newer numbers count,
+        // and of the waits the one that ends later.
+        for (key, mut kind) in std::mem::take(&mut kinds) {
+            let known = kinds.entry(key.replace("/v/*", "/w/*")).or_default();
+            if kind.seen >= known.seen {
+                std::mem::swap(known, &mut kind);
+            }
+            if kind.until > known.until {
+                (known.until, known.same_day) = (kind.until, kind.same_day);
+            }
+            known.refused = known.refused.max(kind.refused);
+            known.used |= kind.used;
         }
         Self {
             path,
@@ -199,6 +205,11 @@ impl Limits {
         let now = seconds(now);
         if now.saturating_sub(kind.seen) >= STALE {
             (kind.low_since, kind.due, kind.tried) = (None, None, 0);
+            return None;
+        }
+        // Onshape never told a number for this kind: none left is not what 0 means here, and
+        // `rest` knows the wait that was stated.
+        if kind.highest == 0 {
             return None;
         }
         if kind.low_since.is_some() {
@@ -805,6 +816,51 @@ mod tests {
         // After a week the number is learned again.
         limits.given(STEP, at(safe + 50 + STALE));
         assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+    }
+
+    #[test]
+    fn a_wait_for_versions_is_kept_whichever_was_used_last() {
+        let versions = "cad.onshape.com/partstudios/d/*/v/*/e/*/export/step";
+        let workspaces = "cad.onshape.com/partstudios/d/*/w/*/e/*/export/step";
+        let dir = tmp_dir("limits-versions");
+        let state = dir.join("state.json");
+        let back = UNIX_EPOCH + Duration::from_secs(START + 72000 + MARGIN);
+        for (waits, other) in [(versions, workspaces), (workspaces, versions)] {
+            for seen in [START - 60, START + 60] {
+                let mut saved = json!({"version": 1, "kinds": {}});
+                saved["kinds"][key(waits)] = json!({"remaining": 0, "highest": 10, "seen": START,
+                    "low_since": START, "last_low": START, "waits": [[72000, 72000]], "used": true});
+                saved["kinds"][key(other)] =
+                    json!({"remaining": 9, "highest": 10, "seen": seen, "used": true});
+                std::fs::write(file(&state), saved.to_string()).unwrap();
+                let mut limits = Limits::load(Some(&state));
+                let now = UNIX_EPOCH + Duration::from_secs(START + 3600);
+                assert_eq!(limits.rest(workspaces, now), Some(back), "{waits} {seen}");
+                assert_eq!(limits.kinds.len(), 1);
+                let kind = limits.kinds.values().next().unwrap();
+                assert_eq!(kind.refused, Some(START));
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_kind_without_a_number_is_not_taken_for_used_up_at_the_next_start() {
+        let group = "cad.onshape.com/users/sessioninfo";
+        let dir = tmp_dir("limits-no-number");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load(Some(&state));
+        limits.told(group, at(0), hours(2));
+        let later = STALE + HOUR;
+        let mut limits = Limits::load(Some(&state));
+        assert_eq!(limits.restore(group, at(later)), None);
+        assert_eq!(limits.rest(group, at(later)), None);
+        limits.given(group, at(later));
+        let mut limits = Limits::load(Some(&state));
+        assert_eq!(limits.restore(group, at(later + 60)), None);
+        assert_eq!(limits.due(group), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
