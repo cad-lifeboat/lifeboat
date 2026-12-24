@@ -284,7 +284,11 @@ impl Limits {
     /// the end of the day once nine tenths of what it gives out in one are used.
     pub(crate) fn rest(&mut self, group: &str, now: SystemTime) -> Option<SystemTime> {
         let now = seconds(now);
-        let kind = self.kinds.get_mut(&key(group))?;
+        let key = key(group);
+        // These have a limit a day even when no number is told. The others without a number cost
+        // Onshape little, such as the check who is signed in: a stop there would hold up everything.
+        let makes_files = key.ends_with("/translations") || key.ends_with("/export/step");
+        let kind = self.kinds.get_mut(&key)?;
         // A clock that was set back must not turn this into weeks.
         if kind.until.is_some_and(|until| until > now + STALE) {
             kind.until = None;
@@ -299,11 +303,8 @@ impl Limits {
             // up to a number that is safe.
             if let (None, None, Some(refused)) = (kind.until, kind.per_day, kind.refused) {
                 let end = refused + DAY + MARGIN;
-                // Some kinds never tell a number.
-                if kind.highest <= COUNTED
-                    && kind.given >= SAFE
-                    && (now..=now + DAY + MARGIN).contains(&end)
-                {
+                let low = (1..=COUNTED).contains(&kind.highest) || kind.highest == 0 && makes_files;
+                if low && kind.given >= SAFE && (now..=now + DAY + MARGIN).contains(&end) {
                     (kind.until, kind.same_day) = (Some(end), true);
                 }
             }
@@ -313,7 +314,7 @@ impl Limits {
                 self.save();
             }
         }
-        let until = self.kinds.get(&key(group))?.until?;
+        let until = self.kinds.get(&key)?.until?;
         (until > now).then(|| UNIX_EPOCH + Duration::from_secs(until))
     }
 
@@ -804,6 +805,27 @@ mod tests {
         // After a week the number is learned again.
         limits.given(STEP, at(safe + 50 + STALE));
         assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+    }
+
+    #[test]
+    fn a_refused_sign_in_check_does_not_stop_the_day() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let stops = |group: &str| {
+            let mut limits = Limits::default();
+            limits.told(group, at(0), hours(2));
+            let next = 2 * HOUR + MARGIN;
+            for n in 0..=SAFE {
+                if limits.rest(group, at(next + n)).is_some() {
+                    return true;
+                }
+                limits.given(group, at(next + n));
+            }
+            false
+        };
+        assert!(!stops("cad.onshape.com/users/sessioninfo"));
+        assert!(!stops("cad.onshape.com/translations/*"));
+        assert!(stops("cad.onshape.com/drawings/d/*/w/*/e/*/translations"));
+        assert!(stops(STEP));
     }
 
     #[test]
