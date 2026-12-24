@@ -16,7 +16,9 @@ function fusionBackupEnded(last) {
   if (last.outcome === 'done') return 'It finished.';
   if (last.outcome === 'stopped') return 'It was stopped.';
   if (last.reason === 'lost') return FUSION_LOST.join('. ');
-  return fusionOutcome(last.reason === 'failures' ? { state: 'done', counts: { failed: 1 } } : { state: 'failed', reason: last.reason }).join(' ');
+  // These two ran to their end, so their words are those of a finished export.
+  const result = { failures: { state: 'done', counts: { failed: 1 } }, unread: { state: 'done', unread: true } }[last.reason];
+  return fusionOutcome(result || { state: 'failed', reason: last.reason }).join(' ');
 }
 
 function fusionBackupNext(view, now) {
@@ -68,6 +70,9 @@ function renderFusionBackup() {
   $('fb-offer').hidden = !offer;
   $('fb-on-state').hidden = !on;
   $('fb-damaged').hidden = !damaged;
+  // There is one Fusion backup, so another folder takes the place of the one that is on.
+  $('fb-replaces').hidden = !offer || !on;
+  setText('fb-replaces', on ? 'This replaces your backup into ' + plainFolder(view.output_dir) + '. Its saved files stay, but they are no longer kept up to date.' : '');
   renderFusionAsk();
   if (!on) return;
   setText('fb-text', fusionBackupText(view));

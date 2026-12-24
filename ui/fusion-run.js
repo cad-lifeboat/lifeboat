@@ -35,7 +35,7 @@ function fusionIsBackup() { return typeof fusionBackupRunning === 'function' && 
 
 // Whether an export ended with everything saved.
 function fusionClean(result) {
-  return result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0);
+  return result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0) && !result.unread;
 }
 
 // Takes what app.js read last. `now` is for tests.

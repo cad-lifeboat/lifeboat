@@ -3940,6 +3940,7 @@ test('the Fusion backup says what it waits for and how the last one ended', asyn
     [last('failed', 'interrupted'), /Fusion closed before the export finished\./],
     [last('failed', 'lost'), /Fusion stopped answering\. Fusion was closed, or the add-in was switched off\./],
     [last('failed', 'failures'), /The export finished with failures\./],
+    [last('failed', 'unread'), /could not read every folder or tool library, so designs may be missing\./],
     [last('failed', 'not_known_here'), /The export could not finish\./],
   ]) {
     box.view = fusionOn(over);
@@ -3952,6 +3953,34 @@ test('the Fusion backup says what it waits for and how the last one ended', asyn
   await a.run('fusionBackupRefresh()');
   assert.equal(shown('fb-damaged'), true);
   assert.equal(shown('fb-on-state'), false);
+});
+
+test('an offer for another folder says that it replaces the backup that is on', async () => {
+  const { a, box, shown, text } = await withFusionBackup(fusionOn({ offer: 'job-2', output_dir: '\\\\?\\D:\\Exports' }));
+  a.run("show('fusion')");
+  await settle();
+  assert.equal(shown('fb-offer'), true);
+  assert.equal(shown('fb-replaces'), true);
+  assert.match(text('fb-replaces'), /^This replaces your backup into D:\\Exports\. Its saved files stay/);
+  assert.match(html, /<button id="fb-on" type="button" aria-describedby="fb-replaces">/);
+  box.view = fusionOff({ offer: 'job-2' });
+  await a.run('fusionBackupRefresh()');
+  assert.equal(shown('fb-offer'), true);
+  assert.equal(shown('fb-replaces'), false);
+  assert.equal(text('fb-replaces'), '');
+});
+
+test('a Fusion export that could not read every folder is not shown as clean', () => {
+  const a = app();
+  const words = result => plain(a.run('fusionOutcome(' + JSON.stringify(result) + ')'));
+  const clean = result => a.run('fusionClean(' + JSON.stringify(result) + ')');
+  assert.match(words({ state: 'done', unread: true })[0], /designs may be missing\.$/);
+  assert.equal(clean({ state: 'done', unread: true }), false);
+  assert.equal(words({ state: 'done', unread: false })[0], 'The export finished.');
+  assert.equal(clean({ state: 'done', unread: false }), true);
+  // What stopped it, or failed, is said first.
+  assert.match(words({ state: 'failed', reason: 'memory', unread: true })[0], /too much memory/);
+  assert.match(words({ state: 'done', counts: { failed: 2 }, unread: true })[0], /finished with failures/);
 });
 
 test('Start by itself can be changed while the Fusion backup is on, and an error puts it back', async () => {

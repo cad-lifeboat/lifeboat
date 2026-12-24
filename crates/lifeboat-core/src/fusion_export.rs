@@ -70,6 +70,8 @@ pub enum Readiness {
 
 /// The reason code of an export that ran to its end but could not save everything.
 pub const FAILURES: &str = "failures";
+/// The reason code of an export that could not read every folder or tool library.
+pub const UNREAD: &str = "unread";
 /// The reason code of an export whose Fusion was closed or crashed.
 pub const LOST: &str = "lost";
 
@@ -86,7 +88,7 @@ pub struct Ended {
 impl Ended {
     /// Not stopped by a person or a problem, though some items may have failed.
     pub fn is_whole(&self) -> bool {
-        self.outcome == Outcome::Done || self.reason.as_deref() == Some(FAILURES)
+        self.outcome == Outcome::Done || matches!(self.reason.as_deref(), Some(FAILURES | UNREAD))
     }
 }
 
@@ -101,6 +103,8 @@ pub enum JobState {
     Ended(Ended),
     /// Withdrawn before Fusion took it.
     Gone,
+    /// Its status cannot be read this time: it is being written, or it is damaged.
+    Unclear,
 }
 
 /// The newest export of everything that has ended.
@@ -153,6 +157,7 @@ fn ended(status: &Value) -> Ended {
         Some("done") if status["counts"]["failed"].as_u64().unwrap_or(0) > 0 => {
             (Outcome::Failed, Some(FAILURES.to_owned()))
         }
+        Some("done") if left_unread(status) => (Outcome::Failed, Some(UNREAD.to_owned())),
         Some("done") => (Outcome::Done, None),
         Some("failed") => {
             // Only a code is kept, never a text that could hold a name.
@@ -174,6 +179,34 @@ fn ended(status: &Value) -> Ended {
         reason,
         at,
     }
+}
+
+/// Whether Fusion could not read every folder or tool library, so that designs may be missing. The
+/// status does not count them. The result file does: `discovery_errors` and `tool_libraries` in
+/// autorun.py of the built-in add-in.
+pub(crate) fn left_unread(status: &Value) -> bool {
+    let Some(result) = status["result"]
+        .as_str()
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| jobs::read_job(path).ok())
+    else {
+        return false;
+    };
+    // The next export into the same folder writes its result over this one.
+    let time = |value: &Value| value.as_str().and_then(parse_utc);
+    let written = time(&result["finished"]);
+    if written < time(&status["started"]) || written > time(&status["finished"]) {
+        return false;
+    }
+    let libraries = &result["tool_libraries"];
+    [
+        &result["discovery_errors"],
+        &libraries["failed"],
+        &libraries["unreadable"],
+    ]
+    .iter()
+    .any(|count| count.as_u64().is_some_and(|count| count > 0))
 }
 
 fn ours(home: &Path) -> Vec<Ours> {
@@ -258,18 +291,26 @@ pub fn job_at(home: &Path, id: &str, now: SystemTime, alive: &dyn Fn(u32) -> boo
             JobState::Gone
         };
     }
-    let status = jobs::read_job(&file).unwrap_or_default();
+    // The add-in names the job it runs: it may be another program's.
+    let runs = || {
+        in_job(home, now, alive)
+            && agent_file(home)
+                .is_none_or(|agent| agent["job"].as_str().is_none_or(|running| running == id))
+    };
+    let Ok(status) = jobs::read_job(&file) else {
+        return if runs() {
+            JobState::Running
+        } else {
+            JobState::Unclear
+        };
+    };
     if is_final(&status) {
         return JobState::Ended(ended(&status));
     }
     if status["state"] == "queued" {
         return JobState::Waiting;
     }
-    // The add-in names the job it runs: it may be another program's.
-    let runs = in_job(home, now, alive)
-        && agent_file(home)
-            .is_none_or(|agent| agent["job"].as_str().is_none_or(|running| running == id));
-    if runs || is_fresh(&status, now) {
+    if is_fresh(&status, now) || runs() {
         JobState::Running
     } else {
         JobState::Lost

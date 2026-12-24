@@ -1,5 +1,6 @@
 //! The Fusion backup that is kept up to date, with a made-up add-in and a fixed clock.
 
+use lifeboat_core::fusion::latest_job_result;
 use lifeboat_core::fusion_backup::{
     self, answer, load, look, switch_off, switch_on, view, Answer, Ask, Event, FusionBackup, Phase,
     Place, View, FILE,
@@ -327,10 +328,15 @@ fn an_add_in_that_is_too_old_is_said() {
 fn a_missing_folder_is_waited_for_and_never_created() {
     let mut test = Test::due(true);
     fs::remove_dir_all(test.out()).unwrap();
-    assert_eq!(test.pass(HOUR), []);
+    // Told once a day: without its drive, the backup would never run again.
+    assert_eq!(test.pass(HOUR), [Event::Remind(Phase::NoFolder)]);
+    let (_, text) = Event::Remind(Phase::NoFolder).words().unwrap();
+    assert!(text.contains("connect the drive"));
     assert_eq!(test.phase(), Phase::NoFolder);
     assert!(test.answer(Answer::Start).is_err());
     assert!(!test.out().exists());
+    fs::create_dir_all(test.out()).unwrap();
+    assert_eq!(test.pass(30), [TOLD]);
 }
 
 #[test]
@@ -432,6 +438,73 @@ fn every_end_is_noted_with_its_reason_and_the_next_date() {
 }
 
 #[test]
+fn an_export_that_could_not_read_every_folder_is_not_done() {
+    for (found, noted) in [
+        (json!({"discovery_errors": 2}), Some("unread")),
+        (json!({"tool_libraries": {"failed": 1}}), Some("unread")),
+        (json!({"tool_libraries": {"unreadable": 1}}), Some("unread")),
+        (json!({"discovery_errors": 0, "tool_libraries": {}}), None),
+        // Damaged: nothing is known, and nothing is made up.
+        (json!([]), None),
+    ] {
+        let mut test = Test::due(false);
+        test.answer(Answer::Start).unwrap();
+        let id = test.job();
+        test.run(&id);
+        let started = jobs::iso(time(test.now));
+        test.pass(HOUR);
+        let finished = jobs::iso(time(test.now));
+        let file = test.out().join("autorun-result.json");
+        let mut result = found;
+        if result.is_object() {
+            result["finished"] = json!(finished);
+        }
+        test.write(&file, &result);
+        let status = json!({"state": "done", "started": started, "finished": finished,
+            "updated": finished, "counts": {"exported": 3, "failed": 0}, "result": file});
+        test.status(&id, &status);
+        test.fusion = Fusion::Ready;
+        assert!(matches!(test.look(), Some(Event::Ended { .. })));
+        let last = test.backup().last.unwrap();
+        assert_eq!(last.reason.as_deref(), noted, "{result}");
+        assert_eq!(last.outcome == Outcome::Done, noted.is_none());
+        // The page of the export says the same, and it can still be kept up to date.
+        let page = latest_job_result(test.root.path()).unwrap();
+        assert_eq!(page.unread, noted.is_some());
+        assert!(fusion_export::last_finished(test.root.path()).unwrap().ended.is_whole());
+
+        // A later export into the folder wrote its own result over this one: it says nothing here.
+        if result.is_object() {
+            result["finished"] = json!(jobs::iso(time(test.now + HOUR)));
+            result["discovery_errors"] = json!(9);
+            test.write(&file, &result);
+            let page = latest_job_result(test.root.path()).unwrap();
+            assert!(!page.unread);
+        }
+    }
+}
+
+#[test]
+fn a_status_that_cannot_be_read_is_not_a_crash_at_once() {
+    let mut test = Test::due(false);
+    test.answer(Answer::Start).unwrap();
+    let id = test.job();
+    let file = test.jobs().join(format!("{id}.status.json"));
+    fs::write(&file, "{\"state\":").unwrap();
+    assert_eq!(test.pass(MINUTE), []);
+    assert_eq!(test.job(), id);
+    // Fusion says that it exports, so it does, however long the file stays like this.
+    test.fusion = Fusion::Job;
+    assert_eq!(test.pass(HOUR), []);
+    assert_eq!(test.job(), id);
+    // Fusion no longer exports, and nobody knows how it ended.
+    test.fusion = Fusion::Ready;
+    assert!(matches!(test.look(), Some(Event::Ended { .. })));
+    let last = test.backup().last.unwrap();
+    assert_eq!(last.reason.as_deref(), Some(fusion_export::LOST));
+}
+
+#[test]
 fn a_crash_of_fusion_is_not_done() {
     let mut test = Test::due(false);
     test.answer(Answer::Start).unwrap();
@@ -511,6 +584,29 @@ fn an_export_from_the_page_that_ends_at_once_is_still_noted() {
     assert!(matches!(test.look(), Some(Event::Ended { .. })));
     let last = test.backup().last.unwrap();
     assert_eq!(last.reason.as_deref(), Some("folder_busy"));
+}
+
+#[test]
+fn an_export_from_the_page_right_after_the_backup_notes_both() {
+    let mut test = Test::due(false);
+    test.answer(Answer::Start).unwrap();
+    let first = test.job();
+    test.run(&first);
+    test.pass(MINUTE);
+    // It ends, and the person starts the next one before the app looks again.
+    test.end(&first, "failed", json!("disk_full"), 0);
+    test.fusion = Fusion::Ready;
+    let out = test.out();
+    test.export("second", &out);
+    let ended = test.with(|place, asking| fusion_backup::started(place, asking, "second", &out));
+    let Some(Event::Ended { last, .. }) = ended else {
+        panic!("the end of the first one is told");
+    };
+    assert_eq!(last.reason.as_deref(), Some("disk_full"));
+    assert_eq!(test.job(), "second");
+    test.end("second", "done", Value::Null, 0);
+    assert!(matches!(test.look(), Some(Event::Ended { .. })));
+    assert_eq!(test.backup().last.unwrap().outcome, Outcome::Done);
 }
 
 #[test]

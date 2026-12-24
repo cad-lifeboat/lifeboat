@@ -477,6 +477,9 @@ function fusionOutcome(result) {
   if (code === 'done' && result.counts?.failed > 0) {
     return ['The export finished with failures.', 'Export again to retry them; the export report says why each failed.'];
   }
+  if (code === 'done' && result.unread) {
+    return ['The export finished, but Fusion could not read every folder or tool library, so designs may be missing.', 'Export again to retry; the export report says what is missing.'];
+  }
   if (!code) return [];
   return typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error;
 }

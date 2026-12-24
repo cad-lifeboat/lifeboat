@@ -65,7 +65,7 @@ pub struct FusionBackup {
     /// "In an hour": do not ask before this time.
     #[serde(default)]
     pub later: Option<u64>,
-    /// The last notification that Fusion has to be opened first.
+    /// The last notification that Fusion has to be opened, or the folder's drive connected, first.
     #[serde(default)]
     pub reminded: Option<u64>,
     /// Kept in the file, so that a restarted app finds its export again.
@@ -131,7 +131,7 @@ pub enum Phase {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     Ask { by_itself: bool },
-    /// Fusion is closed, or the add-in is too old.
+    /// Fusion is closed, the add-in is too old, or the folder is not there.
     Remind(Phase),
     Started,
     NotStarted(String),
@@ -154,6 +154,10 @@ impl Event {
             Event::Remind(Phase::TooOld) => (
                 "The Fusion backup is due",
                 "The add-in must be updated first. Open the Fusion page of CAD Lifeboat to do that.",
+            ),
+            Event::Remind(Phase::NoFolder) => (
+                "The Fusion backup is due",
+                "Its folder is not there now, so connect the drive it is on. CAD Lifeboat shows which folder it is.",
             ),
             Event::Remind(_) => (
                 "The Fusion backup is due",
@@ -284,17 +288,26 @@ pub fn set_start_by_itself(
 
 /// The person started an export on the Fusion page. Into the folder of the backup, it is the
 /// backup, however soon it ends.
-pub fn started(place: &Place, asking: &mut Option<Ask>, id: &str, folder: &Path) {
+pub fn started(place: &Place, asking: &mut Option<Ask>, id: &str, folder: &Path) -> Option<Event> {
     let Stored::On(mut backup) = load(place.dir) else {
-        return;
+        return None;
     };
-    if backup.job.is_some() || backup.output_dir != folder {
-        return;
+    let before = backup.clone();
+    // The backup before it may have ended since the last look: that end is noted first.
+    let ended = if backup.job.as_ref().is_some_and(|job| job.id != id) {
+        backup.follow(place)
+    } else {
+        None
+    };
+    if backup.job.is_none() && backup.output_dir == folder {
+        backup.begin(id.to_owned(), place.seconds());
+        *asking = None;
     }
-    backup.begin(id.to_owned(), place.seconds());
-    *asking = None;
-    // When this fails, the running export is found by its folder.
-    let _ = save(place.dir, &backup);
+    if backup != before {
+        // When this fails, the running export is found by its folder.
+        let _ = save(place.dir, &backup);
+    }
+    ended
 }
 
 /// See how the running backup is doing, and whether the next one is due.
@@ -439,7 +452,7 @@ impl FusionBackup {
             Phase::Unclear => return None,
             _ => *asking = None,
         }
-        let remind = matches!(phase, Phase::Closed | Phase::TooOld)
+        let remind = matches!(phase, Phase::Closed | Phase::TooOld | Phase::NoFolder)
             && self.reminded.is_none_or(|at| now.abs_diff(at) >= DAY);
         if !remind {
             return None;
@@ -550,8 +563,10 @@ impl FusionBackup {
                 }
                 return None;
             }
+            // The add-in writes a status within moments. One that stays like this is damaged.
+            JobState::Unclear if now.abs_diff(job.since) < TAKEN_WITHIN => return None,
             JobState::Gone => nothing_saved,
-            JobState::Lost => Ended {
+            JobState::Lost | JobState::Unclear => Ended {
                 outcome: Outcome::Failed,
                 reason: Some(LOST.into()),
                 at: None,

@@ -57,6 +57,7 @@
       </div>
       <div id="fb-offer" hidden>
         <p><b>Keep this backup up to date.</b> CAD Lifeboat asks Fusion to export into the same folder again. Fusion saves only what is new or changed. CAD Lifeboat must be running for that, so it opens when you log in. It never opens Fusion.</p>
+        <p id="fb-replaces" hidden></p>
         <div class="actions">
           <label for="fb-every">How often</label>
           <select id="fb-every">
@@ -68,7 +69,7 @@
         <label class="check"><input id="fb-by-itself" type="checkbox" aria-describedby="fb-by-itself-hint"> Start by itself</label>
         <p id="fb-by-itself-hint" class="hint">Fusion can’t be used while it exports, so a message comes 10 minutes before. With this checked, the backup starts even if you don’t answer. Otherwise it waits for you to click Start now.</p>
         <div class="actions">
-          <button id="fb-on" type="button">Keep it up to date</button>
+          <button id="fb-on" type="button" aria-describedby="fb-replaces">Keep it up to date</button>
           <button id="fb-not-now" type="button">Not now</button>
         </div>
       </div>
