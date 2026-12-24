@@ -58,9 +58,12 @@ const limitName = kind => limitOf(kind)[0].replace(/^(?!STEP)./, c => c.toLowerC
 
 // How many files Onshape gives out in a day, and when everything is there, for an export of days.
 function dayWords(view, now = Date.now()) {
-  const known = (view.limits || []).filter(l => l.per_day).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
+  const limits = view.limits || [], ends = view.eta && view.eta.high_hours > 36 ? new Date(now + view.eta.high_hours * 3600000) : null;
+  // Shapes and assemblies have one number together. 90 were measured, while the account's own is not known.
+  const step = view.shapes && !view.shapes.done && limits.find(l => l.kind === 'step' && (l.used_up || l.per_day));
+  if (step && ends) return ' Onshape lets us save about ' + (step.per_day || 90) + ' shapes a day, so this will take about ' + plural(Math.ceil(view.eta.high_hours / 24), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.';
+  const known = limits.filter(l => l.per_day && !(l.kind === 'assembly' && limits.some(s => s.kind === 'step' && s.per_day))).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
   const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day.' : '';
-  const ends = view.eta && view.eta.high_hours > 36 ? new Date(now + view.eta.high_hours * 3600000) : null;
   return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 

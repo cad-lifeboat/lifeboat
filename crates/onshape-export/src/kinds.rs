@@ -124,7 +124,9 @@ impl Aside {
     }
 
     /// The first tab of the first round whose kind is not waiting, or that asks for nothing because
-    /// it is `saved`. `one_each`: no second shape of a document yet.
+    /// it is `saved`. `one_each`: no second shape of a document yet. While they take days, an
+    /// assembly comes after the shapes, unless its document has nothing else: Onshape counts both
+    /// together.
     pub(crate) fn main(
         &self,
         queue: &mut VecDeque<Item>,
@@ -134,11 +136,25 @@ impl Aside {
         saved: impl Fn(&Item) -> bool,
     ) -> Option<Item> {
         let second = |item: &Item| begun.contains(&item.document.link.document_id);
-        let at = next_place(queue, begun, |item| match main_lane(&item.tab) {
+        let days = one_each || queue.len() > MANY;
+        let studios: HashSet<&str> = queue
+            .iter()
+            .filter(|item| days && main_lane(&item.tab) == Some(Kind::Shapes))
+            .map(|item| item.document.link.document_id.as_str())
+            .collect();
+        let later = |item: &Item| {
+            main_lane(&item.tab) == Some(Kind::Assemblies)
+                && (second(item) || studios.contains(item.document.link.document_id.as_str()))
+        };
+        let open = |item: &Item| match main_lane(&item.tab) {
             None => true,
             Some(Kind::Shapes) if one_each && second(item) => saved(item),
+            Some(Kind::Assemblies) if one_each && later(item) => saved(item),
             Some(kind) => self.open(Some(kind), now) || saved(item),
-        })?;
+        };
+        let first = |item: &Item| open(item) && (!later(item) || saved(item));
+        let at = days.then(|| next_place(queue, begun, first)).flatten();
+        let at = at.or_else(|| next_place(queue, begun, open))?;
         queue.remove(at)
     }
 
@@ -260,5 +276,38 @@ mod tests {
         assert_eq!(next(true).as_deref(), Some("b"));
         assert_eq!(next(true), None);
         assert_eq!(next(false).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn assemblies_wait_for_the_shapes_unless_a_document_has_nothing_else() {
+        let mut items = queue(&[
+            ("a", "asm"),
+            ("a", "1"),
+            ("a", "2"),
+            ("b", "asm"),
+            ("c", "1"),
+        ]);
+        for at in [0, 3] {
+            items[at].tab["elementType"] = json!("ASSEMBLY");
+        }
+        let (aside, now, mut begun) = (Aside::default(), UNIX_EPOCH, HashSet::new());
+        let mut order = Vec::new();
+        while let Some(item) = aside.main(&mut items, now, &begun, true, |_| false) {
+            let document = item.document.link.document_id;
+            order.push(format!("{document} {}", item.tab["id"].as_str().unwrap()));
+            begun.insert(document);
+        }
+        assert_eq!(order, ["a 1", "b asm", "c 1"]);
+        // Once every document has one and few are left, they come as they stand.
+        let item = aside.main(&mut items, now, &begun, false, |_| false);
+        assert_eq!(item.unwrap().tab["id"], "asm");
+        // While many are left, the shapes still come first.
+        let mut many = queue(&[("a", "1"); MANY + 1]);
+        many[0].tab["elementType"] = json!("ASSEMBLY");
+        let item = aside.main(&mut many, now, &begun, false, |_| false);
+        assert_eq!(item.unwrap().tab["elementType"], "PARTSTUDIO");
+        many.retain(|item| item.tab["elementType"] == "ASSEMBLY");
+        let item = aside.main(&mut many, now, &begun, false, |_| false);
+        assert!(item.is_some());
     }
 }

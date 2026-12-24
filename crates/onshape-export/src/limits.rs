@@ -133,6 +133,38 @@ impl Kind {
     }
 }
 
+impl Kind {
+    /// Onshape said at `now` that nothing more is given out before `end`.
+    fn refused(&mut self, now: u64, end: u64) {
+        self.until = self.until.max(Some(end.saturating_add(MARGIN)));
+        (self.same_day, self.refused) = (false, Some(now));
+        // The end is a day after the first request that was counted here: then all of that day
+        // are known, and their number is what Onshape gives out.
+        if self
+            .day
+            .is_some_and(|day| (day + DAY).abs_diff(end) <= SLACK)
+            && self.given > 0
+        {
+            (self.per_day, self.learned) = (Some(self.given), now);
+        }
+        (self.used, self.seen) = (true, now);
+    }
+}
+
+/// The kinds that Onshape counts together in a day. In a real export the STEP files of Part Studios
+/// ran out, the first assembly was refused hours later, and both came back in the same second.
+fn same_day_as(key: String) -> Vec<String> {
+    const TOGETHER: [&str; 2] = [
+        "/partstudios/d/*/w/*/e/*/export/step",
+        "/assemblies/d/*/w/*/e/*/translations",
+    ];
+    let host = TOGETHER.iter().find_map(|path| key.strip_suffix(path));
+    match host {
+        Some(host) => TOGETHER.map(|path| format!("{host}{path}")).into(),
+        None => vec![key],
+    }
+}
+
 impl Limits {
     /// A missing or damaged file is the same as none.
     pub(crate) fn load(state: Option<&Path>) -> Self {
@@ -272,10 +304,17 @@ impl Limits {
     /// An answer that was no refusal, to a request sent at `sent`.
     pub(crate) fn given(&mut self, group: &str, sent: SystemTime) {
         let sent = seconds(sent);
-        let kind = self.kinds.entry(key(group)).or_default();
-        let over = kind.until.take().is_some();
+        for key in same_day_as(key(group)) {
+            self.count(key, sent);
+        }
+    }
+
+    fn count(&mut self, key: String, sent: u64) {
+        let kind = self.kinds.entry(key).or_default();
+        // The wait of the other kind of the same day can end later.
+        let over = kind.until.take_if(|until| *until <= sent).is_some();
         // A wait that is over ends the day too, also one that began before the first one counted here.
-        let same_day = std::mem::take(&mut kind.same_day);
+        let same_day = over && std::mem::take(&mut kind.same_day);
         if over && !same_day || kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
             (kind.day, kind.given) = (Some(sent), 0);
         }
@@ -351,19 +390,10 @@ impl Limits {
         let whole = now.saturating_sub(since).saturating_add(delay.as_secs());
         kind.observe(whole, whole);
         let end = now.saturating_add(delay.as_secs());
-        kind.until = Some(end.saturating_add(MARGIN));
-        kind.same_day = false;
-        kind.refused = Some(now);
-        // The end is a day after the first request that was counted here: then all of that day
-        // are known, and their number is what Onshape gives out.
-        if kind
-            .day
-            .is_some_and(|day| (day + DAY).abs_diff(end) <= SLACK)
-            && kind.given > 0
-        {
-            (kind.per_day, kind.learned) = (Some(kind.given), now);
-        }
         (kind.used, kind.last_low, kind.seen) = (true, now, now);
+        for key in same_day_as(key(group)) {
+            self.kinds.entry(key).or_default().refused(now, end);
+        }
         self.save();
     }
 
@@ -816,6 +846,57 @@ mod tests {
         // After a week the number is learned again.
         limits.given(STEP, at(safe + 50 + STALE));
         assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+    }
+
+    #[test]
+    fn shapes_and_assemblies_are_counted_together() {
+        let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
+        let drawing = "cad.onshape.com/drawings/d/*/w/*/e/*/translations";
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        for group in [STEP, assembly] {
+            limits.answered(group, at(0), (9, 10), false, 0);
+        }
+        for n in 0..60 {
+            limits.given(STEP, at(n));
+        }
+        for n in 60..90 {
+            limits.given(assembly, at(n));
+        }
+        limits.told(STEP, at(90), Duration::from_secs(DAY - 90));
+        // The other one is not asked for either, and the day's number is that of both.
+        let back = Some(at(DAY + MARGIN));
+        assert_eq!(limits.rest(STEP, at(100)), back);
+        assert_eq!(limits.rest(assembly, at(100)), back);
+        assert_eq!(limits.rest(drawing, at(100)), None);
+        assert!(limits
+            .view("cad.onshape.com")
+            .iter()
+            .all(|limit| limit.per_day == Some(90)));
+        // The next day stops at nine tenths, whichever was made.
+        let next = DAY + MARGIN;
+        for n in 0..81 {
+            let group = if n % 2 == 0 { STEP } else { assembly };
+            assert_eq!(limits.rest(group, at(next + n)), None, "{n}");
+            limits.given(group, at(next + n));
+        }
+        assert!(limits.rest(STEP, at(next + 81)).is_some());
+        assert!(limits.rest(assembly, at(next + 81)).is_some());
+    }
+
+    #[test]
+    fn a_later_wait_of_assemblies_outlives_a_shape() {
+        let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        limits
+            .kinds
+            .entry(key(assembly))
+            .or_default()
+            .refused(START, START + 7200);
+        limits.given(STEP, at(60));
+        assert_eq!(limits.rest(STEP, at(120)), None);
+        assert_eq!(limits.rest(assembly, at(120)), Some(at(7200 + MARGIN)));
     }
 
     #[test]

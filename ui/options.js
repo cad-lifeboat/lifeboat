@@ -58,16 +58,17 @@ function readOwned(request) {
   }
 }
 
-// Measured on one real account: about 6 Part Studios per document, 27 seconds for the STEP file of
-// each. Onshape gives out about 90 STEP files a day, beside about 100 feature histories.
-const STUDIOS = 6, STEP_SECONDS = 27, STEPS_A_DAY = 90, HISTORIES_A_DAY = 100;
+// Measured on one real account: about 7 Part Studios and 1.4 assemblies per document, 27 seconds for
+// the STEP file of each. Onshape gives out about 90 STEP files a day, those of assemblies included,
+// beside about 100 feature histories.
+const STUDIOS = 7, SHAPES = 8.4, STEP_SECONDS = 27, STEPS_A_DAY = 90, HISTORIES_A_DAY = 100;
 
 function roughTime(documents) {
   const about = (n, unit) => n + ' ' + unit + (n === 1 ? '' : 's');
-  const tabs = documents * STUDIOS, step = $('o-step').checked;
-  const hours = tabs * STEP_SECONDS / 3600;
+  const tabs = documents * STUDIOS, shapes = documents * SHAPES, step = $('o-step').checked;
+  const hours = shapes * STEP_SECONDS / 3600;
   // Both go on side by side, so the slower one decides.
-  const days = Math.ceil(Math.max(tabs / HISTORIES_A_DAY, step ? tabs / STEPS_A_DAY : 0));
+  const days = Math.ceil(Math.max(tabs / HISTORIES_A_DAY, step ? shapes / STEPS_A_DAY : 0));
   if (days <= 1) return !step ? 'less than an hour' : 'roughly ' + (hours < 1 ? about(Math.max(5, Math.ceil(hours * 12) * 5), 'minute') : about(Math.round(hours), 'hour'));
   // Without carrying on after a break, the export ends at Onshape's limit.
   if (!$('o-wait').checked) return 'more than one export, because Onshape allows only so many files a day';
