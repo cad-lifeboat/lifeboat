@@ -2268,15 +2268,15 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
   assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
   // Used-up STEP files do not stop the histories, and the page says how many come each day.
-  const step = { kind: 'step', left: 0, highest: 10, waiting: true, used_up: true, per_day: 90, back_at: Date.now() + 7200000 };
+  const step = { kind: 'step', left: 0, highest: 10, waiting: true, used_up: true, per_day: 90, a_day: 81, back_at: Date.now() + 7200000 };
   const days = { low_hours: 270, high_hours: 290, mostly_waiting: true, rough: false };
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
   assert.equal(text('r-headline'), 'Saving the histories meanwhile');
-  assert.match(text('r-why'), /Onshape lets us save about 90 shapes and about 100 histories a day\. The shapes take longest, so this will take about 13 days, until around \w+ \d+\.$/);
-  send({ ...VIEW, shapes: { ...shapes, eta: { ...days, high_hours: 200 } }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, per_day: 60 }] });
-  assert.match(text('r-why'), /about 90 shapes and about 60 histories a day\. The histories take longest, so this will take about 13 days/);
+  assert.match(text('r-why'), /CAD Lifeboat saves about 81 shapes and about 100 histories a day, because Onshape gives out only so many\. The shapes take longest, so this will take about 13 days, until around \w+ \d+\.$/);
+  send({ ...VIEW, shapes: { ...shapes, eta: { ...days, high_hours: 200 } }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, per_day: 60, a_day: 54 }] });
+  assert.match(text('r-why'), /about 81 shapes and about 54 histories a day, .*\. The histories take longest, so this will take about 13 days/);
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, learned_seconds: 17100 }] });
-  assert.match(text('r-why'), /about 90 shapes a day\. The shapes take longest, so/);
+  assert.match(text('r-why'), /about 81 shapes a day, .*\. The shapes take longest, so/);
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
   // The headline, the plan, and the limits say the same.
   assert.ok(planOf(a).includes('◐|Save the shapes, drawings, and files|goes on after'));
@@ -2294,13 +2294,16 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.ok(!shown('r-limits-still'));
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
   assert.ok(!shown('r-limits-still'));
-  assert.equal(text('r-why').match(/about 90 shapes and/g).length, 1);
-  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
-  assert.match(text('r-why'), /about 90 shapes and about 100 histories a day\. The shapes take longest, so this will take about 13 days/);
+  assert.equal(text('r-why').match(/about 81 shapes and/g).length, 1);
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined, a_day: undefined }] });
+  assert.match(text('r-why'), /about 90 shapes and about 100 histories a day, .*\. The shapes take longest, so this will take about 13 days/);
   // The plan names the day when every document has something first, then that of everything.
   const planned = eta => { send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step], each_document: eta }); return shown('r-plan-dates') && text('r-plan-dates'); };
   assert.match(planned({ low_hours: 44, high_hours: 68, mostly_waiting: true, rough: true }), /^As a rough guess: around \w+ \d+, every document has at least one shape and one history\. Everything is here around \w+ \d+\.$/);
   assert.equal(planned(undefined), false);
+  // No time for the shapes alone: they fit into the day, and the histories are the reason.
+  send({ ...VIEW, shapes, eta: days, limits: [step] });
+  assert.match(text('r-why'), /The histories take longest, so/);
   // The 10 of a minute are never called the number of a day.
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);
@@ -2314,6 +2317,42 @@ test('shapes and histories have their own counts, times, and places in the plan'
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
   assert.ok(!shown('r-shapes-row') && !shown('r-time'));
   assert.equal(text('r-headline'), 'All 312 documents saved');
+});
+
+test('the dates of an export of days count from one moment, and the first one fits its last day', () => {
+  const a = app();
+  const HOURS = 3600000, start = new Date(2026, 11, 22, 10).getTime();
+  const dates = (view, now) => { a.context.view = view; a.context.at = now; return a.run('planDates(view, at)'); };
+  const day = n => new Date(2026, 11, n).toLocaleDateString([], { month: 'long', day: 'numeric' });
+  const time = high_hours => ({ low_hours: 0, high_hours, mostly_waiting: true, rough: false });
+  const view = { state: 'sign_in', eta_at: start, each_document: time(48), eta: time(120) };
+  // 48 and 120 hours after December 22, 10:00, also when the page is drawn 30 hours later.
+  const words = `Around ${day(24)}, every document has at least one shape and one history. Everything is here around ${day(27)}.`;
+  assert.equal(dates(view, start), words);
+  assert.equal(dates(view, start + 30 * HOURS), words);
+  a.context.view = { ...view, limits: [{ kind: 'features', left: 0, highest: 100, per_day: 100, a_day: 90 }] };
+  assert.equal(a.run('dayWords(view, at)'), ` Onshape allows about 100 features a day, and CAD Lifeboat stops at nine tenths of that. Everything should be here around ${day(27)}.`);
+  // The last day: 24 hours end on December 23, and 5 hours end today.
+  assert.match(dates({ ...view, each_document: time(24) }, start), new RegExp(`^By ${day(23)}, every document has`));
+  assert.match(dates({ ...view, each_document: time(5) }, start), /^By the end of today, every document has/);
+  assert.match(dates({ ...view, each_document: { ...time(24), rough: true } }, start), new RegExp(`^As a rough guess: by ${day(23)}, every`));
+  // The time for everything is not known: the first date stays.
+  assert.equal(dates({ ...view, state: 'running', eta: undefined }, start), `Around ${day(24)}, every document has at least one shape and one history.`);
+  assert.equal(dates({ ...view, state: 'finished' }, start), '');
+});
+
+test('the focus ring on the sign-in band has a contrast of at least 3 to 1', () => {
+  const color = (theme, name) => theme.match(new RegExp(`--${name}: (#[0-9a-f]{6})`))[1];
+  const light = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const ring = css.match(/\.r-now\.is-sign_in :focus-visible \{ outline: 3px solid var\(--([\w-]+)\)/)[1];
+  const band = css.match(/\.r-now\.is-sign_in \{ background: var\(--([\w-]+)\); \}/)[1];
+  const themes = css.split('prefers-color-scheme: dark');
+  for (const theme of [themes[0], themes[1]]) {
+    const [low, high] = [light(color(theme, ring)), light(color(theme, band))].sort((a, b) => a - b);
+    assert.ok((high + 0.05) / (low + 0.05) >= 3);
+  }
 });
 
 test('a wait says why, counts down to the next try, and stands in the plan', async () => {

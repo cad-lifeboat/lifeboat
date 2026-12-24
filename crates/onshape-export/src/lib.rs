@@ -823,6 +823,8 @@ fn export_source(
                 show(false);
                 return;
             }
+            // The window hears it, too.
+            Event::SignInNeeded => report.borrow_mut().asked_to_sign_in(),
             Event::Now(now) if now.retry_at.is_some() => {
                 report.borrow_mut().tried_again();
                 show(true);

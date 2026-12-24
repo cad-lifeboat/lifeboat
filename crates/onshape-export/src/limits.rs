@@ -53,6 +53,8 @@ struct Kind {
     per_day: Option<u64>,
     /// When that was seen.
     learned: u64,
+    /// The most that came in one day since Onshape refused last.
+    most: u64,
     /// Nothing is asked for before this: Onshape said so, or the day's number is nearly reached.
     until: Option<u64>,
     /// When Onshape refused last.
@@ -150,8 +152,13 @@ impl Kind {
         {
             (self.per_day, self.learned) = (Some(self.given), now);
         }
-        (self.used, self.seen) = (true, now);
+        (self.used, self.seen, self.most) = (true, now, self.given);
     }
+}
+
+/// How many of a day's number the export asks for. The rest is left for the person's own work.
+pub(crate) fn nine_tenths(all: u64) -> u64 {
+    (all * 9 / 10).max(1)
 }
 
 /// Whether Onshape makes a file for this kind of request. These have a limit a day even when no
@@ -324,21 +331,30 @@ impl Limits {
     /// An answer that was no refusal, to a request sent at `sent`.
     pub(crate) fn given(&mut self, group: &str, sent: SystemTime) {
         let sent = seconds(sent);
-        for key in same_day_as(key(group)) {
-            self.count(key, sent);
+        let asked = key(group);
+        for key in same_day_as(asked.clone()) {
+            let other = key != asked;
+            self.count(key, sent, other);
         }
     }
 
-    fn count(&mut self, key: String, sent: u64) {
+    /// `other`: not this kind was asked for, but one that Onshape counts together with it.
+    fn count(&mut self, key: String, sent: u64, other: bool) {
         let kind = self.kinds.entry(key).or_default();
         // The wait of the other kind of the same day can end later.
         let over = kind.until.take_if(|until| *until <= sent).is_some();
         // A wait that is over ends the day too, also one that began before the first one counted here.
         let same_day = over && std::mem::take(&mut kind.same_day);
+        // No answer of its own says that this one is back, too.
+        if over && other {
+            (kind.low_since, kind.due, kind.tried) = (None, None, 0);
+            kind.remaining = kind.highest;
+        }
         if over && !same_day || kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
             (kind.day, kind.given) = (Some(sent), 0);
         }
         kind.given += 1;
+        kind.most = kind.most.max(kind.given);
         // The person's own work can have made it too low, so it is learned again after a week.
         if sent.saturating_sub(kind.learned) >= STALE {
             kind.per_day = None;
@@ -366,7 +382,7 @@ impl Limits {
         if kind.until.is_none() {
             let full = kind
                 .per_day
-                .is_some_and(|all| kind.given >= (all * 9 / 10).max(1));
+                .is_some_and(|all| kind.given >= nine_tenths(all));
             let end = kind.day.map(|day| day + DAY + MARGIN);
             kind.until = end.filter(|&end| full && end > now && end <= now + DAY + MARGIN);
             // The number is not known, and a second refusal within 24 hours is not wanted: go on only
@@ -437,6 +453,7 @@ impl Limits {
         for key in same_day_as(key(group)) {
             let kind = self.kinds.entry(key.clone()).or_default();
             kind.given = kind.given.saturating_sub(1);
+            kind.most = kind.given;
             (kind.used, kind.seen, kind.refused) = (true, now, Some(now));
             if for_a_day {
                 kind.until = kind.until.max(Some(now + DAY + MARGIN));
@@ -455,9 +472,10 @@ impl Limits {
         length(&kind.waits).map(Duration::from_secs)
     }
 
-    /// The limits of this site that an export can run into, for the window.
-    pub(crate) fn view(&self, host: &str) -> Vec<overview::Limit> {
-        let site = key(host);
+    /// The limits of this site that an export can run into, for the window. A wait that is over by
+    /// `now` counts no more, also before the first answer after it.
+    pub(crate) fn view(&self, host: &str, now: SystemTime) -> Vec<overview::Limit> {
+        let (site, now) = (key(host), seconds(now));
         self.kinds
             .iter()
             .filter_map(|(key, kind)| {
@@ -477,18 +495,28 @@ impl Limits {
                     return None;
                 }
                 let learned = length(&kind.waits);
+                let over = kind.until.is_some_and(|until| until <= now);
+                let until = kind.until.filter(|_| !over);
+                let low_since = kind.low_since.filter(|_| !over);
+                let more = overview::usual_a_day(name).is_some_and(|usual| kind.most > usual);
                 Some(overview::Limit {
                     kind: name,
-                    left: kind.remaining,
+                    left: if over { kind.highest } else { kind.remaining },
                     highest: kind.highest,
-                    waiting: kind.low_since.is_some(),
-                    low_since: kind.low_since.map(|since| since * 1000),
-                    back_at: kind
-                        .until
-                        .or_else(|| Some(kind.low_since? + learned?))
+                    waiting: low_since.is_some(),
+                    low_since: low_since.map(|since| since * 1000),
+                    back_at: until
+                        .or_else(|| Some(low_since? + learned?))
                         .map(|at| at * 1000),
-                    used_up: kind.until.is_some(),
+                    used_up: until.is_some(),
                     per_day: kind.per_day,
+                    a_day: kind
+                        .per_day
+                        .map(nine_tenths)
+                        .or_else(|| more.then_some(kind.most)),
+                    refused: kind
+                        .refused
+                        .is_some_and(|at| now.saturating_sub(at) < STALE),
                     learned_seconds: learned,
                     last_wait: kind.waits.last().copied(),
                 })
@@ -687,7 +715,7 @@ mod tests {
         limits.answered(&group(FEATURES), at(1000), (90, 100), false, 0);
         limits.answered(&group("/documents"), at(1000), (900, 1000), false, 0);
         limits.answered("other.onshape.com/x/features", at(1000), (5, 9), false, 0);
-        let view = limits.view("cad.onshape.com");
+        let view = limits.view("cad.onshape.com", at(1000));
         assert_eq!(view.len(), 1, "{view:?}");
         assert_eq!(
             (view[0].kind, view[0].left, view[0].highest),
@@ -696,12 +724,12 @@ mod tests {
         assert_eq!((view[0].waiting, view[0].back_at), (false, None));
         // Low, and nothing measured yet: no time.
         limits.answered(&group(FEATURES), at(2000), (9, 100), true, 0);
-        let view = limits.view("cad.onshape.com");
+        let view = limits.view("cad.onshape.com", at(2000));
         assert_eq!((view[0].waiting, view[0].back_at), (true, None));
         // Two waits that agree.
         let kind = limits.kinds.get_mut(&key(&group(FEATURES))).unwrap();
         kind.waits = vec![(17_000, 18_000), (17_100, 18_100)];
-        let view = limits.view("cad.onshape.com");
+        let view = limits.view("cad.onshape.com", at(2000));
         assert_eq!(view[0].learned_seconds, Some(18_000));
         assert_eq!(view[0].back_at, Some(20_000_000));
     }
@@ -847,7 +875,7 @@ mod tests {
         limits.told(STEP, at(1600), Duration::from_secs(DAY - 1600));
         let back = at(DAY + MARGIN);
         assert_eq!(limits.rest(STEP, at(1601)), Some(back));
-        let view = limits.view("cad.onshape.com");
+        let view = limits.view("cad.onshape.com", at(1601));
         assert_eq!((view[0].per_day, view[0].used_up), (Some(80), true));
         assert_eq!(view[0].back_at, Some((START + DAY + MARGIN) * 1000));
         // The next day it stops by itself, also when it was started again in between.
@@ -871,7 +899,7 @@ mod tests {
         limits.given(STEP, at(0));
         // Others were made hours before the first one here.
         limits.told(STEP, at(60), hours(10));
-        assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+        assert_eq!(limits.view("cad.onshape.com", at(60))[0].per_day, None);
         assert!(limits.rest(STEP, at(120)).is_some());
         // The next day begins when that wait is over. Not more is asked for than is safe, until 24
         // hours after the refusal.
@@ -892,12 +920,13 @@ mod tests {
             at(safe + 50),
             Duration::from_secs(next + DAY - safe - 50),
         );
-        assert_eq!(limits.view("cad.onshape.com")[0].per_day, Some(95));
+        let view = |limits: &Limits, now| limits.view("cad.onshape.com", at(now));
+        assert_eq!(view(&limits, safe + 50)[0].per_day, Some(95));
         // A clock that was wrong does not stop the export for weeks.
         assert_eq!(limits.rest(STEP, UNIX_EPOCH), None);
         // After a week the number is learned again.
         limits.given(STEP, at(safe + 50 + STALE));
-        assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+        assert_eq!(view(&limits, safe + 50 + STALE)[0].per_day, None);
     }
 
     #[test]
@@ -922,7 +951,7 @@ mod tests {
         assert_eq!(limits.rest(assembly, at(100)), back);
         assert_eq!(limits.rest(drawing, at(100)), None);
         assert!(limits
-            .view("cad.onshape.com")
+            .view("cad.onshape.com", at(100))
             .iter()
             .all(|limit| limit.per_day == Some(90)));
         // The next day stops at nine tenths, whichever was made.
@@ -937,6 +966,71 @@ mod tests {
     }
 
     #[test]
+    fn a_wait_that_is_over_is_not_shown_as_used_up() {
+        let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        limits.answered(assembly, at(60), (0, 10), true, 0);
+        limits.told(assembly, at(60), Duration::from_secs(DAY - 60));
+        let shown = |limits: &Limits, now| {
+            let mut view = limits.view("cad.onshape.com", at(now));
+            view.sort_by_key(|limit| limit.kind);
+            let told = view
+                .iter()
+                .map(|l| (l.kind, l.used_up, l.waiting, l.left, l.back_at.is_some()));
+            told.collect::<Vec<_>>()
+        };
+        let before = [
+            ("assembly", true, true, 0, true),
+            ("step", true, false, 9, true),
+        ];
+        // The wait ends 10 minutes after the day.
+        let end = DAY + MARGIN;
+        assert_eq!(shown(&limits, end - 1), before);
+        let after = |left: u64| {
+            [
+                ("assembly", false, false, 10, false),
+                ("step", false, false, left, false),
+            ]
+        };
+        // Over, also before anything was asked for again.
+        assert_eq!(shown(&limits, end), after(10));
+        // The shapes go on, and no assembly was asked for yet.
+        assert_eq!(limits.rest(STEP, at(end)), None);
+        limits.given(STEP, at(end));
+        limits.answered(STEP, at(end), (8, 10), false, 0);
+        assert_eq!(shown(&limits, end + 1), after(8));
+    }
+
+    #[test]
+    fn a_day_with_more_than_usual_is_what_a_day_brings() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        let day = |limits: &Limits, now| {
+            let limit = limits.view("cad.onshape.com", at(now)).remove(0);
+            (limit.per_day, limit.a_day)
+        };
+        for n in 0..90 {
+            limits.given(STEP, at(n));
+        }
+        // 90 are the usual number.
+        assert_eq!(day(&limits, 90), (None, None));
+        for n in 90..120 {
+            limits.given(STEP, at(n));
+        }
+        assert_eq!(day(&limits, 120), (None, Some(120)));
+        // The next day has only begun: the 120 stay.
+        for n in 0..50 {
+            limits.given(STEP, at(DAY + n));
+        }
+        assert_eq!(day(&limits, DAY + 50), (None, Some(120)));
+        // Refused after 50 on this day: the export asks for nine tenths of that, 45.
+        limits.told(STEP, at(DAY + 50), Duration::from_secs(DAY - 50));
+        assert_eq!(day(&limits, DAY + 51), (Some(50), Some(45)));
+    }
+
     fn a_refusal_in_the_answer_about_a_file_stops_the_kind_for_a_day() {
         let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
         let drawing = "cad.onshape.com/drawings/d/*/w/*/e/*/translations";
@@ -962,7 +1056,7 @@ mod tests {
             }
             assert_eq!(limits.rest(drawing, at(61)), None);
             // It tells nothing about the number of a day. A new day begins after it.
-            assert_eq!(limits.view("cad.onshape.com")[0].per_day, None);
+            assert_eq!(limits.view("cad.onshape.com", at(61))[0].per_day, None);
             limits.given(STEP, back);
             let kind = &limits.kinds[&key(STEP)];
             assert_eq!((kind.given, kind.until), (1, None));
