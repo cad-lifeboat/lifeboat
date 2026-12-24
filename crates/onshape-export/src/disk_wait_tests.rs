@@ -2,11 +2,13 @@
 //! Onshape meanwhile, writes nothing into a folder that is not its own, and ends with the same files
 //! as one without trouble.
 use super::combined_tests::everything;
+use super::disk::slow::{self, Folder};
 use super::shapes_tests::{assert_complete, Account, DOCUMENTS};
 use super::waiting_tests::TestClock;
 use super::*;
 use crate::test_support::tmp_dir;
 use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 const PLENTY: u64 = 1 << 40;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -19,12 +21,16 @@ enum Fault {
     Away,
     /// An empty folder is in its place, like a mount point without its disk.
     Empty,
+    /// Its files are there, but a look at the folder never comes back.
+    Silent,
 }
+/// So long the export waits for an answer in the tests with [`Fault::Silent`].
+const SHORT: Duration = Duration::from_millis(200);
 impl Fault {
     fn kind(self) -> &'static str {
         match self {
             Self::Full => "disk_full",
-            Self::Away | Self::Empty => "disk_gone",
+            Self::Away | Self::Empty | Self::Silent => "disk_gone",
         }
     }
 }
@@ -49,6 +55,15 @@ struct World {
     told: RefCell<BTreeMap<u64, String>>,
     /// When the last fault began, and when the disk was looked at during the wait for it.
     looks: RefCell<Vec<Duration>>,
+    /// How long the export waits for an answer of a silent folder.
+    patience: Cell<Duration>,
+    /// The folder as the looks at it find it, from the first time that it is silent.
+    folder: RefCell<Option<Arc<Folder>>>,
+    /// So long after the folder went silent, in real time, the person presses Stop. Then when.
+    press_stop: Cell<Option<Duration>>,
+    pressed: Arc<Mutex<Option<Instant>>>,
+    /// The export said at its end that not everything could be written.
+    unwritten: Cell<bool>,
 }
 impl World {
     fn new(dir: &Path, lasts: Duration) -> Self {
@@ -65,6 +80,11 @@ impl World {
             waits: RefCell::default(),
             told: RefCell::default(),
             looks: RefCell::default(),
+            patience: Cell::new(SHORT),
+            folder: RefCell::default(),
+            press_stop: Cell::new(None),
+            pressed: Arc::default(),
+            unwritten: Cell::new(false),
         }
     }
     fn begin(&self, fault: Fault) {
@@ -73,6 +93,20 @@ impl World {
         *self.looks.borrow_mut() = vec![now];
         if fault == Fault::Full {
             fault::FULL.with(|full| full.set(true));
+            return;
+        }
+        if fault == Fault::Silent {
+            let folder = Folder::begin(self.patience.get());
+            folder.hang();
+            *self.folder.borrow_mut() = Some(folder);
+            if let Some(after) = self.press_stop.take() {
+                let (cancel, pressed) = (self.cancel.borrow().clone(), self.pressed.clone());
+                thread::spawn(move || {
+                    thread::sleep(after);
+                    *pressed.lock().unwrap() = Some(Instant::now());
+                    cancel.store(true, Ordering::Relaxed);
+                });
+            }
             return;
         }
         std::fs::rename(&self.out, &self.away).unwrap();
@@ -87,6 +121,11 @@ impl World {
         };
         if fault == Fault::Full {
             fault::FULL.with(|full| full.set(false));
+            return;
+        }
+        if fault == Fault::Silent {
+            slow::end();
+            answered(&self.out);
             return;
         }
         if fault == Fault::Empty {
@@ -132,6 +171,14 @@ impl World {
                 self.told.borrow_mut().insert(line.at, kind.clone());
             }
         }
+    }
+}
+/// Until what hung in this folder is over, and what was put off is done.
+fn answered(out: &Path) {
+    let began = Instant::now();
+    while helper::Helper::of(out).stuck() {
+        assert!(began.elapsed() < MINUTE, "it still hangs");
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 impl Clock for World {
@@ -243,6 +290,7 @@ fn run(opts: &Options, world: &World, transport: &mut dyn Transport) -> Run {
     let events = |event: Event| match event {
         Event::Saved { path } => saved.borrow_mut().push(path),
         Event::Overview(view) => world.sees(&view),
+        Event::Step { text } if text == disk::UNWRITTEN => world.unwritten.set(true),
         _ => {}
     };
     let cancel = world.cancel.borrow().clone();
@@ -400,7 +448,7 @@ fn the_disk_is_looked_at_less_and_less_often_but_every_minute() {
 
 #[test]
 fn stop_works_at_once_during_the_wait_and_a_later_export_goes_on() {
-    for fault in [Fault::Full, Fault::Away, Fault::Empty] {
+    for fault in [Fault::Full, Fault::Away, Fault::Empty, Fault::Silent] {
         for end in ["/externaldata/step", "/features"] {
             let dir = tmp_dir("disk-stop");
             let world = World::new(&dir, 100_000 * MINUTE);
@@ -443,7 +491,7 @@ fn stop_works_at_once_during_the_wait_and_a_later_export_goes_on() {
 /// With everything switched on, the disk fails after one request, whichever it is.
 #[test]
 fn a_fault_at_any_request_costs_no_file_and_saves_none_twice() {
-    let faults = [Fault::Full, Fault::Away, Fault::Empty];
+    let faults = [Fault::Full, Fault::Away, Fault::Empty, Fault::Silent];
     let mut step = 0;
     loop {
         let dir = tmp_dir("disk-any");
@@ -452,10 +500,10 @@ fn a_fault_at_any_request_costs_no_file_and_saves_none_twice() {
         let mut account = Faulty {
             inner: arriving_tests::account(dir.join("out"), true),
             world: &world,
-            planned: vec![("", step, faults[step % 3])],
+            planned: vec![("", step, faults[step % 4])],
         };
         account.inner.start_run();
-        let at = format!("{:?} after request {step}", faults[step % 3]);
+        let at = format!("{:?} after request {step}", faults[step % 4]);
         let first = run(&opts, &world, &mut account).summary;
         assert!(first.halted.is_none(), "{at}: {:?}", first.halted);
         assert_eq!(first.failed, 0, "{at}");
@@ -478,8 +526,8 @@ fn a_fault_at_any_request_costs_no_file_and_saves_none_twice() {
         if !happened {
             break;
         }
-        // Not a multiple of 3, so each kind of fault has its turn.
-        step += 4;
+        // Not a multiple of 4, so each kind of fault has its turn.
+        step += 3;
     }
     assert!(step > 30, "only {step} requests");
 }
@@ -550,7 +598,7 @@ fn a_list_is_kept_only_after_the_beginning_and_said_when_it_stays_unwritten() {
     std::fs::create_dir(out).unwrap();
     std::fs::write(&state_file, "[1]").unwrap();
     let free = |_: &Path| Ok(PLENTY);
-    let _watching = disk::watch(&opts, None);
+    let _watching = disk::watch(&opts, None, &Arc::default()).unwrap();
 
     std::fs::rename(out, &away).unwrap();
     assert!(atomic_write(&state_file, b"[1,2]").is_err());
@@ -576,7 +624,7 @@ fn a_used_up_quota_is_a_full_disk_only_for_an_export_that_waits() {
     let error = bundle::save_error(std::io::Error::from_raw_os_error(code));
     assert_eq!(disk::trouble(&error), None);
     assert_eq!(disk::halt_reason(&error), None);
-    let _watching = disk::watch(&opts, None);
+    let _watching = disk::watch(&opts, None, &Arc::default()).unwrap();
     assert_eq!(disk::trouble(&error), Some(disk::FULL));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -591,7 +639,7 @@ fn only_the_folder_of_this_export_is_the_right_one() {
     let free = |_: &Path| Ok(PLENTY);
     std::fs::write(&progress, r#"[{"of": "this export"}]"#).unwrap();
 
-    let watching = disk::watch(&opts, None);
+    let watching = disk::watch(&opts, None, &Arc::default()).unwrap();
     assert!(marker.is_file());
     assert_eq!(disk::look(&free), Ok(()));
     // A copy that is older, or the backup of another export.
@@ -618,10 +666,205 @@ fn without_waiting_there_is_no_marker_and_nothing_is_kept() {
     let mut opts = shapes_first(&dir);
     opts.wait_for_allowance = false;
     std::fs::create_dir(&opts.out_dir).unwrap();
-    let _watching = disk::watch(&opts, None);
+    let _watching = disk::watch(&opts, None, &Arc::default()).unwrap();
     assert!(!disk::watched());
     assert!(!opts.out_dir.join(disk::MARKER).exists());
     let missing = dir.join("not there/list.json");
     assert!(atomic_write(&missing, b"[]").is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_folder_that_never_answers_in_the_middle_of_the_export_is_waited_for() {
+    // A shape, a drawing, an uploaded file, and a history.
+    for end in [
+        "/externaldata/step",
+        "/externaldata/pdf",
+        "/file",
+        "/features",
+    ] {
+        goes_on_after(&[(end, 2, Fault::Silent)], 20 * MINUTE);
+    }
+}
+
+#[test]
+fn a_silent_folder_and_then_a_full_disk_are_two_waits() {
+    goes_on_after(
+        &[
+            ("/externaldata/step", 1, Fault::Silent),
+            ("/features", 4, Fault::Full),
+        ],
+        5 * MINUTE,
+    );
+}
+
+#[test]
+fn only_one_look_hangs_however_long_the_folder_is_silent() {
+    let dir = tmp_dir("disk-one-look");
+    let world = World::new(&dir, 600 * MINUTE);
+    let mut account = Faulty {
+        inner: Account::new(&world.clock),
+        world: &world,
+        planned: vec![("/externaldata/step", 2, Fault::Silent)],
+    };
+    let s = run(&shapes_first(&dir), &world, &mut account).summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    let folder = world.folder.borrow_mut().take().unwrap();
+    let (looks, hung) = folder.seen();
+    // No other look even began in all that time.
+    assert_eq!((looks, hung), (1, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Stop comes while the export waits for the answer to a look, and not between two looks.
+#[test]
+fn stop_works_within_about_a_second_during_a_look_that_hangs() {
+    let dir = tmp_dir("disk-stop-look");
+    let world = World::new(&dir, 100_000 * MINUTE);
+    // Longer than this test may take.
+    world.patience.set(10 * MINUTE);
+    let mut account = Faulty {
+        inner: Account::new(&world.clock),
+        world: &world,
+        planned: vec![("/externaldata/step", 2, Fault::Silent)],
+    };
+    let opts = shapes_first(&dir);
+    world.press_stop.set(Some(Duration::from_millis(500)));
+    let first = run(&opts, &world, &mut account).summary;
+    let pressed = world.pressed.lock().unwrap().take();
+    let took = pressed.map(|at| at.elapsed());
+    assert!(first.stopped && first.halted.is_none());
+    assert_eq!(first.failed, 0);
+    let took = took.expect("the export ended before Stop");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(world.unwritten.get(), "it was not said");
+    // Stop is no wait, so the window does not ask for the disk.
+    assert!(world.waits.borrow().is_empty());
+
+    world.repair();
+    assert!(!dir.join("out").join(disk::MARKER).exists());
+    *world.cancel.borrow_mut() = Arc::default();
+    world.unwritten.set(false);
+    let second = run(&opts, &world, &mut account).summary;
+    assert!(second.halted.is_none() && !world.unwritten.get());
+    assert_eq!(second.failed, 0);
+    assert_complete(&dir);
+    assert_eq!(progress(&dir), untroubled());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_answer_that_comes_too_late_is_dropped() {
+    let dir = tmp_dir("disk-late");
+    let opts = shapes_first(&dir);
+    let (out, away) = (&opts.out_dir, dir.join("away"));
+    std::fs::create_dir(out).unwrap();
+    std::fs::write(out.join("state.json"), "[1]").unwrap();
+    let free = |_: &Path| Ok(PLENTY);
+    let watching = disk::watch(&opts, None, &Arc::default()).unwrap();
+    disk::started();
+
+    let folder = Folder::begin(SHORT);
+    folder.hang();
+    assert_eq!(disk::blocked(&free), Some(disk::UNAVAILABLE));
+    assert!(disk::silent());
+    // Kept, and not written by the thread that hangs.
+    atomic_write(&out.join("state.json"), b"[1,2]").unwrap();
+    assert!(disk::unwritten());
+    // Another folder takes its place, and only then the look comes back.
+    std::fs::rename(out, &away).unwrap();
+    std::fs::create_dir(out).unwrap();
+    slow::end();
+    answered(out);
+    assert_eq!(disk::blocked(&free), Some(disk::UNAVAILABLE));
+    assert_eq!(disk::look(&free), Err(disk::UNAVAILABLE));
+    assert_eq!(std::fs::read_dir(out).unwrap().count(), 0);
+
+    std::fs::remove_dir(out).unwrap();
+    std::fs::rename(&away, out).unwrap();
+    assert_eq!(disk::look(&free), Ok(()));
+    assert_eq!(disk::blocked(&free), None);
+    assert!(!disk::unwritten());
+    assert_eq!(std::fs::read(out.join("state.json")).unwrap(), b"[1,2]");
+    drop(watching);
+    assert!(!out.join(disk::MARKER).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_slow_folder_is_not_taken_for_a_lost_one() {
+    /// Before one request, the disk has gone to sleep, and takes a while to wake up.
+    struct Sleepy<'a, T>(T, &'a Folder, usize);
+    impl<T: Transport> Transport for Sleepy<'_, T> {
+        fn download_origin(
+            &mut self,
+            origin: &str,
+            path: &str,
+            output: &mut dyn Sink,
+        ) -> Result<Response, String> {
+            if path.ends_with("/externaldata/step") {
+                self.2 += 1;
+                if self.2 == 3 {
+                    self.1.delay(Duration::from_millis(1500));
+                }
+            }
+            self.0.download_origin(origin, path, output)
+        }
+        fn call(
+            &mut self,
+            method: &str,
+            path: &str,
+            query: &str,
+            body: Option<Value>,
+            binary: bool,
+        ) -> Result<Response, String> {
+            self.0.call(method, path, query, body, binary)
+        }
+    }
+    let dir = tmp_dir("disk-slow");
+    let world = World::new(&dir, MINUTE);
+    let folder = Folder::begin(MINUTE);
+    let faulty = Faulty {
+        inner: Account::new(&world.clock),
+        world: &world,
+        planned: Vec::new(),
+    };
+    let mut account = Sleepy(faulty, &folder, 0);
+    let began = Instant::now();
+    let s = run(&shapes_first(&dir), &world, &mut account).summary;
+    assert!(began.elapsed() >= Duration::from_millis(1500));
+    assert!(account.2 >= 3);
+    slow::end();
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    assert!(world.waits.borrow().is_empty() && !world.unwritten.get());
+    assert_complete(&dir);
+    assert_eq!(progress(&dir), untroubled());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_export_does_not_begin_in_a_folder_that_never_answers() {
+    let dir = tmp_dir("disk-silent-begin");
+    let opts = shapes_first(&dir);
+    let world = World::new(&dir, MINUTE);
+    // Only for the short time that it has for an answer.
+    Folder::begin(SHORT);
+    let helper = helper::Helper::of(&opts.out_dir);
+    // An earlier export hangs there.
+    let (go, hangs) = std::sync::mpsc::channel::<()>();
+    let look = move || {
+        let _ = hangs.recv();
+    };
+    assert_eq!(helper.ask(SHORT, &|| false, look), None);
+    let mut account = Account::new(&world.clock);
+    let free = |_: &Path| Ok(PLENTY);
+    let source = Source::Links(&[]);
+    let cancel = Arc::default();
+    let begun = export_source(source, &opts, &|_| {}, cancel, &mut account, &world, &free);
+    assert_eq!(begun.unwrap_err(), disk::UNAVAILABLE);
+    assert!(account.asked.is_empty() && !opts.out_dir.exists());
+    drop(go);
+    slow::end();
+    answered(&opts.out_dir);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -1,0 +1,1 @@
+- **A network folder that stops answering no longer freezes an export that carries on by itself.** After 20 seconds without an answer, the export says so, waits, and goes on when the folder answers again. Stop works during that wait, and so does closing the app. A disk that needs a few seconds to wake up is still fine.

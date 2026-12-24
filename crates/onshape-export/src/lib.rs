@@ -30,6 +30,7 @@ pub use empty::empty_tabs_text;
 mod fetch;
 mod files;
 mod folders;
+mod helper;
 mod history_savings;
 mod kinds;
 mod limits;
@@ -64,6 +65,7 @@ pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
+pub use helper::look_into;
 use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use named_versions::NamedVersions;
@@ -738,10 +740,11 @@ fn export_source(
     {
         return Err("The Onshape address must look like name.onshape.com.".into());
     }
+    disk::reach(opts, &cancel)?;
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
     // Held to the end, like the lock.
-    let _watching = disk::watch(opts, resume::lock(opts.state_file.as_deref())?);
+    let _watching = disk::watch(opts, resume::lock(opts.state_file.as_deref())?, &cancel)?;
     // The page in the output folder that lists what was exported hears of every failed item.
     let page = std::cell::RefCell::new(summary_page::Summaries::load(opts.state_file.as_deref()));
     let outer = events;
@@ -2732,10 +2735,13 @@ fn export_source(
     if disk::finish(free_space) {
         log.borrow_mut().reopen();
     }
-    // Also after a run that ended early: what it saved is in the files. No requests.
-    about.flush(&mut f);
-    lists.flush(&mut f, &mut layout);
-    layout.tidy();
+    // Also after a run that ended early: what it saved is in the files. No requests. A folder that
+    // does not answer would hold up the end: the next export writes them.
+    if disk::answers() {
+        about.flush(&mut f);
+        lists.flush(&mut f, &mut layout);
+        layout.tidy();
+    }
     summary.stopped = cancel.load(Ordering::Relaxed);
     if run.is_ok() && summary.halted.is_none() && !summary.stopped {
         report.borrow_mut().finish();
@@ -2743,7 +2749,7 @@ fn export_source(
     show(false);
     if let Err(e) = run {
         if !summary.stopped {
-            let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+            let gone = disk::missing(&opts.out_dir).then_some(disk::UNAVAILABLE);
             if let Some(reason) = disk::halt_reason(&e).or(gone) {
                 summary.failed += 1;
                 summary.record_failure(reason);
@@ -2829,7 +2835,7 @@ fn export_source(
         }
     }
     // Without the saved progress, an older page is better than a new one.
-    if loaded {
+    if loaded && disk::answers() {
         let page = page.borrow();
         page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
@@ -3627,12 +3633,17 @@ impl PendingFile {
 }
 impl Drop for PendingFile {
     fn drop(&mut self) {
-        drop(self.file.take());
         // A killed app cleans up nothing.
         #[cfg(test)]
         if fault::dead() {
             return;
         }
+        // Both would hang too, and with them the export.
+        if disk::silent() {
+            disk::put_off(self.file.take(), &self.path);
+            return;
+        }
+        drop(self.file.take());
         if let Err(error) = std::fs::remove_file(&self.path) {
             disk::left(&self.path, &error);
         }
