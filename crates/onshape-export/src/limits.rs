@@ -55,8 +55,8 @@ struct Kind {
     learned: u64,
     /// Nothing is asked for before this: Onshape said so, or the day's number is nearly reached.
     until: Option<u64>,
-    /// When Onshape refused last, and what was given out in that day before, as far as it was seen.
-    refused: Option<(u64, u64)>,
+    /// When Onshape refused last.
+    refused: Option<u64>,
     /// `until` is only 24 hours after that refusal: Onshape's day goes on after it.
     same_day: bool,
 }
@@ -144,6 +144,13 @@ impl Limits {
             .filter(|saved| saved.version == VERSION)
             .map(|saved| saved.kinds)
             .unwrap_or_default();
+        // Earlier versions took the request for a version for another kind.
+        for (key, kind) in std::mem::take(&mut kinds) {
+            let known = kinds.entry(key.replace("/v/*", "/w/*")).or_default();
+            if kind.seen >= known.seen {
+                *known = kind;
+            }
+        }
         // Earlier versions kept a time that Onshape gave only as a length, with equal ends.
         for kind in kinds.values_mut().filter(|kind| kind.day.is_none()) {
             if let (None, Some(since), Some(&(after, by))) =
@@ -151,7 +158,7 @@ impl Limits {
             {
                 if after == by {
                     kind.until = Some(since.saturating_add(by) + MARGIN);
-                    kind.refused = Some((kind.last_low, 0));
+                    kind.refused = Some(kind.last_low);
                 }
             }
         }
@@ -267,7 +274,7 @@ impl Limits {
             kind.per_day = None;
         }
         let low = (1..=COUNTED).contains(&kind.highest) || kind.per_day.is_some();
-        if over || low {
+        if over || low || kind.refused.is_some() {
             (kind.used, kind.seen) = (true, sent);
             self.save();
         }
@@ -290,10 +297,12 @@ impl Limits {
             kind.until = end.filter(|&end| full && end > now && end <= now + DAY + MARGIN);
             // The number is not known, and a second refusal within 24 hours is not wanted: go on only
             // up to a number that is safe.
-            if let (None, None, Some((refused, given))) = (kind.until, kind.per_day, kind.refused) {
+            if let (None, None, Some(refused)) = (kind.until, kind.per_day, kind.refused) {
                 let end = refused + DAY + MARGIN;
-                let low = (1..=COUNTED).contains(&kind.highest);
-                if low && kind.given >= given.max(SAFE) && (now..=now + DAY + MARGIN).contains(&end)
+                // Some kinds never tell a number.
+                if kind.highest <= COUNTED
+                    && kind.given >= SAFE
+                    && (now..=now + DAY + MARGIN).contains(&end)
                 {
                     (kind.until, kind.same_day) = (Some(end), true);
                 }
@@ -332,7 +341,7 @@ impl Limits {
         let end = now.saturating_add(delay.as_secs());
         kind.until = Some(end.saturating_add(MARGIN));
         kind.same_day = false;
-        kind.refused = Some((now, kind.day.map_or(0, |_| kind.given)));
+        kind.refused = Some(now);
         // The end is a day after the first request that was counted here: then all of that day
         // are known, and their number is what Onshape gives out.
         if kind
