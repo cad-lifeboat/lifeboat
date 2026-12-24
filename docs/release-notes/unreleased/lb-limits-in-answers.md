@@ -1,0 +1,1 @@
+- **Fewer tries after a daily limit**: Onshape can accept a STEP file or a drawing and report only afterward that the day's limit is reached. CAD Lifeboat now treats that like any other refusal. It asks for nothing more of that kind for 24 hours and 10 minutes, also after a restart, and the histories go on meanwhile. One design that is too large still fails alone.

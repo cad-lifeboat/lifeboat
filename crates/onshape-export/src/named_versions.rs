@@ -887,11 +887,10 @@ fn attempt<T>(
             return Err(if gone.is_some() { e } else { reason.to_owned() });
         }
         if fetch::translation_limit(&e) {
-            let wait = run.opts.wait_for_allowance;
-            if run.f.session_works()? && (waited_for_limit || !wait) {
+            if run.f.only_this_limit(&e, waited_for_limit)? {
                 return Ok(Err(fetch::item_limit(&e, waited_for_limit)));
             }
-            if wait {
+            if run.opts.wait_for_allowance {
                 waited_for_limit = true;
                 run.f.wait_for_limit()?;
                 continue;
