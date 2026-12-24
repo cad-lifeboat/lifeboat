@@ -1,0 +1,1 @@
+- **Limits of a week, a month, or a year**: when Onshape names one in its answer about a file, the export now takes it for a limit of your account, not of that one file, and looks again after a day.
