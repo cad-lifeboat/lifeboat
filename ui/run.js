@@ -166,7 +166,7 @@ function runWords(view) {
       return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
       if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: everything saved so far stays. The export goes on by itself after this pause.'];
-      if (view.wait.kind === 'disk_gone') return ['Connect your backup disk again to go on', 'CAD Lifeboat cannot find the folder it saves into. Everything saved so far stays on that disk. Connect the disk or the network folder again. The export then goes on by itself.'];
+      if (view.wait.kind === 'disk_gone') return ['Connect your backup disk again to go on', 'CAD Lifeboat cannot find the folder it saves into, or the folder does not answer. Everything saved so far stays on that disk. Connect the disk or the network folder again. The export then goes on by itself.'];
       if (view.wait.kind === 'disk_full') return ['Free some space to go on', 'The disk with your backup is full. Everything saved so far stays. Delete or move files you do not need, so that at least 512 MB are free, or more for very large files. The export then goes on by itself.'];
       if (view.wait.kind === 'disk_unwritable') return ['Your backup folder takes no files', 'The folder is there, but nothing can be saved into it. Everything saved so far stays. Check that the disk is not locked, and that you may save files there. The export then goes on by itself.'];
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
@@ -619,6 +619,7 @@ function showRun() {
 }
 
 function endOfRun(state, message) {
+  clearTimeout(stopSlow);
   if (!runView) return;
   runPaused = false;
   // Failed documents are part of a finished export; anything else that ended early can go on.
@@ -668,9 +669,22 @@ $('r-pause').addEventListener('click', async () => {
     $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
   }
 });
+// A folder that stops answering in the middle of a file can hold up Stop. Closing the app always works.
+let stopSlow = 0;
+function resetStop() {
+  clearTimeout(stopSlow);
+  $('r-stop').disabled = false;
+  $('r-stop-hint').textContent = 'Stop ends this export. What’s saved stays.';
+}
 $('r-stop').addEventListener('click', async () => {
   $('r-stop').disabled = true;
+  $('r-stop-hint').textContent = 'Stopping…';
+  clearTimeout(stopSlow);
+  stopSlow = setTimeout(() => {
+    $('r-stop-hint').textContent = 'Stopping takes longer than usual. The folder it saves into may not be answering. You can also close CAD Lifeboat: what’s saved stays, and an unfinished export goes on when you open it again.';
+  }, 10000);
   try { await invoke('onshape_stop'); } catch (e) {
+    clearTimeout(stopSlow);
     $('r-stop').disabled = false;
     $('r-stop-hint').textContent = 'That did not work. ' + (e?.message || String(e));
   }

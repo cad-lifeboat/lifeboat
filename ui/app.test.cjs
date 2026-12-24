@@ -2631,6 +2631,31 @@ test('a pause that did not work is not shown as one', async () => {
   assert.match(text('r-pause-hint'), /did not work/);
 });
 
+test('a stop that takes long says why, and what else works', async () => {
+  const { a, send, text } = await running();
+  const usual = text('r-stop-hint');
+  const slow = () => [...a.timers.values()].filter(timer => timer.ms === 10000);
+  await a.el('r-stop').click();
+  assert.equal(text('r-stop-hint'), 'Stopping…');
+  assert.equal(slow().length, 1);
+  slow()[0].fn();
+  assert.match(text('r-stop-hint'), /may not be answering\. You can also close CAD Lifeboat/);
+  assert.ok(a.el('r-stop').disabled);
+  send({ type: 'ended', state: 'canceled', message: 'Stopped.' });
+  assert.equal(slow().length, 0);
+  await a.run("startOnshape({links: ['x'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true})");
+  assert.equal(text('r-stop-hint'), usual);
+  assert.ok(!a.el('r-stop').disabled);
+});
+
+test('a stop that did not work can be tried again', async () => {
+  const { a, text } = await running(async cmd => { if (cmd === 'onshape_stop') throw Error('Unavailable'); return true; });
+  await a.el('r-stop').click();
+  assert.match(text('r-stop-hint'), /did not work/);
+  assert.ok(!a.el('r-stop').disabled);
+  assert.ok(![...a.timers.values()].some(timer => timer.ms === 10000));
+});
+
 test('a needed sign-in offers the browser window', async () => {
   const { a, calls, shown, text } = await running(async cmd => cmd !== 'onshape_show_browser', { state: 'sign_in' });
   assert.equal(text('r-headline'), 'Sign in to Onshape again');

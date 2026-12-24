@@ -115,6 +115,14 @@ pub fn to_go_on(dir: &Path, progress: &str) -> Option<Value> {
     Some(value)
 }
 
+/// The same while the folder does not answer: nobody can say what is in it.
+pub fn away(dir: &Path) -> Option<Value> {
+    let mut value = unfinished(dir)?;
+    value.as_object_mut()?.remove(BEGUN);
+    value["away"] = json!(true);
+    Some(value)
+}
+
 /// Written beside the old file first: a power cut leaves one or the other.
 fn write(dir: &Path, value: &Value) {
     let _ = std::fs::create_dir_all(dir);
@@ -351,6 +359,8 @@ mod tests {
         let away = to_go_on(&dir, "progress").unwrap();
         assert_eq!(away["away"], json!(true));
         assert!(away.get("begun").is_none());
+        // A folder that does not answer is waited for in the same way.
+        assert_eq!(super::away(&dir), Some(away));
         std::fs::write(folder.join("progress"), "[]").unwrap();
         assert_eq!(to_go_on(&dir, "progress"), Some(expected));
         std::fs::remove_dir_all(dir).unwrap();

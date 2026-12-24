@@ -298,9 +298,14 @@ impl Exporter for Library {
                 }
                 disk_told.set(message.is_some());
                 // Only the window's own export goes on after a restart.
+                let progress = request.output_dir.join(STATE_FILE);
+                let stopped = || cancel.load(Ordering::SeqCst);
                 if self.pace.is_some()
                     && !begun.get()
-                    && request.output_dir.join(STATE_FILE).is_file()
+                    && message.is_none()
+                    && onshape_export::look_into(&request.output_dir, &stopped, move || {
+                        progress.is_file()
+                    }) == Some(true)
                 {
                     begun.set(true);
                     if let Ok(dir) = self.app.path().app_data_dir() {
@@ -361,7 +366,7 @@ fn disk_message(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
         "disk_gone" => Some((
             "Connect your backup disk again",
-            "CAD Lifeboat cannot find the backup folder. The export waits, and goes on by itself when the disk is back.",
+            "CAD Lifeboat cannot find the backup folder, or the folder does not answer. The export waits, and goes on by itself when the disk is back.",
         )),
         "disk_full" => Some((
             "Your backup disk is full",
@@ -603,33 +608,54 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
 
 /// The export that was running when the app or the computer went down, for the window to start.
 #[tauri::command]
-pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Option<Value> {
-    if state.running.lock().unwrap().is_some() {
+pub async fn onshape_unfinished(app: AppHandle) -> Option<Value> {
+    if exporting(&app) {
         return None;
     }
-    unattended::to_go_on(&app.path().app_data_dir().ok()?, STATE_FILE)
+    let dir = app.path().app_data_dir().ok()?;
+    let notes = dir.clone();
+    crate::in_folder(unattended::output_dir(&dir)?, move || {
+        unattended::to_go_on(&notes, STATE_FILE)
+    })
+    .await
+    .unwrap_or_else(|| unattended::away(&dir))
+}
+
+fn exporting(app: &AppHandle) -> bool {
+    let state = app.state::<OnshapeState>();
+    let running = state.running.lock().unwrap();
+    running.is_some()
 }
 
 /// The person does not want the unfinished export to go on: not now, and not at the next login.
 #[tauri::command]
-pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>) {
-    if state.running.lock().unwrap().is_some() {
+pub async fn onshape_forget_unfinished(app: AppHandle) {
+    if exporting(&app) {
         return;
     }
-    if let Ok(dir) = app.path().app_data_dir() {
-        // Another window of the app can be running it.
-        let in_use = unattended::output_dir(&dir)
-            .is_some_and(|out| onshape_export::progress_in_use(&out.join(STATE_FILE)));
-        if !in_use {
-            unattended::forget(&dir);
+    let Ok(dir) = app.path().app_data_dir() else {
+        return;
+    };
+    if let Some(out) = unattended::output_dir(&dir) {
+        // Another window of the app can be running it. A folder that does not answer keeps nobody
+        // from giving the export up.
+        let progress = out.join(STATE_FILE);
+        let in_use = crate::in_folder(out, move || onshape_export::progress_in_use(&progress));
+        if in_use.await == Some(true) || exporting(&app) {
+            return;
         }
     }
+    unattended::forget(&dir);
 }
 
 /// Whether an export into this folder sorts its files into folders, for the checkbox.
 #[tauri::command]
-pub fn onshape_folders(output_dir: String) -> bool {
-    onshape_export::sorts_into_folders(&PathBuf::from(output_dir))
+pub async fn onshape_folders(output_dir: String) -> bool {
+    let folder = PathBuf::from(output_dir);
+    let sorts = crate::in_folder(folder.clone(), move || {
+        onshape_export::sorts_into_folders(&folder)
+    });
+    sorts.await == Some(true)
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
@@ -638,7 +664,7 @@ pub fn onshape_folders(output_dir: String) -> bool {
 /// address count only with it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
-pub fn onshape_start(
+pub async fn onshape_start(
     app: AppHandle,
     links: Vec<String>,
     output_dir: String,
@@ -701,11 +727,24 @@ pub fn onshape_start(
         address,
         versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
-    start_export(&app, request, quiet.unwrap_or(false), false)
+    start_aside(app, request, quiet.unwrap_or(false), false).await
+}
+
+/// [`start_export`] for the window, which stays usable while the folder is looked at.
+pub async fn start_aside(
+    app: AppHandle,
+    request: Request,
+    quiet: bool,
+    announce: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || start_export(&app, request, quiet, announce))
+        .await
+        .map_err(crate::failed)?
 }
 
 /// The one way an export of the window starts, also for a backup. `quiet`: it started by itself.
-/// `announce` tells the window what was started, when it did not ask for it itself.
+/// `announce` tells the window what was started, when it did not ask for it itself. It can wait for
+/// the folder, so never call it on the window's own thread.
 pub fn start_export(
     app: &AppHandle,
     request: Request,
@@ -713,10 +752,18 @@ pub fn start_export(
     announce: bool,
 ) -> Result<(), String> {
     let app = app.clone();
-    lifeboat_core::require_output_folder(&request.output_dir)?;
+    let folder = request.output_dir.clone();
+    onshape_export::look_into(&request.output_dir, &|| false, move || {
+        lifeboat_core::require_output_folder(&folder)
+    })
+    .ok_or(crate::NO_ANSWER)??;
     crate::check::refuse_export(&app, &request.output_dir)?;
     // Another app window or the command can be exporting into this folder.
-    if onshape_export::progress_in_use(&request.output_dir.join(STATE_FILE)) {
+    let progress = request.output_dir.join(STATE_FILE);
+    let in_use = onshape_export::look_into(&request.output_dir, &|| false, move || {
+        onshape_export::progress_in_use(&progress)
+    });
+    if in_use.ok_or(crate::NO_ANSWER)? {
         return Err(
             "An export is already running for this folder. Wait for it to finish, or stop it."
                 .into(),
@@ -780,7 +827,6 @@ pub fn start_export(
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
         }
-        let _ = std::fs::create_dir_all(&request.output_dir);
         let result = exporter.export(&request, &emit, &cancel);
         let signed_out = signed_out.is_some_and(|flag| flag.load(Ordering::SeqCst));
         let stopped = cancel.load(Ordering::SeqCst) && !signed_out;
