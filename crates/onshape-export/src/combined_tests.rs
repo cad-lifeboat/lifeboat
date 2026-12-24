@@ -576,6 +576,7 @@ fn saved_in(dir: &Path) -> Vec<String> {
             let name = path.file_name()?.to_string_lossy().into_owned();
             let own = name.starts_with("state.json")
                 || name.starts_with("lifeboat-")
+                || name.ends_with(".history.html")
                 || name == "index.html";
             (!own).then_some(name)
         })

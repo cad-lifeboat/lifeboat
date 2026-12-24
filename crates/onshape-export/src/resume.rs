@@ -335,6 +335,15 @@ fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
             return Err(RENAME_ERROR.into());
         }
     }
+    // The page to read a history goes with it. An uploaded file is never touched.
+    for (old, new) in &plan.moves {
+        let page = history_page::beside(old);
+        let uploaded = |row: &Value| row["uploaded"] == true && row["path"] == json!(page);
+        let rows = plan.state.as_array().map(Vec::as_slice).unwrap_or_default();
+        if history_page::is_history(old) && !rows.iter().any(uploaded) {
+            history_page::follow_rename(old, new);
+        }
+    }
     store(Some(path), &plan.state)?;
     std::fs::remove_file(journal(path)).map_err(|_| RENAME_ERROR)?;
     Ok(())

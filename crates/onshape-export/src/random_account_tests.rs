@@ -1185,7 +1185,7 @@ impl Folder {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy();
-            if OWN_FILES.contains(&&*name) {
+            if OWN_FILES.contains(&&*name) || name.ends_with(".history.html") {
                 continue;
             }
             // Saved before its history, which is not saved yet, or is saved at a later revision.

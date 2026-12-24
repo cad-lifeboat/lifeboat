@@ -367,7 +367,7 @@ pub struct FolderCheck {
     pub folders_not_opened: usize,
 }
 
-const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
+pub(crate) const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
 const FOLDER_IN_USE: &str =
     "An export is using this folder. Wait for it to finish, or stop it, then check again.";
 
@@ -609,7 +609,8 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
                     .any(|wanted| has_extension(&path, wanted))
                 {
                     paths.push(path);
-                } else {
+                } else if !(name.ends_with(".history.html") && history_page::readable(&path)) {
+                    // The page beside a history is made from it, so it is no saved item.
                     check.not_checked += 1;
                 }
             }

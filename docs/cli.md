@@ -28,6 +28,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--drawing-formats LIST` | Also saves each drawing as DWG, DXF, or both: `pdf,dwg`, `pdf,dxf`, or `pdf,dwg,dxf`. The list always includes `pdf`. Each extra format is one more translation per drawing. They are asked for after all PDFs, models, and files. The histories go first, and these use the time while the histories wait. Without `--wait-for-allowance`, these go first. A drawing already saved as PDF gets only the missing formats. A format Onshape refuses is listed as a failed item, and the PDF stays; after 5 refusals in a row for the same reason that format is left for the next run. A failed translation counts toward the 5 like a refused request. A file is saved only if it begins like a DWG, a DXF, or a ZIP, and its extension follows that. A ZIP from Onshape is kept whole, as `<name> DWG.zip` or `<name> DXF.zip`. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
+| `--history-pages DIR` | Makes the pages to read the histories already saved in a folder, instead of exporting: see [Pages to read a history](#pages-to-read-a-history). Use it only with `--state` and `--json`. |
 | `--version`, `-V` | Prints the version. |
 | `--help`, `-h` | Prints the options, and what each exit code means. |
 | `--` | Ends options; all following arguments are links. |
@@ -204,6 +205,36 @@ the export. An `index.html` that the export did not write is never replaced: the
 
 **The page contains the names of your documents and tabs**: keep it on the computer.
 
+## Pages to read a history
+
+Beside each saved history, `NAME.onshape-bundle`, an export writes `NAME.history.html`. Open it in a web browser. It
+lists every feature with its type, whether it is suppressed, and its values with their units as they were typed. Sketches
+also list what is in them by kind. Then come the variables and the configuration options. The page needs no network, and it
+can be printed.
+
+**It is no CAD file.** No program rebuilds the model from it. The STEP file with the same name has the shape.
+
+- The page is made from the saved history on your computer, right after the history is saved. It costs no requests.
+- The overview page links to it beside each history: **Read the history**.
+- A page that is missing, or older than its history, is made again by the next export. A page that you changed or put there
+  yourself is never replaced.
+- A page that cannot be made does not fail the export. `lifeboat-onshape.log` then has one line for it.
+- Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them.
+- A very large history gives a page that says how much is left out. All of it stays in the `.onshape-bundle`.
+
+`onshape-export --history-pages DIR [--state FILE] [--json]` makes the missing and old pages of a backup that is already
+there, also one from an earlier version. It opens no browser, needs no sign-in, and works without the state file too.
+If the folder has an overview page with its state file, new pages are linked there at once. Nothing else is changed.
+A folder that an export is using is refused.
+
+It prints counts: `History pages: N made, A already there, K of your own kept, F not made`. Each history without a
+page is one line on stderr, with its file name and the reason. With `--json` it prints one `finished` object with
+`histories`, `made`, `already_there`, `kept`, `not_made` (a list of objects with `file` and `reason`), `folders_not_opened`,
+and `exit_code`. Exit 0 means that every history has its page; 1 means that some pages were not made, or a folder inside
+`DIR` could not be opened; 2 means that `DIR` could not be read or is in use (reason `folder_unreadable`), or the options were wrong.
+
+**The pages contain names and values from your designs**: keep them on the computer.
+
 ## Items that failed
 
 `lifeboat-onshape-failed.txt` in the output folder lists each document and tab that could not be saved, with the reason and
@@ -253,6 +284,8 @@ moved or copied to another drive or computer too. A file outside of `DIR` is nev
 that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
 compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
 
+The pages to read a history (`NAME.history.html`) are not on the lists, so they are neither checked nor missed.
+
 The app's check also works without a state file. The command does not.
 
 An export into a moved or copied folder goes on from where it was, when the state file is in that folder. It first
@@ -268,7 +301,7 @@ stdout cannot receive this final event. Help and version are plain output except
 Unicode text and names are preserved; embedded newlines are JSON escapes.
 
 A JSON Schema for these events is in [cli-events.schema.json](cli-events.schema.json). It does not cover
-the `finished` object of `--verify`, described above.
+the `finished` objects of `--verify` and `--history-pages`, described above.
 
 Plain progress and errors go to stderr. Without `--json`, stdout contains only the
 finished summary (or the requested help or version).
@@ -308,7 +341,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 
 | Code | Meaning |
 |---|---|
-| 0 | Done. |
+| 0 | Done. For `--history-pages`: every history has its page. |
 | 1 | Some exports failed, some folders of `--all` could not be opened, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
 | 2 | Wrong options or links, the output folder cannot be created, or the default profile path is unavailable. |
 | 3 | Sign-in did not complete. |
@@ -335,6 +368,7 @@ Help and version remain successful plain output.
 | `output_unwritable` | Choose a writable folder with `--out DIR`. |
 | `profile_unavailable` | Supply `--profile DIR` when the default user data directory is unavailable. |
 | `state_unreadable` | `--verify` could not read the saved progress file. |
+| `folder_unreadable` | `--history-pages` could not read the folder, or an export is using it. |
 | `export_error` | The message says what to do. Covers browser startup, sign-in, network, allowance, export, state, and disk failures. |
 | `output_closed` | Keep the output reader open, then run again (exit 130). |
 | `output_error` | Check the destination receiving command output (exit 5). |

@@ -66,6 +66,9 @@ struct FileLink {
     /// Relative to the page. None for a file outside the output folder.
     h: Option<String>,
     n: String,
+    /// The page to read a history, relative to this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    p: Option<String>,
     /// Of an earlier version of the tab.
     old: bool,
 }
@@ -164,6 +167,11 @@ impl Summaries {
             summaries.docs.push(doc);
         }
         summaries
+    }
+
+    /// Whether no names are known.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.docs.is_empty()
     }
 
     /// The place of a document. An empty name keeps the one that is known.
@@ -719,8 +727,11 @@ impl Files<'_> {
                 Some((meta.len(), date.chars().take(10).collect()))
             })
             .clone()?;
+        let page = history_page::is_history(path).then(|| history_page::beside(path));
+        let page = page.filter(|page| history_page::readable(page));
         let link = FileLink {
             h: relative(self.out_dir, path),
+            p: page.and_then(|page| relative(self.out_dir, &page)),
             n: path
                 .file_name()
                 .unwrap_or_default()
@@ -821,6 +832,7 @@ const BODY: &str = r#"</style>
 <li><b>(…).step</b>, with names in parentheses, is the shape of one configuration of a part or an assembly.</li>
 <li><b>.x_t</b> is the same shape as Parasolid, the form Onshape keeps it in. Many 3D design programs open it.</li>
 <li><b>.onshape-bundle</b> is the history of one Part Studio: its features and their data. It is a ZIP file, so a copy renamed to .zip can be looked into. No program rebuilds the model from it by itself.</li>
+<li><b>.history.html</b> is that history as a page to read: each feature with the values as they were typed. “Read the history” beside the file opens it. It is no CAD file.</li>
 <li><b>.pdf</b> is a drawing. A web browser or any PDF reader opens it.</li>
 <li><b>.assembly.json</b> lists the parts of an assembly, where they are, and how they are joined. A text editor opens it.</li>
 <li><b>.csv</b> is a table of parts: <b>parts.csv</b> lists the properties of all parts of a document, and <b>.bom.csv</b> is the parts list of an assembly. A spreadsheet program opens it.</li>

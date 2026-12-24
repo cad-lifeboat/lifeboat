@@ -327,3 +327,108 @@ fn verify_reports_counts_and_exit_codes() {
         serde_json::from_str(String::from_utf8(out.stdout).unwrap().trim_end()).unwrap();
     assert_eq!(event["exit_code"], 2);
 }
+
+/// A ZIP archive without compression, as an export writes it.
+fn archive(members: &[(&str, String)]) -> Vec<u8> {
+    let crc32 = |data: &[u8]| {
+        !data.iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+            })
+        })
+    };
+    let (mut out, mut list) = (Vec::<u8>::new(), Vec::<u8>::new());
+    for (name, text) in members {
+        let size = text.len() as u32;
+        // From the needed version to the length of the extra field: the same in both headers.
+        let mut about = Vec::<u8>::new();
+        for number in [20u16, 0x0800, 0, 0, 0] {
+            about.extend(number.to_le_bytes());
+        }
+        for number in [crc32(text.as_bytes()), size, size] {
+            about.extend(number.to_le_bytes());
+        }
+        about.extend((name.len() as u16).to_le_bytes());
+        about.extend([0; 2]);
+        list.extend(0x0201_4b50u32.to_le_bytes());
+        list.extend(20u16.to_le_bytes());
+        list.extend(&about);
+        list.extend([0; 10]);
+        list.extend((out.len() as u32).to_le_bytes());
+        list.extend(name.bytes());
+        out.extend(0x0403_4b50u32.to_le_bytes());
+        out.extend(&about);
+        out.extend(name.bytes());
+        out.extend(text.bytes());
+    }
+    let start = out.len() as u32;
+    out.extend(&list);
+    out.extend(0x0605_4b50u32.to_le_bytes());
+    out.extend([0; 4]);
+    for _ in 0..2 {
+        out.extend((members.len() as u16).to_le_bytes());
+    }
+    out.extend((list.len() as u32).to_le_bytes());
+    out.extend(start.to_le_bytes());
+    out.extend([0; 2]);
+    out
+}
+
+#[test]
+fn history_pages_are_made_without_a_browser() {
+    let temp = Temp::new();
+    let folder = temp.0.join("out");
+    std::fs::create_dir_all(folder.join("Doc")).unwrap();
+    let manifest = serde_json::json!({
+        "schema": "onshape-bundle/1",
+        "document": {"name": "Doc"},
+        "elements": [{"id": "e", "name": "Gear", "files": {"features": "features.json"}}],
+    });
+    let features = serde_json::json!({"features": [
+        {"featureType": "extrude", "name": "Body", "suppressed": false,
+            "parameters": [{"parameterId": "depth", "expression": "12.5 mm"}]},
+    ]});
+    let history = archive(&[
+        ("manifest.json", manifest.to_string()),
+        ("features.json", features.to_string()),
+    ]);
+    std::fs::write(folder.join("Doc/Gear.onshape-bundle"), history).unwrap();
+    let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+
+    let first = temp.run(&["--history-pages", "out"]);
+    assert_eq!(
+        text(first.stdout),
+        "History pages: 1 made, 0 already there, 0 of your own kept, 0 not made\n"
+    );
+    assert_eq!(text(first.stderr), "");
+    assert_eq!(first.status.code(), Some(0));
+    let page = std::fs::read_to_string(folder.join("Doc/Gear.history.html")).unwrap();
+    assert!(page.contains("12.5 mm"));
+
+    let second = temp.run(&["--history-pages", "out", "--json"]);
+    assert_eq!(second.status.code(), Some(0));
+    let event: serde_json::Value = serde_json::from_str(text(second.stdout).trim_end()).unwrap();
+    assert_eq!(
+        event,
+        serde_json::json!({"type": "finished", "histories": 1, "made": 0, "already_there": 1,
+            "kept": 0, "not_made": [], "folders_not_opened": 0, "exit_code": 0})
+    );
+
+    // One damaged history has its line, and the others are not kept from their pages.
+    std::fs::write(folder.join("Bad.onshape-bundle"), b"no archive").unwrap();
+    let bad = temp.run(&["--history-pages", "out"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(text(bad.stdout).ends_with("1 already there, 0 of your own kept, 1 not made\n"));
+    let error = text(bad.stderr);
+    assert_eq!(error.lines().count(), 1, "{error}");
+    assert!(error.starts_with("Bad.onshape-bundle: "), "{error}");
+    let bad = temp.run(&["--history-pages", "out", "--json"]);
+    let event: serde_json::Value = serde_json::from_str(text(bad.stdout).trim_end()).unwrap();
+    assert_eq!(event["not_made"][0]["file"], "Bad.onshape-bundle");
+    assert_eq!(event["exit_code"], 1);
+
+    invalid(temp.run(&["--history-pages", "absent"]));
+    invalid(temp.run(&["--history-pages", "absent", "--json"]));
+    invalid(temp.run(&["--history-pages", "out", LINK]));
+    invalid(temp.run(&["--history-pages", "out", "--verify", "out"]));
+}
