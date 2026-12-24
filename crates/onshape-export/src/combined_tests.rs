@@ -382,6 +382,7 @@ impl Everything {
     /// Whether this is a request of `kind`: of the current state, but for the versions.
     fn asks_for(kind: Kind, path: &str, format: &str) -> bool {
         match kind {
+            Kind::Shapes | Kind::Assemblies | Kind::Drawings => unreachable!("not in Kind::ALL"),
             Kind::FeatureStudios => {
                 path.starts_with("/featurestudios/") && path.contains("/m/now/")
             }
@@ -769,6 +770,7 @@ fn has(files: &[String], end: &str) -> bool {
 /// The files that a limit on `kind` keeps from an export that does not wait.
 fn lost_with(kind: Kind) -> &'static [&'static str] {
     match kind {
+        Kind::Shapes | Kind::Assemblies | Kind::Drawings => unreachable!("not in Kind::ALL"),
         Kind::FeatureStudios => &["Helpers.fs", "V1 - Helpers.fs"],
         Kind::VariableStudios => &["Sizes.variables.json", "V1 - Sizes.variables.json"],
         Kind::DrawingFormats => &["Sheet.dwg"],

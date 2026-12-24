@@ -1988,7 +1988,7 @@ fn export_source(
                             name,
                             workspace,
                         };
-                        found.queue(from).push_front(Item { document, tab });
+                        found.queue_of(from).push_front(Item { document, tab });
                         continue;
                     }
                     found.begun(&link, &tab, false);
@@ -2317,7 +2317,7 @@ fn export_source(
                             name,
                             workspace,
                         };
-                        let queue = found.queue(from);
+                        let queue = found.queue_of(from);
                         queue.push_front(Item { document, tab });
                         continue;
                     }
@@ -2789,7 +2789,7 @@ struct Found {
     new: Vec<(String, overview::Tab)>,
 }
 impl Found {
-    fn queue(&mut self, queue: Queue) -> &mut VecDeque<Item> {
+    fn queue_of(&mut self, queue: Queue) -> &mut VecDeque<Item> {
         match queue {
             Queue::Models => &mut self.models,
             Queue::Drawings => &mut self.drawings,
