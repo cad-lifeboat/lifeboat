@@ -96,6 +96,70 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
     }
 }
 
+/// How long nobody signed in before the message comes again.
+const REMIND: Duration = Duration::from_secs(3600);
+
+/// Whether the message is due once more after `waited`, when it came again `sent` times already.
+fn reminder_due(waited: Duration, sent: u32) -> bool {
+    waited >= REMIND * (sent + 1)
+}
+
+/// Asks for the sign-in again every hour while the export waits for it. An export of days stands
+/// still until somebody has seen the message.
+struct SignInReminder {
+    app: AppHandle,
+    /// The wait that goes on now. None between two of them.
+    waiting: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl SignInReminder {
+    fn new(app: &AppHandle) -> Self {
+        Self {
+            app: app.clone(),
+            waiting: Mutex::new(None),
+        }
+    }
+
+    /// The export is, or is not, waiting for a sign-in now.
+    fn set(&self, needed: bool) {
+        let mut waiting = self.waiting.lock().unwrap();
+        if needed == waiting.is_some() {
+            return;
+        }
+        if let Some(over) = waiting.take() {
+            over.store(false, Ordering::SeqCst);
+            return;
+        }
+        let goes_on = Arc::new(AtomicBool::new(true));
+        *waiting = Some(goes_on.clone());
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let (since, mut sent) = (Instant::now(), 0);
+            while goes_on.load(Ordering::SeqCst) {
+                if reminder_due(since.elapsed(), sent) {
+                    sent += 1;
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                    }
+                    notify(
+                        &app,
+                        "Your export is waiting for you",
+                        "Sign in to Onshape again. The export then goes on by itself, and nothing is lost.",
+                    );
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
+}
+
+impl Drop for SignInReminder {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 fn window_geometry(app: &AppHandle) -> Option<onshape_export::WindowGeometry> {
     let window = app.get_webview_window("main")?;
     let position = window.outer_position().ok()?;
@@ -178,7 +242,11 @@ impl Exporter for Library {
         options.live_interval = self.pace.clone();
         let _awake = unattended::Awake::new();
         let started = Instant::now();
+        let reminder = SignInReminder::new(&self.app);
         let forward = |event: onshape_export::Event| {
+            if let onshape_export::Event::Overview(view) = &event {
+                reminder.set(self.quiet.is_none() && view.state == "sign_in");
+            }
             // Nobody is there to sign in: end, and ask the person to come.
             if matches!(event, onshape_export::Event::SignInNeeded) {
                 if let Some(signed_out) = &self.quiet {
@@ -195,7 +263,7 @@ impl Exporter for Library {
                 notify(
                     &self.app,
                     "Please sign in to Onshape",
-                    "Onshape has ended your sign-in. The export goes on by itself when you have signed in again.",
+                    "Onshape has ended your sign-in. The export waits and loses nothing. It goes on by itself when you have signed in again.",
                 );
             }
             if let Ok(value) = serde_json::to_value(&event) {
@@ -924,6 +992,15 @@ pub mod list;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_sign_in_is_asked_for_again_every_hour() {
+        let minutes = |n: u64| Duration::from_secs(60 * n);
+        assert!(!reminder_due(minutes(59), 0));
+        assert!(reminder_due(minutes(60), 0));
+        assert!(!reminder_due(minutes(61), 1));
+        assert!(reminder_due(minutes(120), 1));
+    }
 
     #[test]
     fn a_started_backup_tells_the_window_every_choice() {
