@@ -271,7 +271,14 @@ fn progress(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("out/state.json")).unwrap();
     let root = std::fs::canonicalize(dir).unwrap();
     let text = text.replace(root.to_str().unwrap(), "");
-    let rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    let mut rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+    // The time inside a history changes its compressed size by a byte. The size of each file is
+    // checked where the export reads its progress.
+    for row in &mut rows {
+        if row["path"].as_str().unwrap().ends_with(".onshape-bundle") {
+            row.as_object_mut().unwrap().remove("file_size");
+        }
+    }
     let mut rows: Vec<String> = rows.iter().map(Value::to_string).collect();
     rows.sort();
     rows
