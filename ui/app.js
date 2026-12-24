@@ -988,10 +988,9 @@ function linkedText(linked) {
   if (!designs) return '';
   const start = designs + (designs === 1 ? ' design uses' : ' designs use') + ' parts from ';
   const missing = documents === 1 ? '1 document that isn’t in this backup' : documents + ' documents that aren’t in this backup';
-  const are = older === 1 ? 'is' : 'are';
   if (!older) return start + missing;
-  if (!documents) return start + older + (older === 1 ? ' document' : ' documents') + ' that ' + are + ' in this backup only at another revision';
-  return start + missing + ', and from ' + older + ' that ' + are + ' in it only at another revision';
+  if (!documents) return start + older + (older === 1 ? ' document' : ' documents') + ' that this backup has only in part or at another revision';
+  return start + missing + ', and from ' + older + ' that it has only in part or at another revision';
 }
 
 function endRun(state, text) {

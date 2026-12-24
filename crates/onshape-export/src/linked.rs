@@ -1,6 +1,6 @@
 //! Parts from other documents. A saved assembly or Part Studio can use tabs of documents that are
-//! not in the backup, or that are in it only at another revision. What is used is read from the
-//! saved files, so saying it asks Onshape for nothing. With [`Options::linked_documents`], the
+//! not in the backup, or that it has only in part or at another revision. What is used is read from
+//! the saved files, so saying it asks Onshape for nothing. With [`Options::linked_documents`], the
 //! export also saves exactly those tabs, at the revision that is used, and what they use in turn.
 use super::*;
 use resume::SavedRecords;
@@ -193,7 +193,7 @@ pub(crate) struct Other {
     pub id: String,
     /// Empty when no saved file gives it.
     pub name: String,
-    /// The backup has this document, at another revision.
+    /// The backup has this document, but only in part or at another revision.
     pub other_revision: bool,
     /// Where to open it in Onshape, one address for each state that is used.
     pub links: Vec<String>,
@@ -208,7 +208,7 @@ pub struct LinkedDocuments {
     pub designs: usize,
     /// Documents that are not in the backup at all.
     pub documents: usize,
-    /// Documents that are in the backup, but not at the revision that is used.
+    /// Documents that the backup has only in part or at another revision than the one used.
     pub other_revision: usize,
 }
 
@@ -229,17 +229,16 @@ pub fn linked_documents_text(linked: &LinkedDocuments) -> String {
         1 => "1 document that isn't in this backup".to_owned(),
         n => format!("{n} documents that aren't in this backup"),
     };
-    let only = |n: usize| if n == 1 { "is" } else { "are" };
     match (documents, other_revision) {
         (_, 0) => format!("{start} {missing}"),
         (0, n) => {
             let word = if n == 1 { "document" } else { "documents" };
-            let verb = only(n);
-            format!("{start} {n} {word} that {verb} in this backup only at another revision")
+            format!("{start} {n} {word} that this backup has only in part or at another revision")
         }
         (_, n) => {
-            let verb = only(n);
-            format!("{start} {missing}, and from {n} that {verb} in it only at another revision")
+            format!(
+                "{start} {missing}, and from {n} that it has only in part or at another revision"
+            )
         }
     }
 }
@@ -265,6 +264,8 @@ struct Backup<'a> {
     /// Version and revision ids from those files, once they were read.
     listed: RefCell<HashMap<(String, String), Vec<[String; 2]>>>,
     documents: HashSet<(&'a str, &'a str)>,
+    /// Tabs whose shape or history Onshape refused in this run: see [`Refused`].
+    refused: &'a Refused,
 }
 
 impl<'a> Backup<'a> {
@@ -272,6 +273,7 @@ impl<'a> Backup<'a> {
         local: &'a document_info::Local<'a>,
         out_dir: &'a Path,
         state_file: Option<&Path>,
+        refused: &'a Refused,
     ) -> Self {
         let saved = local
             .state
@@ -289,6 +291,7 @@ impl<'a> Backup<'a> {
                 .unwrap_or_default(),
             details: state_file.map(document_info::saved).unwrap_or_default(),
             listed: RefCell::default(),
+            refused,
         }
     }
 
@@ -357,11 +360,17 @@ impl<'a> Backup<'a> {
         let local = self.local;
         let current = revision.as_ref().is_some_and(|revision| {
             let records = local.state.matching(host, document, element, revision);
+            // A shape whose history still comes counts. One whose history was refused lacks it.
+            let shape = || {
+                let tab = [host, document, revision, element].map(str::to_owned);
+                !self.refused.contains(&tab)
+                    && local
+                        .shapes
+                        .get(host, document, element, revision)
+                        .is_some()
+            };
             records.iter().any(|record| record.path.is_file())
-                || local
-                    .shapes
-                    .get(host, document, element, revision)
-                    .is_some()
+                || shape()
                 || local.empties.contains(host, document, element, revision)
         });
         current
@@ -382,6 +391,9 @@ impl<'a> Backup<'a> {
                 .any(|v| v.host == host && v.document == document)
     }
 }
+
+/// Tabs that Onshape did not let this account save: host, document, revision, and tab.
+pub(crate) type Refused = HashSet<[String; 4]>;
 
 /// Where to open a document in Onshape, at the state that is used.
 fn address_of(host: &str, reference: &Reference) -> String {
@@ -405,6 +417,7 @@ pub(crate) fn others(
     local: &document_info::Local<'_>,
     out_dir: &Path,
     state_file: Option<&Path>,
+    refused: &Refused,
 ) -> Vec<Other> {
     let mut used: BTreeMap<(&str, Reference), BTreeSet<usize>> = BTreeMap::new();
     for (n, design) in designs.iter().enumerate() {
@@ -416,7 +429,7 @@ pub(crate) fn others(
     if used.is_empty() {
         return Vec::new();
     }
-    let backup = Backup::open(local, out_dir, state_file);
+    let backup = Backup::open(local, out_dir, state_file, refused);
     let mut others: BTreeMap<(&str, String), (Other, BTreeSet<At>)> = BTreeMap::new();
     for ((host, reference), by) in used {
         if backup.has(host, &reference) {
@@ -478,9 +491,12 @@ pub(crate) struct Follow {
     seen: HashSet<(String, Reference)>,
     /// The other documents of this run, by host and id.
     documents: HashSet<(String, String)>,
-    /// How far each listed state is from the person's own documents: host, document, revision.
-    depths: HashMap<[String; 3], usize>,
+    /// How far each tab that is here only for a design is from the person's own documents: host,
+    /// document, revision, and tab.
+    depths: HashMap<[String; 4], usize>,
     no_access: HashSet<(String, String)>,
+    /// The names of the documents that were asked about, by host and id.
+    names: HashMap<(String, String), String>,
     told_depth: bool,
     told_number: bool,
 }
@@ -496,21 +512,18 @@ impl Follow {
         }
     }
 
-    fn depth(&self, link: &Link) -> Option<usize> {
-        let key = [
-            link.host.clone(),
-            link.document_id.clone(),
-            link.workspace_or_version_id.clone(),
-        ];
-        self.depths
-            .get(&key)
-            .copied()
-            .filter(|_| self.on && link.kind == "m")
+    fn depth(&self, link: &Link, element: &str) -> Option<usize> {
+        if link.kind != "m" {
+            return None;
+        }
+        let at = &link.workspace_or_version_id;
+        let key = [link.host.as_str(), &link.document_id, at, element].map(str::to_owned);
+        self.depths.get(&key).copied()
     }
 
-    /// Whether the document is here only because a design uses it.
-    pub(crate) fn holds(&self, link: &Link) -> bool {
-        self.depth(link).is_some()
+    /// Whether the tab is here only because a design uses it. Also after [`Follow::give_up`].
+    pub(crate) fn holds(&self, link: &Link, element: &str) -> bool {
+        self.depth(link, element).is_some()
     }
 
     /// A tab is saved. `path` is the file that says what it uses, when there is one.
@@ -523,14 +536,17 @@ impl Follow {
             document: link.document_id.clone(),
             element: element.to_owned(),
             path,
-            depth: self.depth(link).unwrap_or(0),
+            depth: self.depth(link, element).unwrap_or(0),
         });
     }
 
-    /// Nothing more is asked for about this document in this run.
+    /// Nothing more is asked for about this document in this run. When Onshape gave its name, only
+    /// this state is refused, such as a deleted version, and others are still looked at.
     pub(crate) fn no_access(&mut self, wanted: &Wanted) {
-        self.no_access
-            .insert((wanted.host.clone(), wanted.document.clone()));
+        let document = (wanted.host.clone(), wanted.document.clone());
+        if !self.names.contains_key(&document) {
+            self.no_access.insert(document);
+        }
     }
 
     /// No other document is looked at in this run.
@@ -655,6 +671,7 @@ impl Follow {
     pub(crate) fn look(
         &mut self,
         f: &mut Fetcher<'_>,
+        found: &Found,
         wanted: &Wanted,
         name: Option<String>,
     ) -> Result<(Document, Vec<Value>), String> {
@@ -681,8 +698,13 @@ impl Follow {
             name: row.name.clone(),
             workspace: None,
         };
-        let key = [row.host.clone(), row.document.clone(), row.revision.clone()];
-        self.depths.entry(key).or_insert(wanted.depth);
+        for element in &wanted.elements {
+            let key = [&row.host, &row.document, &row.revision, element].map(String::clone);
+            // A tab the person exports anyway stays theirs: what goes wrong with it is a failure.
+            if !found.by_revision.contains_key(&key) {
+                self.depths.entry(key).or_insert(wanted.depth);
+            }
+        }
         Ok((document, tabs))
     }
 
@@ -704,19 +726,14 @@ impl Follow {
             workspace_or_version_id: id.clone(),
             element_id: None,
         };
-        let revision = current_revision(f, &link)?;
-        let listed = At::Revision(revision.clone());
-        if let Some(place) = self.place(&wanted.host, &wanted.document, &listed) {
-            self.rows[place].versions.extend(version);
-            resume::store(self.path.as_deref(), &self.rows)?;
-            return Ok(place);
-        }
-        let known = self
-            .rows
-            .iter()
-            .find(|row| row.host == wanted.host && row.document == wanted.document)
-            .map(|row| row.name.clone());
-        let name = match name.or(known) {
+        // The name first: a document that gives none cannot be opened at any state.
+        let of = (wanted.host.clone(), wanted.document.clone());
+        let known = || {
+            let mut rows = self.rows.iter();
+            let row = rows.find(|row| row.host == of.0 && row.document == of.1);
+            row.map(|row| row.name.clone())
+        };
+        let name = match name.or_else(|| self.names.get(&of).cloned()).or_else(known) {
             Some(name) => name,
             None => {
                 let path = format!("/documents/{}", wanted.document);
@@ -724,6 +741,14 @@ impl Follow {
                 answer["name"].as_str().unwrap_or("onshape").to_owned()
             }
         };
+        self.names.insert(of, name.clone());
+        let revision = current_revision(f, &link)?;
+        let listed = At::Revision(revision.clone());
+        if let Some(place) = self.place(&wanted.host, &wanted.document, &listed) {
+            self.rows[place].versions.extend(version);
+            resume::store(self.path.as_deref(), &self.rows)?;
+            return Ok(place);
+        }
         link.kind = "m".into();
         link.workspace_or_version_id.clone_from(&revision);
         let (tabs, _) = list_elements(f, &link, &revision)?;

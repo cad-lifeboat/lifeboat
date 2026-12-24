@@ -1449,7 +1449,9 @@ fn export_source(
                     let link = &item.document.link;
                     let eid = item.tab["id"].as_str().unwrap_or("");
                     let Some(step) = definitions.wanted(&item, &state) else {
-                        linked.source(link, eid, definitions.file(&item));
+                        let list = definitions.file(&item);
+                        page.borrow_mut().parts_list(&item, list.as_deref());
+                        linked.source(link, eid, list);
                         continue;
                     };
                     f.check()?;
@@ -1475,7 +1477,7 @@ fn export_source(
                         if let Some(text) = done.note {
                             events(Event::Step { text });
                         }
-                        if done.result == "no definition" && linked.holds(link) {
+                        if done.result == "no definition" && linked.holds(link, eid) {
                             definitions.uncount();
                         }
                         item_log(
@@ -1487,7 +1489,9 @@ fn export_source(
                             started,
                         )?;
                     }
-                    linked.source(link, eid, definitions.file(&item));
+                    let list = definitions.file(&item);
+                    page.borrow_mut().parts_list(&item, list.as_deref());
+                    linked.source(link, eid, list);
                     show(true);
                     continue;
                 } else if let Some(item) = aside
@@ -1595,7 +1599,7 @@ fn export_source(
                         text: "Looking at another document that your designs use…".into(),
                     });
                     let name = page.borrow().name(&wanted.host, &wanted.document);
-                    let e = match linked.look(&mut f, &wanted, name) {
+                    let e = match linked.look(&mut f, &found, &wanted, name) {
                         Ok((document, tabs)) => {
                             refused_linked.clear();
                             let tabs = (tabs, Vec::new());
@@ -1634,7 +1638,11 @@ fn export_source(
                     document_failed(&report, &wanted.document, &e);
                     let address = linked::address(&wanted);
                     let names = [address.as_str(), "", address.as_str()];
+                    let own = page.borrow().failed_itself(&wanted.host, &wanted.document);
                     name_failure(&mut log.borrow_mut(), events, names, &e);
+                    if !own {
+                        page.borrow_mut().use_failed(&wanted.host, &wanted.document);
+                    }
                     // Trouble with these must not cost the histories of the person's own ones.
                     let stop = refused_linked.stops_run(&mut f, &e, &e)?
                         || matches!(&refused_linked.last, Some((_, count)) if *count >= 5);
@@ -1884,7 +1892,7 @@ fn export_source(
                     &address,
                 ];
                 // Here only because a design uses it: then a refusal is a note, and no failure.
-                let used = linked.holds(&link);
+                let used = linked.holds(&link, eid);
                 let refused = |e: &str| used && linked::no_access(e);
                 let not_given = || {
                     page.borrow_mut().not_given(&link, eid);
