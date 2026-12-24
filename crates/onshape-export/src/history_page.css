@@ -38,4 +38,6 @@ summary { cursor: pointer; }
   nav, .screen { display: none; }
   h2, h3, h4, .kind { break-after: avoid; }
   tr { break-inside: avoid; }
+  /* Newer browsers print what is folded too. Others skip this rule. */
+  details:not([open])::details-content { content-visibility: visible; block-size: auto; }
 }

@@ -1431,7 +1431,7 @@ const HEAD: &str = r#"<html lang="en">
 
 const FOOT: &str = r#"<h2>About this page</h2>
 <p class="note">Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them. Fields with nothing in them are left out. For a length or an angle that was typed without a unit, Onshape uses the unit set in the document, and this page cannot tell which one that is. This page has names and values from your design, so keep it on your computer.</p>
-<p class="note screen">Folded parts are printed only when they are open.</p>
+<p class="note screen">Some browsers print folded parts only when they are open.</p>
 </main>
 </body>
 </html>

@@ -148,6 +148,7 @@ fn a_page_shows_the_whole_history() {
     holds(&page, "<bdi>2026-12-23 at 14:05 UTC</bdi>");
     holds(&page, "<bdi>7 features, 1 of them suppressed</bdi>");
     holds(&page, "it is no CAD file");
+    holds(&page, "details:not([open])::details-content");
     holds(&page, "The STEP file with the same name");
 
     // The sketch, with its lists by kind and what was typed.
