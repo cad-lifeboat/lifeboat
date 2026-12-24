@@ -1,0 +1,1 @@
+- **A moved backup is repaired where it is**: when **Check a saved backup** finds missing or damaged files in a folder that was moved or copied, it now says to export into that folder, instead of asking you to put it back first.

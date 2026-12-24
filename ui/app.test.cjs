@@ -3285,9 +3285,11 @@ async function checked(result, storage = new Map()) {
     if (cmd === 'onshape_check') { if (result instanceof Error) throw result; return result; }
     return {};
   }, async () => () => {}, undefined, storage);
+  const rows = [];
+  a.el('c-list').appendChild = row => rows.push(row);
   await a.run('eventsReady');
   await a.el('c-choose').click();
-  return { a, calls, rows: () => a.el('c-list').textContent };
+  return { a, calls, rows: () => rows.map(row => row.textContent) };
 }
 
 test('a check of a good folder says so and offers no export', async () => {
@@ -3315,10 +3317,20 @@ test('export again is offered only with the last request of that folder, and sen
   assert.deepEqual(known.calls.find(([cmd]) => cmd === 'onshape_start')[1], { ...REQUEST, outputDir: '/backup/' });
 });
 
-test('a moved folder, a folder without a list, and files an export keeps get no button', async () => {
+test('a moved folder is repaired where it is now', async () => {
+  const { a, rows } = await checked(found({ bad: [gone, flipped], moved: true }));
+  const advice = a.el('c-advice').textContent;
+  assert.match(advice, /saves the missing ones/);
+  assert.match(advice, /Start an export of the same documents into this folder/);
+  assert.match(advice, /Move them out of the folder \(do not delete them\)/);
+  assert.doesNotMatch(advice, /put the folder back/);
+  assert.deepEqual(rows().map(row => /\(move it first\)$/.test(row)), [false, true]);
+  assert.equal(a.el('c-again').hidden, true);
+});
+
+test('a folder without a list, and files an export keeps get no button', async () => {
   const storage = () => new Map([['onshape-requests', JSON.stringify([REQUEST])]]);
   for (const [result, advice] of [
-    [found({ bad: [gone], moved: true }), /put the folder back/],
     [found({ bad: [flipped] }), /Move them out of the folder \(do not delete them\)/],
     [found({ list: 'missing', bad: [{ ...flipped, replaced: false }] }), /into a new folder/],
   ]) {

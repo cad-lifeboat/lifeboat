@@ -41,6 +41,8 @@ and how to update the Fusion add-in separately.
 
 ## Using it
 
+You have a backup and need the designs in it? See [Use your backup](docs/use-your-backup.md).
+
 **Fusion.** Click **Fusion**, then **Install** (or **Update to <version>**). Then, in Fusion: press
 **Shift+S**, find **FusionBulkExport**, check **Run on Startup**, and switch **Run** on.
 After an update, quit Fusion and open it again if asked.
@@ -158,10 +160,12 @@ are not sure you may keep copies. If your company or school signs in at its own 
 reads the folder on your computer only: no sign-in, no browser, and nothing is changed, so a read-only drive works too.
 
 - With the folder's `.onshape-export-state.json`, it checks every file on that list. The file must be there and have its
-  saved size. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must begin and end
-  properly, and a PDF must have its header and ending. Your own uploaded files are checked for presence and size only.
+  saved size, except that no size is compared for a STEP file beside an `.onshape-bundle`, a `.csv` file, or a
+  `document.json` file. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must
+  begin and end properly. A PDF must have its header and ending. An `.x_t` file must have its header. Your own uploaded
+  files are checked for presence and size only.
   Files in folders are looked up in their folders, and the `document.json` files must be there too.
-- Without that list, it looks at how every `.onshape-bundle`, `.step`, and `.pdf` file in the folder is built. It cannot
+- Without that list, it looks at how every `.onshape-bundle`, `.step`, `.pdf`, and `.x_t` file in the folder is built. It cannot
   tell whether a file is missing.
 - The result names what is missing or damaged. When you last exported into that folder from this computer, **Export again
   into this folder** repeats that export, which saves the missing files. Nothing is deleted. A bundle whose contents no
