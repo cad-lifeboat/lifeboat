@@ -3389,6 +3389,8 @@ mod fault {
         /// The app dies, hard, at this many steps from now: before or after a file gets its name.
         pub static DIE: Cell<Option<usize>> = const { Cell::new(None) };
         static DEAD: Cell<bool> = const { Cell::new(false) };
+        /// The disk has no room: nothing more is written into bundles and lists.
+        pub static FULL: Cell<bool> = const { Cell::new(false) };
     }
     /// What a test catches. Nothing is written after it.
     pub struct Died;
@@ -3438,6 +3440,9 @@ mod fault {
     impl<T: std::io::Write> std::io::Write for Writer<T> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             point();
+            if FULL.with(Cell::get) {
+                return Err(std::io::Error::from_raw_os_error(28));
+            }
             // Interrupt with a genuinely partial pending file as well.
             let n = self.0.write(&bytes[..bytes.len().div_ceil(2)])?;
             point();
@@ -3483,6 +3488,8 @@ mod arriving_tests;
 #[cfg(test)]
 mod unattended_review_tests;
 
+#[cfg(all(test, unix))]
+mod disk_wait_tests;
 #[cfg(test)]
 mod drawing_formats_tests;
 #[cfg(test)]
