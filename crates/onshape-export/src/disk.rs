@@ -6,11 +6,23 @@ pub(crate) const FULL: &str = "The output disk is full. The export stopped; fini
 
 pub(crate) const UNAVAILABLE: &str = "The output folder is no longer available. The export stopped; finished files are kept. Reconnect the disk or network folder, then run the export again.";
 
+pub(crate) const UNWRITABLE: &str = "Nothing can be written into the output folder. The export stopped; finished files are kept. Check the folder's permissions or choose another folder, then run the export again.";
+
+/// Whether a new file can still be made in the folder.
+pub(crate) fn writable(folder: &Path) -> bool {
+    let probe = folder.join(".lifeboat-write-test");
+    let made = std::fs::File::create(&probe).is_ok();
+    let _ = std::fs::remove_file(probe);
+    made
+}
+
 pub(crate) fn halt_reason(error: &str) -> Option<&'static str> {
     if is_full(error) {
         Some(FULL)
     } else if error == UNAVAILABLE {
         Some(UNAVAILABLE)
+    } else if error == UNWRITABLE {
+        Some(UNWRITABLE)
     } else {
         None
     }

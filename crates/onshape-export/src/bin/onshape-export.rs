@@ -1,8 +1,9 @@
 //! `--json` writes one JSON object per stdout line, tagged by `type` with snake_case
 //! event names. `paused.until` is UTC in `YYYY-MM-DDTHH:MM:SSZ` format, for example
 //! `{"type":"paused","until":"2026-11-29T12:00:00Z"}`.
-use onshape_export::{Event, Options};
+use onshape_export::{Choice, DrawingFormats, Event, NamedVersions, Options, ShapeFormats};
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     path::PathBuf,
     sync::{
@@ -66,19 +67,49 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--state FILE] [--json] [--no-step] [--links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
 FILE contains one Onshape document link per line; blank lines are ignored.
+--all exports every document you own on cad.onshape.com, instead of links. It prints
+their number first. The workspace Onshape opens by default is saved of each document.
+--all-workspaces, with --all, also saves the other workspaces (branches) of each document,
+after the default ones. It costs one more request for each document, two for each other
+workspace, and what all tabs of a workspace with changes of its own need.
+--only-documents FILE, with --all, exports only the documents that FILE names, with a document
+id or link on each line.
+--company-documents, with --all, also saves the documents in that list that a company or
+school owns and you can open. Ask your company first if you are not sure you may keep copies.
+--host NAME.onshape.com, with --all, reads the list at your company's or school's own Onshape
+address instead of cad.onshape.com. You sign in there.
+A large account can take several days of Onshape's daily allowance: add --wait-for-allowance
+to carry on by itself. The state file defaults to the app's in DIR.
 Missing output folders are created. -- ends options before links.
 --help (-h) and --version (-V) exit successfully anywhere before --.
-Exit codes: 0 done, 1 some exports failed, 2 invalid arguments or output folder,
-3 sign-in did not complete, 4 browser not found, 5 other export error,
-130 stopped (Ctrl-C, or the program reading the output closed it).
+Items that failed are listed by name in lifeboat-onshape-failed.txt in the output folder.
+Exit codes: 0 done, 1 not everything was exported (a failed item, a folder that did not open),
+2 invalid arguments or output folder, 3 sign-in did not complete, 4 browser not found,
+5 other export error, 130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
 browser window again, and continues automatically.
+--keep-browser leaves the browser window open at the end, and uses one that is already open.
+Closing it can end the sign-in, so the next export would ask for it again.
+--versions N|all also saves the named versions of each document, the newest N or all: their
+STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
+No histories of versions are saved: they use up Onshape's slow limits.
+--no-step leaves out separate STEP copies and assemblies.
+--no-drawings leaves out drawing PDFs, which cost several requests each.
+--folders sorts the files into folders: one for each document, with --all inside your Onshape
+folders. --flat puts new files straight into DIR. Without either, DIR keeps its last choice; a new
+DIR gets folders, and one with saved files stays flat. Saved files never move.
+--drawing-formats pdf,dwg,dxf also saves each drawing as DWG, DXF, or both. The list always
+includes pdf. Each extra format is one more translation per drawing.
+--configurations also saves one STEP file for each configuration of a Part Studio or assembly,
+at most 50 for each tab. Each is one more translation. They are saved as STEP only.
+--shape-formats step,parasolid also saves each Part Studio and assembly as Parasolid (.x_t),
+one more translation each.
 --json prints library events as JSON lines. Output is intended for your own terminal.";
 
 #[derive(Debug)]
@@ -93,10 +124,29 @@ enum Command {
     Export {
         out: PathBuf,
         profile: Option<PathBuf>,
+        /// The browser window stays open, and one that is open is used.
+        keep_browser: bool,
         state: Option<PathBuf>,
         json: bool,
         save_step: bool,
+        save_drawings: bool,
+        drawing_formats: DrawingFormats,
+        configurations: bool,
+        shape_formats: ShapeFormats,
         wait_for_allowance: bool,
+        /// Every document the account owns; `links` is then empty.
+        all: bool,
+        /// With `all`: also the workspaces beside the default one of each document.
+        all_workspaces: bool,
+        /// With `all`: only these documents, by id.
+        only: Option<BTreeSet<String>>,
+        /// `--folders` or `--flat`; without one, the output folder decides.
+        folders: Option<bool>,
+        /// With `all`: also the documents a company or school owns.
+        company_documents: bool,
+        /// With `all`: the Onshape address of the list, when it is not cad.onshape.com.
+        host: Option<String>,
+        named_versions: NamedVersions,
         links: Vec<String>,
     },
 }
@@ -139,8 +189,20 @@ fn full_path(value: String, option: &str) -> Result<PathBuf, String> {
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
     let mut verify = None;
+    let mut only_file = None;
     let mut wait_for_allowance = false;
+    let mut keep_browser = false;
+    let mut all = false;
+    let mut all_workspaces = false;
+    let mut company_documents = false;
+    let mut host = None;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
+    let mut save_drawings = true;
+    let mut folders = None;
+    let mut drawing_formats = None;
+    let mut configurations = false;
+    let mut shape_formats = None;
+    let mut named_versions = NamedVersions::None;
     let args: Vec<_> = args.collect();
     for arg in args.iter().take_while(|arg| arg.as_str() != "--") {
         match arg.as_str() {
@@ -156,7 +218,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" | "--verify" => {
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify"
+            | "--only-documents" => {
                 let value = args
                     .next()
                     .filter(|v| !v.starts_with('-'))
@@ -166,17 +229,80 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--profile" => &mut profile,
                     "--state" => &mut state,
                     "--verify" => &mut verify,
+                    "--only-documents" => &mut only_file,
                     _ => &mut file,
                 };
                 if slot.replace(full_path(value, &a)?).is_some() {
                     return Err(format!("Pass {a} only once."));
                 }
             }
+            "--drawing-formats" => {
+                let list = args
+                    .next()
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or("--drawing-formats needs a list, such as pdf,dwg.")?;
+                if drawing_formats
+                    .replace(DrawingFormats::parse(&list)?)
+                    .is_some()
+                {
+                    return Err("Pass --drawing-formats only once.".into());
+                }
+            }
+            "--shape-formats" => {
+                let list = args
+                    .next()
+                    .filter(|v| !v.starts_with('-'))
+                    .ok_or("--shape-formats needs a list, such as step,parasolid.")?;
+                if shape_formats.replace(ShapeFormats::parse(&list)?).is_some() {
+                    return Err("Pass --shape-formats only once.".into());
+                }
+            }
+            "--versions" if named_versions != NamedVersions::None => {
+                return Err("Pass --versions only once.".into())
+            }
+            "--versions" => {
+                named_versions = args
+                    .next()
+                    .and_then(|value| NamedVersions::parse(&value))
+                    .ok_or("--versions needs a number from 1, or all.")?;
+            }
             "--wait-for-allowance" => wait_for_allowance = true,
+            "--keep-browser" if keep_browser => return Err("Pass --keep-browser only once.".into()),
+            "--keep-browser" => keep_browser = true,
+            "--all" if all => return Err("Pass --all only once.".into()),
+            "--all" => all = true,
+            "--all-workspaces" if all_workspaces => {
+                return Err("Pass --all-workspaces only once.".into())
+            }
+            "--all-workspaces" => all_workspaces = true,
+            "--company-documents" if company_documents => {
+                return Err("Pass --company-documents only once.".into())
+            }
+            "--company-documents" => company_documents = true,
+            "--host" => {
+                let value = args
+                    .next()
+                    .and_then(|v| onshape_export::valid_host(&v))
+                    .ok_or("Use --host NAME.onshape.com.")?;
+                if host.replace(value).is_some() {
+                    return Err("Pass --host only once.".into());
+                }
+            }
             "--json" if json => return Err("Pass --json only once.".into()),
             "--json" => json = true,
             "--no-step" if !save_step => return Err("Pass --no-step only once.".into()),
             "--no-step" => save_step = false,
+            "--no-drawings" if !save_drawings => return Err("Pass --no-drawings only once.".into()),
+            "--no-drawings" => save_drawings = false,
+            "--configurations" if configurations => {
+                return Err("Pass --configurations only once.".into())
+            }
+            "--configurations" => configurations = true,
+            "--folders" | "--flat" if folders.is_some() => {
+                return Err("Pass --folders or --flat only once.".into())
+            }
+            "--folders" => folders = Some(true),
+            "--flat" => folders = Some(false),
             _ if a.starts_with('-') => return Err(format!("Unknown option: {a:?}. Use --help.")),
             _ => links.push(a),
         }
@@ -187,7 +313,19 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || file.is_some()
             || !links.is_empty()
             || !save_step
+            || !save_drawings
+            || drawing_formats.is_some()
+            || configurations
+            || shape_formats.is_some()
             || wait_for_allowance
+            || keep_browser
+            || all
+            || all_workspaces
+            || only_file.is_some()
+            || folders.is_some()
+            || company_documents
+            || host.is_some()
+            || named_versions != NamedVersions::None
         {
             return Err("Use --verify DIR only with --state FILE and --json.".into());
         }
@@ -197,7 +335,35 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             json,
         });
     }
+    if drawing_formats.is_some() && !save_drawings {
+        return Err("Use either --no-drawings or --drawing-formats.".into());
+    }
+    if configurations && !save_step {
+        return Err("Use either --no-step or --configurations.".into());
+    }
+    if shape_formats.is_some() && !save_step {
+        return Err("Use either --no-step or --shape-formats.".into());
+    }
     let out = out.ok_or("Use --out DIR to choose where to save the files.")?;
+    if all && (file.is_some() || !links.is_empty()) {
+        return Err("Use either --all or document links.".into());
+    }
+    if all_workspaces && !all {
+        return Err("Use --all-workspaces only with --all. A link names its workspace.".into());
+    }
+    if only_file.is_some() && !all {
+        return Err("Use --only-documents only with --all.".into());
+    }
+    let only = match only_file {
+        Some(file) => Some(only_documents(&file)?),
+        None => None,
+    };
+    if company_documents && !all {
+        return Err("Use --company-documents only with --all. A link names its document.".into());
+    }
+    if host.is_some() && !all {
+        return Err("Use --host only with --all. A link names its address.".into());
+    }
     if let Some(file) = file {
         if !links.is_empty() {
             return Err("Use either --links-file or command-line links.".into());
@@ -210,42 +376,253 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         validate_lines(&links.join("\n"), &mut validated)?;
         links = validated;
     }
-    if links.is_empty() {
+    if links.is_empty() && !all {
         return Err("Provide at least one Onshape document link.".into());
+    }
+    // A run this long is meant to be repeated, and without a state file every repeat would
+    // export all assemblies again. Links keep having no default.
+    if all && state.is_none() {
+        state = Some(out.join(STATE_FILE));
     }
     Ok(Command::Export {
         out,
         profile,
+        keep_browser,
         state,
         json,
         save_step,
+        save_drawings,
+        drawing_formats: drawing_formats.unwrap_or_default(),
+        configurations,
+        shape_formats: shape_formats.unwrap_or_default(),
         wait_for_allowance,
+        all,
+        all_workspaces,
+        only,
+        folders,
+        company_documents,
+        host,
+        named_versions,
         links,
     })
+}
+/// The documents of an --only-documents file: a document id or a link on each line.
+fn only_documents(file: &std::path::Path) -> Result<BTreeSet<String>, String> {
+    let input = std::fs::read(file)
+        .map_err(|_| "Use --only-documents with a readable text file.".to_owned())?;
+    let text = links_file_text(&input)?;
+    let mut ids = BTreeSet::new();
+    for (n, line) in text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .lines()
+        .enumerate()
+    {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let id = if line.len() == 24 && line.bytes().all(|c| c.is_ascii_hexdigit()) {
+            line.to_owned()
+        } else {
+            onshape_export::parse_link(line)
+                .ok_or_else(|| format!("Invalid document id or link on line {}.", n + 1))?
+                .document_id
+        };
+        ids.insert(id.to_ascii_lowercase());
+    }
+    if ids.is_empty() {
+        return Err("The --only-documents file names no document.".into());
+    }
+    Ok(ids)
 }
 fn prepare_output(out: &std::path::Path) -> Result<(), String> {
     std::fs::create_dir_all(out)
         .map_err(|_| "Choose a writable folder with --out DIR, not a file.".into())
 }
+/// The arguments of `--check-account OUT`, a command for maintainers: see `docs/account-check.md`.
+/// The help leaves it out. None: another command.
+fn check_account_args(args: &[String]) -> Result<Option<(Options, bool)>, String> {
+    const USE: &str = "Use --check-account DIR only with --with-history, --keep-browser, --profile DIR, --state FILE, and --host NAME.onshape.com.";
+    let mut before_links = args.iter().take_while(|arg| arg.as_str() != "--");
+    if !before_links.any(|arg| arg == "--check-account") {
+        return Ok(None);
+    }
+    let (mut out, mut profile_dir, mut state, mut host) = (None, None, None, None);
+    let (mut with_history, mut keep_browser) = (false, false);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let slot = match arg.as_str() {
+            "--with-history" if !with_history => {
+                with_history = true;
+                continue;
+            }
+            "--keep-browser" if !keep_browser => {
+                keep_browser = true;
+                continue;
+            }
+            "--check-account" => &mut out,
+            "--profile" => &mut profile_dir,
+            "--state" => &mut state,
+            "--host" => {
+                let name = args
+                    .next()
+                    .and_then(|name| onshape_export::valid_host(name));
+                if host.replace(name.ok_or(USE)?).is_some() {
+                    return Err(USE.into());
+                }
+                continue;
+            }
+            _ => return Err(USE.into()),
+        };
+        let value = args.next().filter(|value| !value.starts_with('-'));
+        let path = full_path(value.ok_or(USE)?.clone(), arg)?;
+        if slot.replace(path).is_some() {
+            return Err(USE.into());
+        }
+    }
+    let out = out.ok_or(USE)?;
+    let profile_dir = profile_dir.map_or_else(profile, Ok)?;
+    let state = state.unwrap_or_else(|| out.join(STATE_FILE));
+    let mut opts = Options::new(profile_dir, out);
+    opts.state_file = Some(state);
+    opts.host = host;
+    opts.keep_browser_open = keep_browser;
+    Ok(Some((opts, with_history)))
+}
+/// 0 when everything that is there is as expected, 130 when it was stopped, 1 otherwise.
+fn check_account(opts: &Options, with_history: bool) -> i32 {
+    install();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    // It ends with the program.
+    std::thread::spawn(move || loop {
+        if STOP.load(Ordering::Relaxed) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    });
+    let output_failed = std::cell::Cell::new(false);
+    let say = |line: &str| {
+        if write_line(&mut io::stdout().lock(), line).is_err() {
+            output_failed.set(true);
+            cancel.store(true, Ordering::Relaxed);
+        }
+    };
+    let result = onshape_export::check_account(opts, with_history, &say, cancel.clone());
+    if STOP.load(Ordering::Relaxed) {
+        return 130;
+    }
+    if let Err(error) = &result {
+        let _ = write_line(&mut io::stderr().lock(), error);
+    }
+    i32::from(output_failed.get() || result != Ok(true))
+}
+fn plural(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
 fn plain_event(e: &Event) -> String {
     match e {
         Event::Step { text } => text.clone(),
-        Event::Progress { n, total } => format!("{n}/{total} Part Studios done"),
+        // The total is unknown until every document was looked at.
+        Event::Progress { n, total: 0 } => format!("{n} tabs done"),
+        Event::Progress { n, total } => format!("{n}/{total} tabs done"),
         Event::Request { count } => format!("Request {count}"),
         Event::Allowance { remaining, .. } => {
             format!("Onshape requests of this kind left for now: {remaining}")
         }
         Event::SignInNeeded => "Sign in to Onshape in the browser window.".into(),
+        Event::Listed {
+            documents,
+            company,
+            not_owned,
+            trashed,
+            folders,
+            folders_not_opened,
+            ..
+        } => {
+            let own = documents.saturating_sub(company.unwrap_or(0));
+            let mut text = format!("Documents you own: {own}.");
+            if let Some(company) = company {
+                text.push_str(&format!(" Documents a company or school owns: {company}."));
+            }
+            for (count, what) in [
+                (not_owned, "owned by another account"),
+                (trashed, "in the trash"),
+            ] {
+                if *count > 0 {
+                    text.push_str(&format!(" Left out, {what}: {count}."));
+                }
+            }
+            let read = folders.saturating_sub(*folders_not_opened);
+            if read > 0 {
+                text.push_str(&format!(" Folders read: {read}."));
+            }
+            if *folders_not_opened > 0 {
+                text.push_str(&format!(
+                    " Folders that could not be opened: {folders_not_opened}. Documents in them may be missing."
+                ));
+            }
+            text
+        }
         Event::Paused { until } => format!("Paused until {until}"),
+        // For a window, or inside the export only: never printed.
+        Event::Overview(_)
+        | Event::Now(_)
+        | Event::Held { .. }
+        | Event::BrowserOpened
+        | Event::Limits(_)
+        | Event::Waiting { .. }
+        | Event::LongBreak => String::new(),
         Event::Saved { path } => format!("Saved {}", path.display()),
+        Event::Checked {
+            checked,
+            not_right,
+            not_repaired,
+        } => {
+            let files = plural(*checked, "saved file");
+            match (*not_right, *not_repaired) {
+                (0, _) => format!("Checked {files}: all are right."),
+                (wrong, 0) => format!("Checked {files}: {wrong} not right, and saved again."),
+                (wrong, left) => format!(
+                    "Checked {files}: {wrong} not right. Still not right after saving again: {}.",
+                    plural(left, "tab")
+                ),
+            }
+        }
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
         Event::Error { plain } => plain.clone(),
+        // The reason follows in the error.
+        Event::FailedItem { document, tab, .. } if tab.is_empty() => {
+            format!("Not saved: {document}.")
+        }
+        Event::FailedItem { document, tab, .. } => format!("Not saved: {document}, {tab}."),
         Event::Finished {
             saved,
             failed,
             stopped,
+            folders_not_opened,
+            not_saved,
+            empty_tabs,
+            same_shape_tabs,
             ..
-        } => format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}"),
+        } => {
+            let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
+            if *folders_not_opened > 0 {
+                line += &format!(", folders not opened: {folders_not_opened}");
+            }
+            if !not_saved.is_empty() {
+                line += &format!(", not saved: {}", onshape_export::not_saved_text(not_saved));
+            }
+            if *empty_tabs > 0 {
+                line += &format!(", {}", onshape_export::empty_tabs_text(*empty_tabs));
+            }
+            if *same_shape_tabs > 0 {
+                line += &format!(", tabs without their configurations: {same_shape_tabs}");
+            }
+            line
+        }
     }
 }
 fn exit_code(
@@ -268,6 +645,11 @@ fn exit_code(
     } else {
         0
     }
+}
+/// A halt (daily allowance, refusals, disk) leaves items unexported, and documents in a folder that
+/// could not be opened are not even counted: not a success.
+fn incomplete(summary: &onshape_export::Summary) -> bool {
+    summary.failed > 0 || summary.halted.is_some() || summary.folders_not_opened > 0
 }
 fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
     writeln!(writer, "{line}")
@@ -317,6 +699,10 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let check = check_account_args(&args).map_err(|e| CliError::new("invalid_arguments", e))?;
+    if let Some((opts, with_history)) = check {
+        return Ok(check_account(&opts, with_history));
+    }
     let command =
         parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
     let command = match command {
@@ -326,10 +712,22 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let Command::Export {
         out,
         profile: prof,
+        keep_browser,
         state,
         json,
         save_step,
+        save_drawings,
+        drawing_formats,
+        configurations,
+        shape_formats,
         wait_for_allowance,
+        all,
+        all_workspaces,
+        only,
+        folders,
+        company_documents,
+        host,
+        named_versions,
         links,
     } = command
     else {
@@ -350,7 +748,26 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     );
     opts.state_file = state;
     opts.save_step = save_step;
+    opts.assembly_definitions = true;
+    opts.part_properties = true;
+    opts.save_drawings = save_drawings;
+    opts.drawing_formats = drawing_formats;
+    opts.configurations = configurations;
+    opts.shape_formats = shape_formats;
+    opts.all_workspaces = all_workspaces;
+    opts.document_info = true;
+    opts.documents = Choice {
+        only,
+        ..Choice::default()
+    };
+    opts.folders = folders.into();
+    opts.company_documents = company_documents;
+    opts.host = host;
+    opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
+    opts.keep_browser_open = keep_browser;
+    // An export that ends at the limit would leave the first documents without their histories.
+    opts.shapes_first = all && wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
     install();
     let flag = cancel.clone();
@@ -368,38 +785,44 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let sign_in = std::cell::Cell::new(false);
     let output_error = std::cell::Cell::new(None);
     let output_cancel = cancel.clone();
-    let result = onshape_export::export(
-        &links,
-        &opts,
-        &|e| {
-            match &e {
-                Event::SignInNeeded => sign_in.set(true),
-                Event::Progress { .. } | Event::Saved { .. } => sign_in.set(false),
-                _ => {}
+    let on_event = |e: Event| {
+        // Snapshots for a window; the other events say the same line by line.
+        if matches!(&e, Event::Overview(_) | Event::Now(_)) {
+            return;
+        }
+        match &e {
+            Event::SignInNeeded => sign_in.set(true),
+            Event::Progress { .. } | Event::Saved { .. } | Event::Listed { .. } => {
+                sign_in.set(false)
             }
-            if matches!(&e, Event::Finished { .. }) {
-                *terminal.borrow_mut() = Some(e);
-                return;
+            _ => {}
+        }
+        if matches!(&e, Event::Finished { .. }) {
+            *terminal.borrow_mut() = Some(e);
+            return;
+        }
+        if output_error.get().is_none() {
+            let line = if json {
+                json_event(&e)
+            } else {
+                plain_event(&e)
+            };
+            let written = if json {
+                write_line(&mut io::stdout().lock(), &line)
+            } else {
+                write_line(&mut io::stderr().lock(), &line)
+            };
+            if let Err(error) = written {
+                output_error.set(Some(error.kind()));
+                output_cancel.store(true, Ordering::Relaxed);
             }
-            if output_error.get().is_none() {
-                let line = if json {
-                    json_event(&e)
-                } else {
-                    plain_event(&e)
-                };
-                let written = if json {
-                    write_line(&mut io::stdout().lock(), &line)
-                } else {
-                    write_line(&mut io::stderr().lock(), &line)
-                };
-                if let Err(error) = written {
-                    output_error.set(Some(error.kind()));
-                    output_cancel.store(true, Ordering::Relaxed);
-                }
-            }
-        },
-        cancel,
-    );
+        }
+    };
+    let result = if all {
+        onshape_export::export_all(&opts, &on_event, cancel, &|_| true)
+    } else {
+        onshape_export::export(&links, &opts, &on_event, cancel)
+    };
     finished.store(true, Ordering::Relaxed);
     let _ = watcher.join();
     if let Some(kind) = output_error.get() {
@@ -419,10 +842,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     let browser_missing = result.as_ref().err().is_some_and(|e| {
         e == "Install Google Chrome, or use Microsoft Edge, then open this app again."
     });
-    // A halt (daily allowance, refusals, disk) leaves items unexported: not a success.
-    let failed = result
-        .as_ref()
-        .is_ok_and(|s| s.failed > 0 || s.halted.is_some());
+    let failed = result.as_ref().is_ok_and(incomplete);
     Ok(exit_code(
         failed,
         stopped,
@@ -441,21 +861,28 @@ fn verify_folder(
     json: bool,
 ) -> Result<i32, CliError> {
     let state = state.unwrap_or_else(|| out.join(STATE_FILE));
-    let report =
-        onshape_export::verify(&state).map_err(|e| CliError::new("state_unreadable", e))?;
+    let report = onshape_export::verify_folder(out, &state)
+        .map_err(|e| CliError::new("state_unreadable", e))?;
     let code = i32::from(!report.ok());
     let line = if json {
         serde_json::json!({
             "type": "finished", "checked": report.checked, "missing": report.missing,
             "changed": report.changed, "bad_bundles": report.bad_bundles,
-            "bad_step": report.bad_step, "rename_pending": report.rename_pending,
+            "bad_step": report.bad_step, "bad_pdf": report.bad_pdf,
+            "bad_parasolid": report.bad_parasolid, "rename_pending": report.rename_pending,
             "exit_code": code,
         })
         .to_string()
     } else {
         format!(
-            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP",
-            report.checked, report.missing, report.changed, report.bad_bundles, report.bad_step
+            "Verified: {} checked, {} missing, {} changed, {} bad bundles, {} bad STEP, {} bad PDF, {} bad Parasolid",
+            report.checked,
+            report.missing,
+            report.changed,
+            report.bad_bundles,
+            report.bad_step,
+            report.bad_pdf,
+            report.bad_parasolid
         )
     };
     VERIFIED.store(true, Ordering::Relaxed);
@@ -537,6 +964,10 @@ fn main() {
             renamed: 0,
             stopped: false,
             halted: None,
+            folders_not_opened: 0,
+            not_saved: Default::default(),
+            empty_tabs: 0,
+            same_shape_tabs: 0,
         });
         let line = if json {
             finished_line(&event, code)
@@ -579,6 +1010,10 @@ mod tests {
             renamed: 0,
             stopped: false,
             halted: None,
+            folders_not_opened: 0,
+            not_saved: Default::default(),
+            empty_tabs: 0,
+            same_shape_tabs: 0,
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -596,6 +1031,15 @@ mod tests {
             Event::Progress { n: 1, total: 2 },
             Event::Request { count: 3 },
             Event::SignInNeeded,
+            Event::Listed {
+                documents: 4,
+                company: None,
+                host: None,
+                not_owned: 3,
+                trashed: 2,
+                folders: 1,
+                folders_not_opened: 1,
+            },
             Event::Paused {
                 until: "2026-12-16T12:00:00Z".into(),
             },
@@ -606,6 +1050,12 @@ mod tests {
                 part_studio: name.into(),
             },
             Event::Error { plain: name.into() },
+            Event::FailedItem {
+                document: name.into(),
+                tab: name.into(),
+                reason: name.into(),
+                link: LINK.into(),
+            },
             Event::Finished {
                 saved: 1,
                 failed: 2,
@@ -613,6 +1063,10 @@ mod tests {
                 renamed: 0,
                 stopped: true,
                 halted: Some("limit"),
+                folders_not_opened: 1,
+                not_saved: [("drawing".to_owned(), 2)].into(),
+                empty_tabs: 0,
+                same_shape_tabs: 0,
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -645,6 +1099,10 @@ mod tests {
             if kind == "finished" {
                 assert_eq!(value["exit_code"], 130);
                 assert_eq!(value["halted"], "limit");
+                assert_eq!(value["not_saved"]["drawing"], 2);
+                assert_eq!(value["folders_not_opened"], 1);
+                assert!(plain_event(&event)
+                    .ends_with(", folders not opened: 1, not saved: 2 drawing tabs"));
             }
         }
     }
@@ -682,6 +1140,53 @@ mod tests {
         );
     }
     #[test]
+    fn the_account_check_is_a_command_of_its_own_and_not_in_the_help() {
+        let check = |values: &[&str]| {
+            let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+            check_account_args(&values)
+        };
+        let (opts, with_history) = check(&["--check-account", "out", "--profile", "p"])
+            .unwrap()
+            .unwrap();
+        assert!(!with_history && opts.out_dir.ends_with("out"));
+        assert!(!opts.keep_browser_open);
+        assert_eq!(opts.state_file, Some(opts.out_dir.join(STATE_FILE)));
+        let all = [
+            "--with-history",
+            "--keep-browser",
+            "--host",
+            "acme.onshape.com",
+            "--state",
+            "s",
+            "--profile",
+            "p",
+            "--check-account",
+            "out",
+        ];
+        let (opts, with_history) = check(&all).unwrap().unwrap();
+        assert!(with_history && opts.keep_browser_open);
+        assert!(opts.state_file.unwrap().ends_with("s"));
+        assert_eq!(opts.host.as_deref(), Some("acme.onshape.com"));
+        for bad in [
+            vec!["--check-account"],
+            vec!["--check-account", "--with-history"],
+            vec!["--check-account", "a", "--check-account", "b"],
+            vec!["--check-account", "a", "--out", "b"],
+            vec!["--check-account", "a", "--json"],
+            vec!["--check-account", "a", "--host", "example.com"],
+            vec!["--check-account", "a", LINK],
+        ] {
+            assert!(check(&bad).is_err(), "{bad:?}");
+        }
+        assert!(check(&["--out", "out", LINK]).unwrap().is_none());
+        assert!(check(&["--out", "out", "--", "--check-account"])
+            .unwrap()
+            .is_none());
+        assert!(!HELP.contains("--check-account"));
+        // Alone, it is no option of an export.
+        assert!(args(&["--with-history", "--out", "out", LINK]).is_err());
+    }
+    #[test]
     fn verify_takes_a_folder_and_only_state_and_json() {
         assert!(matches!(
             args(&["--verify", "out", "--state", "s", "--json"]).unwrap(),
@@ -704,11 +1209,125 @@ mod tests {
             vec!["--verify", "a", "--verify", "b"],
             vec!["--verify", "a", "--out", "b"],
             vec!["--verify", "a", "--no-step"],
+            vec!["--verify", "a", "--no-drawings"],
+            vec!["--verify", "a", "--drawing-formats", "pdf,dwg"],
+            vec!["--verify", "a", "--configurations"],
             vec!["--verify", "a", "--profile", "p"],
             vec!["--verify", "a", LINK],
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn configurations_are_opt_in_and_need_step_files() {
+        for (values, wanted) in [
+            (vec!["--out", "out", LINK], false),
+            (vec!["--out", "out", "--configurations", LINK], true),
+        ] {
+            assert!(matches!(
+                args(&values).unwrap(),
+                Command::Export { configurations, .. } if configurations == wanted
+            ));
+        }
+        assert!(args(&["--out", "out", "--no-step", "--configurations", LINK]).is_err());
+        assert!(HELP.contains("--configurations"));
+    }
+    #[test]
+    fn drawings_are_on_unless_turned_off() {
+        assert!(matches!(
+            args(&["--out", "out", LINK]).unwrap(),
+            Command::Export {
+                save_drawings: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            args(&["--out", "out", "--no-drawings", LINK]).unwrap(),
+            Command::Export {
+                save_drawings: false,
+                save_step: true,
+                ..
+            }
+        ));
+    }
+    #[test]
+    fn shape_formats_always_include_step() {
+        let formats = |values: &[&str]| match args(values) {
+            Ok(Command::Export { shape_formats, .. }) => Some(shape_formats),
+            _ => None,
+        };
+        let out = |list: &'static str| formats(&["--out", "out", "--shape-formats", list, LINK]);
+        assert_eq!(formats(&["--out", "out", LINK]), Some(Default::default()));
+        assert_eq!(out("step"), Some(Default::default()));
+        assert_eq!(
+            out("STEP, parasolid"),
+            Some(ShapeFormats { parasolid: true })
+        );
+        for bad in ["parasolid", "step,stl", "step,", ""] {
+            assert_eq!(out(bad), None, "{bad}");
+        }
+        let both = ["--out", "out", "--no-step", "--shape-formats", "step", LINK];
+        assert_eq!(formats(&both), None);
+    }
+    #[test]
+    fn drawing_formats_always_include_pdf() {
+        let formats = |values: &[&str]| match args(values) {
+            Ok(Command::Export {
+                drawing_formats, ..
+            }) => Some(drawing_formats),
+            _ => None,
+        };
+        let out = |list: &'static str| formats(&["--out", "out", "--drawing-formats", list, LINK]);
+        assert_eq!(formats(&["--out", "out", LINK]), Some(Default::default()));
+        assert_eq!(out("pdf"), Some(Default::default()));
+        assert_eq!(
+            out("pdf,DXF, dwg"),
+            Some(DrawingFormats {
+                dwg: true,
+                dxf: true
+            })
+        );
+        for bad in ["dwg", "pdf,step", "pdf,", ""] {
+            assert_eq!(out(bad), None, "{bad}");
+        }
+        for bad in [
+            vec!["--out", "out", LINK, "--drawing-formats"],
+            vec![
+                "--out",
+                "out",
+                "--no-drawings",
+                "--drawing-formats",
+                "pdf",
+                LINK,
+            ],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+    }
+    #[test]
+    fn named_versions_are_opt_in() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export { named_versions, .. } => named_versions,
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--out", "out", LINK]), NamedVersions::None);
+        assert_eq!(
+            export(&["--versions", "3", "--out", "out", LINK]),
+            NamedVersions::Last(3)
+        );
+        assert_eq!(
+            export(&["--versions", "all", "--out", "out", LINK]),
+            NamedVersions::All
+        );
+        for bad in [
+            vec!["--out", "out", LINK, "--versions"],
+            vec!["--versions", "0", "--out", "out", LINK],
+            vec!["--versions", "all", "--versions", "1", "--out", "out", LINK],
+            vec!["--verify", "out", "--versions", "all"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--versions N|all"));
     }
     #[test]
     fn allowance_waiting_is_opt_in() {
@@ -726,6 +1345,222 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn the_browser_stays_open_only_when_asked_for() {
+        for (values, kept) in [
+            (vec!["--out", "out", LINK], false),
+            (vec!["--out", "out", "--keep-browser", LINK], true),
+            (vec!["--out", "out", "--all", "--keep-browser"], true),
+        ] {
+            let Command::Export { keep_browser, .. } = args(&values).unwrap() else {
+                panic!("{values:?}")
+            };
+            assert_eq!(keep_browser, kept, "{values:?}");
+        }
+        for bad in [
+            vec!["--out", "out", "--keep-browser", "--keep-browser", LINK],
+            vec!["--verify", "out", "--keep-browser"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--keep-browser"));
+    }
+
+    #[test]
+    fn only_documents_takes_ids_and_links_with_all() {
+        let file = std::env::temp_dir().join(format!("onshape-only-{}", std::process::id()));
+        std::fs::write(&file, format!("\u{feff}{}\n\n  {LINK}  \n", "A".repeat(24))).unwrap();
+        let path = file.to_str().unwrap();
+        let only = match args(&["--all", "--out", "out", "--only-documents", path]).unwrap() {
+            Command::Export { only, .. } => only.unwrap(),
+            _ => panic!("export"),
+        };
+        let linked = onshape_export::parse_link(LINK).unwrap().document_id;
+        assert_eq!(
+            only,
+            BTreeSet::from(["a".repeat(24), linked.to_ascii_lowercase()])
+        );
+        for bad in [
+            vec!["--out", "out", "--only-documents", path, LINK],
+            vec!["--verify", "out", "--only-documents", path],
+            vec!["--all", "--out", "out", "--only-documents", "absent"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        for text in ["", "not a document\n"] {
+            std::fs::write(&file, text).unwrap();
+            assert!(args(&["--all", "--out", "out", "--only-documents", path]).is_err());
+        }
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn all_documents_takes_no_links_and_keeps_progress_in_the_folder() {
+        let cwd = std::env::current_dir().unwrap();
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                all, links, state, ..
+            } => (all, links.len(), state),
+            _ => panic!("export"),
+        };
+        assert_eq!(
+            export(&["--all", "--out", "out"]),
+            (true, 0, Some(cwd.join("out").join(STATE_FILE)))
+        );
+        assert_eq!(
+            export(&["--out", "out", "--state", "s", "--all"]),
+            (true, 0, Some(cwd.join("s")))
+        );
+        assert_eq!(export(&["--out", "out", LINK]), (false, 1, None));
+        assert!(matches!(
+            args(&["--all", "--no-drawings", "--out", "out"]).unwrap(),
+            Command::Export {
+                all: true,
+                save_drawings: false,
+                ..
+            }
+        ));
+        for bad in [
+            vec!["--all"],
+            vec!["--all", "--all", "--out", "out"],
+            vec!["--all", "--out", "out", LINK],
+            vec!["--all", "--out", "out", "--", LINK],
+            vec!["--all", "--out", "out", "--links-file", "absent"],
+            vec!["--verify", "out", "--all"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        let error = args(&["--all", "--out", "out", LINK]).unwrap_err();
+        assert!(error.contains("--all"));
+    }
+
+    #[test]
+    fn other_workspaces_are_opt_in_and_need_all() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                all,
+                all_workspaces,
+                ..
+            } => (all, all_workspaces),
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--all", "--out", "out"]), (true, false));
+        assert_eq!(export(&["--out", "out", LINK]), (false, false));
+        for order in [["--all", "--all-workspaces"], ["--all-workspaces", "--all"]] {
+            let values = [&order[..], &["--out", "out"][..]].concat();
+            assert_eq!(export(&values), (true, true));
+        }
+        for bad in [
+            vec!["--all-workspaces", "--out", "out"],
+            vec!["--all-workspaces", "--out", "out", LINK],
+            vec![
+                "--all",
+                "--all-workspaces",
+                "--all-workspaces",
+                "--out",
+                "out",
+            ],
+            vec!["--verify", "out", "--all-workspaces"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        let error = args(&["--all-workspaces", "--out", "out", LINK]).unwrap_err();
+        assert!(error.contains("only with --all"), "{error}");
+        assert!(HELP.contains("--all-workspaces"));
+    }
+
+    #[test]
+    fn folders_follow_the_output_folder_unless_chosen() {
+        let folders = |values: &[&str]| match args(values).unwrap() {
+            Command::Export { folders, .. } => folders,
+            _ => panic!("export"),
+        };
+        assert_eq!(folders(&["--out", "out", LINK]), None);
+        assert_eq!(folders(&["--folders", "--out", "out", LINK]), Some(true));
+        assert_eq!(folders(&["--all", "--flat", "--out", "out"]), Some(false));
+        for bad in [
+            vec!["--folders", "--flat", "--out", "out", LINK],
+            vec!["--flat", "--flat", "--out", "out", LINK],
+            vec!["--verify", "out", "--folders"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--folders") && HELP.contains("--flat"));
+    }
+
+    #[test]
+    fn company_documents_and_another_address_need_all() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                company_documents,
+                host,
+                ..
+            } => (company_documents, host),
+            _ => panic!("export"),
+        };
+        assert_eq!(export(&["--all", "--out", "out"]), (false, None));
+        assert_eq!(
+            export(&[
+                "--all",
+                "--company-documents",
+                "--host",
+                "Acme.onshape.com",
+                "--out",
+                "out"
+            ]),
+            (true, Some("acme.onshape.com".into()))
+        );
+        for bad in [
+            vec!["--company-documents", "--out", "out", LINK],
+            vec!["--host", "acme.onshape.com", "--out", "out", LINK],
+            vec!["--all", "--host", "example.com", "--out", "out"],
+            vec![
+                "--all",
+                "--host",
+                "https://acme.onshape.com",
+                "--out",
+                "out",
+            ],
+            vec!["--all", "--out", "out", "--host"],
+            vec!["--verify", "out", "--company-documents"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn listed_text_names_only_what_was_left_out() {
+        let text = |not_owned, trashed, folders, folders_not_opened| {
+            plain_event(&Event::Listed {
+                documents: 7,
+                company: None,
+                host: None,
+                not_owned,
+                trashed,
+                folders,
+                folders_not_opened,
+            })
+        };
+        assert_eq!(text(0, 0, 0, 0), "Documents you own: 7.");
+        let company = plain_event(&Event::Listed {
+            documents: 7,
+            company: Some(3),
+            host: Some("acme.onshape.com".into()),
+            not_owned: 0,
+            trashed: 0,
+            folders: 0,
+            folders_not_opened: 0,
+        });
+        assert_eq!(
+            company,
+            "Documents you own: 4. Documents a company or school owns: 3."
+        );
+        assert_eq!(
+            text(2, 0, 3, 1),
+            "Documents you own: 7. Left out, owned by another account: 2. Folders read: 2. Folders that could not be opened: 1. Documents in them may be missing."
+        );
     }
 
     #[test]
@@ -893,6 +1728,43 @@ mod tests {
         assert_eq!(exit_code(true, false, false, false, true), 5);
     }
     #[test]
+    fn a_failure_a_halt_or_a_folder_not_opened_is_not_a_success() {
+        use onshape_export::Summary;
+        assert!(!incomplete(&Summary::default()));
+        for summary in [
+            Summary {
+                failed: 1,
+                ..Default::default()
+            },
+            Summary {
+                halted: Some("limit".into()),
+                ..Default::default()
+            },
+            Summary {
+                folders_not_opened: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(incomplete(&summary));
+        }
+    }
+    #[test]
+    fn progress_and_failed_items_read_well_in_plain_output() {
+        let progress = |n, total| plain_event(&Event::Progress { n, total });
+        assert_eq!(progress(3, 0), "3 tabs done");
+        assert_eq!(progress(3, 7), "3/7 tabs done");
+        let failed = |tab: &str| {
+            plain_event(&Event::FailedItem {
+                document: "Gearbox".into(),
+                tab: tab.into(),
+                reason: "No access.".into(),
+                link: LINK.into(),
+            })
+        };
+        assert_eq!(failed(""), "Not saved: Gearbox.");
+        assert_eq!(failed("Housing"), "Not saved: Gearbox, Housing.");
+    }
+    #[test]
     fn closed_pipe_is_an_error_instead_of_a_panic() {
         struct Closed;
         impl io::Write for Closed {
@@ -917,6 +1789,15 @@ mod tests {
             Event::Progress { n: 1, total: 2 },
             Event::Request { count: 3 },
             Event::SignInNeeded,
+            Event::Listed {
+                documents: 4,
+                company: None,
+                host: None,
+                not_owned: 3,
+                trashed: 2,
+                folders: 1,
+                folders_not_opened: 1,
+            },
             Event::Paused {
                 until: "later".into(),
             },
@@ -929,6 +1810,12 @@ mod tests {
             Event::Error {
                 plain: "Could not save".into(),
             },
+            Event::FailedItem {
+                document: "Gearbox".into(),
+                tab: String::new(),
+                reason: "Could not save".into(),
+                link: LINK.into(),
+            },
             Event::Finished {
                 renamed: 2,
                 skipped: 0,
@@ -936,6 +1823,10 @@ mod tests {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                folders_not_opened: 0,
+                not_saved: Default::default(),
+                empty_tabs: 0,
+                same_shape_tabs: 0,
             },
         ];
         let types = [
@@ -943,10 +1834,12 @@ mod tests {
             "progress",
             "request",
             "sign_in_needed",
+            "listed",
             "paused",
             "saved",
             "no_step",
             "error",
+            "failed_item",
             "finished",
         ];
         for (event, kind) in events.into_iter().zip(types) {

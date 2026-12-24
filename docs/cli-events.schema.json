@@ -32,7 +32,8 @@
           "type": "integer"
         },
         "total": {
-          "type": "integer"
+          "type": "integer",
+          "description": "0 until every document was looked at, because the number of items is unknown."
         }
       },
       "required": [
@@ -98,6 +99,44 @@
       ]
     },
     {
+      "title": "listed",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "listed"
+        },
+        "documents": {
+          "type": "integer"
+        },
+        "company": {
+          "type": "integer"
+        },
+        "host": {
+          "type": "string"
+        },
+        "not_owned": {
+          "type": "integer"
+        },
+        "trashed": {
+          "type": "integer"
+        },
+        "folders": {
+          "type": "integer"
+        },
+        "folders_not_opened": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "documents",
+        "not_owned",
+        "trashed",
+        "folders",
+        "folders_not_opened"
+      ]
+    },
+    {
       "title": "paused",
       "type": "object",
       "properties": {
@@ -146,6 +185,30 @@
       ]
     },
     {
+      "title": "checked",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "checked"
+        },
+        "checked": {
+          "type": "integer"
+        },
+        "not_right": {
+          "type": "integer"
+        },
+        "not_repaired": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "checked",
+        "not_right",
+        "not_repaired"
+      ]
+    },
+    {
       "title": "error",
       "type": "object",
       "properties": {
@@ -169,6 +232,35 @@
       ]
     },
     {
+      "title": "failed_item",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "failed_item"
+        },
+        "document": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "string",
+          "description": "Empty when the whole document failed."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "document",
+        "tab",
+        "reason",
+        "link"
+      ]
+    },
+    {
       "title": "finished",
       "type": "object",
       "properties": {
@@ -187,6 +279,9 @@
         "renamed": {
           "type": "integer"
         },
+        "folders_not_opened": {
+          "type": "integer"
+        },
         "stopped": {
           "type": "boolean"
         },
@@ -195,7 +290,18 @@
         },
         "halted": {
           "type": "string",
-          "description": "Why the run ended early: limit, disk_full, browser_closed, network, or other."
+          "description": "Why the run ended early: limit, disk_full, browser_closed, network, list_incomplete, or other."
+        },
+        "not_saved": {
+          "type": "object"
+        },
+        "empty_tabs": {
+          "type": "integer",
+          "description": "Tabs with nothing in them, for which no STEP file is saved. Absent when none."
+        },
+        "same_shape_tabs": {
+          "type": "integer",
+          "description": "Tabs whose configurations all came back with the same shape as the default one, so none was saved. Absent when none."
         }
       },
       "required": [
@@ -204,6 +310,7 @@
         "failed",
         "skipped",
         "renamed",
+        "folders_not_opened",
         "stopped",
         "exit_code"
       ]

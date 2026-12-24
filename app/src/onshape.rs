@@ -4,7 +4,9 @@
 //! person's own Chrome or Edge, with Lifeboat's own profile folder, and fetches from the signed-in
 //! Onshape tab. No API key; the password never passes through Lifeboat.
 
+use crate::{backup, unattended};
 use lifeboat_core::jobs::{self, Exporter, Request};
+use lifeboat_core::schedule::Outcome;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -13,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_notification::NotificationExt;
 
 /// One export at a time, from the window or from a job.
 #[derive(Default)]
@@ -27,6 +30,20 @@ struct Running {
     cancel: Arc<AtomicBool>,
     /// Milliseconds between requests, for the window's own export only: a job brings its own pace.
     pace: Option<Arc<AtomicU64>>,
+    /// While true, the export asks Onshape for nothing. The browser stays open.
+    pause: Arc<AtomicBool>,
+    /// Where it saves, once that is known.
+    folder: Option<PathBuf>,
+}
+
+/// Whether the export that runs now, also one of a job, saves into this folder. Its lock is taken
+/// only after its browser window has opened.
+pub fn exports_into(app: &AppHandle, folder: &std::path::Path) -> bool {
+    let state = app.state::<OnshapeState>();
+    let running = state.running.lock().unwrap();
+    let used = running.as_ref().and_then(|running| running.folder.as_ref());
+    used.and_then(|used| onshape_export::output_folder(used).ok())
+        .is_some_and(|used| used == folder)
 }
 
 pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -40,9 +57,16 @@ pub fn profile_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// Where a folder's progress is kept, so a rerun into it skips the Part Studios already saved.
 pub const STATE_FILE: &str = ".onshape-export-state.json";
 
-fn exporter(app: &AppHandle, pace: Option<Arc<AtomicU64>>) -> Result<Box<dyn Exporter>, String> {
+fn exporter(
+    app: &AppHandle,
+    pace: Option<Arc<AtomicU64>>,
+    pause: Arc<AtomicBool>,
+    quiet: Option<Arc<AtomicBool>>,
+) -> Result<Box<dyn Exporter>, String> {
     Ok(Box::new(Library {
         pace,
+        pause,
+        quiet,
         profile_dir: profile_dir(app)?,
         app: app.clone(),
         browser: app.state::<OnshapeState>().browser.clone(),
@@ -55,9 +79,100 @@ pub fn available() -> bool {
 
 struct Library {
     pace: Option<Arc<AtomicU64>>,
+    pause: Arc<AtomicBool>,
+    /// Set for a backup that started by itself: nobody waits at the browser window. Set to true when
+    /// it ended because the person has to sign in.
+    quiet: Option<Arc<AtomicBool>>,
     app: AppHandle,
     profile_dir: PathBuf,
     browser: Arc<onshape_export::BrowserCleanup>,
+}
+
+/// A message for a person who is not looking at the window, and a mark on the app's icon.
+fn notify(app: &AppHandle, title: &str, body: &str) {
+    let _ = app.notification().builder().title(title).body(body).show();
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
+    }
+}
+
+/// How long nobody signed in before the message comes again.
+const REMIND: Duration = Duration::from_secs(3600);
+
+/// Asks for the sign-in again every hour while the export waits for it. An export of days stands
+/// still until somebody has seen the message.
+struct SignInReminder {
+    remind: Arc<dyn Fn() + Send + Sync>,
+    every: Duration,
+    /// When the person was asked last. An outage in between does not begin the hour again.
+    asked: Arc<Mutex<Instant>>,
+    /// The wait that goes on now. None between two of them.
+    waiting: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl SignInReminder {
+    fn new(every: Duration, remind: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            remind: Arc::new(remind),
+            every,
+            asked: Arc::new(Mutex::new(Instant::now())),
+            waiting: Mutex::new(None),
+        }
+    }
+
+    /// The person is asked for the sign-in now.
+    fn asked(&self) {
+        *self.asked.lock().unwrap() = Instant::now();
+    }
+
+    /// The export is, or is not, waiting for a sign-in now.
+    fn set(&self, needed: bool) {
+        let mut waiting = self.waiting.lock().unwrap();
+        if needed == waiting.is_some() {
+            return;
+        }
+        if let Some(over) = waiting.take() {
+            over.store(false, Ordering::SeqCst);
+            return;
+        }
+        let goes_on = Arc::new(AtomicBool::new(true));
+        *waiting = Some(goes_on.clone());
+        let (remind, asked, every) = (self.remind.clone(), self.asked.clone(), self.every);
+        std::thread::spawn(move || {
+            while goes_on.load(Ordering::SeqCst) {
+                let due = {
+                    let mut asked = asked.lock().unwrap();
+                    let due = asked.elapsed() >= every;
+                    if due {
+                        *asked = Instant::now();
+                    }
+                    due
+                };
+                if due {
+                    remind();
+                }
+                std::thread::sleep(every.min(Duration::from_secs(1)));
+            }
+        });
+    }
+}
+
+fn remind_of_sign_in(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+    }
+    notify(
+        app,
+        "Your export is waiting for you",
+        "Sign in to Onshape again. The export then goes on by itself, and nothing is lost.",
+    );
+}
+
+impl Drop for SignInReminder {
+    fn drop(&mut self) {
+        self.set(false);
+    }
 }
 
 fn window_geometry(app: &AppHandle) -> Option<onshape_export::WindowGeometry> {
@@ -90,24 +205,132 @@ impl Exporter for Library {
         events: &dyn Fn(Value),
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), String> {
+        let state = self.app.state::<OnshapeState>();
+        if let Some(running) = state.running.lock().unwrap().as_mut() {
+            running.folder = Some(request.output_dir.clone());
+        }
         let mut options =
             onshape_export::Options::new(self.profile_dir.clone(), request.output_dir.clone());
         options.window_geometry = window_geometry(&self.app);
         options.browser_cleanup = Some(self.browser.clone());
+        // Closed only by the person, or when the app quits: closing it can end the sign-in.
+        options.keep_browser_open = true;
+        options.pause = Some(self.pause.clone());
+        // Only the window's own export: a job has its own requester.
+        if self.pace.is_some() {
+            options.hold_file = self
+                .profile_dir
+                .parent()
+                .map(|dir| dir.join("onshape-hold.json"));
+        }
         options.state_file = Some(request.output_dir.join(STATE_FILE));
         options.save_step = request.step;
+        options.assembly_definitions = true;
+        options.part_properties = true;
+        options.save_drawings = request.drawings;
+        options.drawing_formats = onshape_export::DrawingFormats {
+            dwg: request.drawing_dwg,
+            dxf: request.drawing_dxf,
+        };
+        options.configurations = request.configurations;
+        options.shape_formats = onshape_export::ShapeFormats {
+            parasolid: request.shape_parasolid,
+        };
+        options.all_workspaces = request.all_workspaces;
+        options.document_info = true;
+        options.documents = onshape_export::Choice {
+            only: None,
+            skip: request.skip_documents.iter().cloned().collect(),
+            newest_first: request.newest_first,
+        };
+        options.folders = request.folders.into();
+        options.company_documents = request.company_documents;
+        options.host = request.address.clone();
+        options.named_versions = request
+            .versions
+            .as_deref()
+            .and_then(onshape_export::NamedVersions::parse)
+            .unwrap_or_default();
         options.wait_for_allowance = request.wait_for_allowance;
+        options.shapes_first = request.all_documents && request.wait_for_allowance;
         options.min_interval = min_interval(request.slow);
         options.live_interval = self.pace.clone();
+        let _awake = unattended::Awake::new();
+        let started = Instant::now();
+        let app = self.app.clone();
+        let reminder = SignInReminder::new(REMIND, move || remind_of_sign_in(&app));
         let forward = |event: onshape_export::Event| {
+            if let onshape_export::Event::Overview(view) = &event {
+                reminder.set(self.quiet.is_none() && view.state == "sign_in");
+            }
+            // Nobody is there to sign in: end, and ask the person to come.
+            if matches!(event, onshape_export::Event::SignInNeeded) {
+                if let Some(signed_out) = &self.quiet {
+                    signed_out.store(true, Ordering::SeqCst);
+                    cancel.store(true, Ordering::SeqCst);
+                    notify(&self.app, "Please sign in to Onshape", SIGN_IN);
+                    return;
+                }
+            }
+            if matches!(event, onshape_export::Event::SignInNeeded) {
+                reminder.asked();
+            }
+            // At the start, the person is still there and sees the browser open.
+            if matches!(event, onshape_export::Event::SignInNeeded)
+                && started.elapsed() > Duration::from_secs(120)
+            {
+                notify(
+                    &self.app,
+                    "Please sign in to Onshape",
+                    "Onshape has ended your sign-in. The export waits and loses nothing. It goes on by itself when you have signed in again.",
+                );
+            }
             if let Ok(value) = serde_json::to_value(&event) {
                 events(value);
             }
         };
-        let summary =
-            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?;
+        let summary = if request.all_documents {
+            // Start is the agreement: the export begins as soon as the documents are counted.
+            onshape_export::export_all(&options, &forward, cancel.clone(), &|_| true)?
+        } else {
+            onshape_export::export(&request.documents, &options, &forward, cancel.clone())?
+        };
+        if !summary.stopped && started.elapsed() > Duration::from_secs(600) {
+            notify(
+                &self.app,
+                if summary.halted.is_some() {
+                    "The export has stopped"
+                } else {
+                    "The export is done"
+                },
+                "Open CAD Lifeboat to see what was saved.",
+            );
+        }
         summary_outcome(&summary)
     }
+}
+
+const SIGN_IN: &str =
+    "Your backup is waiting. Open CAD Lifeboat and click Back up now, then sign in to Onshape.";
+
+/// The last export of the window that ran to its end. None while an export runs.
+pub fn finished_export(app: &AppHandle) -> Option<(Request, Outcome)> {
+    let state = app.state::<OnshapeState>();
+    let running = state.running.lock().unwrap();
+    if running.is_some() {
+        return None;
+    }
+    let history = state.history.lock().unwrap();
+    let outcome = match history.latest.get("ended")?.event["state"].as_str()? {
+        "done" => Outcome::Done,
+        "failed" => Outcome::Failed,
+        _ => return None,
+    };
+    Some((history.request.clone()?, outcome))
+}
+
+pub fn quitting(app: &AppHandle) -> bool {
+    app.state::<OnshapeState>().quitting.load(Ordering::SeqCst)
 }
 
 /// Use the same counted guidance for direct exports and queued jobs.
@@ -117,6 +340,7 @@ fn summary_outcome(summary: &onshape_export::Summary) -> Result<(), String> {
         summary.failed,
         summary.stopped,
         summary.halted.as_deref(),
+        summary.folders_not_opened,
     )
     .map_err(|message| {
         let guidance = summary.failure_guidance();
@@ -144,6 +368,7 @@ fn export_outcome(
     failed: usize,
     stopped: bool,
     halted: Option<&str>,
+    folders_not_opened: usize,
 ) -> Result<(), String> {
     if let Some(reason) = halted {
         if reason.starts_with("Onshape's request allowance") {
@@ -154,19 +379,51 @@ fn export_outcome(
             plural(saved, "tab")
         ));
     }
-    if failed > 0 && !stopped {
-        return Err(format!(
-            "Saved {}; {} could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.",
-            plural(saved, "tab"),
-            failed
-        ));
+    if stopped || (failed == 0 && folders_not_opened == 0) {
+        return Ok(());
     }
-    Ok(())
+    let saved = plural(saved, "tab");
+    let mut message = if failed > 0 {
+        format!(
+            "Saved {saved}; {failed} could not be saved. Run it again to retry them. {} in the output folder has the reason for each.",
+            onshape_export::FAILED_LIST
+        )
+    } else {
+        format!("Saved {saved}.")
+    };
+    // Documents may be missing, so the request stays unfinished, and Resume tries the folders again.
+    if folders_not_opened > 0 {
+        message = format!(
+            "{message} {} Run it again to retry.",
+            onshape_export::not_opened_text(folders_not_opened)
+        );
+    }
+    Err(message)
+}
+
+/// The typed Onshape address as a host name, or None for cad.onshape.com. A pasted page address
+/// is cut to its host. No site but Onshape's is accepted.
+fn onshape_address(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let rest = text.strip_prefix("https://").unwrap_or(text);
+    let host = rest.split('/').next().unwrap_or_default();
+    let host = onshape_export::valid_host(host)
+        .ok_or("The Onshape address must look like name.onshape.com.")?;
+    Ok(Some(host).filter(|host| host != "cad.onshape.com"))
 }
 
 /// Extracts pasted addresses and reports errors using the original line numbers.
 fn clean_links(links: &[String]) -> Result<Vec<String>, String> {
     onshape_export::parse_pasted_links(&links.join("\n"))
+}
+
+/// The first event of a window export. It carries the checked links, which the window keeps to
+/// resume the export after a restart.
+fn started_event(request: &Request) -> Value {
+    json!({"type": "started", "documents": request.documents})
 }
 
 /// The last event of a window export: stopped, done, or failed. The limit tag the job queue reads is not shown.
@@ -206,7 +463,7 @@ pub struct WindowEvent {
 }
 
 // Keep the request once, recent diagnostics, and the state needed to rebuild
-// the current screen. Saved paths must survive eviction of recent events.
+// the current screen. Saved paths and failed items must survive eviction of recent events.
 #[derive(Default)]
 struct History {
     sequence: usize,
@@ -234,14 +491,14 @@ impl History {
         self.sequence += 1;
         event.sequence = self.sequence;
         let kind = event.event["type"].as_str().unwrap_or("").to_owned();
-        if matches!(kind.as_str(), "saved" | "no_step") {
+        if matches!(kind.as_str(), "saved" | "no_step" | "failed_item") {
             self.saved.push(event.clone());
         } else {
             self.latest.insert(kind.clone(), event.clone());
         }
-        // A job status already contains its entire saved list. Retain only its
-        // latest snapshot instead of hundreds of copies of the growing list.
-        if kind != "job_status" {
+        // A job status already contains its entire saved list, and an overview all documents.
+        // Retain only the latest snapshot instead of hundreds of copies of the growing list.
+        if !matches!(kind.as_str(), "job_status" | "overview" | "now") {
             self.recent.push_back(event.clone());
             if self.recent.len() > 500 {
                 self.recent.pop_front();
@@ -279,44 +536,162 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
     state.history.lock().unwrap().snapshot()
 }
 
-/// Start an export from the window. Events arrive as "onshape-event".
+/// The export that was running when the app or the computer went down, for the window to start.
 #[tauri::command]
+pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Option<Value> {
+    if state.running.lock().unwrap().is_some() {
+        return None;
+    }
+    unattended::unfinished(&app.path().app_data_dir().ok()?)
+}
+
+/// The person does not want the unfinished export to go on: not now, and not at the next login.
+#[tauri::command]
+pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>) {
+    if state.running.lock().unwrap().is_some() {
+        return;
+    }
+    if let Ok(dir) = app.path().app_data_dir() {
+        // Another window of the app can be running it.
+        let in_use = unattended::output_dir(&dir)
+            .is_some_and(|out| onshape_export::progress_in_use(&out.join(STATE_FILE)));
+        if !in_use {
+            unattended::forget(&dir);
+        }
+    }
+}
+
+/// Whether an export into this folder sorts its files into folders, for the checkbox.
+#[tauri::command]
+pub fn onshape_folders(output_dir: String) -> bool {
+    onshape_export::sorts_into_folders(&PathBuf::from(output_dir))
+}
+
+/// Start an export from the window. Events arrive as "onshape-event".
+/// all_documents exports everything the account owns instead of the links. all_workspaces,
+/// skip_documents (the ids of documents left unchecked), newest_first, company_documents, and
+/// address count only with it.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub fn onshape_start(
     app: AppHandle,
-    state: State<'_, OnshapeState>,
     links: Vec<String>,
     output_dir: String,
     step: bool,
+    drawings: Option<bool>,
+    drawing_formats: Option<String>,
+    configurations: Option<bool>,
+    shape_formats: Option<String>,
     slow: Option<bool>,
     wait_for_allowance: Option<bool>,
+    all_documents: Option<bool>,
+    all_workspaces: Option<bool>,
+    skip_documents: Option<Vec<String>>,
+    newest_first: Option<bool>,
+    quiet: Option<bool>,
+    folders: Option<bool>,
+    company_documents: Option<bool>,
+    address: Option<String>,
+    versions: Option<String>,
 ) -> Result<(), String> {
-    let documents = clean_links(&links)?;
+    let all_documents = all_documents.unwrap_or(false);
+    let documents = if all_documents {
+        Vec::new()
+    } else {
+        clean_links(&links)?
+    };
+    let address = match address.filter(|_| all_documents) {
+        Some(text) => onshape_address(&text)?,
+        None => None,
+    };
     let output_dir = onshape_export::output_folder(&PathBuf::from(output_dir))?;
     if !output_dir.is_absolute() {
         return Err("Choose a folder to save into.".into());
     }
-    lifeboat_core::require_output_folder(&output_dir)?;
-    let pace = Arc::new(AtomicU64::new(pace_millis(slow.unwrap_or(false))));
-    let exporter = exporter(&app, Some(pace.clone()))?;
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut running = state.running.lock().unwrap();
-        if running.is_some() || state.quitting.load(Ordering::SeqCst) {
-            return Err("An export is already running. Wait for it to finish, or stop it.".into());
-        }
-        *running = Some(Running {
-            cancel: cancel.clone(),
-            pace: Some(pace),
-        });
-    }
+    let formats = match drawing_formats {
+        Some(list) if drawings.unwrap_or(true) => onshape_export::DrawingFormats::parse(&list)?,
+        _ => Default::default(),
+    };
+    let shapes = match shape_formats {
+        Some(list) if step => onshape_export::ShapeFormats::parse(&list)?,
+        _ => Default::default(),
+    };
     let request = Request {
         documents,
         output_dir,
         step,
+        drawings: drawings.unwrap_or(true),
+        drawing_dwg: formats.dwg,
+        drawing_dxf: formats.dxf,
+        configurations: configurations.unwrap_or(false),
+        shape_parasolid: shapes.parasolid,
         slow: slow.unwrap_or(false),
         wait_for_allowance: wait_for_allowance.unwrap_or(true),
+        all_documents,
+        all_workspaces: all_documents && all_workspaces.unwrap_or(false),
+        skip_documents: skip_documents.filter(|_| all_documents).unwrap_or_default(),
+        newest_first: all_documents && newest_first.unwrap_or(false),
+        folders,
+        company_documents: all_documents && company_documents.unwrap_or(false),
+        address,
+        versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
-    state.history.lock().unwrap().start(Some(request.clone()));
+    start_export(&app, request, quiet.unwrap_or(false), false)
+}
+
+/// The one way an export of the window starts, also for a backup. `quiet`: it started by itself.
+/// `announce` tells the window what was started, when it did not ask for it itself.
+pub fn start_export(
+    app: &AppHandle,
+    request: Request,
+    quiet: bool,
+    announce: bool,
+) -> Result<(), String> {
+    let app = app.clone();
+    lifeboat_core::require_output_folder(&request.output_dir)?;
+    crate::check::refuse_export(&app, &request.output_dir)?;
+    // Another app window or the command can be exporting into this folder.
+    if onshape_export::progress_in_use(&request.output_dir.join(STATE_FILE)) {
+        return Err(
+            "An export is already running for this folder. Wait for it to finish, or stop it."
+                .into(),
+        );
+    }
+    let pace = Arc::new(AtomicU64::new(pace_millis(request.slow)));
+    let pause = Arc::new(AtomicBool::new(false));
+    let signed_out = quiet.then(|| Arc::new(AtomicBool::new(false)));
+    let exporter = exporter(&app, Some(pace.clone()), pause.clone(), signed_out.clone())?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<OnshapeState>();
+        let mut running = state.running.lock().unwrap();
+        if running.is_some() || state.quitting.load(Ordering::SeqCst) {
+            return Err("An export is already running. Wait for it to finish, or stop it.".into());
+        }
+        // Another copy of the app or the command. Before this export is noted as the unfinished one.
+        if onshape_export::profile_in_use(&profile_dir(&app)?) {
+            return Err(onshape_export::PROFILE_IN_USE.into());
+        }
+        *running = Some(Running {
+            cancel: cancel.clone(),
+            pace: Some(pace),
+            pause,
+            folder: Some(request.output_dir.clone()),
+        });
+    }
+    app.state::<OnshapeState>()
+        .history
+        .lock()
+        .unwrap()
+        .start(Some(request.clone()));
+    let unfinished = app.path().app_data_dir().ok();
+    if let Some(dir) = &unfinished {
+        unattended::remember(dir, &request);
+        if quiet {
+            unattended::change(dir, "quiet", true);
+        }
+        backup::began(dir, &request);
+    }
     std::thread::spawn(move || {
         let emit = |event: Value| {
             publish(
@@ -330,17 +705,47 @@ pub fn onshape_start(
                 },
             );
         };
-        emit(json!({"type": "started"}));
+        let mut started = started_event(&request);
+        if announce {
+            started["request"] = unattended::record(&request);
+        }
+        emit(started);
+        let began = Instant::now();
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
         }
         let _ = std::fs::create_dir_all(&request.output_dir);
         let result = exporter.export(&request, &emit, &cancel);
-        let stopped = cancel.load(Ordering::SeqCst);
+        let signed_out = signed_out.is_some_and(|flag| flag.load(Ordering::SeqCst));
+        let stopped = cancel.load(Ordering::SeqCst) && !signed_out;
+        let result = if signed_out {
+            Err(SIGN_IN.to_string())
+        } else {
+            result
+        };
+        let outcome = match &result {
+            _ if signed_out => Outcome::SignIn,
+            _ if stopped => Outcome::Stopped,
+            Ok(()) => Outcome::Done,
+            Err(_) => Outcome::Failed,
+        };
+        // After 10 minutes the export itself says how it ended.
+        if quiet && outcome == Outcome::Failed && began.elapsed() <= Duration::from_secs(600) {
+            notify(
+                &app,
+                "The backup did not finish",
+                "Open CAD Lifeboat to see why.",
+            );
+        }
         let state = app.state::<OnshapeState>();
         let mut running = state.running.lock().unwrap();
         *running = None;
+        // When the app quits, the export goes on the next time it is opened.
+        if let Some(dir) = unfinished.filter(|_| !state.quitting.load(Ordering::SeqCst)) {
+            backup::ended(&dir, &request, outcome);
+            unattended::forget(&dir);
+        }
         emit(ended_event(result, stopped));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = None;
@@ -354,7 +759,7 @@ pub fn onshape_start(
 /// Change the pace of the window's own export while it runs, from its next request on. The history
 /// keeps it too, so that Resume uses it. False when no such export runs.
 #[tauri::command]
-pub fn onshape_pace(state: State<'_, OnshapeState>, slow: bool) -> bool {
+pub fn onshape_pace(app: AppHandle, state: State<'_, OnshapeState>, slow: bool) -> bool {
     let running = state.running.lock().unwrap();
     let Some(pace) = running.as_ref().and_then(|running| running.pace.as_ref()) else {
         return false;
@@ -363,7 +768,43 @@ pub fn onshape_pace(state: State<'_, OnshapeState>, slow: bool) -> bool {
     if let Some(request) = state.history.lock().unwrap().request.as_mut() {
         request.slow = slow;
     }
+    if let Ok(dir) = app.path().app_data_dir() {
+        unattended::change(&dir, "slow", slow);
+    }
     true
+}
+
+/// Pause or resume the running export. It takes effect before the next request; the browser and
+/// the browser stay. False when nothing runs.
+#[tauri::command]
+pub fn onshape_pause(app: AppHandle, state: State<'_, OnshapeState>, paused: bool) -> bool {
+    match state.running.lock().unwrap().as_ref() {
+        Some(running) => running.pause.store(paused, Ordering::SeqCst),
+        None => return false,
+    }
+    if let Ok(dir) = app.path().app_data_dir() {
+        unattended::change(&dir, "paused", paused);
+    }
+    publish(
+        &app,
+        WindowEvent {
+            sequence: 0,
+            job: None,
+            requester: None,
+            output_dir: None,
+            event: json!({"type": "pause", "paused": paused}),
+        },
+    );
+    true
+}
+
+/// Bring the browser window of the export to the front, for a sign-in. False when it is not open.
+#[tauri::command]
+pub async fn onshape_show_browser(app: AppHandle) -> Result<bool, String> {
+    let profile = profile_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || onshape_export::show_browser(&profile))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
@@ -391,6 +832,7 @@ pub fn onshape_forget_sign_in(
     if !dir.exists() {
         return Ok(false);
     }
+    state.browser.close();
     onshape_export::delete_profile(&dir).map_err(|_| {
         "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again.".to_string()
     })?;
@@ -420,7 +862,8 @@ pub fn start_job_watcher(app: AppHandle) {
             .unwrap()
             .is_none();
         if idle && !jobs::pending(&home).is_empty() {
-            if let Ok(exporter) = exporter(&app, None) {
+            let pause = Arc::new(AtomicBool::new(false));
+            if let Ok(exporter) = exporter(&app, None, pause.clone(), None) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
                 let claimed = {
                     let state = app.state::<OnshapeState>();
@@ -431,6 +874,8 @@ pub fn start_job_watcher(app: AppHandle) {
                         *running = Some(Running {
                             cancel: cancel_bridge.clone(),
                             pace: None,
+                            pause,
+                            folder: None,
                         });
                         state.history.lock().unwrap().start(None);
                         true
@@ -563,9 +1008,97 @@ pub fn request_exit(app: &AppHandle) -> bool {
     true
 }
 
+/// The list of documents to choose from.
+#[path = "onshape_list.rs"]
+pub mod list;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_sign_in_is_asked_for_again_until_it_is_there() {
+        let count = Arc::new(AtomicU64::new(0));
+        let counted = count.clone();
+        let reminder = SignInReminder::new(Duration::from_millis(40), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let reached = |n: u64| {
+            let since = Instant::now();
+            while count.load(Ordering::SeqCst) < n && since.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            count.load(Ordering::SeqCst) >= n
+        };
+        reminder.asked();
+        reminder.set(true);
+        assert!(reached(2));
+        // An outage, and then the same wait goes on.
+        reminder.set(false);
+        reminder.set(true);
+        assert!(reached(4));
+        // Signed in, or the export has ended: at most one that was on its way.
+        drop(reminder);
+        let last = count.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(count.load(Ordering::SeqCst) <= last + 1);
+    }
+
+    #[test]
+    fn a_started_backup_tells_the_window_every_choice() {
+        let request = Request {
+            documents: Vec::new(),
+            output_dir: PathBuf::from("exports"),
+            step: true,
+            drawings: true,
+            drawing_dwg: true,
+            drawing_dxf: false,
+            configurations: false,
+            shape_parasolid: true,
+            slow: false,
+            wait_for_allowance: true,
+            all_documents: true,
+            all_workspaces: false,
+            skip_documents: vec!["left out".into()],
+            newest_first: true,
+            folders: Some(true),
+            company_documents: true,
+            address: Some("acme.onshape.com".into()),
+            versions: Some("all".into()),
+        };
+        let window = unattended::record(&request);
+        assert_eq!(window["skipDocuments"], json!(["left out"]));
+        assert_eq!(window["newestFirst"], true);
+        assert_eq!(window["folders"], true);
+        assert_eq!(window["companyDocuments"], true);
+        assert_eq!(window["address"], "acme.onshape.com");
+        assert_eq!(window["drawingFormats"], "pdf,dwg");
+        assert_eq!(window["shapeFormats"], "step,parasolid");
+        assert_eq!(window["versions"], "all");
+    }
+
+    #[test]
+    fn only_an_onshape_address_is_accepted() {
+        for none in ["", "  ", "cad.onshape.com", "https://CAD.onshape.com/"] {
+            assert_eq!(onshape_address(none), Ok(None), "{none}");
+        }
+        for typed in [
+            " Acme.onshape.com ",
+            "https://acme.onshape.com/documents?x=1",
+        ] {
+            assert_eq!(onshape_address(typed), Ok(Some("acme.onshape.com".into())));
+        }
+        for bad in [
+            "acme",
+            "example.com",
+            "acme.onshape.com.example.com",
+            "http://acme.onshape.com",
+            "user@acme.onshape.com",
+            "acme.onshape.com:8080",
+        ] {
+            assert!(onshape_address(bad).is_err(), "{bad}");
+        }
+    }
 
     fn event(kind: &str) -> WindowEvent {
         WindowEvent {
@@ -593,6 +1126,27 @@ mod tests {
             assert!(snapshot.events.iter().any(|e| e.event["type"] == kind));
         }
         assert!(snapshot.events.len() <= 506);
+    }
+
+    #[test]
+    fn failed_items_survive_a_long_run() {
+        let mut history = History::default();
+        for _ in 0..3 {
+            history.push(event("failed_item"));
+        }
+        for _ in 0..20_000 {
+            history.push(event("request"));
+        }
+        for _ in 0..800 {
+            history.push(event("failed_item"));
+        }
+        let failed = history
+            .snapshot()
+            .events
+            .iter()
+            .filter(|e| e.event["type"] == "failed_item")
+            .count();
+        assert_eq!(failed, 803);
     }
 
     #[test]
@@ -634,8 +1188,21 @@ mod tests {
             documents: vec!["document".into(); 500],
             output_dir: PathBuf::from("exports"),
             step: true,
+            drawings: true,
+            drawing_dwg: false,
+            drawing_dxf: false,
+            configurations: false,
+            shape_parasolid: false,
             slow: false,
             wait_for_allowance: true,
+            all_documents: false,
+            all_workspaces: false,
+            skip_documents: Vec::new(),
+            newest_first: false,
+            folders: None,
+            company_documents: false,
+            address: None,
+            versions: None,
         }));
         for _ in 0..1_000 {
             history.push(event("request"));
@@ -674,8 +1241,9 @@ mod tests {
 
     #[test]
     fn outcome_clean_run_and_stop_are_ok() {
-        assert!(export_outcome(3, 0, false, None).is_ok());
-        assert!(export_outcome(3, 2, true, None).is_ok());
+        assert!(export_outcome(3, 0, false, None, 0).is_ok());
+        assert!(export_outcome(3, 2, true, None, 0).is_ok());
+        assert!(export_outcome(3, 0, true, None, 1).is_ok());
     }
 
     #[test]
@@ -692,7 +1260,7 @@ mod tests {
             let result = summary_outcome(&summary);
             let message = result.as_ref().unwrap_err();
             assert!(message.contains(&format!("\n{total} failed: Onshape refused access.")));
-            assert!(message.contains("lifeboat-onshape.log"));
+            assert!(message.contains("lifeboat-onshape-failed.txt"));
             assert_eq!(
                 ended_event(result.clone(), false)["message"],
                 message.as_str()
@@ -702,24 +1270,41 @@ mod tests {
     }
 
     #[test]
+    fn folders_not_opened_leave_the_export_unfinished() {
+        let missing = "2 folders could not be opened, so documents in them may be missing. Export those documents with their links. Run it again to retry.";
+        let mut summary = onshape_export::Summary {
+            saved: 3,
+            folders_not_opened: 2,
+            ..Default::default()
+        };
+        let ended = ended_event(summary_outcome(&summary), false);
+        assert_eq!(ended["state"], "failed");
+        assert_eq!(ended["message"], format!("Saved 3 tabs. {missing}"));
+        summary.failed = 1;
+        let message = summary_outcome(&summary).unwrap_err();
+        assert!(message.starts_with("Saved 3 tabs; 1 could not be saved."));
+        assert!(message.ends_with(missing));
+    }
+
+    #[test]
     fn outcome_failures_ask_for_a_rerun() {
-        let e = export_outcome(1, 2, false, None).unwrap_err();
+        let e = export_outcome(1, 2, false, None, 0).unwrap_err();
         assert!(e.starts_with("Saved 1 tab; 2 could not be saved."));
-        assert!(e.contains("lifeboat-onshape.log"));
+        assert!(e.contains("lifeboat-onshape-failed.txt"));
     }
 
     #[test]
     fn outcome_allowance_halt_is_tagged_for_the_job_queue() {
         let reason = "Onshape's request allowance is used up.";
         assert_eq!(
-            export_outcome(5, 0, false, Some(reason)),
+            export_outcome(5, 0, false, Some(reason), 0),
             Err(format!("{}{reason}", onshape_export::LIMIT_REACHED))
         );
     }
 
     #[test]
     fn outcome_other_halt_preserves_guidance() {
-        let e = export_outcome(2, 0, true, Some("refused")).unwrap_err();
+        let e = export_outcome(2, 0, true, Some("refused"), 0).unwrap_err();
         assert!(e.starts_with("Saved 2 tabs. refused"));
         assert!(!e.contains("refused;"));
         assert!(!e.starts_with(onshape_export::LIMIT_REACHED));
@@ -759,6 +1344,36 @@ mod tests {
         );
         let e = clean_links(&["not a link".into()]).unwrap_err();
         assert!(e.starts_with("Line 1 is not an Onshape document link."));
+    }
+
+    #[test]
+    fn started_event_has_the_checked_links_only() {
+        let link =
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+        let request = Request {
+            documents: clean_links(&[format!("my note {link}?token=private")]).unwrap(),
+            output_dir: PathBuf::from("exports"),
+            step: true,
+            drawings: true,
+            drawing_dwg: false,
+            drawing_dxf: false,
+            configurations: false,
+            shape_parasolid: false,
+            slow: false,
+            wait_for_allowance: true,
+            all_documents: false,
+            all_workspaces: false,
+            skip_documents: Vec::new(),
+            newest_first: false,
+            folders: None,
+            company_documents: false,
+            address: None,
+            versions: None,
+        };
+        assert_eq!(
+            started_event(&request),
+            json!({"type": "started", "documents": [link]})
+        );
     }
 
     #[test]

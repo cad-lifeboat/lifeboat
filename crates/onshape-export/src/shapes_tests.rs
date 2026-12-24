@@ -1,0 +1,585 @@
+//! Exports that save the shape of every Part Studio before the first history.
+use super::waiting_tests::{answer, id, write_download, Answer, TestClock};
+use super::*;
+use crate::test_support::tmp_dir;
+use std::cell::RefCell;
+
+const DOCUMENTS: usize = 6;
+const HOUR: Duration = Duration::from_secs(3600);
+/// Histories that the account gives out before it needs 12 hours.
+const HISTORIES: u64 = 5;
+
+/// Documents with two Part Studios, one without parts, a text file, and a drawing.
+struct Account<'a> {
+    clock: &'a TestClock,
+    asked: Vec<String>,
+    since: Option<Duration>,
+    used: u64,
+    /// Until then, every STEP export is refused for the whole account, in its answer.
+    no_steps_before: Duration,
+    /// So many STEP files in 24 hours from the first one. Then Onshape says when it goes on.
+    steps_a_day: Option<usize>,
+    /// When each STEP file was asked for, and whether it was refused.
+    steps: Vec<(Duration, bool)>,
+    /// The first document is changed once there is a history.
+    edited: bool,
+    /// Histories that were given out.
+    given: usize,
+    /// The app is closed at this history.
+    closed_at: Option<usize>,
+    cancel: Arc<AtomicBool>,
+    /// Also ask for Parasolid.
+    parasolid: bool,
+}
+impl<'a> Account<'a> {
+    fn new(clock: &'a TestClock) -> Self {
+        Self {
+            clock,
+            asked: Vec::new(),
+            since: None,
+            used: 0,
+            no_steps_before: Duration::ZERO,
+            steps_a_day: None,
+            steps: Vec::new(),
+            edited: false,
+            given: 0,
+            closed_at: None,
+            cancel: Arc::default(),
+            parasolid: false,
+        }
+    }
+    fn count(&self, part: &str) -> usize {
+        self.asked.iter().filter(|path| path.contains(part)).count()
+    }
+    fn histories(&self) -> usize {
+        let asked = self.asked.iter();
+        asked.filter(|path| path.ends_with("/features")).count()
+    }
+    fn history(&mut self) -> Answer {
+        let now = self.clock.monotonic();
+        if self.since.is_none_or(|since| now >= since + 12 * HOUR) {
+            (self.since, self.used) = (Some(now), 0);
+        }
+        if self.used == HISTORIES {
+            return answer(429, String::new(), None);
+        }
+        self.used += 1;
+        self.given += 1;
+        let text = json!({"features": [{"featureType": "extrude", "featureId": "e"}]});
+        Some(Ok(Response {
+            status: 200,
+            text: text.to_string(),
+            retry_after: None,
+            remaining: Some(HISTORIES - self.used),
+        }))
+    }
+}
+impl Transport for Account<'_> {
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let result = self.call("GET", path, "", None, true);
+        write_download(&result, output);
+        result
+    }
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.asked.push(path.to_owned());
+        if path.ends_with("/features") {
+            if self.closed_at == Some(self.histories()) {
+                self.closed_at = None;
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            return self.history().unwrap();
+        }
+        if let Some(most) = self.steps_a_day.filter(|_| path.ends_with("/export/step")) {
+            let now = self.clock.monotonic();
+            let given = self.steps.iter().filter(|(_, refused)| !refused);
+            // Each day begins with the first one after the last day.
+            let (mut begin, mut used) = (None, 0);
+            for &(at, _) in given {
+                if begin.is_none_or(|begin| at >= begin + 24 * HOUR) {
+                    (begin, used) = (Some(at), 0);
+                }
+                used += 1;
+            }
+            let end = begin
+                .map(|begin| begin + 24 * HOUR)
+                .filter(|end| now < *end);
+            let refused = end.filter(|_| used >= most);
+            self.steps.push((now, refused.is_some()));
+            if let Some(end) = refused {
+                let left = (end - now).as_secs();
+                return answer(429, String::new(), Some(left)).unwrap();
+            }
+        }
+        let value = if path == "/users/sessioninfo" {
+            json!({"id": "me", "name": "Test"})
+        } else if path == "/documents" {
+            let items: Vec<Value> = (0..DOCUMENTS)
+                .map(|n| json!({"id": id(n), "name": format!("Doc {n}"), "defaultWorkspace": {"id": id(1000 + n)}}))
+                .collect();
+            json!({"items": items, "next": null})
+        } else if path.ends_with("/currentmicroversion") {
+            let changed = self.edited && self.given > 0 && path.contains(&id(0));
+            json!({"microversion": if changed { "changed" } else { "mid" }})
+        } else if path.ends_with("/elements") {
+            json!([
+                {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
+                {"id": "none", "name": "Layout", "elementType": "PARTSTUDIO"},
+                {"id": "file", "name": "notes.txt", "elementType": "BLOB"},
+                {"id": "sheet", "name": "Sheet", "elementType": "APPLICATION", "dataType": "onshape-app/drawing"},
+            ])
+        } else if path.starts_with("/parts/") && path.ends_with("/none") {
+            json!([])
+        } else if path.ends_with("/export/step") && self.clock.monotonic() < self.no_steps_before {
+            json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
+        } else if path.ends_with("/export/step") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
+        } else if path.ends_with("/translations") && path.starts_with("/partstudios/") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["x_t"]})
+        } else if path.starts_with("/drawings/") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["pdf"]})
+        } else {
+            json!({})
+        };
+        let text = if path.starts_with("/blobelements/") {
+            "notes".to_owned()
+        } else if path.ends_with("/externaldata/step") {
+            "ISO-10303-21;\nEND-ISO-10303-21;\n".to_owned()
+        } else if path.ends_with("/externaldata/x_t") {
+            "**ABCDEFG**\n".to_owned()
+        } else if path.contains("/externaldata/") {
+            "%PDF-1.7\nsheet\n%%EOF\n".to_owned()
+        } else {
+            value.to_string()
+        };
+        answer(200, text, None).unwrap()
+    }
+}
+
+struct Run {
+    summary: Summary,
+    saved: Vec<PathBuf>,
+    views: Vec<overview::Overview>,
+}
+
+fn run(dir: &Path, account: &mut Account<'_>, shapes_first: bool) -> Run {
+    let mut opts = Options::new(dir.join("profile"), dir.join("out"));
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("out/state.json"));
+    opts.wait_for_allowance = true;
+    opts.shapes_first = shapes_first;
+    opts.shape_formats.parasolid = account.parasolid;
+    let (saved, views) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+    let events = |event: Event| match event {
+        Event::Saved { path } => saved.borrow_mut().push(path),
+        Event::Overview(view) => views.borrow_mut().push(*view),
+        _ => {}
+    };
+    account.cancel = Arc::default();
+    let cancel = account.cancel.clone();
+    let clock = account.clock;
+    let summary =
+        export_all_with_transport(&opts, &events, cancel, account, clock, &|_| true).unwrap();
+    Run {
+        summary,
+        saved: saved.into_inner(),
+        views: views.into_inner(),
+    }
+}
+
+/// Every file is there once: the overview page, and a bundle for each Part Studio, with the STEP
+/// file that lies beside it.
+fn assert_complete(dir: &Path) {
+    let mut names: Vec<_> = std::fs::read_dir(dir.join("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| !name.starts_with("state.json") && !name.starts_with("lifeboat-"))
+        .collect();
+    names.sort();
+    let mut wanted = vec!["index.html".to_owned()];
+    for n in 0..DOCUMENTS {
+        for name in [
+            "Gear.onshape-bundle",
+            "Gear.step",
+            "Layout.onshape-bundle",
+            "Sheet.pdf",
+        ] {
+            wanted.push(format!("Doc {n} - {name}"));
+        }
+        wanted.push(match n {
+            0 => "notes.txt".into(),
+            n => format!("notes ({}).txt", n + 1),
+        });
+        let bundle = dir.join(format!("out/Doc {n} - Gear.onshape-bundle"));
+        let inside = bundle::read_member(&bundle, "partstudios/gear/export.step").unwrap();
+        let beside = std::fs::read(bundle.with_extension("step")).unwrap();
+        assert_eq!(inside, Some(beside));
+    }
+    wanted.sort();
+    assert_eq!(names, wanted);
+}
+
+#[test]
+fn parasolid_uses_the_time_the_histories_have_to_wait() {
+    let dir = tmp_dir("shapes-parasolid");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.parasolid = true;
+    let run = run(&dir, &mut account, true);
+    assert_eq!(run.summary.failed, 0);
+    let at = |end: &str| {
+        let asked = account.asked.iter().enumerate();
+        asked
+            .filter(|(_, path)| path.ends_with(end))
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>()
+    };
+    let steps = at("/export/step");
+    // The drawings are translated too, to PDF.
+    let mut parasolid = at("/translations");
+    parasolid.retain(|&at| account.asked[at].starts_with("/partstudios/"));
+    assert_eq!(parasolid.len(), DOCUMENTS);
+    assert!(steps.iter().max() < parasolid.iter().min());
+    let histories = at("/features");
+    assert!(histories.iter().min() < parasolid.iter().min());
+    assert!(parasolid.iter().max() < histories.iter().max());
+    for n in 0..DOCUMENTS {
+        assert!(dir.join(format!("out/Doc {n} - Gear.x_t")).is_file());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_shape_and_drawing_is_saved_before_the_first_history() {
+    let dir = tmp_dir("shapes-first");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.skipped, s.failed), (4 * DOCUMENTS, 0, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    let first = |part: &str| account.asked.iter().position(|p| p.contains(part)).unwrap();
+    let last = |part: &str| {
+        account
+            .asked
+            .iter()
+            .rposition(|p| p.contains(part))
+            .unwrap()
+    };
+    for part in [
+        "/export/step",
+        "/drawings/",
+        "/blobelements/",
+        "/externaldata/",
+    ] {
+        assert!(last(part) < first("/features"), "{part}");
+    }
+    // Nothing is asked for twice, and nothing is told twice.
+    assert_eq!(account.count("/export/step"), DOCUMENTS);
+    assert_eq!(account.given, 2 * DOCUMENTS);
+    let told: HashSet<_> = run.saved.iter().collect();
+    assert_eq!(
+        (told.len(), run.saved.len()),
+        (5 * DOCUMENTS, 5 * DOCUMENTS)
+    );
+    assert_complete(&dir);
+    // The window: first the shapes, then the histories.
+    let half = run
+        .views
+        .iter()
+        .find(|v| v.shapes.as_ref().unwrap().done)
+        .unwrap();
+    let shapes = half.shapes.as_ref().unwrap();
+    assert_eq!(
+        (shapes.saved, shapes.total, half.saved),
+        (DOCUMENTS, DOCUMENTS, 0)
+    );
+    assert!(half
+        .documents
+        .iter()
+        .all(|d| d.state == "shape" || d.state == "now"));
+    let end = run.views.last().unwrap();
+    assert_eq!((end.state, end.saved), ("finished", DOCUMENTS));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
+    let dir = tmp_dir("shapes-limit");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.no_steps_before = clock.monotonic() + HOUR;
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    // Those refused while the limit lasted are tried again, and the histories do not wait for them.
+    let history = account.asked.iter().position(|p| p.ends_with("/features"));
+    let step = |p: &String| p.ends_with("/externaldata/step");
+    assert!(history < account.asked.iter().rposition(step));
+    assert_eq!(account.count("/externaldata/step"), DOCUMENTS);
+    assert!(account.count("/export/step") <= 2 * DOCUMENTS);
+    assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn step_files_that_take_days_do_not_hold_up_the_histories() {
+    let dir = tmp_dir("shapes-daily");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.steps_a_day = Some(2);
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    // Refused once. From then on the number is known, and the export stops by itself before it.
+    let refused = account.steps.iter().filter(|(_, refused)| *refused);
+    assert_eq!(refused.count(), 1, "{:?}", account.steps);
+    assert_eq!(account.steps.len(), DOCUMENTS + 1);
+    // The histories of the shapes that are there are saved while the others wait.
+    let history = account.asked.iter().position(|p| p.ends_with("/features"));
+    let step = |p: &String| p.ends_with("/export/step");
+    assert!(history < account.asked.iter().rposition(step));
+    assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_changed_document_waits_for_its_new_shape_without_the_other_histories() {
+    let dir = tmp_dir("shapes-changed");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    (account.steps_a_day, account.edited) = (Some(2), true);
+    let run = run(&dir, &mut account, true);
+    assert_eq!(run.summary.failed, 0);
+    let refused = account.steps.iter().filter(|(_, refused)| *refused);
+    assert_eq!(refused.count(), 1, "{:?}", account.steps);
+    // The files of the changed document can have a number: the name is taken by its first shape.
+    let text = std::fs::read_to_string(dir.join("out/state.json")).unwrap();
+    let records: Vec<Value> = serde_json::from_str(&text).unwrap();
+    for n in 0..DOCUMENTS {
+        let mid = if n == 0 { "changed" } else { "mid" };
+        for tab in ["gear", "none"] {
+            let saved = records.iter().any(|record| {
+                record["document"] == id(n)
+                    && record["element"] == tab
+                    && record["microversion"] == mid
+                    && Path::new(record["path"].as_str().unwrap()).is_file()
+            });
+            assert!(saved, "{n} {tab} {mid}: {text}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_later_run_asks_for_no_saved_shape_again() {
+    let dir = tmp_dir("shapes-again");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.closed_at = Some(3);
+    let first = run(&dir, &mut account, true);
+    assert!(first.summary.stopped);
+    assert_eq!(account.count("/export/step"), DOCUMENTS);
+    assert_eq!(account.histories(), 3);
+    // One shape is changed by the person: it is not taken into a bundle.
+    let changed = dir.join(format!("out/Doc {} - Gear.step", DOCUMENTS - 1));
+    std::fs::write(&changed, "ISO-10303-21;\nEND-iso-10303-21;\n").unwrap();
+    let second = run(&dir, &mut account, true);
+    assert!(
+        second.summary.halted.is_none(),
+        "{:?}",
+        second.summary.halted
+    );
+    assert_eq!(second.summary.failed, 0);
+    assert_eq!(account.count("/export/step"), DOCUMENTS + 1);
+    assert_eq!(account.count("/drawings/"), DOCUMENTS);
+    assert_eq!(account.count("/blobelements/"), DOCUMENTS);
+    let text = std::fs::read_to_string(&changed).unwrap();
+    assert!(text.contains("iso"), "the person's file was replaced");
+    let last = second.views.last().unwrap();
+    assert_eq!(last.saved + last.skipped, DOCUMENTS);
+    // What happened before the restart is still told.
+    assert!(second.views[0]
+        .history
+        .iter()
+        .any(|line| line.what == "shape"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_export_begun_without_it_goes_on_with_shapes_first() {
+    let dir = tmp_dir("shapes-old-state");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.closed_at = Some(3);
+    let old = run(&dir, &mut account, false);
+    assert!(old.summary.stopped);
+    let bundles = old
+        .saved
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "onshape-bundle"));
+    let bundles = bundles.count();
+    assert!(bundles > 0);
+    account.given = 0;
+    let new = run(&dir, &mut account, true);
+    assert!(new.summary.halted.is_none(), "{:?}", new.summary.halted);
+    assert_eq!(new.summary.failed, 0);
+    assert_eq!(account.given, 2 * DOCUMENTS - bundles);
+    assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The account that a progress file describes, with one more Part Studio in its first document.
+struct Saved {
+    /// Document, its revision, and its tabs.
+    documents: Vec<(String, String, Vec<Value>)>,
+    asked: Vec<String>,
+}
+impl Transport for Saved {
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let result = self.call("GET", path, "", None, true);
+        write_download(&result, output);
+        result
+    }
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.asked.push(path.to_owned());
+        let document = self.documents.iter().find(|(id, ..)| path.contains(id));
+        let value = if path == "/users/sessioninfo" {
+            json!({"id": "me", "name": "Test"})
+        } else if path == "/documents" {
+            let items: Vec<Value> = self
+                .documents
+                .iter()
+                .enumerate()
+                .map(|(n, (id, ..))| json!({"id": id, "name": format!("Doc {n}"), "defaultWorkspace": {"id": id}}))
+                .collect();
+            json!({"items": items, "next": null})
+        } else if path.ends_with("/currentmicroversion") {
+            json!({"microversion": document.unwrap().1})
+        } else if path.ends_with("/elements") {
+            Value::Array(document.unwrap().2.clone())
+        } else if path.ends_with("/features") {
+            json!({"features": [{"featureType": "extrude", "featureId": "e"}]})
+        } else if path.ends_with("/export/step") {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
+        } else {
+            json!({})
+        };
+        let text = if path.ends_with("/externaldata/step") {
+            "ISO-10303-21;\nEND-ISO-10303-21;\n".to_owned()
+        } else {
+            value.to_string()
+        };
+        answer(200, text, None).unwrap()
+    }
+}
+
+/// Goes on with a copy of a real export. The records must point into the copy: files are renamed.
+#[test]
+#[ignore = "needs LIFEBOAT_TEST_COPY, a copy of an output folder"]
+fn a_copy_of_a_real_export_goes_on_and_fetches_nothing_again() {
+    let dir = PathBuf::from(std::env::var_os("LIFEBOAT_TEST_COPY").unwrap());
+    let state = dir.join(".onshape-export-state.json");
+    let read =
+        || -> Vec<Value> { serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap() };
+    let rows = read();
+    let mut documents: Vec<(String, String, Vec<Value>)> = Vec::new();
+    let mut tabs = 0;
+    // The last revision of a document comes last.
+    for row in rows.iter().rev() {
+        let part = |name: &str| row[name].as_str().unwrap().to_owned();
+        assert!(Path::new(&part("path")).starts_with(&dir), "not a copy");
+        let (id, mid, element) = (part("document"), part("microversion"), part("element"));
+        let place = documents.iter().position(|(d, ..)| *d == id);
+        let place = place.unwrap_or_else(|| {
+            documents.push((id, mid.clone(), Vec::new()));
+            documents.len() - 1
+        });
+        let path = part("path");
+        let mut tab = json!({"id": element, "name": element, "elementType": "PARTSTUDIO"});
+        if row["uploaded"] == true {
+            tab["elementType"] = json!("BLOB");
+        } else if path.ends_with(".step") {
+            tab["elementType"] = json!("ASSEMBLY");
+        } else if path.ends_with(".pdf") {
+            tab["elementType"] = json!("APPLICATION");
+            tab["dataType"] = json!("onshape-app/drawing");
+        }
+        if documents[place].1 == mid {
+            documents[place].2.push(tab);
+            tabs += 1;
+        }
+    }
+    documents[0]
+        .2
+        .push(json!({"id": "added", "name": "Added", "elementType": "PARTSTUDIO"}));
+    let count = documents.len();
+    let mut server = Saved {
+        documents,
+        asked: Vec::new(),
+    };
+    let mut opts = Options::new(dir.join("profile"), dir.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(state.clone());
+    opts.wait_for_allowance = true;
+    opts.shapes_first = true;
+    let clock = TestClock::new();
+    let view = RefCell::new(None);
+    let events = |event: Event| {
+        if let Event::Overview(overview) = event {
+            *view.borrow_mut() = Some(*overview);
+        }
+    };
+    let cancel = Arc::default();
+    let s =
+        export_all_with_transport(&opts, &events, cancel, &mut server, &clock, &|_| true).unwrap();
+    let asked = |part: &str| server.asked.iter().filter(|p| p.contains(part)).count();
+    println!(
+        "{} records, {count} documents, {tabs} tabs: {} saved, {} skipped, {} renamed, {} failed",
+        rows.len(),
+        s.saved,
+        s.skipped,
+        s.renamed,
+        s.failed
+    );
+    assert_eq!((s.saved, s.failed), (1, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    assert_eq!(read().len(), rows.len() + 1);
+    // Only the added tab was asked for.
+    let kinds = [
+        "/export/step",
+        "/featurescript",
+        "/sketches",
+        "/externaldata/",
+    ];
+    assert_eq!(kinds.map(asked), [1; 4]);
+    let features = server.asked.iter().filter(|p| p.ends_with("/features"));
+    assert_eq!(features.count(), 1);
+    let kinds = ["/drawings/", "/assemblies/", "/blobelements/"];
+    assert_eq!(kinds.map(asked), [0; 3]);
+    let view = view.into_inner().unwrap();
+    assert_eq!(view.saved + view.skipped, count);
+}

@@ -18,6 +18,74 @@ impl Sink for std::fs::File {
     }
 }
 
+/// Tells the window what arrives, at most once a second.
+struct Watched<'a> {
+    file: &'a mut std::fs::File,
+    now: overview::Now,
+    events: &'a dyn Fn(Event),
+    clock: &'a dyn Clock,
+    told: Duration,
+}
+impl std::io::Write for Watched<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.file.write(bytes)?;
+        self.now.bytes += n as u64;
+        self.now.heard = overview::millis(self.clock.now());
+        self.now.gives_up = Some(self.now.heard + SILENCE_MS);
+        let at = self.clock.monotonic();
+        if at.saturating_sub(self.told) >= Duration::from_secs(1) {
+            self.told = at;
+            (self.events)(Event::Now(self.now.clone()));
+        }
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+impl Sink for Watched<'_> {
+    fn restart(&mut self) -> std::io::Result<()> {
+        self.now.bytes = 0;
+        self.file.restart()
+    }
+}
+
+/// How long the browser page waits for the next bytes: `stallMs` in its script.
+pub(crate) const SILENCE_MS: u64 = 120_000;
+/// Tries of one request before a longer wait.
+const TRIES: u32 = 4;
+
+/// What a request is for, in the words of [`overview::Now`]. `before`: the work it may go on with.
+fn doing(path: &str, before: &'static str) -> &'static str {
+    if path == SESSION {
+        "sign_in"
+    } else if path == "/documents" || path.starts_with("/globaltreenodes") {
+        "list"
+    } else if path.ends_with("/export/step") {
+        "make_step"
+    } else if path.starts_with("/drawings/") {
+        "make_drawing"
+    } else if path.starts_with("/assemblies/") && path.ends_with("/translations") {
+        "make_assembly"
+    } else if path.starts_with("/translations/") {
+        before
+    } else if path.contains("/externaldata/") {
+        match before {
+            "make_assembly" | "load_assembly" => "load_assembly",
+            "make_drawing" | "load_drawing" => "load_drawing",
+            _ => "load_step",
+        }
+    } else if path.starts_with("/blobelements/") {
+        "file"
+    } else if path.starts_with("/partstudios/") || path.starts_with("/elements/") {
+        "geometry"
+    } else if path.ends_with("/elements") {
+        "tabs"
+    } else {
+        "document"
+    }
+}
+
 impl Sink for Vec<u8> {
     fn restart(&mut self) -> std::io::Result<()> {
         self.clear();
@@ -115,19 +183,33 @@ pub struct Fetcher<'a> {
     pub(crate) saved_items: usize,
     pub(crate) total_items: Option<usize>,
     window_saved: usize,
+    /// The export of the account's own list.
+    pub(crate) own_list: bool,
+    /// The list takes the documents of a company or school too.
+    pub(crate) company_documents: bool,
+    /// That list is being read: nothing of it is kept when the run ends now.
+    pub(crate) listing: bool,
     last_reset: Option<SystemTime>,
-    wait_ended: Option<SystemTime>,
-    /// The kinds of request with more than the reserve left since the last wait.
-    refreshed: std::collections::HashSet<String>,
+    pub(crate) limits: limits::Limits,
+    /// Told how long the break that begins takes, when that is known.
+    pub(crate) break_length: Option<&'a std::cell::Cell<Option<Duration>>>,
+    /// Looks after a translation reported a limit, and the items saved at the last one.
+    limit_looks: (usize, usize),
     /// Browser starts in a row without a sign that the new window works.
     restarts: usize,
     /// When Onshape stopped answering (monotonic), until a request works again.
     outage_since: Option<Duration>,
-    empty_waits: usize,
     /// When the first request since the start, or since the last wait, was sent.
     window_start: Option<SystemTime>,
+    /// Minutes waited for folders that Onshape does not open.
+    pub(crate) folder_waits: u32,
     pub(crate) waits: usize,
-    output_names: Option<bundle::OutputNames>,
+    /// Pauses of a minute or more that Onshape asked for. They are not in `waits`.
+    pub(crate) pauses: usize,
+    /// The names taken in each folder that files were saved into.
+    output_names: HashMap<PathBuf, bundle::OutputNames>,
+    /// Slow answers of tabs that are not saved yet: see [`history_savings::once`].
+    pub(crate) answers: HashMap<String, String>,
     transport: &'a mut dyn Transport,
     host: String,
     clock: &'a dyn Clock,
@@ -135,15 +217,47 @@ pub struct Fetcher<'a> {
     cancel: Arc<AtomicBool>,
     interval: Duration,
     pub live_interval: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Now and then during a long wait: look whether Onshape has ended the sign-in: the person
+    /// then hears of it at once, not after the wait.
+    pub(crate) watch_sign_in: bool,
+    pub pause_request: Option<Arc<AtomicBool>>,
+    pub(crate) hold_file: Option<std::path::PathBuf>,
+    now: overview::Now,
+    told_limits: Vec<overview::Limit>,
+    /// Kinds of requests that Onshape refused without saying what is left or until when.
+    refused: HashSet<String>,
+    /// Kinds of requests that Onshape refused to an account that is signed in.
+    no_access: HashSet<String>,
+    /// Where a file is written down before it gets its name. None without a progress file.
+    pub(crate) arriving: Option<arriving::List>,
+    /// What the next published file is to be noted as.
+    pub(crate) expected: Option<arriving::Note>,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
     allowances: std::collections::HashMap<String, (u64, u64)>,
     holds: std::collections::HashMap<String, SystemTime>,
+    /// Set while something is done that can be put aside: from then on something else can go on. A
+    /// wait that ends later than this, and in more than [`SHORT`], is handed back as [`ASIDE`].
+    pub(crate) others_from: Option<SystemTime>,
+    /// What the window was told last that the export waits for.
+    waits_for: std::cell::Cell<&'static str>,
+    /// Until when what was being done was put aside.
+    aside_until: Option<SystemTime>,
+    /// It was put aside for a limit that a translation answered with.
+    aside_after_limit: bool,
+    /// What is done now was put aside for such a limit, so it has been waited for once.
+    pub(crate) waited_before: bool,
+    /// Kinds of request whose wait was not sat out: their numbers are unknown after it.
+    put_off: std::collections::HashSet<String>,
     /// How many short pauses in a row did not bring this kind of request above the reserve.
     short_waits: std::collections::HashMap<String, usize>,
     /// " (Name)" of the signed-in account, from the sign-in check, or empty when unknown.
     account: String,
+    /// The signed-in account's id, from the same check, or None when unknown.
+    pub(crate) user_id: Option<String>,
+    /// The account this run began with.
+    first_user: Option<String>,
 }
 impl<'a> Fetcher<'a> {
     pub fn new(
@@ -159,15 +273,21 @@ impl<'a> Fetcher<'a> {
             saved_items: 0,
             total_items: None,
             window_saved: 0,
+            own_list: false,
+            company_documents: false,
+            listing: false,
             last_reset: None,
-            wait_ended: None,
-            refreshed: Default::default(),
+            limits: Default::default(),
+            break_length: None,
+            limit_looks: (0, 0),
             restarts: 0,
             outage_since: None,
-            empty_waits: 0,
             window_start: None,
             waits: 0,
-            output_names: None,
+            folder_waits: 0,
+            pauses: 0,
+            output_names: HashMap::new(),
+            answers: HashMap::new(),
             transport,
             host: "cad.onshape.com".into(),
             clock,
@@ -175,54 +295,169 @@ impl<'a> Fetcher<'a> {
             cancel,
             interval,
             live_interval: None,
+            watch_sign_in: false,
+            pause_request: None,
+            hold_file: None,
+            now: Default::default(),
+            told_limits: Vec::new(),
+            refused: Default::default(),
+            no_access: Default::default(),
+            arriving: None,
+            expected: None,
             last: None,
             requests: 0,
             allowance_day: String::new(),
             allowances: Default::default(),
             holds: Default::default(),
+            others_from: None,
+            waits_for: Default::default(),
+            aside_until: None,
+            aside_after_limit: false,
+            waited_before: false,
+            put_off: Default::default(),
             short_waits: Default::default(),
             account: String::new(),
+            user_id: None,
+            first_user: None,
         }
     }
-    /// When to try again after stopping at the reserve: that answer carries no reset time. The
-    /// allowance is a day's worth, so a day after the first request it counts again. When that
-    /// has passed and nothing could be saved since, or the last wait just ended and this kind of
-    /// request (`group`) never had more than the reserve left, an hour from now.
-    fn assumed_reset(&self, group: &str) -> SystemTime {
-        let now = self.clock.now();
-        let still_low = !self.refreshed.contains(group)
-            && self.wait_ended.is_some_and(|ended| {
-                now.duration_since(ended).unwrap_or_default() < Duration::from_secs(3600)
-            });
-        let tried = still_low || self.last_reset.is_some() && self.saved_items == self.window_saved;
-        self.window_start
-            .filter(|_| !tried)
-            .and_then(|start| start.checked_add(Duration::from_secs(24 * 3600)))
-            .filter(|reset| *reset > now)
-            .or_else(|| now.checked_add(Duration::from_secs(3600)))
-            .unwrap_or(now)
-    }
-    /// Waits like at the reserve, for a translation that failed because of a limit.
+    /// Waits after a translation that failed because of a limit. Onshape does not say until when,
+    /// so this looks again like at the reserve, and never stops waiting.
     pub(crate) fn wait_for_limit(&mut self) -> Result<(), String> {
-        self.wait_allowance(self.assumed_reset(""), false)
+        let (looks, saved) = self.limit_looks;
+        // A saved item since the last look: the limit was over in between.
+        let looks = if self.saved_items > saved { 0 } else { looks };
+        self.limit_looks = (looks + 1, self.saved_items);
+        self.note_break(None);
+        let tried = SHORT_WAITS.len() + looks;
+        let waited = self.look_after(next_look(tried), tried);
+        self.aside_after_limit = self.aside_until.is_some();
+        waited
     }
-    /// Waits until Onshape's allowance counts again. stated: Onshape gave the time itself.
-    fn wait_allowance(&mut self, reset: SystemTime, stated: bool) -> Result<(), String> {
-        let gained = self.saved_items.saturating_sub(self.window_saved);
-        if gained == 0 {
-            self.empty_waits += 1;
+    pub(crate) fn time(&self) -> SystemTime {
+        self.clock.now()
+    }
+    /// Whether a wait until then is handed back instead of sat out here. Never when Onshape also
+    /// refuses to say who is signed in: then the whole account waits. No answer, or nobody signed in,
+    /// is no such refusal: what comes next deals with that.
+    fn put_aside(&mut self, until: SystemTime) -> Result<bool, String> {
+        let Some(others) = self.others_from else {
+            return Ok(false);
+        };
+        if until <= others.max(self.clock.now() + SHORT) {
+            return Ok(false);
+        }
+        let limited = |r: &Response| {
+            r.status == 429 || r.remaining == Some(0) || r.status >= 400 && limit_message(&r.text)
+        };
+        if self.ask_session()?.is_ok_and(|r| limited(&r)) {
+            return Ok(false);
+        }
+        self.aside_until = Some(until);
+        Ok(true)
+    }
+    pub(crate) fn is_aside(&self) -> bool {
+        self.aside_until.is_some()
+    }
+    /// Until when the last thing was put aside, and whether for a translation's limit. Given once.
+    pub(crate) fn take_aside(&mut self) -> Option<(SystemTime, bool)> {
+        let after_limit = std::mem::take(&mut self.aside_after_limit);
+        self.aside_until.take().map(|until| (until, after_limit))
+    }
+    /// After a wait was handed back: this kind of request is not sent before it is over.
+    fn keep_off(&mut self, group: &str) {
+        if let Some(until) = self.aside_until {
+            self.holds.insert(group.to_owned(), until);
+            self.put_off.insert(group.to_owned());
+        }
+    }
+    /// Sit out what everything left is waiting for.
+    pub(crate) fn wait_aside(&mut self, until: SystemTime, what: &str) -> Result<(), String> {
+        let text = format!(
+            "Onshape needs a break before {what}. Carries on at {}. The computer must be on and the app open.",
+            time::iso(until)
+        );
+        self.note_break(None);
+        (self.events)(Event::LongBreak);
+        self.wait_until(until, &text)
+    }
+    fn note_break(&self, length: Option<Duration>) {
+        if let Some(cell) = self.break_length {
+            cell.set(length);
+        }
+    }
+    /// What an earlier run knew about this kind of request.
+    fn restore(&mut self, group: &str) {
+        if !self.wait_for_allowance || self.allowances.contains_key(group) {
+            return;
+        }
+        if let Some((remaining, highest, tried)) = self.limits.restore(group, self.clock.now()) {
+            self.allowances
+                .insert(group.to_owned(), (remaining, highest));
+            if tried > 0 {
+                self.short_waits.insert(group.to_owned(), tried);
+            }
+        }
+    }
+    /// Allow one request of this kind, to see what is left now.
+    fn refill(&mut self, group: &str) {
+        if let Some((remaining, highest)) = self.allowances.get_mut(group) {
+            *remaining = (*highest).max(1);
+        }
+    }
+    fn short_pause(&mut self, pause: Duration) -> Result<(), String> {
+        let until = self.clock.now() + pause;
+        (self.events)(Event::Paused {
+            until: time::iso(until),
+        });
+        self.waiting("onshape", Some(until));
+        self.pause(pause)?;
+        self.pauses += 1;
+        self.waiting("", None);
+        Ok(())
+    }
+    /// Sits out what an earlier run had planned before it ended.
+    fn sit_out_plan(&mut self, group: &str, until: SystemTime) -> Result<(), String> {
+        let left = until.duration_since(self.clock.now()).unwrap_or_default();
+        if self.short_waits.get(group).copied().unwrap_or(0) > SHORT_WAITS.len() {
+            self.note_break(self.limits.learned(group));
+            // This run has not told about the break yet.
+            self.look_after(left, SHORT_WAITS.len())
+        } else if left.is_zero() {
+            Ok(())
         } else {
-            self.empty_waits = 0;
+            self.short_pause(left)
         }
-        // Before the wait, not after it: nobody would use what a third one brings.
-        if self.empty_waits >= 3 {
-            return Err(format!(
-                "{LIMIT_REACHED}Stopped: {TWO_EMPTY_WAITS} for Onshape's request allowance."
-            ));
+    }
+    /// One wait of a limit whose end is not known.
+    fn look_after(&mut self, wait: Duration, tried: usize) -> Result<(), String> {
+        let until = self.clock.now() + wait;
+        if self.put_aside(until)? {
+            return Err(ASIDE.into());
         }
+        if tried == SHORT_WAITS.len() {
+            (self.events)(Event::LongBreak);
+        }
+        self.wait_until(
+            until,
+            &format!(
+                "Onshape needs a break. CAD Lifeboat looks again at {} and carries on by itself.",
+                time::iso(until)
+            ),
+        )?;
+        self.waits += 1;
+        Ok(())
+    }
+    /// Waits until the time Onshape gave for its limit. However often that brings nothing, the
+    /// export never gives up.
+    fn wait_allowance(&mut self, reset: SystemTime) -> Result<(), String> {
+        let gained = self.saved_items.saturating_sub(self.window_saved);
         let until = reset
             .checked_add(Duration::from_secs(5))
             .ok_or("Invalid allowance reset time.")?;
+        if self.put_aside(until)? {
+            return Err(ASIDE.into());
+        }
         let estimate = match (self.last_reset.or(self.window_start), self.total_items) {
             (Some(previous), Some(total)) if gained > 0 => {
                 let window = reset.duration_since(previous).unwrap_or_default();
@@ -241,32 +476,28 @@ impl<'a> Fetcher<'a> {
             }
             _ => String::new(),
         };
+        let again = if self.own_list {
+            "for all your documents with the same folder"
+        } else {
+            "with the same links and folder"
+        };
+        let saved = match self.total_items {
+            Some(total) => format!("{} of {total} saved.", self.saved_items),
+            None => format!("{} saved so far.", self.saved_items),
+        };
+        let closing = if self.listing {
+            "Closing the app is safe, but the list of your documents is then read from the start."
+        } else {
+            "Closing the app is safe."
+        };
         let text = format!(
-            "{} of {} saved. Carries on at {}.{}{} The computer must be on and the app open. Closing the app is safe. Start again with the same links and folder to carry on.",
-            self.saved_items, self.total_items.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-            time::iso(until), estimate,
-            if stated { "" } else { " Onshape gave no time, so this assumes its limit is per day." }
+            "{saved} Carries on at {}.{estimate} The computer must be on and the app open. {closing} Start again {again} to carry on.",
+            time::iso(until)
         );
-        (self.events)(Event::Step { text: text.clone() });
-        let mut looked = self.clock.monotonic();
-        // Re-read wall time after every short wait, including after computer sleep or clock changes.
-        while let Ok(left) = until.duration_since(self.clock.now()) {
-            if left.is_zero() {
-                break;
-            }
-            self.check()?;
-            self.clock.sleep(left.min(Duration::from_millis(100)));
-            if self.clock.monotonic().saturating_sub(looked) >= MINUTE {
-                if self.look_after_browser()? {
-                    (self.events)(Event::Step { text: text.clone() });
-                }
-                looked = self.clock.monotonic();
-            }
-        }
-        self.check()?;
+        self.note_break(None);
+        (self.events)(Event::LongBreak);
+        self.wait_until(until, &text)?;
         self.last_reset = Some(reset);
-        self.wait_ended = Some(self.clock.now());
-        self.refreshed.clear();
         self.window_saved = self.saved_items;
         self.window_start = None;
         self.waits += 1;
@@ -277,6 +508,52 @@ impl<'a> Fetcher<'a> {
         }
         self.allowance_day = time::iso(self.clock.now())[..10].to_owned();
         Ok(())
+    }
+    /// Tells the window what the export waits for. An empty cause: the wait is over.
+    fn waiting(&self, cause: &'static str, until: Option<SystemTime>) {
+        self.waits_for.set(cause);
+        (self.events)(Event::Waiting {
+            cause,
+            until: until.map(time::iso),
+        });
+    }
+    /// Sit out a long wait: the browser is looked after, and computer sleep counts as waiting.
+    fn wait_until(&mut self, until: SystemTime, text: &str) -> Result<(), String> {
+        (self.events)(Event::Step { text: text.into() });
+        self.waiting("onshape", Some(until));
+        let mut looked = self.clock.monotonic();
+        let mut asked = looked;
+        let (began, planned) = (
+            looked,
+            until.duration_since(self.clock.now()).unwrap_or_default(),
+        );
+        // Re-read wall time after every short wait, including after computer sleep or clock changes.
+        while let Ok(left) = until.duration_since(self.clock.now()) {
+            // A clock that the person set back must not make the wait longer than it was.
+            if left.is_zero() || self.clock.monotonic().saturating_sub(began) >= planned {
+                break;
+            }
+            self.check()?;
+            self.clock.sleep(left.min(Duration::from_millis(100)));
+            if self.clock.monotonic().saturating_sub(looked) >= MINUTE {
+                if self.look_after_browser()? {
+                    (self.events)(Event::Step { text: text.into() });
+                    self.waiting("onshape", Some(until));
+                }
+                if self.watch_sign_in && self.clock.monotonic().saturating_sub(asked) >= 30 * MINUTE
+                {
+                    if self.signed_out()? {
+                        self.wait_for_sign_in(false)?;
+                        (self.events)(Event::Step { text: text.into() });
+                        self.waiting("onshape", Some(until));
+                    }
+                    asked = self.clock.monotonic();
+                }
+                looked = self.clock.monotonic();
+            }
+        }
+        self.waiting("", None);
+        self.check()
     }
     /// True when the browser window was closed and is open again.
     fn look_after_browser(&mut self) -> Result<bool, String> {
@@ -293,20 +570,138 @@ impl<'a> Fetcher<'a> {
         });
         loop {
             self.check()?;
-            if self.restarts >= 3 {
+            // Left alone, keep trying: an update or a busy computer can take a while.
+            let patience = if self.wait_for_allowance { 60 } else { 3 };
+            if self.restarts >= patience {
                 return Err(format!(
-                    "{WINDOW_CLOSED}, and opening it again failed three times. Click Resume to try again."
+                    "{WINDOW_CLOSED}, and opening it again did not work. Click Resume to try again."
                 ));
+            }
+            if self.restarts >= 3 {
+                self.sleep(MINUTE)?;
             }
             self.restarts += 1;
             if self.transport.restart().is_ok() && self.load_page().is_ok() {
                 (self.events)(Event::Step {
                     text: "The browser window is open again.".into(),
                 });
+                (self.events)(Event::BrowserOpened);
                 return Ok(());
             }
             self.sleep(Duration::from_secs(5))?;
         }
+    }
+    /// Tells the window what is left, when that changed.
+    fn tell_limits(&mut self) {
+        let limits = self.limits.view(&self.host);
+        if limits != self.told_limits {
+            self.told_limits.clone_from(&limits);
+            (self.events)(Event::Limits(limits));
+        }
+    }
+    /// Tells the window about a request that is sent now.
+    fn asking(&mut self, doing: &'static str, attempt: u32) {
+        let at = overview::millis(self.clock.now());
+        // Asking whether a file is made yet belongs to making it, and each page to the list.
+        let goes_on = doing == self.now.doing
+            && (attempt > 1 || doing == "list" || doing.starts_with("make_"));
+        self.now = overview::Now {
+            doing,
+            since: if goes_on { self.now.since } else { at },
+            heard: at,
+            attempt,
+            attempts: TRIES,
+            gives_up: Some(at + SILENCE_MS),
+            found: self.now.found.filter(|_| doing == "list"),
+            ..Default::default()
+        };
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    fn answered(&mut self) {
+        self.now.heard = overview::millis(self.clock.now());
+        self.now.answered = true;
+        self.now.gives_up = None;
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    fn trying_again(&mut self, d: Duration) {
+        self.now.retry_at = Some(overview::millis(self.clock.now() + d));
+        self.now.gives_up = None;
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    /// So many documents of the account's list are known.
+    pub(crate) fn found(&mut self, documents: usize) {
+        self.now.found = Some(documents);
+        (self.events)(Event::Now(self.now.clone()));
+    }
+    /// Why another program on this computer holds the export, and until when.
+    fn held(&self) -> Option<(String, Option<SystemTime>)> {
+        let bytes = std::fs::read(self.hold_file.as_ref()?).ok()?;
+        let hold: Value = serde_json::from_slice(&bytes).ok()?;
+        let reason: String = hold["reason"].as_str()?.chars().take(200).collect();
+        let until = hold["until"]
+            .as_u64()
+            .and_then(|ms| UNIX_EPOCH.checked_add(Duration::from_millis(ms)));
+        (until.is_none_or(|until| until > self.clock.now())).then_some((reason, until))
+    }
+    /// Wait here for as long as the person has paused the export, or another program holds it.
+    pub(crate) fn while_paused(&mut self) -> Result<(), String> {
+        let since = self.clock.monotonic();
+        let mut shown = None;
+        // While another program holds the export, one thing goes on: hours without any request could
+        // end the sign-in, and nobody would hear of it before the hold is over.
+        let (mut asked, mut signed_out) = (since, false);
+        loop {
+            let held = self.held();
+            if held != shown {
+                match &held {
+                    // The missing sign-in matters more than a new reason or time of the hold.
+                    Some(_) if signed_out => {}
+                    Some((reason, until)) => (self.events)(Event::Held {
+                        reason: reason.clone(),
+                        until: until.map(time::iso),
+                    }),
+                    // Asked for already. Not asked for again.
+                    None if signed_out => {
+                        signed_out = false;
+                        self.wait_for_sign_in(true)?;
+                    }
+                    None => self.waiting("", None),
+                }
+                shown = held;
+            }
+            let paused = self
+                .pause_request
+                .as_ref()
+                .is_some_and(|pause| pause.load(Ordering::Relaxed));
+            if shown.is_none() && !paused {
+                break;
+            }
+            let every = MINUTE * if signed_out { 1 } else { 30 };
+            if shown.is_some()
+                && !paused
+                && self.watch_sign_in
+                && self.clock.monotonic().saturating_sub(asked) >= every
+            {
+                asked = self.clock.monotonic();
+                match sign_in(&self.ask_session_now()?) {
+                    SignIn::Out if !signed_out => {
+                        self.announce_sign_in();
+                        signed_out = true;
+                    }
+                    SignIn::In(id) if signed_out && !self.other_account(&id) => {
+                        // The window notes the sign-in, and shows the hold again.
+                        self.waiting("", None);
+                        (signed_out, shown) = (false, None);
+                    }
+                    // No clear answer changes nothing.
+                    _ => {}
+                }
+            }
+            self.sleep(Duration::from_millis(200))?;
+        }
+        // The list of documents may have changed meanwhile.
+        self.pauses += usize::from(self.clock.monotonic().saturating_sub(since) >= MINUTE);
+        Ok(())
     }
     /// Time between two requests, as it is set now.
     fn interval(&self) -> Duration {
@@ -318,11 +713,21 @@ impl<'a> Fetcher<'a> {
         self.transport.navigate(&format!("https://{}/", self.host))
     }
     /// One cheap request that works whenever Onshape can be reached: who is signed in.
-    fn reachable(&mut self) -> Result<bool, String> {
+    fn ask_session(&mut self) -> Result<Result<Response, String>, String> {
         if let Some(last) = self.last {
             let elapsed = self.clock.monotonic().saturating_sub(last);
             self.sleep(self.interval().saturating_sub(elapsed))?;
         }
+        self.while_paused()?;
+        let result = self.ask_session_now()?;
+        if result.as_ref().is_ok_and(not_loaded) {
+            // A failure shows as another page that did not load.
+            let _ = self.load_page();
+        }
+        Ok(result)
+    }
+    /// Only the request, also while the export is held.
+    fn ask_session_now(&mut self) -> Result<Result<Response, String>, String> {
         self.check()?;
         self.last = Some(self.clock.monotonic());
         self.requests += 1;
@@ -330,19 +735,78 @@ impl<'a> Fetcher<'a> {
             count: self.requests,
         });
         let origin = format!("https://{}", self.host);
+        self.asking("connect", 1);
         let result = self
             .transport
             .call_origin(&origin, "GET", SESSION, "", None, false);
         self.check()?;
-        Ok(match result {
-            Ok(r) if not_loaded(&r) => {
-                // A failure shows as another page that did not load.
-                let _ = self.load_page();
-                false
-            }
-            Ok(r) => r.status < 500,
+        self.answered();
+        Ok(result)
+    }
+    fn reachable(&mut self) -> Result<bool, String> {
+        Ok(match self.ask_session()? {
+            Ok(r) => !not_loaded(&r) && r.status < 500,
             Err(e) => !network_error(&e, true),
         })
+    }
+    /// Whether Onshape gives this account an answer right now. Then a fault or a limit reported
+    /// for one item is not the whole account's.
+    pub(crate) fn session_works(&mut self) -> Result<bool, String> {
+        Ok(self
+            .ask_session()?
+            .is_ok_and(|r| (200..300).contains(&r.status) && r.remaining != Some(0)))
+    }
+    /// Whether Onshape says that nobody is signed in. No answer at all does not mean that.
+    fn signed_out(&mut self) -> Result<bool, String> {
+        Ok(matches!(sign_in(&self.ask_session()?), SignIn::Out))
+    }
+    /// Whether an export of an account's own documents now meets another account.
+    fn other_account(&self, id: &Option<String>) -> bool {
+        self.own_list && self.first_user.is_some() && id.is_some() && *id != self.first_user
+    }
+    /// Who is signed in, asked until Onshape says it. With waiting off, only a few times.
+    fn sign_in_for_sure(&mut self) -> Result<SignIn, String> {
+        let mut tries = 0;
+        loop {
+            let now = sign_in(&self.ask_session()?);
+            if !matches!(now, SignIn::Unknown) || tries == 3 && !self.wait_for_allowance {
+                return Ok(now);
+            }
+            if self.wait_for_allowance {
+                self.try_later(&mut tries, "Onshape did not say whether you are signed in.")?;
+            } else {
+                tries += 1;
+                self.sleep(Duration::from_secs(5))?;
+            }
+        }
+    }
+    /// Waits before the same page of the account's list is asked for again.
+    pub(crate) fn wait_for_page(&mut self, d: Duration) -> Result<(), String> {
+        let text = format!(
+            "Onshape did not send a page of your document list. Trying again in {} min.",
+            d.as_secs().div_ceil(60)
+        );
+        self.wait_in_steps("list", d, text)
+    }
+    /// Onshape refuses one thing after another the same way: the next try is in an hour.
+    pub(crate) fn wait_after_refusals(&mut self, error: &str) -> Result<(), String> {
+        let text = format!(
+            "Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour and carries on by itself. {error}"
+        );
+        self.wait_in_steps("refused", HOUR, text)
+    }
+    fn wait_in_steps(
+        &mut self,
+        cause: &'static str,
+        d: Duration,
+        text: String,
+    ) -> Result<(), String> {
+        (self.events)(Event::Step { text });
+        self.waiting(cause, Some(self.clock.now() + d));
+        self.pause(d)?;
+        self.waiting("", None);
+        self.waits += 1;
+        Ok(())
     }
     /// After the quick tries failed. False: Onshape answers another request, so the fault lies in
     /// this one. True: Onshape could not be reached, and now it can.
@@ -351,25 +815,34 @@ impl<'a> Fetcher<'a> {
             return Ok(false);
         }
         let since = *self.outage_since.get_or_insert(self.clock.monotonic());
-        let mut announce = true;
+        let (mut announce, mut slower) = (true, false);
+        // Without an end: every minute for the first hour, then every 20 minutes.
         loop {
-            if self.clock.monotonic().saturating_sub(since) >= Duration::from_secs(24 * 3600) {
-                return Err(format!(
-                    "{OUTAGE}. Check your connection, then run it again to carry on."
-                ));
-            }
+            let long = self.clock.monotonic().saturating_sub(since) >= HOUR;
             if announce {
                 (self.events)(Event::Step {
                     text: format!("{cause} Trying again every minute."),
                 });
             }
-            self.sleep(MINUTE)?;
-            announce = self.look_after_browser()?;
+            if long && !slower {
+                slower = true;
+                (self.events)(Event::Step {
+                    text: "Still no answer from Onshape. Trying again every 20 minutes.".into(),
+                });
+            }
+            let every = if long { 20 } else { 1 };
+            self.waiting("network", Some(self.clock.now() + MINUTE * every));
+            announce = false;
+            for _ in 0..every {
+                self.sleep(MINUTE)?;
+                announce |= self.look_after_browser()?;
+            }
             if self.reachable()? {
                 self.waits += 1;
                 (self.events)(Event::Step {
                     text: "Onshape can be reached again. Carrying on.".into(),
                 });
+                self.waiting("", None);
                 return Ok(true);
             }
         }
@@ -380,25 +853,70 @@ impl<'a> Fetcher<'a> {
         stem: &str,
         extension: &str,
     ) -> Result<PathBuf, String> {
-        if self.output_names.is_none() {
-            self.output_names = Some(bundle::OutputNames::new(dir)?);
+        Ok(self.names(dir)?.output_path(stem, extension))
+    }
+    pub(crate) fn output_file(
+        &mut self,
+        dir: &Path,
+        stem: &str,
+        extension: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        Ok(self.names(dir)?.output_file(stem, extension))
+    }
+    /// Names (as keys) that no saved file in this folder ever gets.
+    pub(crate) fn keep_names(
+        &mut self,
+        dir: &Path,
+        keys: impl IntoIterator<Item = String>,
+    ) -> Result<(), String> {
+        self.names(dir)?.keep(keys);
+        Ok(())
+    }
+    fn names(&mut self, dir: &Path) -> Result<&mut bundle::OutputNames, String> {
+        if !self.output_names.contains_key(dir) {
+            let names = bundle::OutputNames::new(dir)?;
+            self.output_names.insert(dir.to_path_buf(), names);
         }
-        Ok(self
-            .output_names
-            .as_mut()
-            .unwrap()
-            .output_path(stem, extension))
+        let names = self.output_names.get_mut(dir).unwrap();
+        // One file is written after the other, so an earlier name without a file is not in use.
+        names.give_back();
+        Ok(names)
+    }
+    /// The Onshape address requests go to.
+    pub(crate) fn host(&self) -> &str {
+        &self.host
     }
     pub fn use_host(&mut self, host: &str) -> Result<(), String> {
         self.check()?;
         self.host = links::valid_host(host).ok_or("The link does not name a supported Onshape website. Copy the document address from your Onshape browser window.")?;
-        match self.load_page() {
-            Err(e) if self.wait_for_allowance && browser_gone(&e) => self.reopen_browser(),
-            result => result.map_err(|e| public_diagnostic(&e)),
+        let mut tries = 0;
+        loop {
+            match self.load_page() {
+                Ok(()) => return Ok(()),
+                Err(e) if !self.wait_for_allowance => return Err(public_diagnostic(&e)),
+                Err(e) if browser_gone(&e) => return self.reopen_browser(),
+                Err(e) => self.try_later(&mut tries, &public_diagnostic(&e))?,
+            }
         }
+    }
+    /// After something that is not about one item: every minute for the first hour, then every 20
+    /// minutes, and never sooner than in an hour after a 402 or 403.
+    fn try_later(&mut self, tries: &mut u32, error: &str) -> Result<(), String> {
+        self.check()?;
+        let d = if payment_or_permission(error) {
+            HOUR
+        } else if *tries < 60 {
+            MINUTE
+        } else {
+            MINUTE * 20
+        };
+        *tries += 1;
+        let text = format!("{error} Trying again in {} min.", d.as_secs().div_ceil(60));
+        self.wait_in_steps("network", d, text)
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
+        self.waiting("sign_in", None);
         (self.events)(Event::Step {
             text: format!("Sign in to {} in the browser window.", self.host),
         });
@@ -481,17 +999,44 @@ impl<'a> Fetcher<'a> {
         mut output: Option<&mut std::fs::File>,
     ) -> Result<Option<String>, String> {
         let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
-        let mut signed_in_again = false;
+        let (mut sign_ins, mut signed_in) = (0, UNIX_EPOCH);
+        let mut asked_again = false;
         let group = format!("{}{}", self.host, endpoint_group(path));
         loop {
             self.check()?;
             if let Some(until) = self.holds.get(&group).copied() {
-                self.pause(until.duration_since(self.clock.now()).unwrap_or_default())?;
+                if self.put_aside(until)? {
+                    return Err(ASIDE.into());
+                }
+                let left = until.duration_since(self.clock.now()).unwrap_or_default();
+                if left > SHORT && self.put_off.contains(&group) {
+                    self.wait_aside(until, "the next request of this kind")?;
+                } else {
+                    self.pause(left)?;
+                }
+                if self.put_off.remove(&group) {
+                    self.refill(&group);
+                    self.waits += 1;
+                }
             }
             let day = time::iso(self.clock.now())[..10].to_owned();
             if self.allowance_day != day {
-                self.allowances.clear();
+                // A new day can bring a new allowance: one request shows what is left. The highest
+                // number stays, or the little that is left would look like all there is.
+                for (remaining, highest) in self.allowances.values_mut() {
+                    *remaining = (*highest).max(1);
+                }
                 self.allowance_day = day.clone();
+            }
+            self.restore(&group);
+            if self.wait_for_allowance {
+                if let Some(until) = self.limits.rest(&group, self.clock.now()) {
+                    self.tell_limits();
+                    let waited = self.wait_allowance(until);
+                    waited.inspect_err(|_| self.keep_off(&group))?;
+                    self.refill(&group);
+                    continue;
+                }
             }
             // Onshape counts each kind of request by itself. In a real export some numbers were
             // full again within a minute (10 STEP exports) and others only fell for 17 minutes
@@ -501,39 +1046,63 @@ impl<'a> Fetcher<'a> {
                 .allowances
                 .get(&group)
                 .and_then(|(remaining, highest)| {
-                    if *remaining == 0 {
+                    let reason = if *remaining == 0 {
                         Some("Onshape's request allowance is used up. Try tomorrow to carry on where it stopped.")
                     } else if *remaining < reserve(*highest) {
                         Some("Onshape's request allowance for this account is nearly used up, so the export stopped and left the rest for your own work in Onshape.")
                     } else {
                         None
-                    }
+                    };
+                    reason.map(|reason| (reason, *remaining))
                 });
-            if let Some(reason) = low {
-                let tried = self.short_waits.entry(group.clone()).or_insert(0);
-                if let Some(seconds) = SHORT_WAITS.get(*tried) {
-                    *tried += 1;
+            if let Some((reason, left)) = low {
+                if let Some(until) = self.limits.due(&group) {
+                    let waited = self.sit_out_plan(&group, until);
+                    waited.inspect_err(|_| self.keep_off(&group))?;
+                    self.refill(&group);
+                    continue;
+                }
+                let count = self.short_waits.entry(group.clone()).or_insert(0);
+                let tried = *count;
+                if let Some(seconds) = SHORT_WAITS.get(tried) {
+                    *count += 1;
                     let pause = Duration::from_secs(*seconds);
-                    (self.events)(Event::Paused {
-                        until: time::iso(self.clock.now() + pause),
-                    });
-                    self.pause(pause)?;
-                    // Allow one request to see what is left now.
-                    if let Some((remaining, highest)) = self.allowances.get_mut(&group) {
-                        *remaining = (*highest).max(1);
-                    }
+                    let now = self.clock.now();
+                    self.limits.planned(&group, now, now + pause, tried + 1);
+                    self.short_pause(pause)?;
+                    self.refill(&group);
                     continue;
                 }
                 if !self.wait_for_allowance {
                     return Err(format!("{LIMIT_REACHED}{reason}"));
                 }
-                self.wait_allowance(self.assumed_reset(&group), false)?;
+                *count += 1;
+                let now = self.clock.now();
+                // Refused before any number came: how long the break is can only be found out step by
+                // step.
+                let never_counted = self
+                    .allowances
+                    .get(&group)
+                    .is_some_and(|(_, highest)| *highest <= 1);
+                let left = if never_counted && self.refused.contains(&group) {
+                    limits::SCARCE
+                } else {
+                    left
+                };
+                let wait = self.limits.step(&group, now, left, next_look(tried));
+                self.limits.planned(&group, now, now + wait, tried + 1);
+                self.tell_limits();
+                self.note_break(self.limits.learned(&group));
+                let waited = self.look_after(wait, tried);
+                waited.inspect_err(|_| self.keep_off(&group))?;
+                self.refill(&group);
                 continue;
             }
             if let Some(last) = self.last {
                 let elapsed = self.clock.monotonic().saturating_sub(last);
                 self.sleep(self.interval().saturating_sub(elapsed))?;
             }
+            self.while_paused()?;
             self.check()?;
             if let Some(file) = output.as_deref_mut() {
                 file.restart()
@@ -546,9 +1115,23 @@ impl<'a> Fetcher<'a> {
             (self.events)(Event::Request {
                 count: self.requests,
             });
+            self.asking(doing(path, self.now.doing), network.max(server) + 1);
+            let sent = self.clock.now();
             let result = if let Some(file) = output.as_deref_mut() {
-                self.transport
-                    .download_origin(&format!("https://{}", self.host), path, file)
+                let mut file = Watched {
+                    file,
+                    now: self.now.clone(),
+                    events: self.events,
+                    clock: self.clock,
+                    told: self.clock.monotonic(),
+                };
+                let result = self.transport.download_origin(
+                    &format!("https://{}", self.host),
+                    path,
+                    &mut file,
+                );
+                self.now = file.now;
+                result
             } else {
                 self.transport.call_origin(
                     &format!("https://{}", self.host),
@@ -585,14 +1168,20 @@ impl<'a> Fetcher<'a> {
                         return Err("Could not reach Onshape after three retries. Check your connection and try again.".into());
                     }
                     (self.events)(Event::Step {
-                        text: "Waiting for the connection to Onshape. Retrying shortly.".into(),
+                        text: format!(
+                            "The connection to Onshape failed. Trying again in {} s.",
+                            2u64.pow(network + 1)
+                        ),
                     });
-                    self.sleep(Duration::from_secs(2u64.pow(network + 1)))?;
+                    let wait = Duration::from_secs(2u64.pow(network + 1));
+                    self.trying_again(wait);
+                    self.sleep(wait)?;
                     network += 1;
                     continue;
                 }
                 Err(e) => return Err(public_diagnostic(&e)),
             };
+            self.answered();
             if r.status == 429 || ((400..500).contains(&r.status) && limit_message(&r.text)) {
                 let raw = raw_retry_after(r.retry_after.as_deref(), self.clock.now());
                 if let Some(delay) = raw.filter(|d| *d > Duration::from_secs(900)) {
@@ -601,8 +1190,12 @@ impl<'a> Fetcher<'a> {
                         .now()
                         .checked_add(delay)
                         .unwrap_or(self.clock.now());
+                    self.limits.told(&group, self.clock.now(), delay);
+                    self.tell_limits();
                     if self.wait_for_allowance {
-                        self.wait_allowance(reset, true)?;
+                        let waited =
+                            self.wait_allowance(reset + Duration::from_secs(limits::MARGIN));
+                        waited.inspect_err(|_| self.keep_off(&group))?;
                         continue;
                     }
                     return Err(format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}. (Onshape answered {})", time::iso(self.clock.now().checked_add(delay).unwrap_or(self.clock.now())), r.status));
@@ -610,6 +1203,11 @@ impl<'a> Fetcher<'a> {
             }
             if (1..500).contains(&r.status) {
                 self.outage_since = None;
+            }
+            let refused =
+                r.status == 429 || (400..500).contains(&r.status) && limit_message(&r.text);
+            if (1..500).contains(&r.status) && !refused {
+                self.limits.given(&group, sent);
             }
             // Recorded here, checked before the next request to this endpoint group: the answer
             // just received is still used.
@@ -622,8 +1220,13 @@ impl<'a> Fetcher<'a> {
                     allowance.0.saturating_sub(remaining) >= 100.min(allowance.1 / 10).max(1);
                 allowance.0 = remaining;
                 allowance.1 = allowance.1.max(remaining);
-                if remaining > 0 && remaining >= reserve(allowance.1) {
-                    self.refreshed.insert(group.clone());
+                let back = remaining > 0 && remaining >= reserve(allowance.1);
+                let tried = self.short_waits.get(&group).copied().unwrap_or(0);
+                let numbers = *allowance;
+                self.limits
+                    .answered(&group, self.clock.now(), numbers, !back, tried);
+                self.tell_limits();
+                if back {
                     self.short_waits.remove(&group);
                 }
                 // A number that is low for a minute is no news for the person.
@@ -650,28 +1253,104 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 && optional {
                 return Ok(None);
             }
+            // Said about one deleted or no longer shared tab, and about every tab when nobody is
+            // signed in. Asking to sign in, or asking for the tab again, does not help in the first.
+            if r.status == 403 && item_path(path) && says_missing(&r.text) {
+                let answered = self.clock.monotonic();
+                match self.sign_in_for_sure()? {
+                    SignIn::In(id) if self.other_account(&id) => {
+                        self.wait_for_sign_in(false)?;
+                        continue;
+                    }
+                    SignIn::In(_) => {
+                        // After a wait, the answer may be from before a new sign-in.
+                        let waited = self.clock.monotonic().saturating_sub(answered);
+                        if waited >= Duration::from_secs(20) && !asked_again {
+                            asked_again = true;
+                            continue;
+                        }
+                        return Err(missing_message(path, &self.account, r.status));
+                    }
+                    SignIn::Out => {}
+                    SignIn::Unknown => {
+                        return Err("Onshape could not provide the requested document or tab; try again later. (Onshape answered 403)".into());
+                    }
+                }
+            }
             let over_limit = (400..500).contains(&r.status) && limit_message(&r.text);
             if matches!(r.status, 401 | 403) && !over_limit {
                 // Session probes report signed-out state without recursively waiting.
                 if path == "/users/sessioninfo" {
                     return Ok(Some(String::new()));
                 }
-                if signed_in_again {
+                // Refused again right after signing in: no access. Later, after a wait, the
+                // sign-in may have ended again.
+                let since = self
+                    .clock
+                    .now()
+                    .duration_since(signed_in)
+                    .unwrap_or_default();
+                if sign_ins == 5 || sign_ins > 0 && since < MINUTE {
+                    self.no_access.insert(group);
                     return Err(refused_message(&self.account));
                 }
-                signed_in_again = true;
-                self.announce_sign_in();
-                self.wait_for_sign_in(true)?;
+                if self.no_access.contains(&group) {
+                    // Refused before while signed in: ask to sign in only when nobody is.
+                    self.wait_for_sign_in(false)?;
+                } else {
+                    self.announce_sign_in();
+                    self.wait_for_sign_in(true)?;
+                }
+                (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
+            }
+            let untold = r.remaining.is_none()
+                && raw_retry_after(r.retry_after.as_deref(), self.clock.now()).is_none();
+            if (r.status == 429 || over_limit) && untold && self.wait_for_allowance {
+                // Every look at a used-up limit is one more refusal, so they follow the same plan as
+                // a number that ran out, with steps that grow.
+                let allowance = self.allowances.entry(group.clone()).or_insert((0, 1));
+                allowance.0 = 0;
+                let numbers = *allowance;
+                let tried = self.short_waits.get(&group).copied().unwrap_or(0);
+                self.limits
+                    .answered(&group, self.clock.now(), numbers, true, tried);
+                self.refused.insert(group.clone());
+                continue;
+            }
+            if self.refused.remove(&group) && r.remaining.is_none() {
+                if let Some((remaining, highest)) = self.allowances.remove(&group) {
+                    let tried = self.short_waits.remove(&group).unwrap_or(0);
+                    self.limits.answered(
+                        &group,
+                        self.clock.now(),
+                        (remaining, highest),
+                        false,
+                        tried,
+                    );
+                }
             }
             if r.status == 429 || over_limit {
                 let delay = retry_after(r.retry_after.as_deref(), limited, self.clock.now());
                 self.holds.insert(group.clone(), self.clock.now() + delay);
                 limited = limited.saturating_add(1);
+                if self.put_aside(self.clock.now() + delay)? {
+                    if raw_retry_after(r.retry_after.as_deref(), self.clock.now()).is_some() {
+                        self.put_off.insert(group.clone());
+                    }
+                    return Err(ASIDE.into());
+                }
                 (self.events)(Event::Paused {
                     until: time::iso(self.clock.now() + delay),
                 });
+                self.waiting("onshape", Some(self.clock.now() + delay));
                 self.pause(delay)?;
+                self.waiting("", None);
+                self.pauses += usize::from(delay >= MINUTE);
+                // The time Onshape gave wins over what is planned from the numbers.
+                if raw_retry_after(r.retry_after.as_deref(), self.clock.now()).is_some() {
+                    self.refill(&group);
+                }
                 continue;
             }
             limited = 0;
@@ -690,6 +1369,7 @@ impl<'a> Fetcher<'a> {
                             ),
                         });
                     }
+                    self.trying_again(asked.max(backoff));
                     self.pause(asked.max(backoff))?;
                     server += 1;
                     continue;
@@ -715,7 +1395,7 @@ impl<'a> Fetcher<'a> {
             if r.status == 404 {
                 // Onshape answers 404 for a wrong link, a deleted document, and one not shared
                 // with this account alike, so the message cannot claim one cause.
-                return Err(not_found_message(path, &self.account));
+                return Err(missing_message(path, &self.account, r.status));
             }
             if !(200..300).contains(&r.status) {
                 return Err(format!("Onshape could not provide the requested document or tab; try again later. (Onshape answered {})", r.status));
@@ -728,17 +1408,52 @@ impl<'a> Fetcher<'a> {
         }
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
+        let (mut looks, mut tries) = (0, 0);
+        let mut other = false;
+        let began = self.clock.now();
         loop {
-            let body = self.text("GET", "/users/sessioninfo", "", None)?;
-            if !body.trim().is_empty() {
+            looks += 1;
+            let body = match self.text("GET", "/users/sessioninfo", "", None) {
+                Ok(body) => body,
+                Err(e) if self.wait_for_allowance && !ends_run(&e) => {
+                    self.try_later(&mut tries, &e)?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            // Every document would look missing to another account.
+            if self.other_account(&account_id(&body)) {
+                if !announced {
+                    self.announce_sign_in();
+                    announced = true;
+                }
+                if !other {
+                    self.waiting("other_account", None);
+                    other = true;
+                }
+            } else if !body.trim().is_empty() {
                 self.account = account_label(&body);
+                self.user_id = account_id(&body);
+                if self.first_user.is_none() {
+                    self.first_user.clone_from(&self.user_id);
+                }
+                // A wait like any other: the list of documents may have changed meanwhile.
+                let waited = self.clock.now().duration_since(began).unwrap_or_default();
+                self.pauses += usize::from(waited >= MINUTE);
+                if announced {
+                    self.waiting("", None);
+                }
                 return Ok(());
             }
             if !announced {
                 self.announce_sign_in();
                 announced = true;
+            } else if self.waits_for.get().is_empty() {
+                // An outage in between is over, and the sign-in is still missing.
+                self.waiting(if other { "other_account" } else { "sign_in" }, None);
             }
-            self.sleep(Duration::from_secs(5))?;
+            // Often for the first 10 minutes. Then the person is away.
+            self.sleep(Duration::from_secs(if looks < 120 { 5 } else { 30 }))?;
         }
     }
     pub fn text(&mut self, m: &str, p: &str, q: &str, b: Option<Value>) -> Result<String, String> {
@@ -750,30 +1465,57 @@ impl<'a> Fetcher<'a> {
     }
 }
 const MINUTE: Duration = Duration::from_secs(60);
+const HOUR: Duration = Duration::from_secs(3600);
 /// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
-const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+pub(crate) const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+/// After those, with much left, look again every 20 minutes, and after 6 hours every hour: Onshape
+/// does not say when a number is full again. A look costs one request, so see [`limits`] for the
+/// steps when little is left or the length has been learned.
+fn next_look(tried: usize) -> Duration {
+    MINUTE
+        * if tried < SHORT_WAITS.len() + 18 {
+            20
+        } else {
+            60
+        }
+}
 /// What is left for the person's own work in Onshape: a tenth of the highest number seen, at most
 /// 100. Of a small number at least 2, so that the export slows down before Onshape refuses.
-fn reserve(highest: u64) -> u64 {
+pub(crate) fn reserve(highest: u64) -> u64 {
     (highest / 10).min(100).max((highest / 2).min(2))
 }
-const SESSION: &str = "/users/sessioninfo";
+/// A longer wait for a limit of one kind lets the rest of the export go on.
+const SHORT: Duration = Duration::from_secs(300);
+/// Start of the error that hands a long wait back: see [`Fetcher::others_from`]. It never leaves
+/// the export.
+const ASIDE: &str = "ASIDE: ";
+pub(crate) const SESSION: &str = "/users/sessioninfo";
 /// The text of a status 0 answer when the browser could not load Onshape's page at all.
 pub(crate) const NOT_LOADED: &str = "page not loaded";
 /// Starts of the messages that end a run: the item in progress is not at fault.
 pub(crate) const WINDOW_CLOSED: &str = "The browser window was closed";
-pub(crate) const OUTAGE: &str = "Onshape could not be reached for 24 hours";
-/// Part of the limit message after which waiting once more has no use.
-pub(crate) const TWO_EMPTY_WAITS: &str = "nothing new could be saved after two waits";
 
-/// Whether the error is about the whole run (a limit, the browser, or a long outage).
+/// Whether the error is about the whole run (a limit or the browser).
 pub(crate) fn ends_run(error: &str) -> bool {
-    [LIMIT_REACHED, WINDOW_CLOSED, OUTAGE]
+    [LIMIT_REACHED, WINDOW_CLOSED, ASIDE]
         .iter()
         .any(|start| error.starts_with(start))
 }
 
-fn browser_gone(error: &str) -> bool {
+/// Whether Onshape failed to answer this request at all, also inside an assembly's or drawing's
+/// message.
+pub(crate) fn server_fault(error: &str) -> bool {
+    error.contains("Onshape is unavailable") || error.contains("Could not reach Onshape")
+}
+
+/// Answers that must not be asked about again soon.
+pub(crate) fn payment_or_permission(error: &str) -> bool {
+    error.contains("(Onshape answered 402)")
+        || error.contains("(Onshape answered 403)")
+        || error.contains("refused access")
+}
+
+pub(crate) fn browser_gone(error: &str) -> bool {
     error.starts_with(WINDOW_CLOSED) || error.starts_with("The Onshape tab was closed")
 }
 
@@ -805,7 +1547,49 @@ fn account_label(body: &str) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn not_found_message(path: &str, account: &str) -> String {
+/// The account's id from a sessioninfo answer, when it has one.
+fn account_id(body: &str) -> Option<String> {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["id"].as_str().map(|id| id.trim().to_owned()))
+        .filter(|id| !id.is_empty())
+}
+
+/// What an answer to [`SESSION`] says.
+enum SignIn {
+    /// Somebody is signed in: the id of the account, when Onshape sent one.
+    In(Option<String>),
+    Out,
+    /// No answer, a fault, or a limit.
+    Unknown,
+}
+fn sign_in(answer: &Result<Response, String>) -> SignIn {
+    match answer {
+        Ok(r) if (400..500).contains(&r.status) && limit_message(&r.text) => SignIn::Unknown,
+        Ok(r) if matches!(r.status, 401 | 403) => SignIn::Out,
+        Ok(r) if matches!(r.status, 200 | 204) && r.text.trim().is_empty() => SignIn::Out,
+        Ok(r) if r.status == 200 => match serde_json::from_str::<Value>(&r.text) {
+            Ok(Value::Object(_)) => SignIn::In(account_id(&r.text)),
+            _ => SignIn::Unknown,
+        },
+        _ => SignIn::Unknown,
+    }
+}
+
+/// Whether the request is about one document or something in it, not about the account.
+fn item_path(path: &str) -> bool {
+    path.starts_with("/documents/") || path.contains("/d/")
+}
+
+/// Onshape's answer for something that was deleted or is no longer shared, sent as a 403. Compared
+/// whole, so that a notice about the account or a limit is never taken for it.
+fn says_missing(body: &str) -> bool {
+    serde_json::from_str::<Value>(body).is_ok_and(|v| {
+        v["message"] == "Resource does not exist, or you do not have permission to access it."
+    })
+}
+
+fn missing_message(path: &str, account: &str, status: u16) -> String {
     let (what, deleted) = if path.starts_with("/documents/") {
         ("", "the document may have been deleted")
     } else {
@@ -813,7 +1597,7 @@ pub(crate) fn not_found_message(path: &str, account: &str) -> String {
     };
     format!(
         "{NOT_FOUND}{what}. The link may be wrong, {deleted}, or it isn't shared with the Onshape \
-         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered 404)"
+         account you're signed in as{account}. Open the link in a browser to check. (Onshape answered {status})"
     )
 }
 
@@ -896,6 +1680,8 @@ pub(crate) fn raw_retry_after(value: Option<&str>, now: SystemTime) -> Option<Du
         .map(Duration::from_secs)
         .or_else(|| http_date(s).map(|t| t.duration_since(now).unwrap_or_default()))
 }
+/// The kind of request: its path without ids. That of a version is the same kind as that of a
+/// workspace, so a limit on one is taken to be one on both.
 pub(crate) fn endpoint_group(path: &str) -> String {
     let mut previous = "";
     path.split('/')
@@ -907,6 +1693,8 @@ pub(crate) fn endpoint_group(path: &str) -> String {
             previous = part;
             if id {
                 "*"
+            } else if part == "v" {
+                "w"
             } else {
                 part
             }
@@ -917,6 +1705,9 @@ pub(crate) fn endpoint_group(path: &str) -> String {
 /// Why a translation was given up. The leading space lets it follow the sentence that names the item.
 pub(crate) const TRANSLATION_TIMED_OUT: &str =
     " Translation timed out after 10 minutes. Try again.";
+/// Only the message of [`translation_failure`] says this. A refused request says it differently.
+const WITHIN_A_DAY: &str = "Onshape resets it within a day. ";
+
 /// How the message ends when Onshape ran a translation and it failed.
 pub(crate) const TRANSLATION_FAILED: &str = "(Onshape answered FAILED)";
 
@@ -924,7 +1715,7 @@ pub(crate) fn translation_failure(job: &Value) -> String {
     let reason = job["failureReason"].as_str().unwrap_or("");
     let diagnostic = public_diagnostic(reason);
     if limit_message(reason) || reason.to_lowercase().contains("limit") {
-        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; Onshape resets it within a day. {diagnostic}")
+        format!("{LIMIT_REACHED}Onshape's request allowance for this account is used up for now; {WITHIN_A_DAY}{diagnostic}")
     } else {
         format!(
             "{diagnostic} (Onshape answered {})",
@@ -933,12 +1724,20 @@ pub(crate) fn translation_failure(job: &Value) -> String {
     }
 }
 
-/// The message of [`translation_failure`] for a limit that is still reported after a wait.
-pub(crate) fn item_limit(error: &str) -> String {
-    let reason = error.rsplit_once("within a day. ").map_or("", |(_, r)| r);
-    format!("Onshape still reported a limit for this item after a wait. {reason}")
-        .trim_end()
-        .to_owned()
+/// Whether a translation failed with a text about a limit: the account's, or this item's size.
+pub(crate) fn translation_limit(error: &str) -> bool {
+    error.starts_with(LIMIT_REACHED) && error.contains(WITHIN_A_DAY)
+}
+
+/// The message of [`translation_failure`] for a limit of this item only.
+pub(crate) fn item_limit(error: &str, waited: bool) -> String {
+    let reason = error.split_once(WITHIN_A_DAY).map_or("", |(_, r)| r);
+    let what = if waited {
+        "Onshape still reported a limit for this item after a wait."
+    } else {
+        "Onshape reported a limit for this item but answers other requests."
+    };
+    format!("{what} {reason}").trim_end().to_owned()
 }
 
 /// Remote diagnostics can contain echoed headers and signed URLs. Suppress the entire
@@ -968,9 +1767,10 @@ fn public_diagnostic(text: &str) -> String {
 
 /// Whether the cause lies in this document or tab, so the next one may well work. Anything else,
 /// unknown messages too, counts toward the stop after five: going on could use up the allowance.
-/// An assembly's message wraps the cause, so look inside it.
+/// An assembly's or drawing's message wraps the cause, so look inside it.
 pub(crate) fn only_this_item(error: &str) -> bool {
     error.ends_with(TRANSLATION_FAILED)
+        || error.contains(NOT_FOUND)
         || [404, 410, 422]
             .iter()
             .any(|status| error.ends_with(&format!("(Onshape answered {status})")))
@@ -979,9 +1779,12 @@ pub(crate) fn only_this_item(error: &str) -> bool {
             "The selected tab is no longer available",
             "sent a feature list this app cannot read",
             "sent an empty STEP file",
+            "saving drawings is turned off",
+            "sent a damaged PDF file",
+            "returned an empty PDF file",
             "The document changed while it was being exported",
-            "still reported a limit for this item",
             TRANSLATION_TIMED_OUT.trim_start(),
+            "reported a limit for this item",
         ]
         .iter()
         .any(|text| error.contains(text))
@@ -1248,6 +2051,65 @@ mod carry_on_tests {
     }
 
     #[test]
+    fn a_paused_export_asks_nothing_until_it_is_resumed_or_stopped() {
+        for stop in [false, true] {
+            let pause = Arc::new(AtomicBool::new(false));
+            let cancel = Arc::new(AtomicBool::new(false));
+            /// Resumes, or stops, after an hour of pause.
+            struct Person(Cell<Duration>, Arc<AtomicBool>, Arc<AtomicBool>, bool);
+            impl Clock for Person {
+                fn now(&self) -> SystemTime {
+                    UNIX_EPOCH + self.0.get()
+                }
+                fn monotonic(&self) -> Duration {
+                    self.0.get()
+                }
+                fn sleep(&self, d: Duration) {
+                    self.0.set(self.0.get() + d);
+                    if self.0.get() >= Duration::from_secs(3600) {
+                        if self.3 {
+                            self.2.store(true, Ordering::Relaxed);
+                        } else {
+                            self.1.store(false, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            let clock = Person(Cell::default(), pause.clone(), cancel.clone(), stop);
+            struct Count(usize);
+            impl Transport for Count {
+                fn call(
+                    &mut self,
+                    _: &str,
+                    _: &str,
+                    _: &str,
+                    _: Option<Value>,
+                    _: bool,
+                ) -> Result<Response, String> {
+                    self.0 += 1;
+                    Ok(reply(200, None))
+                }
+            }
+            let mut transport = Count(0);
+            let mut f = Fetcher::new(
+                &mut transport,
+                &clock,
+                &|_| {},
+                cancel.clone(),
+                Duration::ZERO,
+            );
+            f.pause_request = Some(pause.clone());
+            f.call("GET", "/documents", "", None, false, false).unwrap();
+            pause.store(true, Ordering::Relaxed);
+            let result = f.call("GET", "/documents", "", None, false, false);
+            drop(f);
+            assert!(clock.monotonic() >= Duration::from_secs(3600));
+            assert_eq!(result.is_err(), stop);
+            assert_eq!(transport.0, if stop { 1 } else { 2 });
+        }
+    }
+
+    #[test]
     fn a_new_pace_applies_from_the_next_request() {
         let clock = clock(None, None);
         let mut transport = Replies {
@@ -1278,12 +2140,15 @@ mod carry_on_tests {
     }
 
     #[test]
-    fn a_third_wait_without_a_saved_item_stops_before_it_starts() {
+    fn waits_that_bring_nothing_never_end_the_export() {
         let clock = clock(None, None);
         let mut transport = Replies {
             clock: clock.clone(),
             times: vec![],
-            replies: (0..3).map(|_| reply(429, Some("1000"))).collect(),
+            replies: (0..5)
+                .map(|_| reply(429, Some("1000")))
+                .chain([reply(200, None)])
+                .collect(),
         };
         let mut f = Fetcher::new(
             &mut transport,
@@ -1293,17 +2158,13 @@ mod carry_on_tests {
             Duration::ZERO,
         );
         f.wait_for_allowance = true;
-        let error = f
-            .call("GET", "/documents", "", None, false, false)
-            .unwrap_err();
-        assert!(error.starts_with(LIMIT_REACHED));
-        assert!(error.contains(TWO_EMPTY_WAITS));
-        assert!(clock.now() >= UNIX_EPOCH + Duration::from_secs(2010));
-        assert!(clock.now() < UNIX_EPOCH + Duration::from_secs(3000));
+        f.call("GET", "/documents", "", None, false, false).unwrap();
+        assert_eq!(f.waits, 5);
+        assert!(clock.now() >= UNIX_EPOCH + Duration::from_secs(5 * 1005));
     }
 
     #[test]
-    fn still_at_the_reserve_after_a_wait_tries_again_in_an_hour_even_with_one_item_saved() {
+    fn a_limit_with_much_left_is_looked_at_every_20_minutes_until_it_is_back() {
         let clock = clock(None, None);
         let left = |n| Response {
             remaining: Some(n),
@@ -1329,16 +2190,64 @@ mod carry_on_tests {
         }
         assert_eq!(f.waits, 2);
         drop(f);
-        let day = Duration::from_secs(24 * 3600);
         let times = &transport.times;
-        assert_eq!(times[4], UNIX_EPOCH + Duration::from_secs(65 + 65 + 300));
-        assert!(times[5] >= UNIX_EPOCH + day);
-        assert!(times[6] < times[5] + Duration::from_secs(3700));
+        let short = Duration::from_secs(65 + 65 + 300);
+        assert_eq!(times[4], UNIX_EPOCH + short);
+        assert_eq!(times[5], UNIX_EPOCH + short + MINUTE * 20);
+        assert_eq!(times[6], UNIX_EPOCH + short + MINUTE * 40);
         assert_eq!(times[8], times[7] + Duration::from_secs(65));
     }
 
     #[test]
-    fn stopping_at_the_reserve_waits_a_day_then_an_hour_and_keeps_the_reserve() {
+    fn a_limit_that_stays_low_for_days_never_ends_the_export() {
+        let clock = clock(None, None);
+        // Full again after three days.
+        struct Days(std::rc::Rc<TestClock>, usize, usize);
+        impl Transport for Days {
+            fn call(
+                &mut self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: Option<Value>,
+                _: bool,
+            ) -> Result<Response, String> {
+                self.1 += 1;
+                let full = self.1 == 1 || self.0.monotonic() >= Duration::from_secs(3 * 24 * 3600);
+                self.2 += usize::from(full);
+                Ok(Response {
+                    remaining: Some(if full { 100 } else { 3 }),
+                    ..reply(200, None)
+                })
+            }
+        }
+        let mut transport = Days(clock.clone(), 0, 0);
+        let observed = RefCell::new((0, 0));
+        let events = |e| match e {
+            Event::LongBreak => observed.borrow_mut().0 += 1,
+            Event::Error { .. } => observed.borrow_mut().1 += 1,
+            _ => {}
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &events,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.wait_for_allowance = true;
+        while clock.monotonic() < Duration::from_secs(3 * 24 * 3600) {
+            f.call("GET", "/documents", "", None, false, false).unwrap();
+        }
+        f.call("GET", "/documents", "", None, false, false).unwrap();
+        drop(f);
+        assert_eq!(*observed.borrow(), (1, 0));
+        // 3 left: after the quick ones, one look every 4 hours.
+        assert!((20..30).contains(&transport.1), "{}", transport.1);
+    }
+
+    #[test]
+    fn stopping_at_the_reserve_keeps_the_reserve() {
         let left = |n| Response {
             remaining: Some(n),
             ..reply(200, None)
@@ -1385,12 +2294,9 @@ mod carry_on_tests {
             }
             assert_eq!(f.waits, 2);
             drop(f);
-            let day = Duration::from_secs(24 * 3600);
-            let hour = Duration::from_secs(3600);
             assert_eq!(transport.times.len(), 8);
-            assert!(transport.times[5] >= UNIX_EPOCH + day);
-            assert!(transport.times[6] >= transport.times[5] + hour);
-            assert!(transport.times[6] < transport.times[5] + hour + hour);
+            assert_eq!(transport.times[5], UNIX_EPOCH + short + MINUTE * 20);
+            assert_eq!(transport.times[6], transport.times[5] + MINUTE * 20);
             assert_eq!(transport.times[7], transport.times[6]);
             let texts: Vec<_> = observed
                 .into_inner()
@@ -1400,14 +2306,10 @@ mod carry_on_tests {
                     _ => None,
                 })
                 .collect();
-            // 2 of 6 in the first day: two more days, the last one starting a day after the reset.
-            assert!(
-                texts[0].contains("Done around 1970-01-03T00:00:05Z"),
-                "{}",
-                texts[0]
+            assert_eq!(
+                texts[0],
+                "Onshape needs a break. CAD Lifeboat looks again at 1970-01-01T00:27:10Z and carries on by itself."
             );
-            assert!(texts[0].contains("assumes its limit is per day"));
-            assert!(!texts[1].contains("Done around"));
         }
     }
 

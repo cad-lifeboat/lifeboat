@@ -127,6 +127,8 @@ fn resume_and_atomic() {
             microversion: "old".into(),
             path: output.clone(),
             step_path: None,
+            uploaded: false,
+            workspace: None,
         }],
     )
     .unwrap();
@@ -187,7 +189,7 @@ impl Transport for Fake {
         let text = if p.ends_with("/export/step") {
             json!({"requestState":"DONE", "resultExternalDataIds":["step"]}).to_string()
         } else if p.contains("/externaldata/") {
-            "ISO-10303-21;".into()
+            "ISO-10303-21;END-ISO-10303-21;".into()
         } else if p.ends_with("sessioninfo") {
             "{}".into()
         } else if p.ends_with("currentmicroversion") {
@@ -390,6 +392,18 @@ fn event_json_contract() {
         (Event::Request { count: 1 }, "request"),
         (Event::SignInNeeded, "sign_in_needed"),
         (
+            Event::Listed {
+                documents: 1,
+                company: None,
+                host: None,
+                not_owned: 0,
+                trashed: 0,
+                folders: 0,
+                folders_not_opened: 0,
+            },
+            "listed",
+        ),
+        (
             Event::NoStep {
                 part_studio: "Sketches".into(),
             },
@@ -421,6 +435,10 @@ fn event_json_contract() {
                 failed: 0,
                 stopped: false,
                 halted: None,
+                folders_not_opened: 0,
+                not_saved: Default::default(),
+                empty_tabs: 0,
+                same_shape_tabs: 0,
             },
             "finished",
         ),
@@ -500,7 +518,7 @@ fn missing_configuration_and_binary_download() {
     assert!(manifest["file_sources"]
         .get(format!("partstudios/{ID}/configuration.json"))
         .is_none());
-    assert_eq!(step.unwrap(), b"ISO-10303-21;");
+    assert_eq!(step.unwrap(), b"ISO-10303-21;END-ISO-10303-21;");
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -725,7 +743,7 @@ fn step_pair_collision_disabled_and_local_resume() {
         let member = bundle::stored_member(&zip, &format!("partstudios/{ID}/export.step"))
             .unwrap()
             .unwrap();
-        assert_eq!(member, b"ISO-10303-21;");
+        assert_eq!(member, b"ISO-10303-21;END-ISO-10303-21;");
         if save_step {
             assert_eq!(
                 record.path.file_name().unwrap(),
@@ -857,7 +875,7 @@ impl Transport for AssemblyFake {
             json!({"requestState":self.status,"resultExternalDataIds":["assembly"]}).to_string()
         } else if path.ends_with("/externaldata/assembly") {
             assert!(binary);
-            "assembly placed parts".into()
+            "ISO-10303-21;assembly placed partsEND-ISO-10303-21;".into()
         } else {
             return self.inner.call(method, path, query, body, binary);
         };
@@ -908,7 +926,10 @@ fn assemblies_export_fail_disable_and_resume() {
         ));
         if save_step && status == "DONE" {
             let path = p.join("onshape - Assembly.step");
-            assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+            );
             assert!(p.join("onshape - Part Studio.step").is_file());
             assert!(!p.join("onshape - Assembly.onshape-bundle").exists());
             let mut records = resume::load(opts.state_file.as_deref()).unwrap();
@@ -1057,7 +1078,10 @@ fn resume_recovers_bundle_without_progress_and_restores_missing_step() {
     std::fs::write(opts.state_file.as_ref().unwrap(), b"broken").unwrap();
     let result = run(&mut fake);
     assert_eq!((result.saved, result.skipped, result.failed), (0, 1, 0));
-    assert_eq!(std::fs::read(step).unwrap(), b"ISO-10303-21;");
+    assert_eq!(
+        std::fs::read(step).unwrap(),
+        b"ISO-10303-21;END-ISO-10303-21;"
+    );
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -1106,7 +1130,10 @@ fn assembly_without_progress_is_reexported_without_sidecars() {
     };
     assert_eq!(run(&mut fake).failed, 1);
     let path = p.join("onshape - Assembly.step");
-    assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+    );
     assert_eq!(saved_entries(&p), 1);
     std::fs::create_dir(p.join("progress")).unwrap();
     assert_eq!(run(&mut fake).saved, 1);
@@ -1117,7 +1144,10 @@ fn assembly_without_progress_is_reexported_without_sidecars() {
     std::fs::write(&saved, b"short").unwrap();
     assert_eq!(run(&mut fake).saved, 1);
     assert_eq!(fake.translations, 3);
-    assert_eq!(std::fs::read(&path).unwrap(), b"assembly placed parts");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+    );
     std::fs::remove_dir_all(p).unwrap();
 }
 
@@ -1631,7 +1661,10 @@ fn assembly_same_names_keep_distinct_files_and_resume() {
     let paths: std::collections::HashSet<_> = state.iter().map(|r| r.path.clone()).collect();
     assert_eq!(paths.len(), 3);
     for r in state.iter().filter(|r| r.element != ID) {
-        assert_eq!(std::fs::read(&r.path).unwrap(), b"assembly placed parts");
+        assert_eq!(
+            std::fs::read(&r.path).unwrap(),
+            b"ISO-10303-21;assembly placed partsEND-ISO-10303-21;"
+        );
     }
     assert!(p.join("onshape - Shared (3).step").is_file());
     let before = fake.0.polls;
@@ -1684,6 +1717,7 @@ fn bundle_records_missing_optional_members_and_payload_integrity() {
         &parse_link(&link()).unwrap(),
         "mid",
         "Document",
+        None,
         &json!({"id":ID,"name":"Part Studio"}),
         &opts,
     )
@@ -1794,6 +1828,7 @@ fn bundle_empty_configured_studio_and_required_failures() {
             &parse_link(&link()).unwrap(),
             "mid",
             "Document",
+            None,
             &json!({"id":ID}),
             &opts,
         );
@@ -1876,6 +1911,7 @@ fn bundle_preserves_sketch_variable_surface_and_derived_features() {
             &parse_link(&link()).unwrap(),
             "mid",
             "Document",
+            None,
             &json!({"id":ID}),
             &opts,
         )
@@ -2088,6 +2124,7 @@ fn bundle_manifest_matches_documented_contract() {
                 &link,
                 "mid",
                 "Document",
+                step.then_some("Branch"),
                 &json!({"id": ID, "name": "Part Studio"}),
                 &opts,
             )
@@ -2182,6 +2219,10 @@ fn bundle_manifest_matches_documented_contract() {
             );
             assert_eq!(sidecar.is_some(), step && !no_parts);
             assert_eq!(manifest["document"]["host"], link.host);
+            assert_eq!(
+                manifest["document"]["workspace_name"].as_str(),
+                step.then_some("Branch")
+            );
             assert_eq!(
                 manifest["omitted"].as_array().unwrap().len(),
                 if missing_configuration { 3 } else { 0 }
@@ -2613,13 +2654,17 @@ fn long_limit_halts_export_without_counting_untried_items() {
     std::fs::remove_dir_all(out).unwrap();
 }
 
-/// Entries in an output folder other than the run log (`lifeboat-onshape.log`, written by every
-/// run): what an export saved.
+/// Entries in an output folder other than the run log, the list of failed items, and the overview
+/// page: what an export saved.
 fn saved_entries(folder: &std::path::Path) -> usize {
     std::fs::read_dir(folder)
         .unwrap()
         .flatten()
-        .filter(|entry| entry.file_name() != "lifeboat-onshape.log")
+        .filter(|entry| {
+            entry.file_name() != "lifeboat-onshape.log"
+                && entry.file_name() != FAILED_LIST
+                && entry.file_name() != "index.html"
+        })
         .count()
 }
 
@@ -3639,9 +3684,9 @@ fn assembly_edge_tabs_finish_independently() {
                 self.large_step.clone()
             } else if path.ends_with("/externaldata/suppressed") {
                 // Suppressed occurrences are omitted by Onshape's translator.
-                "STEP active occurrence only".into()
+                "ISO-10303-21;STEP active occurrence onlyEND-ISO-10303-21;".into()
             } else if path.ends_with("/externaldata/shared") {
-                "STEP shared assembly".into()
+                "ISO-10303-21;STEP shared assemblyEND-ISO-10303-21;".into()
             } else {
                 assert!(!path.starts_with("/assemblies/"));
                 return self.inner.call(method, path, query, body, binary);
@@ -3666,7 +3711,12 @@ fn assembly_edge_tabs_finish_independently() {
             downloaded: false,
         },
         translations: Vec::new(),
-        large_step: (0..2000).map(|n| format!("instance {n}\n")).collect(),
+        large_step: format!(
+            "ISO-10303-21;\n{}END-ISO-10303-21;\n",
+            (0..2000)
+                .map(|n| format!("instance {n}\n"))
+                .collect::<String>()
+        ),
         refuse: false,
     };
     let events = RefCell::new(Vec::new());
@@ -3700,11 +3750,11 @@ fn assembly_edge_tabs_finish_independently() {
     );
     assert_eq!(
         std::fs::read_to_string(p.join("onshape - Suppressed.step")).unwrap(),
-        "STEP active occurrence only"
+        "ISO-10303-21;STEP active occurrence onlyEND-ISO-10303-21;"
     );
     assert_eq!(
         std::fs::read_to_string(p.join("onshape - Shared.step")).unwrap(),
-        "STEP shared assembly"
+        "ISO-10303-21;STEP shared assemblyEND-ISO-10303-21;"
     );
     assert!(p.join("onshape - Shared (2).onshape-bundle").is_file());
     let state = resume::load(opts.state_file.as_deref()).unwrap();
@@ -3848,12 +3898,12 @@ fn released_folder_resumes(fixture: &str) {
             ),
             (
                 format!("partstudios/{element}/export.step"),
-                b"ISO-10303-21;old".to_vec(),
+                b"ISO-10303-21;oldEND-ISO-10303-21;".to_vec(),
             ),
         ]);
         for (field, data) in [
             ("path", bytes.clone()),
-            ("step_path", b"ISO-10303-21;old".to_vec()),
+            ("step_path", b"ISO-10303-21;oldEND-ISO-10303-21;".to_vec()),
         ] {
             let path = p.join(row[field].as_str().unwrap());
             std::fs::write(&path, &data).unwrap();
@@ -3998,7 +4048,8 @@ fn missing_or_inaccessible_documents_keep_later_good_links() {
         .unwrap();
         assert_eq!(summary.failed, 5);
         assert!(requests.get() < 150);
-        if matches!(status, 403 | 404) {
+        // For 503, Onshape still answers who is signed in, so the other documents get their turn.
+        if status != 400 {
             assert_eq!(summary.saved, 3);
             assert!(summary.halted.is_none());
         } else {
@@ -4105,7 +4156,7 @@ fn resume_moved_output_duplicate_links_and_renamed_tab() {
     assert_eq!(std::fs::read(moved.join(bundle_name)).unwrap(), bytes);
     assert_eq!(
         std::fs::read(moved.join(step_name)).unwrap(),
-        b"ISO-10303-21;"
+        b"ISO-10303-21;END-ISO-10303-21;"
     );
     assert_eq!(
         std::fs::read_dir(&moved)
@@ -4122,7 +4173,10 @@ fn simultaneous_resume_refuses_before_transport_and_releases_lock() {
     let root = dir();
     let mut opts = Options::new(root.join("profile"), root.clone());
     opts.state_file = Some(root.join("state"));
+    let state = root.join("state");
+    assert!(!resume::in_use(&state));
     let held = resume::lock(opts.state_file.as_deref()).unwrap();
+    assert!(resume::in_use(&state));
     let mut fake = Fake {
         limited: false,
         missing_configuration: false,
@@ -4500,7 +4554,7 @@ fn rename_with_new_version_downloads_and_keeps_previous_files() {
     assert_eq!(std::fs::read(&before[0].path).unwrap(), bytes);
     assert_eq!(
         std::fs::read(before[0].step_path.as_ref().unwrap()).unwrap(),
-        b"ISO-10303-21;"
+        b"ISO-10303-21;END-ISO-10303-21;"
     );
     let after = resume::load(opts.state_file.as_deref()).unwrap();
     let new = after.iter().find(|r| r.microversion == "edited").unwrap();
@@ -4676,6 +4730,10 @@ impl Transport for Later {
             response.text =
                 json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
                     .to_string();
+        } else if !self.1 && path == "/users/sessioninfo" && self.2 == 1 {
+            // The limit is the account's: other requests are refused too.
+            self.2 = 2;
+            response.status = 429;
         }
         Ok(response)
     }
@@ -4920,7 +4978,8 @@ mod unattended {
 
     #[test]
     fn a_window_that_stays_closed_ends_the_run_with_the_real_counts() {
-        for (wait, can_restart, restarts) in [(true, true, 3), (true, false, 3), (false, true, 0)] {
+        for (wait, can_restart, restarts) in [(true, true, 60), (true, false, 60), (false, true, 0)]
+        {
             let clock = clock();
             let mut studios = 0;
             let mut transport = shaky(&clock, |path, _| {
@@ -4930,6 +4989,10 @@ mod unattended {
             transport.can_restart = can_restart;
             let run = run(&mut transport, &clock, wait, None);
             assert_eq!(transport.restarts.len(), restarts);
+            // Three quick tries, then one a minute.
+            for pair in transport.restarts.windows(2).skip(2) {
+                assert!(pair[1] - pair[0] >= Duration::from_secs(60));
+            }
             assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
             assert!(run.summary.halted.unwrap().contains("window was closed"));
             assert_eq!(run.finished["saved"], 1);
@@ -4977,27 +5040,28 @@ mod unattended {
     }
 
     #[test]
-    fn an_outage_ends_the_run_after_a_day_and_stop_is_noticed_at_once() {
+    fn an_outage_of_thirty_hours_is_waited_out_and_stop_is_noticed_at_once() {
         for stop in [None, Some("No connection.")] {
             let clock = clock();
-            let mut studios = 0;
-            let mut transport = shaky(&clock, |path, _| {
+            let (mut studios, mut down) = (0, None);
+            let mut transport = shaky(&clock, |path, now| {
                 studios += usize::from(studios < 2 && path.ends_with("/features"));
-                if studios == 2 {
+                if studios == 2 && now < *down.get_or_insert(now) + 30 * HOUR {
                     outage(None)
                 } else {
                     None
                 }
             });
             let run = run(&mut transport, &clock, true, stop);
-            assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
             if stop.is_some() {
                 assert!(run.summary.stopped);
+                assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
                 assert!(clock.monotonic() < Duration::from_secs(30));
             } else {
-                assert_eq!(run.finished["halted"], "network");
-                assert!(run.log.contains("saved=1;failed=0"));
-                assert!(clock.monotonic() >= 24 * HOUR && clock.monotonic() < 25 * HOUR);
+                assert_eq!((run.summary.saved, run.summary.failed), (3, 0));
+                assert_eq!(run.summary.halted, None);
+                assert_eq!(count(&run, "Trying again every 20 minutes."), 1);
+                assert!(clock.monotonic() >= 30 * HOUR && clock.monotonic() < 31 * HOUR);
             }
         }
     }
@@ -5041,9 +5105,8 @@ mod unattended {
         let clock = clock();
         let mut asked = 0;
         let mut transport = shaky(&clock, |path, _| {
-            // The first studio, and its second try after the wait.
             asked += usize::from(path.ends_with("/export/step"));
-            if asked > 2 || !path.ends_with("/export/step") {
+            if asked > 1 || !path.ends_with("/export/step") {
                 return None;
             }
             let job = json!({"requestState": "FAILED", "failureReason": "Size limit reached"});
@@ -5052,28 +5115,40 @@ mod unattended {
         let run = run(&mut transport, &clock, true, None);
         assert_eq!((run.summary.saved, run.summary.failed), (2, 1));
         assert_eq!(run.summary.halted, None);
-        assert_eq!(count(&run, "Carries on at"), 1);
-        assert_eq!(count(&run, "after a wait. Size limit reached"), 1);
+        // Onshape answers another request, so nothing is waited for.
+        assert_eq!(count(&run, "Carries on at"), 0);
+        assert_eq!(
+            count(&run, "but answers other requests. Size limit reached"),
+            1
+        );
+        assert!(clock.monotonic() < Duration::from_secs(60));
         assert!(!run.log.contains("Size limit reached"));
     }
 
     #[test]
-    fn a_translation_limit_that_stays_ends_the_run_after_two_waits() {
+    fn a_translation_limit_that_stays_is_looked_at_until_it_is_over() {
         let clock = clock();
-        let mut transport = shaky(&clock, |path, _| {
+        let mut limited = false;
+        let mut transport = shaky(&clock, |path, now| {
+            if now >= 30 * HOUR {
+                return None;
+            }
+            if limited && path == "/users/sessioninfo" {
+                return answer(429, String::new(), None);
+            }
             if !path.ends_with("/export/step") {
                 return None;
             }
+            limited = true;
             let job = json!({"requestState": "FAILED", "failureReason": "Daily limit reached"});
             answer(200, job.to_string(), None)
         });
         let run = run(&mut transport, &clock, true, None);
-        assert_eq!((run.summary.saved, run.summary.failed), (0, 2));
-        assert_eq!(run.finished["halted"], "limit");
-        assert_eq!(count(&run, "Carries on at"), 2);
-        // Two tries each for the first two, and one for the third.
-        assert_eq!(features(&transport.inner).len(), 5);
-        assert!(clock.monotonic() < 26 * HOUR);
+        assert_eq!((run.summary.saved, run.summary.failed), (3, 0));
+        assert_eq!(run.summary.halted, None);
+        let looks = count(&run, "looks again at");
+        assert!((30..60).contains(&looks), "{looks}");
+        assert!(clock.monotonic() >= 30 * HOUR && clock.monotonic() < 32 * HOUR);
     }
 
     #[test]

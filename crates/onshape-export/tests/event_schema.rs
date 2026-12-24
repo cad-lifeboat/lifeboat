@@ -92,6 +92,15 @@ fn every_event_matches_the_documented_schema() {
             dropping_fast: true,
         },
         Event::SignInNeeded,
+        Event::Listed {
+            documents: 4,
+            company: Some(1),
+            host: Some("acme.onshape.com".into()),
+            not_owned: 3,
+            trashed: 2,
+            folders: 1,
+            folders_not_opened: 1,
+        },
         Event::Paused {
             until: "2026-01-02T03:04:05Z".into(),
         },
@@ -101,8 +110,19 @@ fn every_event_matches_the_documented_schema() {
         Event::NoStep {
             part_studio: "Part Studio 1".into(),
         },
+        Event::Checked {
+            checked: 5,
+            not_right: 1,
+            not_repaired: 0,
+        },
         Event::Error {
             plain: "Could not save.".into(),
+        },
+        Event::FailedItem {
+            document: "Document 1".into(),
+            tab: "Part Studio 1".into(),
+            reason: "Could not save.".into(),
+            link: "https://cad.onshape.com/documents/x".into(),
         },
         Event::Finished {
             renamed: 0,
@@ -111,6 +131,10 @@ fn every_event_matches_the_documented_schema() {
             failed: 3,
             stopped: false,
             halted: Some("limit"),
+            folders_not_opened: 2,
+            not_saved: [("drawing".to_owned(), 2)].into(),
+            empty_tabs: 12,
+            same_shape_tabs: 2,
         },
         Event::Finished {
             renamed: 0,
@@ -119,6 +143,10 @@ fn every_event_matches_the_documented_schema() {
             failed: 0,
             stopped: false,
             halted: Some("browser_closed"),
+            folders_not_opened: 0,
+            not_saved: Default::default(),
+            empty_tabs: 0,
+            same_shape_tabs: 0,
         },
         Event::Finished {
             renamed: 0,
@@ -127,6 +155,10 @@ fn every_event_matches_the_documented_schema() {
             failed: 0,
             stopped: true,
             halted: None,
+            folders_not_opened: 0,
+            not_saved: Default::default(),
+            empty_tabs: 0,
+            same_shape_tabs: 0,
         },
     ];
     for event in events {
@@ -149,5 +181,8 @@ fn the_checker_rejects_wrong_types_and_missing_keys() {
     let schema = schema();
     assert!(validate(&schema, &json!({"type": "progress", "n": "1", "total": 2})).is_err());
     assert!(validate(&schema, &json!({"type": "progress", "n": 1})).is_err());
+    let finished = json!({"type": "finished", "saved": 0, "failed": 0, "skipped": 0,
+        "renamed": 0, "stopped": false, "exit_code": 1});
+    assert!(validate(&schema, &finished).is_err(), "folders_not_opened");
     assert!(validate(&schema, &json!({"type": "step", "text": "x", "extra": 1})).is_ok());
 }

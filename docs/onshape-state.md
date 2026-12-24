@@ -11,23 +11,48 @@ Placeholders in angle brackets stand for real values. No real names appear here.
 | Caller | State file |
 | --- | --- |
 | Lifeboat app | `<output folder>/.onshape-export-state.json` |
-| `onshape-export` command | None unless you pass `--state FILE`. The command has no default path. |
+| `onshape-export` command | None unless you pass `--state FILE`. The command has no default path for links. With `--all` it uses `<output folder>/.onshape-export-state.json`, like the app. |
 
 Beside the state file, at the same path plus a suffix:
 
 | File | Purpose |
 | --- | --- |
-| `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The file stays after the run and is reused. |
+| `<state>.lock` | Empty file. A running export holds a lock on it, so a second export on the same state file waits about 2 seconds and then stops with "another export is using this progress file". The app window checks it first and refuses at once. The app's check of a saved backup holds a shared lock on it while it reads, and creates no file. The file stays after the run and is reused. |
 | `<state>.rename` | The rename journal. It exists only while a rename is in progress or was interrupted. See below. |
+| `<state>.pending` | What the file that is getting its name will be noted as: the list it belongs to, and each file's name, temporary name, and size, below the output folder. Written before the file has its name, and removed once the file is noted. When an export was cut off in between, the next one notes a file that is there with that size, without a request. An entry without its file is dropped, and a file with another size is left alone. Older versions ignore it. Safe to delete: a file that no list names is then saved again beside it under a new name. |
+| `<state>.limits` | What was seen of Onshape's limits: for each kind of request the numbers left, the planned next look, and how long waits took. It holds no names. Written only once a kind falls below half. Safe to delete: the next run learns again. |
+| `<state>.shapes` | Part Studios of which only the STEP file is saved so far, with its path, size, and checksum. Used by an export that saves all shapes before the first history. A tab in the state file itself is always complete. Safe to delete: those STEP files are then asked for again and saved under a new name. |
+| `<state>.documents` | The [document files](document-file.md) that the export wrote: for each, its document, file name, and checksum. Safe to delete: those documents are then asked about again, and new files get new names. |
+| `<state>.folders` | Whether new files are sorted into folders. It also lists the folder of each document and Onshape folder, relative to the output folder. Kept in the output folder, as `.onshape-export-state.json.folders`, when there is no state file. It holds names. Older versions ignore it and save new files straight into the output folder. Deleting it makes the next run treat the folder as flat, and documents in folders lose their place. |
+| `<state>.definitions` | Which assemblies have their `.assembly.json` file, with its path and size, and which Onshape does not give one for. Safe to delete: a file still beside its STEP file is found again, and the others are asked for again. |
+| `<state>.parts` | Part properties and parts lists: what was read for each tab, and which `.csv` files were written, with their checksums. Lines are only added to it. It holds names. Safe to delete: the lists are then read or asked for again. A `.csv` file that still says the same is kept, and one that differs stays beside a new one. |
+| `<state>.drawings` | The DWG, DXF, or ZIP files of drawings. Each is listed by drawing, revision, and format, with its path and size. The drawing's record in the state file is its PDF alone, so versions without this list read the state file as before. Safe to delete: those formats are then asked for again and saved under a new name. |
+| `<state>.configurations` | For an export with every configuration: the lists and checkboxes of each Part Studio and assembly, and for each configuration asked for, its STEP file with its path and size, or why there is none. A tab where only the default shape came back notes the version of the request instead, and is not asked about again until a newer version of the app asks in another way. Safe to delete: the choices are asked for again, and STEP files are exported again under new names. |
+| `<state>.formats` | The Parasolid (or ZIP) files of Part Studios and assemblies. Each is listed by tab, revision, and format, with its path and size. The STEP file is the record of the shape as before, so versions without this list read the state file as before. Safe to delete: those files are then asked for again and saved under a new name. |
+| `<state>.versions` | What is in each saved named version: document and tab names, and the file that holds each tab, with its size. A file of the current state is named when it has the same revision. Version files are only listed here, not in the state file, so they keep their names, and `--verify` checks them from this list. Safe to delete: version files are then asked for again and saved under new names. |
+| `<state>.recent` | The last 20 lines of "What happened", so that the window still shows them after a restart. It holds names of tabs. Safe to delete. |
+| `<state>.names` | The names of documents and tabs, their kinds, and why one failed, for the overview page (`index.html`). Written at the end of an export, and at most every 10 minutes during one. Safe to delete: the next export lists the names again. Files of documents it no longer lists show under their file names. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 
-Without a state file the exporter stores nothing and renames nothing. It still finds bundles already in the output folder (see "What is safe to delete").
+Without a state file the exporter records no saved files and renames nothing. It still finds bundles already in the output folder and in the document folders (see "What is safe to delete").
+
+## A folder that was moved or copied
+
+<!-- Code: `follow`, `leave_outside` (moved.rs); `below`, `place` (verify.rs) -->
+
+The lists name files with their full paths. When the state file is in the output folder itself, and a list names a
+file outside of that folder, the next export first rewrites that path to the file of the same name in this folder,
+in its document folder if it was in one. This covers the state file, the rename journal, `.shapes`, `.definitions`,
+`.drawings`, `.formats`, `.configurations`, and `.versions`, also for paths written on another system. `.parts`, `.documents`,
+`.pending`, and `.folders` name files below the output folder, so they need no change. The format does not change, so older
+versions read the lists as before. A file that is not in this folder, or that a link puts outside of it, then
+counts as missing. It is saved again. A state file kept outside of the output folder is not rewritten.
 
 ## What each record holds
 
 <!-- Code: `Record`, `HostedRecord`, `State::serialize` (resume.rs); `store` (resume.rs); the save path in `export_with_free_space` (lib.rs) -->
 
-The file is a JSON array, pretty printed, with one object per saved Part Studio or assembly:
+The file is a JSON array, pretty printed, with one object per saved Part Studio, assembly, drawing, Feature Studio, Variable Studio, or uploaded file:
 
 ```json
 [
@@ -45,13 +70,15 @@ The file is a JSON array, pretty printed, with one object per saved Part Studio 
 
 - `document`, `element`, and `microversion` identify the tab at the version that was saved. A tab saved again after it changes gets a new record.
 - `host` names the Onshape address. It is left out for `cad.onshape.com`, and a record without it is read as `cad.onshape.com`.
-- `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file.
+- `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file, and a drawing record at its PDF.
+- `uploaded` is `true` for a file tab saved as it is, and left out otherwise. Such a file may be empty. It is never read as a bundle, STEP file, or drawing PDF, and it keeps its name when the tab is renamed in Onshape. The `.fs` file of a Feature Studio and the `.variables.json` file of a Variable Studio have it too, so that every version of the app checks only that they are there with their size.
+- `workspace` is the id of the workspace the file is named after, when that is not the default one of its document. It is left out for every other record. A record without it, also one of an older version, is read as one of the default workspace or of a link.
 - `file_size` is the size in bytes when the file was saved. It may be missing.
 - Paths are stored as the run was given them. A relative `--out` gives relative paths, which then depend on the folder you run from.
 
 Reading it back:
 
-- A record is kept only if its file exists, is not empty, and matches `file_size`. A bundle must also have a complete end-of-archive tail. A missing file prints one notice ("A saved file is missing; it will be exported again."). A size mismatch or empty file drops the record without a notice.
+- A record is kept only if its file exists, is not empty (an uploaded file may be), and matches `file_size`. A bundle must also have a complete end-of-archive tail. A missing file prints one notice ("A saved file is missing; it will be exported again."). A size mismatch or empty file drops the record without a notice.
 - An empty, cut-off, or damaged file keeps every complete record before the damage and prints one notice. Saved files are kept; some may be saved again under a new name.
 - A file that cannot be read at all (not "missing") stops the run and is left untouched.
 - Unknown fields are ignored.
@@ -62,7 +89,7 @@ The file is rewritten whole by writing a temporary file and renaming it over the
 
 <!-- Code: `rename_saved`, `finish_rename`, `Rename`, `journal`, `load` (resume.rs); the call in `export_with_free_space` (lib.rs) -->
 
-When a tab is already saved but its document or tab was renamed in Onshape, the next run renames the saved files instead of downloading again. That run reports the item as renamed. Only a saved bundle is renamed, with its STEP file beside it. A name that differs only by a collision suffix such as ` (2)` is left alone. A clash with an existing file is an error for that item and is retried next run.
+When a tab is already saved but its document or tab was renamed in Onshape, the next run renames the saved files instead of downloading again. That run reports the item as renamed. Only a saved bundle is renamed, with its STEP file beside it. A name that differs only by a collision suffix such as ` (2)` is left alone. A file is renamed only for the workspace it is named after: another workspace at the same revision leaves its name alone. A clash with an existing file is an error for that item and is retried next run.
 
 The steps:
 
@@ -92,11 +119,15 @@ Only while no export is running.
 | Item | Safe? | What happens |
 | --- | --- | --- |
 | `<state>.lock` | Yes | It is created again. |
+| `<state>.names` and `index.html` | Yes | The next export writes them again. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
-| The state file | Yes, but costly | Bundles in the output folder are found again from the manifest inside each (`recover`), so they are skipped. Assemblies have no such manifest and are exported again. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
+| The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, studios, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
+| `<state>.pending` | Better not | It exists only after an export was cut off. Without it, a saved file that is not yet noted is saved again under a numbered name. |
 | `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
-| `.onshape-bundle` and `.step` files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
+| `parts.csv` and `.bom.csv` | Yes | The next run writes them again from `<state>.parts`, without a request. |
+| `.assembly.json` | Yes | It is asked for again by the next run, without another STEP export. |
+| `.onshape-bundle`, `.step`, `.pdf`, `.fs`, `.variables.json`, and uploaded files | No, unless you want them exported again | The record is dropped on the next run with a notice, and the item is downloaded again. |
 | The output folder itself | No | See below. |
 
 Do not edit the state file by hand. A changed `path` or `file_size` makes the record fail the checks above and be dropped.
@@ -111,7 +142,14 @@ To move a folder with its history:
 2. Move the whole output folder, including the state file if it sits inside it.
 3. Next run, give the new location to `--out` (and `--state`).
 
-Stored paths still point at the old location, so every record fails the file check and is dropped (with the "saved file is missing" notice). The bundles are then recovered from their manifests, so they are not downloaded again. Assembly STEP files are not recovered and are exported again. Moving back to the old location before the next run keeps every record.
+When the state file is in the output folder, the run rewrites the paths in the lists to the new location first,
+so nothing is fetched again: see "A folder that was moved or copied" above.
+
+A state file kept outside of the output folder is not rewritten. Its paths still point at the old location, so every
+record fails the file check and is dropped (with the "saved file is missing" notice). The paths in `<state>.folders`
+are relative, so the document folders are found. The bundles are then recovered from their manifests, so they are not
+downloaded again. Assembly STEP files, drawing PDFs, studios, and uploaded files are not recovered: they are exported
+again. Moving back to the old location before the next run keeps every record.
 
 When `--out` is on another disk than the state file:
 

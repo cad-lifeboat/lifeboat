@@ -110,8 +110,7 @@ button.link { background: none; border: 0; padding: 0; color: var(--navy); text-
 .progress { display: flex; align-items: center; gap: 12px; margin: 8px 0 12px; }
 .bar { flex: 1; height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
 .fill { height: 100%; width: 0; background: var(--navy); transition: width .2s; }
-.bar.indeterminate .fill { width: 30%; animation: slide 1.2s infinite ease-in-out; }
-@keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+.bar[hidden] + .progress-text { text-align: left; }
 .progress-text { color: var(--muted); min-width: 9em; text-align: right; font-variant-numeric: tabular-nums; }
 .progress-text:empty { display: none; }
 
@@ -139,6 +138,31 @@ input[type=text], textarea {
 textarea { resize: vertical; }
 .hint { display: block; color: var(--muted); font-size: 13px; margin-top: 4px; }
 .check { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+.more { margin-bottom: 12px; }
+.more > summary { cursor: pointer; margin-bottom: 12px; }
+.more .changed { color: var(--muted); font-size: 13px; }
+.more[open] .changed { display: none; }
+.group .hint { margin-bottom: 12px; }
+.group > .hint:last-child, .group > .why:last-child { margin-bottom: 0; }
+.group .check:has(+ .hint) { margin-bottom: 0; }
+.group .field:has(+ .hint) { margin-bottom: 0; }
+.group .field > .hint { margin-bottom: 0; }
+.pair input[type=text] { flex: 1 1 0; min-width: 0; }
+/* A checkbox or a name with its menu beside it. */
+.pair { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.pair > * { flex: 0 0 auto; }
+.pair .check { margin: 0; }
+.pair select { flex: 0 1 auto; min-width: 0; text-overflow: ellipsis; }
+.pair + .check { margin-top: 12px; }
+/* One line says what an option does; "more" opens the rest. */
+.why { margin: 4px 0 12px; font-size: 13px; }
+.group .check:has(+ .why) { margin-bottom: 0; }
+.why summary { display: block; cursor: pointer; list-style: none; }
+.why summary::-webkit-details-marker { display: none; }
+.why .hint { display: inline; }
+.why summary::after { content: 'more'; margin-left: 4px; color: var(--navy); font-size: 13px; text-decoration: underline; }
+.why[open] summary::after { content: 'less'; }
+.why > p.hint { display: block; margin: 2px 0 0; }
 
 .paused { background: var(--warn-bg); color: var(--warn); padding: 10px 12px; border-radius: 8px; margin-bottom: 8px; font-weight: 550; }
 .step-text { color: var(--muted); margin: 0 0 8px; min-height: 1.5em; }
@@ -146,6 +170,7 @@ textarea { resize: vertical; }
 .saved li { padding: 2px 0; overflow-wrap: anywhere; }
 .saved li::before { content: "✓\a0"; color: var(--ok); }
 .saved li.skip::before { content: "–\a0"; color: var(--muted); }
+.saved.failed li::before { content: "✗\a0"; color: var(--accent); }
 
 /* Let enlarged text and narrow windows grow vertically. */
 .folder-row { flex-wrap: wrap; }
@@ -164,10 +189,13 @@ textarea { resize: vertical; }
 
 .step-text.error { color: var(--accent); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* Headings get the focus only by the program, for screen readers. The keyboard cannot reach them. */
+h1:focus-visible, h2:focus-visible, h3:focus-visible { outline: none; }
 
 /* Control boundaries remain visible in both themes. */
 .actions button, .folder-row button, input[type=text], textarea, select { border-color: var(--control-border); }
-select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 4px; font: inherit; }
+select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 8px; font: inherit; padding: 8px 34px 8px 10px; appearance: none; -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-size: 6px 6px; background-position: right 17px center, right 11px center; background-repeat: no-repeat; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 input[type=checkbox] { accent-color: var(--navy); }
 @media (prefers-reduced-motion: reduce) {
@@ -181,3 +209,227 @@ input[type=checkbox] { accent-color: var(--navy); }
 button { max-width: 100%; overflow-wrap: anywhere; }
 .folder-row button { white-space: normal; }
 @media (max-width: 600px) { .cards { grid-template-columns: minmax(0, 1fr); } }
+
+/* The page of a running export: everything in one view, in columns that scroll inside themselves.
+   Narrow or low windows, and enlarged text, get fewer columns and scroll as a page. */
+.run-page { max-width: none; padding: 14px 24px 12px; }
+.run-page :is(#onshape, #fusion) > .fine, .run-page #c-panel { display: none; }
+.run-page .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
+.run-page .screen-head h2 { margin: 0; font-size: 18px; }
+:is(#o-view, #f-view) { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "now" "middle" "right" "left" "foot"; }
+:is(#o-view, #f-view, #o-form) .panel { margin: 0; padding: 14px 16px; }
+:is(#o-view, #f-view, #o-form) h3 { font-size: 15px; }
+.r-now { grid-area: now; }
+.r-middle { grid-area: middle; }
+.r-right { grid-area: right; }
+.r-left { grid-area: left; }
+.r-foot { grid-area: foot; }
+.r-middle, .r-right { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; }
+
+.r-now { display: grid; gap: 14px 24px; border-radius: 14px; padding: 16px 20px; background: var(--info-bg); border-left: 8px solid var(--navy); overflow-wrap: anywhere; }
+.r-now > div { min-width: 0; }
+.r-now p { margin: 0; }
+:is(#o-view, #f-view) .r-now h3, .r-now.o-band h3 { font-size: 27px; line-height: 1.15; letter-spacing: -0.01em; margin: 0 0 6px; color: var(--navy); }
+.r-now.is-waiting, .r-now.is-paused, .r-now.is-stopped, .r-now.some-failed, .r-now.is-sign_in { background: var(--warn-bg); border-color: var(--warn); }
+.r-now.is-sign_in { box-shadow: 0 0 0 2px var(--warn); }
+.r-now.is-finished:not(.some-failed) { background: var(--ok-bg); border-color: var(--ok); }
+:is(#o-view, #f-view) .is-waiting h3, :is(#o-view, #f-view) .is-paused h3, :is(#o-view, #f-view) .is-stopped h3, :is(#o-view, #f-view) .some-failed h3, :is(#o-view, #f-view) .is-sign_in h3 { color: var(--warn); }
+:is(#o-view, #f-view) .is-finished:not(.some-failed) h3 { color: var(--ok); }
+/* Nothing goes on until the person has signed in: this must not be missed. */
+.r-now.is-sign_in { background: var(--warn); }
+.r-now.is-sign_in, .r-now.is-sign_in :is(p, .label, .hint), :is(#o-view, #f-view) .r-now.is-sign_in h3 { color: var(--warn-bg); }
+:is(#o-view, #f-view) .r-now.is-sign_in h3 { font-size: 36px; }
+.is-sign_in .r-say p { font-size: 18px; }
+.is-sign_in .r-buttons button.calm { min-height: 54px; padding: 12px 24px; font-size: 19px; background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bg); }
+.r-now.is-sign_in :focus-visible { outline-color: var(--warn-bg); }
+.r-plan-dates { margin: 0 0 8px; font-size: 15px; }
+.r-still { margin: 0 0 6px; font-size: 14px; font-weight: 550; }
+.r-live { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
+.r-live .label { display: block; font-size: 13px; font-weight: 550; }
+.r-right-now { text-wrap: balance; font-size: 18px; font-weight: 650; line-height: 1.35; }
+.r-next { font-size: 18px; font-weight: 650; line-height: 1.35; }
+.r-folder { font-size: 17px; }
+.r-last { color: var(--muted); }
+/* In a wait the next try is what counts; since when comes below it. */
+.is-waiting .r-next { order: -1; }
+.is-waiting .r-right-now { font-size: 15px; font-weight: 400; }
+.is-waiting .r-right-now .label { display: none; }
+.r-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.r-buttons button { min-height: 42px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
+.r-buttons button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.r-buttons button.calm { background: var(--navy); color: var(--panel); border-color: var(--navy); font-weight: 600; padding: 8px 16px; }
+.r-controls .hint { margin: 0; line-height: 1.4; }
+
+.r-place { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 16px; color: var(--muted); font-size: 13px; }
+.r-document { font-size: 21px; font-weight: 650; line-height: 1.3; margin: 0; }
+.r-empty { color: var(--muted); margin: 0; }
+.r-list { list-style: none; margin: 0; padding: 0; }
+.r-list li { display: flex; gap: 8px; margin: 0; padding: 3px 0; max-height: none; overflow: visible; font-size: 15px; }
+.r-list li::before { content: none !important; }
+.r-list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.r-list .what span { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+.r-list .mark { width: 1.2em; flex-shrink: 0; text-align: center; color: var(--muted); }
+.r-list .when { color: var(--muted); font-size: 13px; line-height: 23px; }
+.r-list .done .mark, .r-list .saved .mark { color: var(--ok); }
+.r-list .now { font-weight: 650; }
+.r-list .begun .mark, .r-list .now .mark, .r-list .now .when { color: var(--navy); }
+.r-list .later .what { color: var(--muted); }
+.r-list .shape .mark { color: var(--navy); font-size: 1.35em; line-height: 1; width: .9em; }
+.r-list .failed .mark, .r-list .failed .when { color: var(--accent); }
+.r-tabs { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 0 20px; margin-top: 6px; max-height: 118px; overflow: hidden auto; }
+.r-all { display: flex; flex-direction: column; min-height: 0; }
+.r-all-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+:is(#o-view, #f-view) .r-all-head h3 { margin: 0; }
+.r-all .progress { margin: 6px 0; }
+.r-all .progress-text { min-width: 0; }
+.r-all.two .progress-text { width: 104px; flex-shrink: 0; }
+.r-filter { display: flex; flex-wrap: wrap; gap: 6px; }
+.r-filter button, .r-follow { padding: 3px 11px; border-radius: 14px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); font-size: 13px; cursor: pointer; }
+.r-filter button[aria-pressed=true] { background: var(--navy); border-color: var(--navy); color: var(--panel); font-weight: 600; }
+.r-follow { align-self: center; margin-top: 8px; }
+:is(#r-list, #fv-failures) { position: relative; max-height: 340px; overflow: auto; }
+:is(#r-list, #fv-failures) li { padding: 3px 8px 3px 2px; border-radius: 6px; }
+:is(#r-list, #fv-failures) .now { background: var(--info-bg); }
+:is(#r-history, #fv-history) { max-height: 260px; overflow: auto; padding-right: 6px; }
+.r-limits ul { list-style: none; margin: 0; padding: 0; }
+.r-limits li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; padding: 3px 0; font-size: 14px; }
+.r-limits .much { color: var(--muted); font-variant-numeric: tabular-nums; }
+.r-limits .empty .much { color: var(--warn); font-weight: 600; }
+.r-limits .meter { flex: 0 0 100%; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.r-limits .meter span { display: block; height: 100%; background: var(--navy); }
+.r-limits .back { flex: 0 0 100%; color: var(--muted); font-size: 13px; }
+.r-counts { display: grid; gap: 8px 12px; margin: 0; }
+#r-counts-title { margin-top: 9px !important; padding-top: 9px; border-top: 1px solid var(--line); }
+:is(#o-view, #f-view) .r-left h3 { margin-bottom: 4px; }
+.r-left .r-list li { padding: 1px 0; }
+.r-counts > div { min-width: 0; }
+.r-counts > div[hidden] { display: none; }
+.r-counts dt { color: var(--muted); font-size: 13px; line-height: 1.3; }
+.r-counts .r-own-time { font-size: 14px; font-weight: 400; }
+.r-counts dd:not(.r-own-time) { font-size: 22px; font-weight: 650; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.r-counts dd { margin: 0; }
+.r-counts .bad dd { color: var(--accent); }
+.r-time { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
+.r-time .label { display: block; font-size: 13px; }
+.r-foot { position: relative; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; }
+.r-speed { margin-left: auto; }
+.r-leave { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+#r-leave-line { font-weight: 550; }
+.r-pop summary { cursor: pointer; color: var(--navy); text-decoration: underline; list-style: none; }
+.r-pop summary::-webkit-details-marker { display: none; }
+.r-pop[open] > :not(summary) { margin: 8px 0 0; padding: 14px 18px; background: var(--panel); border: 1px solid var(--control-border); border-radius: 12px; }
+.r-pop ul { padding-left: 32px !important; }
+.r-pop li { margin: 5px 0; }
+
+/* A column that goes on below its edge shows a scroll bar all the time, also where the system hides them. */
+:is(.r-left, .r-middle, .r-right, .r-tabs, #r-list, #r-history, #fv-failures, #fv-history)::-webkit-scrollbar { width: 9px; height: 9px; }
+:is(.r-left, .r-middle, .r-right, .r-tabs, #r-list, #r-history, #fv-failures, #fv-history)::-webkit-scrollbar-thumb { background: var(--control-border); border-radius: 5px; }
+
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media (min-width: 640px) {
+  :is(#o-view, #f-view) { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); grid-template-areas: "now now" "middle right" "middle left" "foot foot"; grid-template-rows: auto auto 1fr auto; }
+  .r-now { grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); }
+  .r-controls { grid-column: 1 / -1; }
+  .r-pop[open] > :not(summary) { position: absolute; z-index: 1; bottom: 100%; max-width: min(560px, 100%); box-shadow: 0 6px 24px rgb(0 0 0 / .25); }
+  .r-leave .r-pop > ul { left: 0; }
+  .r-speed > div { right: 0; }
+}
+@media (min-width: 960px) {
+  :is(#o-view, #f-view) { grid-template-columns: 248px minmax(0, 1fr) 320px; grid-template-areas: "now now now" "left middle right" "foot foot foot"; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .r-now { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 300px; min-height: 138px; }
+  .r-controls { grid-column: auto; }
+  /* The mark shows it; the word stays for screen readers. */
+  .r-left .when { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .r-left { position: relative; }
+}
+@media (min-width: 960px) and (min-height: 620px) {
+  .run-page { height: 100vh; display: flex; flex-direction: column; }
+  .run-page :is(#onshape, #fusion) { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .run-page :is(#o-view, #f-view) { flex: 1; min-height: 0; }
+  .r-left, .r-middle, .r-right { overflow: auto; }
+  .r-all, .r-happened { flex: 1 1 0; min-height: 150px; }
+  .r-happened { display: flex; flex-direction: column; }
+  .r-where, .r-limits { flex-shrink: 0; }
+  :is(#r-list, #fv-failures), :is(#r-history, #fv-history) { flex: 1 1 0; min-height: 0; max-height: none; }
+}
+
+/* "Choose documents": a list that stays fast with thousands of rows. */
+.check-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+.check-row .check { margin: 0; }
+.check-row button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
+#o-docs h3:focus { outline: none; }
+#o-docs .field { display: block; }
+#o-docs input[type=search] { width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }
+#o-docs .actions { margin: 10px 0; }
+#o-docs-list { list-style: none; margin: 0; padding: 0 8px 0 0; max-height: 45vh; overflow: auto; }
+#o-docs-list li { content-visibility: auto; contain-intrinsic-size: auto 32px; }
+#o-docs-list label { display: flex; gap: 8px; align-items: baseline; padding: 4px 2px; }
+#o-docs-list .name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#o-docs-list .note-saved { color: var(--muted); font-size: 13px; }
+
+/* The Fusion export's page: the same view, with what Fusion reports. */
+.fv-count { font-size: 27px; font-weight: 650; line-height: 1.2; margin: 0; font-variant-numeric: tabular-nums; }
+#f-view .r-all { overflow: auto; }
+#f-view .r-all > * { flex-shrink: 0; }
+#f-view .r-all > p { margin: 0 0 8px; }
+#f-view .r-all h3 { margin: 10px 0 4px; }
+#f-view .r-all h3:first-child { margin-top: 0; }
+#fv-counts { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); }
+#f-view #fv-failures { min-height: 90px; }
+
+/* The start page of Onshape: the band and the grid of a running export. The band with Start stays in sight.
+   The classes come from layoutPage() and options.js, so that older browser engines lay it out too. */
+.o-band { position: sticky; top: 0; z-index: 2; margin-bottom: 14px; }
+.o-band .message { white-space: pre-line; }
+.o-band .message:not(:empty) { margin-bottom: 8px; }
+.o-grid, .start-page #o-form { display: contents; }
+#page:not(.options-open) .o-card { display: none; }
+.o-first .more { margin: 0; }
+.o-first .more:not([open]) > summary { margin: 0; }
+.start-page { max-width: none; padding: 14px 24px 12px; }
+.start-page #onshape .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
+.start-page #onshape .screen-head h2 { margin: 0; font-size: 18px; }
+.start-page .o-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-bottom: 14px; }
+.start-page .o-grid > *, .start-page #o-form > * { grid-column: 1 / -1; margin: 0; }
+.start-page #onshape .fine { margin: 0; }
+.start-page #c-panel { padding: 14px 16px; }
+.start-page #c-panel h3 { font-size: 15px; }
+.start-page #c-panel .actions { margin-bottom: 0; }
+.start-page #c-panel .message:empty { display: none; }
+/* What gets the focus must not be under the band. */
+.start-page .o-grid button, .start-page .o-grid input, .start-page .o-grid select, .start-page .o-grid textarea, .start-page .o-grid summary { scroll-margin-top: 170px; }
+@media (min-width: 640px) {
+  .start-page .o-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: auto 1fr; }
+  .start-page.options-open #o-form > .o-first { grid-column: 1; grid-row: span 2; }
+  .start-page.options-open #o-form > .o-card { grid-column: 2; }
+}
+@media (min-width: 960px) {
+  .start-page .o-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .start-page #o-form > .o-first { grid-column: span 2; }
+  .start-page .o-grid > #c-panel { grid-column: 3; }
+  .start-page.options-open #o-form > #o-files-card { grid-column: 2; grid-row: span 2; }
+  .start-page.options-open #o-form > #o-pace-card { grid-column: 3; }
+}
+/* On a smaller window the band keeps only what matters. */
+.o-narrow { display: none; }
+@media (max-width: 959px) {
+  .o-band .hint { display: none; }
+  .o-first .o-narrow { display: block; margin: 12px 0 0; }
+}
+@media (min-width: 640px) and (max-width: 959px) {
+  .o-band { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; }
+  .o-band .r-controls { grid-column: auto; max-width: 180px; }
+}
+@media (max-width: 639px) {
+  .o-band { gap: 8px; padding: 12px 16px; }
+  #o-band-what { display: none; }
+}
+/* While the options scroll by, only the title and Start stay (shrinkBand in options.js). */
+@media (max-width: 959px), (max-height: 860px) {
+  .o-band.scrolled { grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px; min-height: 0; padding: 8px 16px; }
+  .o-band.scrolled #o-band-title { font-size: 18px; margin: 0; }
+  .o-band.scrolled #o-band-what, .o-band.scrolled .r-live, .o-band.scrolled .hint { display: none; }
+  .o-band.scrolled .r-controls { grid-column: auto; max-width: 220px; }
+  .o-band.scrolled .r-buttons { margin: 0; }
+}

@@ -105,6 +105,9 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
     downloads.delete(request_id);
     throw error;
   }
+  // The announced size counts only when the body arrives as sent: not decompressed, and from Onshape itself.
+  const announced = r.headers.get("Content-Length");
+  const length = r.type === "basic" && !r.headers.get("Content-Encoding") && /^\d+$/.test(announced ?? "") ? Number(announced) : null;
   if (r.body) {
     const reader = r.body.getReader();
     let lastByte = performance.now();
@@ -118,7 +121,7 @@ const FETCH_JS: &str = r#"async ({method, path, body, binary, request_id}) => {
       }
     };
     downloads.set(request_id, {controller, reader, read, pending: null, offset: 0});
-    return {status: r.status, stream: request_id, remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
+    return {status: r.status, stream: request_id, length, remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
   }
   downloads.delete(request_id);
   return {status: r.status, text: "", remaining: r.headers.get("X-Rate-Limit-Remaining"), retry_after: r.headers.get("Retry-After")};
@@ -203,6 +206,31 @@ fn decode_chunk(encoded: &str) -> Result<Vec<u8>, String> {
         return Err("Download chunk is too large.".into());
     }
     Ok(out)
+}
+
+/// Counts what is written, to compare it with the size Onshape announced.
+struct Counted<'a> {
+    inner: &'a mut dyn Write,
+    written: u64,
+}
+impl Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(bytes)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn check_length(written: u64, announced: Option<u64>) -> Result<(), String> {
+    match announced {
+        Some(size) if size != written => Err(format!(
+            "Onshape sent {written} of {size} bytes, so the file was not saved. Try again later."
+        )),
+        _ => Ok(()),
+    }
 }
 
 pub(crate) fn read_download(
@@ -379,9 +407,25 @@ struct CleanupState {
 }
 
 impl BrowserCleanup {
-    /// Permanently prevent further launches and stop only the browser this export started.
+    /// Close the browser this app started, if it is open. A later export may start it again.
+    pub fn close(&self) {
+        let process = self.state.lock().unwrap().process.take();
+        if let Some((profile, pid)) = process {
+            Self::end(&profile, pid);
+        }
+    }
+
+    /// Permanently prevent further launches and stop only the browser this app started.
     pub fn stop(&self) {
-        self.stop_with(|profile, pid| {
+        self.stop_with(Self::end);
+    }
+
+    /// Ask the browser to quit, so that it saves the sign-in; force it only when it does not.
+    fn end(profile: &Path, pid: Option<u32>) {
+        if quit_gently(profile, Duration::from_secs(4)) {
+            return;
+        }
+        {
             let pid = pid.or_else(|| main_pid(profile));
             if let Some(pid) = pid {
                 #[cfg(windows)]
@@ -394,7 +438,7 @@ impl BrowserCleanup {
                 #[cfg(not(windows))]
                 signal(pid, "-KILL");
             }
-        });
+        }
     }
 
     fn stop_with(&self, stop: impl FnOnce(&Path, Option<u32>)) {
@@ -411,6 +455,86 @@ pub(crate) struct Browser {
     process: Process,
     port: u16,
     cleanup: Option<Arc<BrowserCleanup>>,
+    /// Stay open when this export ends. The app closes it when it quits.
+    keep: bool,
+}
+
+/// Bring the open browser window of this profile to the front. False when there is none.
+pub fn show_browser(profile: &Path) -> bool {
+    let Probe::Ours(port) = probe_port_timeout(profile, Duration::from_secs(2)) else {
+        return false;
+    };
+    let list: Value = http(port, "GET", "/json/list")
+        .ok()
+        .and_then(|body| serde_json::from_str(&body).ok())
+        .unwrap_or_default();
+    let Some(id) = list
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|page| page["type"] == "page")
+        .and_then(|page| page["id"].as_str())
+    else {
+        return false;
+    };
+    // The browser puts the tab in front of its window; macOS also has to put the app in front.
+    let shown = http(port, "GET", &format!("/json/activate/{id}")).is_ok();
+    #[cfg(target_os = "macos")]
+    if let Some(pid) = main_pid(profile) {
+        // Needs no permission, unlike asking System Events.
+        let script = format!(
+            "ObjC.import('AppKit'); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).activateWithOptions(2)"
+        );
+        let _ = helper_output(Command::new("/usr/bin/osascript").args([
+            "-l",
+            "JavaScript",
+            "-e",
+            &script,
+        ]));
+    }
+    shown
+}
+
+/// Ask the browser of this profile to quit over its control port. True when it is gone.
+fn quit_gently(profile: &Path, limit: Duration) -> bool {
+    let Ok(text) = std::fs::read_to_string(profile.join("DevToolsActivePort")) else {
+        return false;
+    };
+    let mut lines = text.lines().map(str::trim);
+    let (Some(port), Some(endpoint)) = (lines.next().and_then(|p| p.parse().ok()), lines.next())
+    else {
+        return false;
+    };
+    if !matches!(
+        probe_port_timeout(profile, Duration::from_secs(1)),
+        Probe::Ours(_)
+    ) {
+        return false;
+    }
+    let started = Instant::now();
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let Ok(socket) = TcpStream::connect_timeout(&address, Duration::from_secs(1)) else {
+        return false;
+    };
+    let _ = socket.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = socket.set_write_timeout(Some(Duration::from_secs(1)));
+    let url = format!("ws://127.0.0.1:{port}{endpoint}");
+    let Ok((mut ws, _)) = tungstenite::client(url.as_str(), MaybeTlsStream::Plain(socket)) else {
+        return false;
+    };
+    let _ = ws.send(Message::text(
+        json!({"id": 1, "method": "Browser.close"}).to_string(),
+    ));
+    while started.elapsed() < limit {
+        // The port closes early in the shutdown; the process ends once the profile is saved.
+        if TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_err()
+            && (cfg!(windows) || main_pid(profile).is_none())
+        {
+            return true;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    false
 }
 
 /// How the browser was started, and so how it is stopped.
@@ -522,6 +646,9 @@ pub(crate) fn browser_args(
         // Stop ends the browser at once, which it counts as a crash; without this the next
         // export opens with a "Restore pages" bubble over the sign-in page.
         "--hide-crash-restore-bubble",
+        // Onshape's sign-in cookies have no end date. The browser drops such cookies when it
+        // quits, unless it is told to go on where it was.
+        "--restore-last-session",
         "--new-window",
         "about:blank",
     ] {
@@ -677,7 +804,7 @@ pub(crate) fn probe_port_timeout(profile: &Path, timeout: Duration) -> Probe {
 
 #[cfg(test)]
 pub(crate) fn launch(profile: &Path, headless: bool) -> Result<Browser, String> {
-    launch_tracked(profile, headless, None, None)
+    launch_tracked(profile, headless, None, None, false)
 }
 
 pub(crate) fn launch_tracked(
@@ -685,6 +812,7 @@ pub(crate) fn launch_tracked(
     headless: bool,
     cleanup: Option<Arc<BrowserCleanup>>,
     geometry: Option<WindowGeometry>,
+    stays: bool,
 ) -> Result<Browser, String> {
     if cleanup
         .as_ref()
@@ -697,6 +825,7 @@ pub(crate) fn launch_tracked(
             process: Process::Reused,
             port,
             cleanup: None,
+            keep: true,
         });
     }
     let exe = find_browser().ok_or_else(install_browser_message)?;
@@ -704,9 +833,11 @@ pub(crate) fn launch_tracked(
         profile,
         &exe,
         headless,
-        Duration::from_secs(30),
+        // The first start of a browser, or one right after the computer started, can take a while.
+        Duration::from_secs(120),
         cleanup,
         geometry,
+        stays,
     )
 }
 
@@ -730,7 +861,7 @@ pub(crate) fn launch_executable(
     headless: bool,
     timeout: Duration,
 ) -> Result<Browser, String> {
-    launch_executable_tracked(profile, exe, headless, timeout, None, None)
+    launch_executable_tracked(profile, exe, headless, timeout, None, None, false)
 }
 
 fn launch_executable_tracked(
@@ -740,6 +871,7 @@ fn launch_executable_tracked(
     timeout: Duration,
     cleanup: Option<Arc<BrowserCleanup>>,
     geometry: Option<WindowGeometry>,
+    stays: bool,
 ) -> Result<Browser, String> {
     prepare_profile(profile)?;
     // Serialize launch and emergency stop so a quit during startup cannot miss the process.
@@ -774,6 +906,13 @@ fn launch_executable_tracked(
             cmd.stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .args(&args);
+            // Ctrl-C in a terminal goes to the whole group, and would end a browser that is to stay.
+            #[cfg(unix)]
+            if stays {
+                std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+            }
+            #[cfg(not(unix))]
+            let _ = stays;
             Process::Child(
                 cmd.spawn()
                     .map_err(|e| format!("Could not start the browser. Try opening Chrome or Edge yourself to check that it works, then try again. ({}: {e})", exe.display()))?,
@@ -808,6 +947,7 @@ fn launch_executable_tracked(
                     process,
                     port,
                     cleanup,
+                    keep: false,
                 });
             }
         }
@@ -833,7 +973,12 @@ fn launch_executable_tracked(
             if let Some(cleanup) = &cleanup {
                 cleanup.state.lock().unwrap().process = None;
             }
-            return Err("The browser was not ready within 30 seconds. Close the browser window CAD Lifeboat opened, then try again.".into());
+            return Err(if cfg!(target_os = "macos") {
+                "The browser was not ready within 2 minutes. If your Mac asks whether to open it, click Open. Otherwise close the browser window CAD Lifeboat opened, then try again."
+            } else {
+                "The browser was not ready within 2 minutes. Close the browser window CAD Lifeboat opened, then try again."
+            }
+            .into());
         }
         thread::sleep(Duration::from_millis(200));
     }
@@ -933,12 +1078,7 @@ impl Tab {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|t| {
-                t["type"] == "page"
-                    && t["url"]
-                        .as_str()
-                        .is_some_and(|u| u == "about:blank" || super::parse_link(u).is_some())
-            })
+            .find(|t| t["type"] == "page" && t["url"].as_str().is_some_and(usable_page))
             .cloned();
         if target.is_none() {
             let made = http(port, "PUT", "/json/new?about:blank")?;
@@ -1091,6 +1231,9 @@ impl Tab {
 
 impl Drop for Browser {
     fn drop(&mut self) {
+        if self.keep {
+            return;
+        }
         self.process.stop();
         if let Some(cleanup) = &self.cleanup {
             cleanup.state.lock().unwrap().process = None;
@@ -1141,25 +1284,63 @@ impl Transport for Tab {
         self.request("https://cad.onshape.com", method, path, query, body, binary)
     }
 }
+/// Whether the browser has a page open. An answer that cannot be read counts as none.
+fn has_page(port: u16) -> bool {
+    let list = http(port, "GET", "/json/list").unwrap_or_default();
+    serde_json::from_str::<Value>(&list)
+        .ok()
+        .and_then(|list| Some(list.as_array()?.iter().any(|t| t["type"] == "page")))
+        .unwrap_or(false)
+}
 /// The browser and its Onshape tab, which can both be opened again with the same profile.
 pub(crate) struct Session<'a> {
     // Dropped in this order: the connection first, then the browser.
     tab: Tab,
     browser: Option<Browser>,
     opts: &'a Options,
+    /// This run started the browser, so its other pages are old ones it opened again.
+    started: bool,
 }
 impl<'a> Session<'a> {
     pub(crate) fn open(opts: &'a Options) -> Result<Self, String> {
-        let browser = launch_tracked(
+        let mut browser = launch_tracked(
             &opts.profile_dir,
             opts.headless,
             opts.browser_cleanup.clone(),
             opts.window_geometry,
+            opts.keep_browser_open,
         )?;
+        let started = !matches!(browser.process, Process::Reused);
+        if opts.keep_browser_open {
+            browser.keep = true;
+            // Open since before the app started, or since an earlier export: ours to close too.
+            if let Some(cleanup) = &opts.browser_cleanup {
+                let mut state = cleanup.state.lock().unwrap();
+                if state.process.is_none() {
+                    state.process = Some((opts.profile_dir.clone(), None));
+                }
+            }
+        }
+        if started {
+            // It can be asked before its window is there, above all when it opens old pages again.
+            let since = Instant::now();
+            while !has_page(browser.port) && since.elapsed() < Duration::from_secs(30) {
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+        // On a Mac, a browser goes on running after its last window was closed.
+        if !has_page(browser.port) {
+            let _ = http(browser.port, "PUT", "/json/new?about:blank");
+        }
+        let tab = browser.tab()?;
+        if started {
+            tab.close_other_pages();
+        }
         Ok(Self {
-            tab: browser.tab()?,
+            tab,
             browser: Some(browser),
             opts,
+            started,
         })
     }
 }
@@ -1169,10 +1350,25 @@ impl Transport for Session<'_> {
     }
     fn restart(&mut self) -> Result<(), String> {
         let cancel = self.tab.cancel.clone();
-        // The old one must be gone first: two cannot share a profile.
-        drop(self.browser.take());
-        // A browser this run did not start stays open, and may have no window left.
-        if let Some(port) = existing_port(&self.opts.profile_dir) {
+        let mut old = self.browser.take();
+        // A browser that stays open, or that this run did not start, may only have no window left.
+        let reusable = old.as_ref().is_some_and(|b| b.keep);
+        let port = reusable
+            .then(|| existing_port(&self.opts.profile_dir))
+            .flatten();
+        if port.is_none() {
+            // It must be gone first: two cannot share a profile.
+            if let Some(browser) = old.as_mut() {
+                browser.keep = matches!(browser.process, Process::Reused);
+            }
+            if let Some(cleanup) = &self.opts.browser_cleanup {
+                if self.opts.keep_browser_open {
+                    cleanup.close();
+                }
+            }
+        }
+        drop(old);
+        if let Some(port) = port.or_else(|| existing_port(&self.opts.profile_dir)) {
             let _ = http(port, "PUT", "/json/new?about:blank");
         }
         *self = Self::open(self.opts)?;
@@ -1183,6 +1379,11 @@ impl Transport for Session<'_> {
         self.tab.set_cancel(cancel);
     }
     fn navigate(&mut self, origin: &str) -> Result<(), String> {
+        // On a slow computer the old pages come a moment later. Only before the first page is
+        // loaded: later, another page can be the person's sign-in.
+        if self.started {
+            self.tab.close_other_pages();
+        }
         self.tab.navigate(origin)
     }
     fn download_origin(
@@ -1216,7 +1417,40 @@ impl Transport for Session<'_> {
         Transport::call(&mut self.tab, method, path, query, body, binary)
     }
 }
+/// Whether an export can use a page that is open: an empty one, a document, or where an earlier
+/// export left its own page, which is Onshape's list of documents or its sign-in. Without the last
+/// two, every export in a browser that stays open would leave one more page behind.
+fn usable_page(url: &str) -> bool {
+    if url == "about:blank" || super::parse_link(url).is_some() {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let address = rest.split(['?', '#']).next().unwrap_or_default();
+    let (host, path) = address.split_once('/').unwrap_or((address, ""));
+    super::valid_host(host).is_some() && matches!(path, "" | "documents" | "signin")
+}
+
 impl Tab {
+    /// A browser that goes on where it was also opens its old pages, and each would load Onshape
+    /// again. Only this export's own page is needed.
+    fn close_other_pages(&self) {
+        let own = self.activate_after_navigation.as_deref();
+        let Ok(body) = http(self.port, "GET", "/json/list") else {
+            return;
+        };
+        let list: Value = serde_json::from_str(&body).unwrap_or_default();
+        for page in list.as_array().into_iter().flatten() {
+            if let Some(id) = page["id"]
+                .as_str()
+                .filter(|id| page["type"] == "page" && own.is_some_and(|own| own != *id))
+            {
+                let _ = http(self.port, "GET", &format!("/json/close/{id}"));
+            }
+        }
+    }
+
     /// Asks only the browser on this computer. A slow or odd answer counts as open.
     pub(crate) fn window_open(&self) -> bool {
         match http_timeout(self.port, "GET", "/json/list", Duration::from_secs(5)) {
@@ -1316,7 +1550,8 @@ impl Tab {
         } else {
             format!("{origin}/api/v10{path}?{query}")
         };
-        let request_id = self.next.to_string();
+        // The page keeps downloads by this name: two programs must never use the same one.
+        let request_id = format!("{}-{}", std::process::id(), self.next);
         let args = json!({"method":method,"path":full,"body":body,"binary":binary,"request_id":request_id});
         let result = self.eval(&format!("({FETCH_JS})({args})"));
         if result.is_err() {
@@ -1364,6 +1599,10 @@ impl Tab {
             let mut bytes = Vec::new();
             let streaming = output.is_some();
             let output = output.unwrap_or(&mut bytes);
+            let mut counted = Counted {
+                inner: output,
+                written: 0,
+            };
             read_download(
                 id,
                 &mut |expression, cleanup| {
@@ -1374,9 +1613,11 @@ impl Tab {
                     }
                     self.eval(expression)
                 },
-                output,
+                &mut counted,
             )?;
+            let written = counted.written;
             if streaming {
+                check_length(written, r["length"].as_u64())?;
                 return Ok(Response {
                     status: r["status"].as_u64().unwrap_or(0) as u16,
                     text: String::new(),
@@ -1437,7 +1678,8 @@ mod launch_tests {
             true,
             Duration::from_secs(2),
             Some(cleanup.clone()),
-            None
+            None,
+            false
         )
         .is_err());
         assert!(cleanup.state.lock().unwrap().process.is_none());
@@ -1486,6 +1728,96 @@ mod launch_tests {
         works(&mut second);
     }
 
+    /// The browser stays open after an export, and a sign-in cookie without an end date is still
+    /// there after the app has closed the browser and a later export has started it again.
+    #[test]
+    #[ignore = "starts the installed browser"]
+    fn real_browser_stays_open_and_keeps_the_sign_in() {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let page = format!("http://{}/", server.local_addr().unwrap());
+        thread::spawn(move || {
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut request = [0; 4096];
+                let _ = stream.read(&mut request);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        let root = crate::test_support::tmp_dir("keep-open");
+        let cleanup = Arc::new(BrowserCleanup::default());
+        let mut opts = Options::new(root.join("profile"), root.join("out"));
+        opts.headless = true;
+        opts.keep_browser_open = true;
+        opts.browser_cleanup = Some(cleanup.clone());
+        let visit = |session: &mut Session<'_>, script: &str| {
+            session.navigate(&page).unwrap();
+            let started = Instant::now();
+            loop {
+                let ready = session.tab.test_eval(
+                    "location.protocol === 'http:' && document.readyState === 'complete'",
+                );
+                if ready == Ok(Value::Bool(true)) {
+                    return session.tab.test_eval(script).unwrap();
+                }
+                assert!(started.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let mut first = Session::open(&opts).unwrap();
+        visit(&mut first, "document.cookie = 'on=1; path=/'");
+        let port = first.tab.port;
+        drop(first);
+        // Still the same browser.
+        let mut second = Session::open(&opts).unwrap();
+        assert_eq!(second.tab.port, port);
+        assert_eq!(visit(&mut second, "document.cookie"), "on=1");
+        drop(second);
+        cleanup.close();
+        assert!(existing_port(&opts.profile_dir).is_none());
+        let mut third = Session::open(&opts).unwrap();
+        // The old page can come late on a slow computer.
+        thread::sleep(Duration::from_secs(3));
+        assert_eq!(visit(&mut third, "document.cookie"), "on=1");
+        let pages: Value =
+            serde_json::from_str(&http(third.tab.port, "GET", "/json/list").unwrap()).unwrap();
+        let open = pages
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["type"] == "page");
+        assert_eq!(open.count(), 1);
+        drop(third);
+        cleanup.stop();
+        assert!(existing_port(&opts.profile_dir).is_none());
+    }
+
+    #[test]
+    fn a_page_that_an_earlier_export_left_is_used_again() {
+        for url in [
+            "about:blank",
+            "https://cad.onshape.com",
+            "https://cad.onshape.com/",
+            "https://cad.onshape.com/signin",
+            "https://cad.onshape.com/signin?redirect=x",
+            "https://cad.onshape.com/documents",
+            "https://acme.onshape.com/documents?resourceType=resourceuserowner&nodeId=0",
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567",
+        ] {
+            assert!(usable_page(url), "{url}");
+        }
+        for url in [
+            "chrome://newtab/",
+            "https://example.com/documents",
+            "https://cad.onshape.com.example.com/documents",
+            "http://cad.onshape.com/documents",
+            "https://cad.onshape.com/help/documents",
+            "https://cad.onshape.com/user/settings",
+        ] {
+            assert!(!usable_page(url), "{url}");
+        }
+    }
+
     #[test]
     fn closed_browser_control_port_offers_resume() {
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1513,6 +1845,7 @@ mod launch_tests {
             process: Process::Child(child),
             port: address.port(),
             cleanup: None,
+            keep: false,
         };
         let mut tab = Tab {
             port: address.port(),
@@ -1556,7 +1889,14 @@ mod launch_tests {
     fn quit_prevents_a_late_browser_launch() {
         let cleanup = Arc::new(BrowserCleanup::default());
         cleanup.stop();
-        assert!(launch_tracked(Path::new("unused-profile"), false, Some(cleanup), None).is_err());
+        assert!(launch_tracked(
+            Path::new("unused-profile"),
+            false,
+            Some(cleanup),
+            None,
+            false
+        )
+        .is_err());
     }
 
     #[test]
@@ -1879,6 +2219,23 @@ mod helper_tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn a_download_must_have_the_announced_length() {
+        let mut out = Vec::new();
+        let mut counted = Counted {
+            inner: &mut out,
+            written: 0,
+        };
+        counted.write_all(b"12345").unwrap();
+        assert_eq!(counted.written, 5);
+        assert!(check_length(5, Some(5)).is_ok());
+        assert!(check_length(0, Some(0)).is_ok());
+        assert!(check_length(5, None).is_ok());
+        let error = check_length(5, Some(9)).unwrap_err();
+        assert!(error.contains("5 of 9 bytes"), "{error}");
+        assert!(check_length(5, Some(4)).is_err());
     }
 
     #[test]

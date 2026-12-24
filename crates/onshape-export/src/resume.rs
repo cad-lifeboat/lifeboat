@@ -7,6 +7,13 @@ pub(crate) struct Record {
     pub path: PathBuf,
     #[serde(default)]
     pub step_path: Option<PathBuf>,
+    /// An uploaded file saved as it is: it may be empty, and its contents are never read as a
+    /// bundle or STEP file, whatever its name says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub uploaded: bool,
+    /// The id of the workspace the file is named after, when that is not the default one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -32,6 +39,107 @@ impl std::ops::DerefMut for HostedRecord {
         &mut self.record
     }
 }
+/// Assembly tabs that hold nothing, so there is no file to record: host, document, tab, and
+/// revision. Kept beside the progress file, which lists only files.
+#[derive(Default)]
+pub(crate) struct Empties {
+    path: Option<PathBuf>,
+    tabs: HashSet<[String; 4]>,
+}
+impl Empties {
+    /// A missing or damaged list is an empty one: those tabs are asked for again.
+    pub(crate) fn load(state_file: Option<&Path>) -> Self {
+        let path = state_file.map(|state_file| Beside::Empty.path(state_file));
+        let tabs = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { path, tabs }
+    }
+    pub(crate) fn contains(&self, host: &str, d: &str, e: &str, m: &str) -> bool {
+        self.tabs.contains(&[host, d, e, m].map(str::to_owned))
+    }
+    pub(crate) fn add(&mut self, host: &str, d: &str, e: &str, m: &str) -> Result<(), String> {
+        self.tabs.insert([host, d, e, m].map(str::to_owned));
+        store(self.path.as_deref(), &self.tabs)
+    }
+}
+
+/// The shape of a Part Studio that is saved before its history.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Shape {
+    pub host: String,
+    pub document: String,
+    pub element: String,
+    pub microversion: String,
+    /// None: the Part Studio has no parts, so there is no STEP file.
+    pub step: Option<StepFile>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct StepFile {
+    pub path: PathBuf,
+    pub size: u64,
+    pub crc32: u32,
+}
+/// Part Studios of which only the shape is saved so far. Kept beside the progress file and not in
+/// it: a tab in the progress file is complete, also for versions of the app without this list.
+#[derive(Default)]
+pub(crate) struct Shapes {
+    path: Option<PathBuf>,
+    rows: Vec<Shape>,
+    places: std::collections::HashMap<[String; 4], usize>,
+}
+impl Shapes {
+    /// A missing or damaged list is an empty one: those shapes are asked for again.
+    pub(crate) fn load(state_file: Option<&Path>) -> Self {
+        let path = state_file.map(|state_file| Beside::Shapes.path(state_file));
+        let rows: Vec<Shape> = path
+            .as_ref()
+            .and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let mut shapes = Self {
+            path,
+            ..Self::default()
+        };
+        for row in rows {
+            shapes.put(row);
+        }
+        shapes
+    }
+    fn put(&mut self, shape: Shape) {
+        let key = [
+            shape.host.clone(),
+            shape.document.clone(),
+            shape.element.clone(),
+            shape.microversion.clone(),
+        ];
+        if let Some(&place) = self.places.get(&key) {
+            self.rows[place] = shape;
+        } else {
+            self.places.insert(key, self.rows.len());
+            self.rows.push(shape);
+        }
+    }
+    pub(crate) fn add(&mut self, shape: Shape) -> Result<(), String> {
+        self.put(shape);
+        store(self.path.as_deref(), &self.rows)
+    }
+    pub(crate) fn rows(&self) -> &[Shape] {
+        &self.rows
+    }
+    /// The saved shape of a tab at one revision, if its file is still there with its size.
+    pub(crate) fn get(&self, host: &str, d: &str, e: &str, m: &str) -> Option<&Shape> {
+        let place = self.places.get(&[host, d, e, m].map(str::to_owned))?;
+        let shape = &self.rows[*place];
+        let there = shape.step.as_ref().is_none_or(|step| {
+            std::fs::metadata(&step.path).is_ok_and(|m| m.is_file() && m.len() == step.size)
+        });
+        there.then_some(shape)
+    }
+}
+
 const UNREADABLE: &str = "The list of saved files could not be read completely. Saved files are kept; some may be saved again under a new name.";
 
 #[derive(Default)]
@@ -99,8 +207,37 @@ impl State {
             .get(&[host.into(), d.into(), e.into(), m.into()])?
             .iter()
             .copied()
-            .find(|&i| valid_file(&self.records[i].path, self.size(&self.records[i].path)))?;
+            .find(|&i| valid_record(&self.records[i], self.size(&self.records[i].path)))?;
         Some(&mut self.records[index].record)
+    }
+    /// Every record of a tab at one revision, also those whose files are not right.
+    pub(crate) fn indices(&self, host: &str, d: &str, e: &str, m: &str) -> Vec<usize> {
+        self.by_key
+            .get(&[host.into(), d.into(), e.into(), m.into()])
+            .cloned()
+            .unwrap_or_default()
+    }
+    pub(crate) fn size_at(&self, index: usize) -> Option<u64> {
+        self.sizes.get(&self.records[index].path).copied()
+    }
+    pub(crate) fn record_mut(&mut self, index: usize) -> &mut Record {
+        &mut self.records[index].record
+    }
+    /// Forget the records of these files, so that their tabs are saved again. No file is removed.
+    pub(crate) fn take_out(&mut self, paths: &HashSet<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let records = std::mem::take(&mut self.records);
+        self.by_key.clear();
+        for record in records {
+            if paths.contains(&record.path) {
+                self.sizes.remove(&record.path);
+            } else {
+                self.index_record(&record);
+                self.records.push(record);
+            }
+        }
     }
     pub(crate) fn push(&mut self, record: HostedRecord) {
         if let Ok(meta) = std::fs::metadata(&record.path) {
@@ -118,20 +255,37 @@ impl State {
 // Lock a separate file: atomic progress replacement changes the state file's inode.
 // Keep the lock file in place so all processes continue locking the same inode.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".lock");
-    let file = std::fs::OpenOptions::new()
+fn open_lock(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(PathBuf::from(name));
+        .open(Beside::Lock.path(path))
+}
+/// Whether another export holds this progress file now. The export itself still takes the lock:
+/// this only refuses a second one before it starts.
+pub fn in_use(path: &Path) -> bool {
+    open_lock(path).is_ok_and(|file| file.try_lock().is_err())
+}
+/// Hold off exports while a folder is only read, without writing anything: a shared lock on a lock
+/// file that is already there. `Ok(None)` without that file. `Err` while an export holds it.
+pub(crate) fn hold_for_reading(lock_file: &Path) -> Result<Option<std::fs::File>, ()> {
+    let Ok(file) = std::fs::File::open(lock_file) else {
+        return Ok(None);
+    };
+    match file.try_lock_shared() {
+        Err(std::fs::TryLockError::WouldBlock) => Err(()),
+        // Some drives cannot lock. The check only reads, so it goes on.
+        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(file)),
+    }
+}
+pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
     // No lock file (a folder that cannot be written): run as before; saving progress reports it.
-    let Ok(file) = file else {
+    let Ok(file) = open_lock(path) else {
         return Ok(None);
     };
     // A child process another thread is starting can hold a copy of the lock until it runs its
@@ -152,9 +306,7 @@ pub(crate) struct Rename {
 }
 const RENAME_ERROR: &str = "Could not rename saved files. Close files using them and try again.";
 pub(crate) fn journal(path: &Path) -> PathBuf {
-    let mut name = path.as_os_str().to_os_string();
-    name.push(".rename");
-    PathBuf::from(name)
+    Beside::Rename.path(path)
 }
 fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
     for (old, new) in &plan.moves {
@@ -203,7 +355,8 @@ pub(crate) fn rename_saved(
         return Ok(false);
     };
     // Only a saved bundle (with its STEP beside it) is renamed; other records keep their name.
-    if record.path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle") {
+    if record.uploaded || record.path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle")
+    {
         return Ok(false);
     }
     let old_stem = record
@@ -318,7 +471,7 @@ pub(crate) fn load(p: Option<&Path>) -> Result<State, String> {
                         .get("file_size")
                         .and_then(Value::as_u64)
                         .unwrap_or(meta.len());
-                    if meta.len() != size || !valid_file(&record.path, Some(size)) {
+                    if meta.len() != size || !valid_record(&record, Some(size)) {
                         continue;
                     }
                     state.push_written(record, size);
@@ -389,7 +542,7 @@ pub(crate) fn saved_host<S: SavedRecords + ?Sized>(
 ) -> bool {
     s.matching(host, d, e, m)
         .iter()
-        .any(|r| valid_file(&r.path, s.size(&r.path)))
+        .any(|r| valid_record(r, s.size(&r.path)))
 }
 fn record_matches(r: &HostedRecord, host: &str, d: &str, e: &str, m: &str) -> bool {
     #[cfg(test)]
@@ -414,7 +567,14 @@ pub(crate) fn store<T: Serialize + ?Sized>(p: Option<&Path>, s: &T) -> Result<()
 
 /// Local repair only: no transport or request is needed.
 pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, String> {
-    if record.path.extension().and_then(|s| s.to_str()) == Some("step") {
+    // An assembly's STEP, a drawing's PDF, and an uploaded file stand alone: there is no bundle to
+    // restore from.
+    if record.uploaded
+        || matches!(
+            record.path.extension().and_then(|s| s.to_str()),
+            Some("step" | "pdf")
+        )
+    {
         return Ok(None);
     }
     let path = record
@@ -438,6 +598,14 @@ pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, Strin
     }
 }
 
+fn valid_record(record: &Record, size: Option<u64>) -> bool {
+    if record.uploaded {
+        return std::fs::metadata(&record.path)
+            .is_ok_and(|meta| meta.is_file() && size.is_none_or(|size| meta.len() == size));
+    }
+    valid_file(&record.path, size)
+}
+
 fn valid_file(path: &Path, size: Option<u64>) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
@@ -449,13 +617,20 @@ fn valid_file(path: &Path, size: Option<u64>) -> bool {
             || bundle::valid_tail(path))
 }
 
+#[cfg(test)]
 pub(crate) fn recover(dir: &Path, state: &mut State) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
+    recover_all(&[dir.to_path_buf()], state);
+}
+
+/// Takes in complete bundles of these folders that the progress file does not name.
+pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
     // Loaded rows already passed size and tail validation. Recover only orphans;
     // lookup still validates the file before treating a tab as saved.
     let known: std::collections::HashSet<_> = state.iter().map(|r| r.path.clone()).collect();
+    let entries = folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten();
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle")
@@ -477,6 +652,11 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
         ) else {
             continue;
         };
+        // Only a bundle of a workspace beside the default one has this name.
+        let workspace = m["document"]["workspace_name"]
+            .as_str()
+            .and_then(|_| m["document"]["wvid"].as_str())
+            .map(str::to_owned);
         let host = m["document"]["host"].as_str().unwrap_or("cad.onshape.com");
         if !saved_host(state, host, document, element, mid) {
             state.push(HostedRecord {
@@ -487,6 +667,8 @@ pub(crate) fn recover(dir: &Path, state: &mut State) {
                     microversion: mid.into(),
                     path,
                     step_path: None,
+                    uploaded: false,
+                    workspace,
                 },
             });
         }
@@ -516,6 +698,8 @@ mod unit_tests {
                 microversion: "m".into(),
                 path: path.to_path_buf(),
                 step_path: None,
+                uploaded: false,
+                workspace: None,
             },
         }
     }
@@ -926,6 +1110,8 @@ mod rename_tests {
                 microversion: "m".into(),
                 path: old.clone(),
                 step_path: None,
+                uploaded: false,
+                workspace: None,
             },
         });
         store(Some(&progress), &state).unwrap();

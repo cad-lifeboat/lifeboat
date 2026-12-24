@@ -108,7 +108,7 @@ fn enterprise_transport_and_hosted_resume() {
     let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let output = root.join("saved.step");
-    std::fs::write(&output, b"step").unwrap();
+    std::fs::write(&output, b"ISO-10303-21;END-ISO-10303-21;").unwrap();
     let state_path = root.join("state.json");
     // Historical files lack a host.
     std::fs::write(
@@ -137,6 +137,8 @@ fn enterprise_transport_and_hosted_resume() {
             microversion: "mid".into(),
             path: output.clone(),
             step_path: None,
+            uploaded: false,
+            workspace: None,
         },
     });
     resume::store(Some(&state_path), &state).unwrap();
@@ -258,7 +260,7 @@ fn enterprise_single_sign_on_page_waits() {
     let root = super::tests::dir();
     std::fs::create_dir_all(&root).unwrap();
     let output = root.join("saved.step");
-    std::fs::write(&output, b"step").unwrap();
+    std::fs::write(&output, b"ISO-10303-21;END-ISO-10303-21;").unwrap();
     let state_path = root.join("state.json");
     let state = vec![resume::HostedRecord {
         host: "acme.onshape.com".into(),
@@ -268,6 +270,8 @@ fn enterprise_single_sign_on_page_waits() {
             microversion: "mid".into(),
             path: output,
             step_path: None,
+            uploaded: false,
+            workspace: None,
         },
     }];
     resume::store(Some(&state_path), &state).unwrap();
@@ -342,7 +346,7 @@ fn short_network_drop_retries_and_announces_wait() {
     assert!(events
         .borrow()
         .iter()
-        .any(|e| matches!(e, Event::Step { text } if text.contains("Retrying"))));
+        .any(|e| matches!(e, Event::Step { text } if text.contains("Trying again in 2 s"))));
 }
 
 #[test]
@@ -1083,9 +1087,10 @@ fn saves_use_chunk_only_transport_and_clean_up_failures() {
                 parse_link(&format!("https://cad.onshape.com/documents/{ID}/w/{ID}")).unwrap();
             let tab = json!({"id":ID,"name":"Shape"});
             let result = if assembly {
-                assembly::save(&mut f, &link, "Document", &tab, &opts)
+                assembly::save(&mut f, &link, "mid", "Document", None, &tab, &opts)
+                    .map(Option::unwrap)
             } else {
-                bundle::save(&mut f, &link, "mid", "Document", &tab, &opts).map(|r| {
+                bundle::save(&mut f, &link, "mid", "Document", None, &tab, &opts).map(|r| {
                     assert_eq!(r.3, std::fs::metadata(&r.0).unwrap().len());
                     r.0
                 })
@@ -1734,6 +1739,6 @@ fn browser_immediate_exit_and_control_port_deadline() {
     let error = browser::launch_executable(&profile, &script, true, Duration::from_millis(20))
         .err()
         .expect("deadline should expire");
-    assert!(error.contains("within 30 seconds"), "{error}");
+    assert!(error.contains("within 2 minutes"), "{error}");
     std::fs::remove_dir_all(profile).unwrap();
 }

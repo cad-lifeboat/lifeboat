@@ -49,6 +49,13 @@ To make the window's text bigger or smaller, press Ctrl+= or Ctrl+- (Cmd+= or Cm
 
 ## During a Fusion export
 
+Start it on the Fusion page (**Start export**), or in Fusion with **Fusion Bulk Export**. You cannot
+use Fusion until it ends, and Fusion must stay signed in.
+
+For an export started with the button in Fusion, the page shows the items done, the step, and the
+time left if the add-in reports them. Older versions of the add-in report only that an export runs.
+Such an export can be stopped only in Fusion. How it ended is shown in Fusion, not here.
+
 Fusion may show **Not Responding** for a few seconds while exporting one design. This is normal.
 The summary after the export shows the time per design and how long Fusion paused.
 

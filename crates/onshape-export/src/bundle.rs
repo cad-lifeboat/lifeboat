@@ -41,6 +41,9 @@ pub(crate) fn output_collision<'a>(stem: &str, names: impl Iterator<Item = &'a s
 pub(crate) struct OutputNames {
     dir: PathBuf,
     keys: std::collections::HashSet<String>,
+    /// The names given out since the last [`OutputNames::give_back`], with their keys. Names that
+    /// are reserved together are in one entry.
+    given: Vec<Vec<(String, PathBuf)>>,
 }
 
 #[cfg(test)]
@@ -60,26 +63,86 @@ impl OutputNames {
         Ok(Self {
             dir: dir.to_owned(),
             keys,
+            given: Vec::new(),
         })
     }
 
+    /// Never gives out these names (as keys) again.
+    pub(crate) fn keep(&mut self, keys: impl IntoIterator<Item = String>) {
+        self.keys.extend(keys);
+    }
+
+    /// Frees the names that were given out for files that never came: the save failed, or it was
+    /// put aside and will ask for its name again. A file that is there keeps its name, and so does
+    /// the other half of its pair.
+    pub(crate) fn give_back(&mut self) {
+        for names in self.given.drain(..) {
+            let used = names
+                .iter()
+                .any(|(_, path)| std::fs::symlink_metadata(path).is_ok());
+            if !used {
+                for (key, _) in names {
+                    self.keys.remove(&key);
+                }
+            }
+        }
+    }
+
     pub(crate) fn output_path(&mut self, stem: &str, extension: &str) -> PathBuf {
+        // A bundle and its STEP share a stem, so they are reserved together. A drawing's files and a Parasolid file stand alone and may have a
+        // model's name.
+        let alone = [extension];
+        let reserved: &[&str] = if matches!(extension, "pdf" | "dwg" | "dxf" | "x_t" | "zip") {
+            &alone
+        } else {
+            &["onshape-bundle", "step"]
+        };
         let mut candidate = stem.to_owned();
         let mut n = 2;
         loop {
-            let bundle = name_key::key(&format!("{candidate}.onshape-bundle"));
-            let step = name_key::key(&format!("{candidate}.step"));
+            let names: Vec<String> = reserved
+                .iter()
+                .map(|extension| format!("{candidate}.{extension}"))
+                .collect();
+            let keys: Vec<String> = names.iter().map(|name| name_key::key(name)).collect();
             // A file that another program added after the listing counts as taken too.
-            let added = ["onshape-bundle", "step"].iter().any(|extension| {
-                std::fs::symlink_metadata(self.dir.join(format!("{candidate}.{extension}"))).is_ok()
-            });
-            if !added && !self.keys.contains(&bundle) && !self.keys.contains(&step) {
-                // Reserve both extensions together, including when a later save fails.
-                self.keys.insert(bundle);
-                self.keys.insert(step);
+            let added = names
+                .iter()
+                .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
+            if !added && !keys.iter().any(|key| self.keys.contains(key)) {
+                self.keys.extend(keys.iter().cloned());
+                let paths = names.iter().map(|name| self.dir.join(name));
+                self.given.push(keys.into_iter().zip(paths).collect());
                 return self.dir.join(format!("{candidate}.{extension}"));
             }
             candidate = format!("{stem} ({n})");
+            n += 1;
+        }
+    }
+
+    /// A free name for one file saved as it is.
+    pub(crate) fn output_file(&mut self, stem: &str, extension: Option<&str>) -> PathBuf {
+        // These share a stem with a bundle or its STEP file, so they keep the pair's rule.
+        if let Some(extension) = extension.filter(|e| {
+            ["onshape-bundle", "step"]
+                .iter()
+                .any(|own| e.eq_ignore_ascii_case(own))
+        }) {
+            return self.output_path(stem, extension);
+        }
+        let suffix = extension.map(|e| format!(".{e}")).unwrap_or_default();
+        let mut name = format!("{stem}{suffix}");
+        let mut n = 2;
+        loop {
+            // A file that another program added after the listing counts as taken too.
+            let added = std::fs::symlink_metadata(self.dir.join(&name)).is_ok();
+            let key = name_key::key(&name);
+            if !added && self.keys.insert(key.clone()) {
+                let path = self.dir.join(name);
+                self.given.push(vec![(key, path.clone())]);
+                return path;
+            }
+            name = format!("{stem} ({n}){suffix}");
             n += 1;
         }
     }
@@ -92,6 +155,17 @@ pub(crate) fn output_path(dir: &Path, stem: &str, extension: &str) -> Result<Pat
 
 /// Start of the message when the document got a new revision during the export of an item.
 pub(crate) const CHANGED: &str = "The document changed while it was being exported";
+/// Call after the bytes of an item came from a workspace link: they are of revision `mid` only if
+/// the workspace is still at it. A version or a microversion never changes.
+pub(crate) fn still_at(f: &mut Fetcher<'_>, link: &Link, mid: &str) -> Result<(), String> {
+    if link.kind == "w" && current_revision(f, link)? != mid {
+        return Err(changed());
+    }
+    Ok(())
+}
+fn changed() -> String {
+    format!("{CHANGED}. Click Resume to export it again.")
+}
 pub(crate) fn save_error(error: impl std::fmt::Display) -> String {
     let error = error.to_string();
     if fetch::ends_run(&error) {
@@ -192,13 +266,220 @@ pub(crate) fn safe_name(name: &str) -> String {
     }
 }
 
+/// The name, without its extension, of the file of a tab. `workspace` is the name of a workspace
+/// beside the default one, and is then a part of it.
+pub(crate) fn tab_file_stem(document: &str, workspace: Option<&str>, tab: &str) -> String {
+    match workspace {
+        None => safe_name(&format!("{document} - {tab}")),
+        Some(workspace) => joined_name([document, workspace_label(workspace).as_str(), tab]),
+    }
+}
+/// The part of a file name that says which workspace the file is from.
+pub(crate) fn workspace_label(workspace: &str) -> String {
+    match workspace.trim() {
+        "" => "workspace without a name".into(),
+        name => format!("workspace {name}"),
+    }
+}
+/// The parts as one safe name. When that is too long, the longest parts lose their ends, so that
+/// all of them can still be read.
+pub(crate) fn joined_name<const N: usize>(parts: [&str; N]) -> String {
+    let mut parts = parts.map(|part| part.chars().take(80).collect::<String>());
+    loop {
+        let name = parts.join(" - ");
+        if name.len() <= 160 && name.chars().count() <= 80 {
+            return safe_name(&name);
+        }
+        if let Some(longest) = parts.iter_mut().max_by_key(|part| part.len()) {
+            longest.pop();
+        }
+    }
+}
+
+/// What is asked for when a Part Studio is exported to STEP.
+pub(crate) fn step_request() -> Value {
+    json!({
+        "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
+        "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"
+    })
+}
+
+/// Has Onshape make the STEP file of a Part Studio, and loads it into a new file beside `out`.
+fn export_step(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    eid: &str,
+    out: &Path,
+) -> Result<PendingFile, String> {
+    let did = &link.document_id;
+    let wid = &link.workspace_or_version_id;
+    let kind = &link.kind;
+    let job = f.json(
+        "POST",
+        &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"),
+        "",
+        Some(step_request()),
+    )?;
+    let job = f.translated(job).map_err(|e| {
+        // The messages of the wait itself begin with a space, to follow this sentence.
+        if e.starts_with(' ') {
+            format!("Onshape could not export the shape to STEP.{e}")
+        } else {
+            e
+        }
+    })?;
+    let ids = job["resultExternalDataIds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if job["requestState"] != "DONE" || ids.len() != 1 {
+        let reason = fetch::translation_failure(&job);
+        if reason.starts_with(fetch::LIMIT_REACHED) {
+            return Err(reason);
+        }
+        return Err(format!("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again. {reason}"));
+    }
+    let mut pending =
+        PendingFile::new(out).map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
+    f.download(
+        &format!(
+            "/documents/d/{did}/externaldata/{}",
+            ids[0].as_str().unwrap_or("")
+        ),
+        pending.file(),
+    )
+    .map_err(save_error)?;
+    if pending.file().metadata().map_err(save_error)?.len() == 0 {
+        return Err(
+            "Onshape sent an empty STEP file, so it was not saved. Try again later.".into(),
+        );
+    }
+    Ok(pending)
+}
+
+/// The size and checksum of a whole file, read in pieces.
+fn measure(f: &Fetcher<'_>, file: &mut std::fs::File) -> Result<(u64, u32), String> {
+    use std::io::{Read, Seek};
+    let unreadable = |e: std::io::Error| format!("Could not read the STEP file: {e}");
+    file.rewind().map_err(unreadable)?;
+    let (mut crc, mut size) = (0xffff_ffff, 0u64);
+    let mut buffer = [0; 65536];
+    loop {
+        f.check()?;
+        let n = file.read(&mut buffer).map_err(unreadable)?;
+        if n == 0 {
+            return Ok((size, !crc));
+        }
+        crc = crc32_update(crc, &buffer[..n]);
+        size += n as u64;
+    }
+}
+
+/// Saves only the STEP file of a Part Studio. None of its requests is of a kind that takes hours to
+/// come back, so all shapes of an account can be saved before the first history. `note` keeps where
+/// the file goes. `stem`: the name of the file without its extension.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_shape(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+    stem: &str,
+    tab_row: &Value,
+    opts: &Options,
+    note: &mut dyn FnMut(&resume::StepFile) -> Result<(), String>,
+    listed_parts: &mut Option<String>,
+) -> Result<Option<resume::StepFile>, String> {
+    let did = &link.document_id;
+    let eid = tab_row["id"]
+        .as_str()
+        .ok_or("Onshape did not identify the Part Studio. Open it in Onshape to check that it loads, then try again.")?;
+    let parts = f.call(
+        "GET",
+        &format!("/parts/d/{did}/m/{mid}/e/{eid}"),
+        "includeSurfaces=true",
+        None,
+        true,
+        false,
+    )?;
+    let no_parts = parts.as_deref().is_some_and(|parts| {
+        serde_json::from_str::<Value>(parts)
+            .ok()
+            .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
+    });
+    listed_parts.clone_from(&parts);
+    if no_parts {
+        return Ok(None);
+    }
+    let mut pending = export_step(f, link, eid, &opts.out_dir.join("shape.step"))?;
+    still_at(f, link, mid)?;
+    let listed = parts
+        .and_then(|parts| serde_json::from_str::<Value>(&parts).ok())
+        .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+    if !listed && assembly::empty_file(pending.file()) {
+        return Ok(None);
+    }
+    let (size, crc32) = measure(f, pending.file())?;
+    // A name stays taken, so one that fails above must not have one yet.
+    let path = f
+        .output_path(&opts.out_dir, stem, "onshape-bundle")?
+        .with_extension("step");
+    let step = resume::StepFile { path, size, crc32 };
+    // Noted first: a stop in between leaves a note without a file, which counts for nothing. A file
+    // without a note would be downloaded again.
+    note(&step)?;
+    pending.commit_new(&step.path).map_err(save_error)?;
+    Ok(Some(step))
+}
+
+/// A copy of the shape saved before, or None when the file is not what was saved.
+fn reuse(f: &Fetcher<'_>, step: &resume::StepFile) -> Result<Option<PendingFile>, String> {
+    let Ok(mut saved) = std::fs::File::open(&step.path) else {
+        return Ok(None);
+    };
+    let mut copy = PendingFile::new(&step.path).map_err(save_error)?;
+    std::io::copy(&mut saved, copy.file()).map_err(save_error)?;
+    let same = measure(f, copy.file())? == (step.size, step.crc32);
+    Ok(same.then_some(copy))
+}
+
+#[cfg(test)]
 pub(crate) fn save(
     f: &mut Fetcher<'_>,
     link: &Link,
     mid: &str,
     name: &str,
+    workspace: Option<&str>,
     tab_row: &Value,
     opts: &Options,
+) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
+    save_with(
+        f,
+        link,
+        mid,
+        name,
+        workspace,
+        tab_row,
+        opts,
+        None,
+        &[],
+        &mut false,
+    )
+}
+/// Saves a Part Studio. `shape`: its STEP file, when that was saved before. `old_bundles`: those
+/// saved of it before, for [`history_savings`]. `holds_nothing` is set when there is nothing in it,
+/// so that no STEP file is saved.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_with(
+    f: &mut Fetcher<'_>,
+    link: &Link,
+    mid: &str,
+    name: &str,
+    workspace: Option<&str>,
+    tab_row: &Value,
+    opts: &Options,
+    shape: Option<&resume::StepFile>,
+    old_bundles: &[PathBuf],
+    holds_nothing: &mut bool,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
@@ -212,14 +493,40 @@ pub(crate) fn save(
     let mut paths = serde_json::Map::new();
     let mut omitted = Vec::new();
 
-    let features_text = f.text(
-        "GET",
-        &format!("{base}/features"),
-        "rollbackBarIndex=-1&includeGeometryIds=true&noSketchGeometry=false",
-        None,
-    )?;
-    let list = serde_json::from_str::<Value>(&features_text)
-        .ok()
+    let revision = history_savings::tab_revision(tab_row, mid);
+    let old =
+        revision.and_then(|revision| history_savings::earlier(old_bundles, link, eid, revision));
+    // Body details asked for to compare them with the earlier ones, by rollback bar.
+    let mut bodies = std::collections::HashMap::new();
+    let old = match old {
+        Some(old) if history_savings::same_bodies(f, &base, &old, &mut bodies)? => Some(old),
+        _ => None,
+    };
+    let (old_features, old_featurescript) = match old {
+        Some(old) => (Some(old.features), old.featurescript),
+        None => (None, None),
+    };
+    // Where a reused answer was asked for.
+    let mut features_from = None;
+    let features_text = match old_features {
+        Some(old) => {
+            features_from = Some((old.microversion, old.source));
+            old.text
+        }
+        None => history_savings::once(
+            f,
+            "GET",
+            &format!("{base}/features"),
+            history_savings::FEATURES_QUERY,
+            None,
+        )?,
+    };
+    let answer = serde_json::from_str::<Value>(&features_text).ok();
+    // A real feature list says which form it has.
+    let versioned = answer
+        .as_ref()
+        .is_some_and(|v| v["serializationVersion"].is_string());
+    let list = answer
         .and_then(|v| v["features"].as_array().cloned())
         .ok_or(
             "Onshape sent a feature list this app cannot read. Update CAD Lifeboat and try again.",
@@ -252,17 +559,16 @@ pub(crate) fn save(
         }
     }
     for &i in &wanted {
-        let bar = if i >= list.len() {
-            "-1".to_owned()
-        } else {
-            i.to_string()
+        let bar = history_savings::rollback_bar(i, list.len());
+        let t = match bodies.remove(&bar) {
+            Some(asked) => asked,
+            None => f.text(
+                "GET",
+                &format!("{base}/bodydetails"),
+                &history_savings::bodydetails_query(&bar),
+                None,
+            )?,
         };
-        let t = f.text(
-            "GET",
-            &format!("{base}/bodydetails"),
-            &format!("rollbackBarIndex={bar}&includeGeometricData=true"),
-            None,
-        )?;
         files.push((
             format!("{prefix}/bodydetails/{i}.json"),
             t.into_bytes(),
@@ -330,6 +636,11 @@ pub(crate) fn save(
             .ok()
             .is_some_and(|v| v.as_array().is_some_and(Vec::is_empty))
     });
+    let some_parts = parts.as_deref().is_some_and(|parts| {
+        serde_json::from_str::<Value>(parts)
+            .ok()
+            .is_some_and(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+    });
     if let Some(parts) = parts {
         files.push((format!("{prefix}/parts.json"), parts.into_bytes(), "m"));
         paths.insert("parts".into(), json!(format!("{prefix}/parts.json")));
@@ -350,53 +661,44 @@ pub(crate) fn save(
                         Some("newSketch" | "assignVariable")
                     )
             });
-    let stem = safe_name(&format!(
-        "{name} - {}",
-        tab_row["name"].as_str().unwrap_or("Part Studio")
-    ));
-    let out = f.output_path(&opts.out_dir, &stem, "onshape-bundle")?;
-    let mut step = None;
-    if !sketch_only {
-        let job = f.json("POST", &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "", Some(json!({
-            "storeInDocument": false, "notifyUser": false, "triggerAutoDownload": false, "grouping": true,
-            "isYAxisUp": false, "excludeHiddenEntities": false, "stepVersionString": "AP242", "stepUnit": "METER"})))?;
-        let job = f.translated(job).map_err(|e| {
-            // The messages of the wait itself begin with a space, to follow this sentence.
-            if e.starts_with(' ') {
-                format!("Onshape could not export the shape to STEP.{e}")
-            } else {
-                e
-            }
-        })?;
-        let ids = job["resultExternalDataIds"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if job["requestState"] != "DONE" || ids.len() != 1 {
-            let reason = fetch::translation_failure(&job);
-            if reason.starts_with(fetch::LIMIT_REACHED) {
-                return Err(reason);
-            }
-            return Err(format!("Onshape could not export the shape to STEP. Check that the Part Studio has no errors, then try again. {reason}"));
-        }
-        let mut pending =
-            PendingFile::new(&out).map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
-        f.download(
-            &format!(
-                "/documents/d/{did}/externaldata/{}",
-                ids[0].as_str().unwrap_or("")
-            ),
-            pending.file(),
-        )
-        .map_err(save_error)?;
-        if pending.file().metadata().map_err(save_error)?.len() == 0 {
-            return Err(
-                "Onshape sent an empty STEP file, so it was not saved. Try again later.".into(),
-            );
-        }
-        step = Some(pending);
-        paths.insert("step".into(), json!(format!("{prefix}/export.step")));
+    let stem = folders::stem(
+        opts.own_folder,
+        name,
+        workspace,
+        tab_row["name"].as_str().unwrap_or("Part Studio"),
+    );
+    let mut reused = None;
+    if let Some(shape) = shape.filter(|_| !sketch_only) {
+        reused = reuse(f, shape)?;
     }
+    // The bundle gets the name of the STEP file that is already there.
+    let beside = shape
+        .filter(|_| reused.is_some())
+        .map(|shape| shape.path.with_extension("onshape-bundle"))
+        .filter(|path| std::fs::symlink_metadata(path).is_err());
+    // Without that name, the STEP file is written once more beside the bundle.
+    let in_place = beside.is_some();
+    let out = match beside {
+        Some(path) => path,
+        None => f.output_path(&opts.out_dir, &stem, "onshape-bundle")?,
+    };
+    let mut step = None;
+    let mut shapeless = false;
+    if !sketch_only {
+        step = match reused {
+            Some(pending) => Some(pending),
+            None => {
+                let mut pending = export_step(f, link, eid, &out)?;
+                // Only when Onshape did not list any part: a file without a shape is left out.
+                shapeless = !some_parts && assembly::empty_file(pending.file());
+                (!shapeless).then_some(pending)
+            }
+        };
+        if step.is_some() {
+            paths.insert("step".into(), json!(format!("{prefix}/export.step")));
+        }
+    }
+    *holds_nothing = shapeless || no_parts && list.is_empty();
     let sketches = f.text("GET", &format!("{base}/sketches"), "", None)?;
     files.push((
         format!("{prefix}/sketches.json"),
@@ -405,44 +707,40 @@ pub(crate) fn save(
     ));
     paths.insert("sketches".into(), json!(format!("{prefix}/sketches.json")));
 
-    let fids: Vec<String> = list
-        .iter()
-        .filter_map(|x| x["featureId"].as_str())
-        .map(|s| json!(s).to_string())
-        .collect();
-    let script = format!(
-        r#"function(context is Context, queries is map) {{
-  var out = {{"bodies": [], "created": {{}}}};
-  for (var b in evaluateQuery(context, qAllModifiableSolidBodies())) {{
-    var faces = [];
-    for (var f in evaluateQuery(context, qOwnedByBody(b, EntityType.FACE)))
-      faces = append(faces, {{"id": transientQueriesToStrings(f), "s": toString(try silent(evSurfaceDefinition(context, {{"face": f}})))}});
-    var edges = [];
-    for (var e in evaluateQuery(context, qOwnedByBody(b, EntityType.EDGE)))
-      edges = append(edges, {{"id": transientQueriesToStrings(e), "c": toString(try silent(evCurveDefinition(context, {{"edge": e}}))),
-                             "ends": toString(try silent(evEdgeTangentLines(context, {{"edge": e, "parameters": [0, 1]}})))}});
-    out.bodies = append(out.bodies, {{"id": transientQueriesToStrings(b), "faces": faces, "edges": edges}});
-  }}
-  for (var fid in [{}]) out.created[fid] = transientQueriesToStrings(evaluateQuery(context, qCreatedBy(makeId(fid))));
-  return out;
-}}"#,
-        fids.join(", ")
-    );
-    let fs = f.text(
-        "POST",
-        &format!("{base}/featurescript"),
-        "",
-        Some(json!({"script": script, "queries": {}})),
-    )?;
-    paths.insert(
-        "featurescript".into(),
-        json!(format!("{prefix}/featurescript-final.json")),
-    );
-    files.push((
-        format!("{prefix}/featurescript-final.json"),
-        fs.into_bytes(),
-        "m",
-    ));
+    let script = script(&list);
+    let mut featurescript_from = None;
+    // Nothing is evaluated where there is no feature and no part.
+    if history_savings::on() && versioned && no_parts && list.is_empty() {
+        omitted.push(
+            json!({"member": format!("{prefix}/featurescript-final.json"), "status": 0,
+            "source": format!("{base}/featurescript"), "microversion": mid,
+            "note": "Not asked for: the Part Studio has no feature and no part."}),
+        );
+    } else {
+        let request = crc32(script.as_bytes());
+        let fs = match old_featurescript.filter(|old| old.request == request) {
+            Some(old) => {
+                featurescript_from = Some((old.microversion, old.source));
+                old.text
+            }
+            None => history_savings::once(
+                f,
+                "POST",
+                &format!("{base}/featurescript"),
+                "",
+                Some(json!({"script": script, "queries": {}})),
+            )?,
+        };
+        paths.insert(
+            "featurescript".into(),
+            json!(format!("{prefix}/featurescript-final.json")),
+        );
+        files.push((
+            format!("{prefix}/featurescript-final.json"),
+            fs.into_bytes(),
+            "m",
+        ));
+    }
 
     let final_mid = f.json(
         "GET",
@@ -452,7 +750,7 @@ pub(crate) fn save(
     )?["microversion"]
         .clone();
     if final_mid != mid {
-        return Err(format!("{CHANGED}. Click Resume to export it again."));
+        return Err(changed());
     }
 
     let mut sources = serde_json::Map::new();
@@ -477,41 +775,56 @@ pub(crate) fn save(
         };
         sources.insert(n.clone(), json!({"microversion": mid, "path_kind": kind, "source": source, "size": data.len(), "crc32": crc32(data)}));
     }
-    if let Some(step) = step.as_mut() {
-        use std::io::{Read, Seek};
-        let file = step.file();
-        file.rewind()
-            .map_err(|e| format!("Could not read the STEP file: {e}"))?;
-        let mut crc = 0xffff_ffff;
-        let mut size = 0u64;
-        let mut buffer = [0; 65536];
-        loop {
-            f.check()?;
-            let n = file
-                .read(&mut buffer)
-                .map_err(|e| format!("Could not read the STEP file: {e}"))?;
-            if n == 0 {
-                break;
+    if revision.is_some() {
+        let asked = [
+            (
+                "features.json",
+                history_savings::FEATURES_QUERY,
+                features_from,
+            ),
+            (
+                "featurescript-final.json",
+                script.as_str(),
+                featurescript_from,
+            ),
+        ];
+        for (file, request, from) in asked {
+            if let Some(source) = sources.get_mut(&format!("{prefix}/{file}")) {
+                source["request_crc32"] = json!(crc32(request.as_bytes()));
+                if let Some((microversion, address)) = from {
+                    source["reused_from"] = json!(microversion);
+                    source["microversion"] = json!(microversion);
+                    source["source"] = json!(address);
+                }
             }
-            crc = crc32_update(crc, &buffer[..n]);
-            size += n as u64;
         }
+    }
+    if let Some(step) = step.as_mut() {
+        let (size, crc) = measure(f, step.file())?;
         sources.insert(
             format!("{prefix}/export.step"),
-            json!({"microversion": mid, "path_kind": link.kind, "source": format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "size": size, "crc32": !crc}),
+            json!({"microversion": mid, "path_kind": link.kind, "source": format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "size": size, "crc32": crc}),
         );
     }
     sources.insert(
         "manifest.json".into(),
         json!({"microversion": mid, "path_kind": "m", "source": "generated"}),
     );
-    let manifest = json!({
+    let mut manifest = json!({
         "schema": BUNDLE_SCHEMA, "fetched_at": utc_now(), "fetcher": format!("onshape-export {}", env!("CARGO_PKG_VERSION")),
         "api_version": "v10",
         "document": {"host": link.host, "id": did, "name": name, "workspace_or_version": link.kind, "wvid": wid, "microversion": mid},
         "root_element": eid,
         "elements": [{"id": eid, "name": tab_row["name"], "type": "PARTSTUDIO", "files": paths}],
         "external": [], "omitted": omitted, "calls": f.requests, "consistent": true, "file_sources": sources});
+    // Tells a later run which revision of the tab this history is of.
+    if let Some(revision) = revision {
+        manifest["elements"][0]["microversionId"] = json!(revision);
+    }
+    // Tells a later run which workspace the file is named after.
+    if let Some(workspace) = workspace {
+        manifest["document"]["workspace_name"] = json!(workspace);
+    }
     let mut members: Vec<(String, Vec<u8>)> = vec![(
         "manifest.json".into(),
         serde_json::to_vec_pretty(&manifest).unwrap(),
@@ -536,7 +849,9 @@ pub(crate) fn save(
         if let Some(step) = step {
             let path = out.with_extension("step");
             f.check()?;
-            step.commit_new(&path).map_err(save_error)?;
+            if !in_place {
+                step.commit_new(&path).map_err(save_error)?;
+            }
             Some(path)
         } else {
             None
@@ -544,7 +859,34 @@ pub(crate) fn save(
     } else {
         None
     };
+    history_savings::forget(f, &base);
     Ok((out, step_path, sketch_only, file_size))
+}
+/// The FeatureScript that lists the faces and edges of all parts, and what each feature created.
+pub(crate) fn script(features: &[Value]) -> String {
+    let fids: Vec<String> = features
+        .iter()
+        .filter_map(|x| x["featureId"].as_str())
+        .map(|s| json!(s).to_string())
+        .collect();
+    format!(
+        r#"function(context is Context, queries is map) {{
+  var out = {{"bodies": [], "created": {{}}}};
+  for (var b in evaluateQuery(context, qAllModifiableSolidBodies())) {{
+    var faces = [];
+    for (var f in evaluateQuery(context, qOwnedByBody(b, EntityType.FACE)))
+      faces = append(faces, {{"id": transientQueriesToStrings(f), "s": toString(try silent(evSurfaceDefinition(context, {{"face": f}})))}});
+    var edges = [];
+    for (var e in evaluateQuery(context, qOwnedByBody(b, EntityType.EDGE)))
+      edges = append(edges, {{"id": transientQueriesToStrings(e), "c": toString(try silent(evCurveDefinition(context, {{"edge": e}}))),
+                             "ends": toString(try silent(evEdgeTangentLines(context, {{"edge": e, "parameters": [0, 1]}})))}});
+    out.bodies = append(out.bodies, {{"id": transientQueriesToStrings(b), "faces": faces, "edges": edges}});
+  }}
+  for (var fid in [{}]) out.created[fid] = transientQueriesToStrings(evaluateQuery(context, qCreatedBy(makeId(fid))));
+  return out;
+}}"#,
+        fids.join(", ")
+    )
 }
 pub(crate) fn crc32(data: &[u8]) -> u32 {
     !crc32_update(0xffff_ffff, data)
@@ -744,6 +1086,53 @@ pub(crate) fn valid_tail(path: &Path) -> bool {
         && u32_at(12) + u32_at(16) == len - 22
 }
 
+/// Whether every member of a stored archive has the checksum written beside it. Reads in pieces.
+/// `None` when `cancel` is set before the end.
+pub(crate) fn members_match(path: &Path, cancel: &AtomicBool) -> Option<bool> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Some(false);
+    };
+    let mut buffer = [0u8; 65536];
+    let mut members = 0usize;
+    loop {
+        let mut h = [0; 30];
+        if file.read_exact(&mut h[..4]).is_err() {
+            return Some(false);
+        }
+        if h[..4] == 0x02014b50u32.to_le_bytes() {
+            return Some(members > 0);
+        }
+        if h[..4] != 0x04034b50u32.to_le_bytes() || file.read_exact(&mut h[4..]).is_err() {
+            return Some(false);
+        }
+        let u16_at = |i: usize| u16::from_le_bytes([h[i], h[i + 1]]);
+        let u32_at = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
+        let skip = i64::from(u16_at(26)) + i64::from(u16_at(28));
+        // Only stored members are written.
+        if u16_at(8) != 0 || file.seek(SeekFrom::Current(skip)).is_err() {
+            return Some(false);
+        }
+        let mut left = u64::from(u32_at(18));
+        let mut crc = 0xffff_ffff;
+        while left > 0 {
+            if cancel.load(Ordering::SeqCst) {
+                return None;
+            }
+            let want = left.min(buffer.len() as u64) as usize;
+            if file.read_exact(&mut buffer[..want]).is_err() {
+                return Some(false);
+            }
+            crc = crc32_update(crc, &buffer[..want]);
+            left -= want as u64;
+        }
+        if !crc != u32_at(14) {
+            return Some(false);
+        }
+        members += 1;
+    }
+}
+
 /// Read one stored member, seeking past other payloads.
 pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
     use std::io::{Read, Seek, SeekFrom};
@@ -932,6 +1321,39 @@ mod unit_tests {
     }
 
     #[test]
+    fn a_name_without_a_file_is_free_again() {
+        let dir = tmp_dir("name-given-back");
+        let mut names = OutputNames::new(&dir).unwrap();
+        for extension in ["step", "x_t"] {
+            let wanted = dir.join(format!("Part.{extension}"));
+            assert_eq!(names.output_path("Part", extension), wanted);
+            names.give_back();
+            assert_eq!(names.output_path("Part", extension), wanted);
+        }
+        let code = dir.join("Part.fs");
+        assert_eq!(names.output_file("Part", Some("fs")), code);
+        names.give_back();
+        assert_eq!(names.output_file("Part", Some("fs")), code);
+        // A file that is there keeps its name, and that of its pair, also in another case.
+        assert_eq!(names.output_path("Part", "step"), dir.join("Part.step"));
+        std::fs::write(dir.join("Part.step"), b"x").unwrap();
+        std::fs::write(&code, b"x").unwrap();
+        names.give_back();
+        // Our own names are never given out.
+        names.keep([name_key::key("State.json")]);
+        for _ in 0..2 {
+            let next = names.output_file("state", Some("json"));
+            assert_eq!(next, dir.join("state (2).json"));
+            names.give_back();
+        }
+        let next = names.output_path("PART", "onshape-bundle");
+        assert_eq!(next, dir.join("PART (2).onshape-bundle"));
+        let next = names.output_file("PART", Some("fs"));
+        assert_eq!(next, dir.join("PART (2).fs"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_file_added_after_name_selection_is_never_overwritten() {
         let dir = tmp_dir("name-race");
         let mut names = OutputNames::new(&dir).unwrap();
@@ -964,6 +1386,10 @@ mod unit_tests {
         // A bundle of the same stem blocks the STEP name too.
         std::fs::write(dir.join("part (2).onshape-bundle"), b"x").unwrap();
         assert_eq!(name("step"), dir.join("Part (3).step"));
+        // A PDF collides only with another PDF.
+        assert_eq!(name("pdf"), dir.join("Part.pdf"));
+        std::fs::write(dir.join("PART.PDF"), b"x").unwrap();
+        assert_eq!(name("pdf"), dir.join("Part (2).pdf"));
         // Other extensions and other stems do not collide.
         std::fs::write(dir.join("Other.txt"), b"x").unwrap();
         assert_eq!(
@@ -1031,6 +1457,17 @@ mod unit_tests {
             assert_eq!(safe_name(input), want);
         }
         assert_eq!(safe_name(&"x".repeat(200)).len(), 80);
+        assert_eq!(tab_file_stem("Doc", None, "Part"), "Doc - Part");
+        let in_workspace = |workspace| tab_file_stem("Doc", Some(workspace), "Part");
+        assert_eq!(in_workspace("a/b "), "Doc - workspace a_b - Part");
+        assert_eq!(in_workspace(" "), "Doc - workspace without a name - Part");
+        // All three parts of a long name can still be read.
+        for long in ["x".repeat(200), "界".repeat(80)] {
+            let stem = tab_file_stem(&long, Some(&long), "Part");
+            assert!(stem.chars().count() <= 80 && stem.len() <= 160, "{stem}");
+            assert!(stem.contains(" - workspace "), "{stem}");
+            assert!(stem.ends_with(" - Part"), "{stem}");
+        }
         // Truncation never leaves a trailing dot or space.
         let name = format!("{}. . .tail", "x".repeat(78));
         assert_eq!(safe_name(&name), "x".repeat(78));

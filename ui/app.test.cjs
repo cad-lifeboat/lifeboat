@@ -26,12 +26,15 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       querySelector(s) { return el(id + s); },
       setAttribute(k, v) { this.attrs[k] = String(v); },
       removeAttribute(k) { delete this.attrs[k]; },
+      get parentNode() { return el(String(id) + '^'); },
+      append(...nodes) { this.children = [...(this.children || []), ...nodes]; },
+      replaceChildren(...nodes) { this.children = nodes; },
       prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
   }
   const context = vm.createContext({
-    window: { __TAURI__: { core: { invoke: (cmd, args) => cmd === "onshape_history" ? Promise.resolve(history) : invoke(cmd, args) }, event: { listen } }, scrollTo() {} },
+    window: { __TAURI__: { core: { invoke: (cmd, args) => cmd === "onshape_history" ? Promise.resolve(history) : invoke(cmd, args) }, event: { listen } }, scrollTo() {}, addEventListener(type, fn) { this['on' + type] = fn; } },
     document: { get activeElement() { return elements.get(active); },
       addEventListener(name, fn) {
         (handlers[name] ||= []).push(fn);
@@ -41,12 +44,17 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       createElement: () => el(Symbol()),
     },
     navigator: { clipboard: { writeText: async text => { el("clipboard").textContent = text; } } },
-    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+    localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
     setTimeout: (fn, ms) => { const id = ++timerId; timers.set(id, { fn, ms }); return id; },
     clearTimeout: id => timers.delete(id),
     setInterval: () => 1, clearInterval, console,
   });
   vm.runInContext(fs.readFileSync(__dirname + '/app.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/fusion-run.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/fusion-export.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/run.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/options.js', 'utf8'), context);
+  vm.runInContext(fs.readFileSync(__dirname + '/check.js', 'utf8'), context);
   return { timers, el, element: el, context, handlers, active: () => active, run: code => vm.runInContext(code, context) };
 }
 test('double submit starts one export', async () => {
@@ -69,6 +77,33 @@ test('completion before start reply stays completed', async () => {
   assert.equal(a.run('onshapeRunning'), false);
   assert.equal(a.el('o-stop').hidden, true);
 });
+test('the folders box shows what the output folder had, and is sent only when the person changes it', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => {
+    if (cmd === 'onshape_start') requests.push(plain(args));
+    if (cmd === 'onshape_folders') return args.outputDir !== '/old';
+    if (cmd === 'choose_folder') return '/old';
+    return {};
+  });
+  assert.match(html, /id="o-folders" type="checkbox" checked/);
+  await a.run('eventsReady');
+  a.el('o-folder').value = '/new';
+  a.el('o-links').value = 'https://a';
+  await a.run('showFolders()');
+  assert.equal(a.el('o-folders').checked, true);
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folders').checked, false);
+  a.el('o-form').submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal('folders' in requests[0], false);
+  a.run("handleEvent({type:'ended', state:'done'})");
+  a.el('o-folders').checked = true;
+  a.el('o-folders').change();
+  a.el('o-form').submit({ preventDefault() {} });
+  await new Promise(setImmediate);
+  assert.equal(requests[1].folders, true);
+});
+
 test('request events stay out of the interface', () => {
   const a = app();
   a.run("handleEvent({type:'request',count:42})");
@@ -101,7 +136,7 @@ test('Stop failure restores the Stop button', async () => {
 
 test('snapshot restores the request once and rebuilds completed controls', async () => {
   const history = {
-    request: { documents: ['document'], output_dir: '/exports', step: true },
+    request: { documents: ['document'], output_dir: '/exports', step: true, drawings: false },
     events: [
       { sequence: 1, output_dir: '/exports', event: { type: 'started' } },
       { sequence: 20000, event: { type: 'request', count: 19999 } },
@@ -111,6 +146,7 @@ test('snapshot restores the request once and rebuilds completed controls', async
   const a = app(undefined, undefined, history);
   await a.run('eventsReady');
   assert.equal(a.run('lastRequest.outputDir'), '/exports');
+  assert.equal(a.run('lastRequest.drawings'), false);
   assert.equal(a.el('o-resume').hidden, false);
   assert.equal(a.el('o-stop').hidden, true);
   assert.equal(a.el('o-requests').textContent, '');
@@ -701,21 +737,213 @@ test('Start is disabled when Onshape export is unavailable or already running', 
 test('submit sends links split by line, the folder and the STEP choice', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-links').value = 'https://a\r\nhttps://b\nhttps://c';
   a.el('o-folder').value = '/out';
   a.el('o-step').checked = true;
+  a.el('o-drawings').checked = false;
   a.el('o-form').submit({ preventDefault() {} });
   await a.run('eventsReady');
   await new Promise(setImmediate);
   assert.deepEqual(plain(requests[0].links), ['https://a', 'https://b', 'https://c']);
   assert.equal(requests[0].outputDir, '/out');
   assert.equal(requests[0].step, true);
+  assert.equal(requests[0].drawings, false);
   assert.equal(requests[0].slow, false);
+});
+
+test('All documents I own replaces the links, shows its note, and leaves link requests unchanged', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  assert.match(html, /id="o-all" type="checkbox"[^>]*> All documents I own/);
+  assert.match(html, /id="o-all-hint" class="hint" hidden>[^<]*uncheck this to paste links/);
+  a.el('o-links').value = 'https://a';
+  a.el('o-folder').value = '/out';
+  await submit();
+  assert.equal('allDocuments' in requests[0], false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-links-field').hidden, true);
+  assert.equal(a.el('o-all-hint').hidden, false);
+  await submit();
+  assert.deepEqual(requests[1].links, []);
+  assert.equal(requests[1].allDocuments, true);
+  assert.equal('confirmed' in requests[1], false);
+  a.el('o-again').click();
+  assert.equal(a.el('o-all').checked, false);
+  assert.equal(a.el('o-links-field').hidden, false);
+  assert.equal(a.el('o-all-hint').hidden, true);
+});
+
+test('other workspaces are off at first, offered only with all documents, and sent only then', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  assert.match(html, /<div id="o-workspaces-field" hidden>\s*<label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces \(branches\)<\/label>/);
+  assert.match(html, /id="o-workspaces-hint" class="hint">Saved after the default ones, and takes longer\./);
+  assert.doesNotMatch(html, /id="o-workspaces"[^>]*checked/);
+  assert.equal(a.el('o-workspaces').checked, false);
+  a.el('o-folder').value = '/out';
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-workspaces-field').hidden, false);
+  await submit();
+  assert.equal('allWorkspaces' in requests[0], false);
+  a.el('o-workspaces').checked = true;
+  await submit();
+  assert.equal(requests[1].allDocuments, true);
+  assert.equal(requests[1].allWorkspaces, true);
+  // Checked, and then links after all: the hidden box no longer counts.
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-workspaces-field').hidden, true);
+  a.el('o-links').value = 'https://a';
+  await submit();
+  assert.equal('allWorkspaces' in requests[2], false);
+  a.el('o-again').click();
+  assert.equal(a.el('o-workspaces').checked, false);
+  assert.equal(a.el('o-workspaces-field').hidden, true);
+});
+
+test('drawing formats and named versions are under More options, and show what goes on', async () => {
+  const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+  // One line each: the checkbox or the name, and its menu beside it.
+  assert.match(html, /<div class="pair"><label class="check"><input id="o-step"[^>]*> <span id="o-step-name">Shapes as<\/span><\/label>\s*<select id="o-shape-formats"/);
+  assert.match(html, /<div class="pair"><label class="check"><input id="o-drawings"[^>]*> <span id="o-drawings-name">Drawings as<\/span><\/label>\s*<select id="o-drawing-formats"/);
+  assert.match(html, /<div class="pair"><label for="o-versions">Named versions<\/label>\s*<select id="o-versions"/);
+  const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, drawingFormats: 'pdf,dxf', versions: 'all' };
+  const a = app(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-drawing-formats').value, 'pdf,dxf');
+  assert.equal(a.el('o-versions').value, 'all');
+});
+
+test('named versions are off at first and sent only when chosen', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  const html = fs.readFileSync(__dirname + '/index.html', 'utf8');
+  assert.match(html, /<select id="o-versions" aria-describedby="o-versions-hint">\s*<option value="" selected>None<\/option>/);
+  assert.match(html, /id="o-versions-hint" class="hint">[^<]*<\/span><\/summary><p class="hint">[^<]*\(no feature histories\)/);
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  a.el('o-folder').value = '/out';
+  a.el('o-links').value = 'https://a';
+  await submit();
+  assert.equal('versions' in requests[0], false);
+  for (const value of ['3', 'all']) {
+    a.el('o-versions').value = value;
+    await submit();
+    assert.equal(requests.at(-1).versions, value);
+  }
+  a.el('o-again').click();
+  assert.equal(a.el('o-versions').value, '');
+});
+
+test('Resume, a reload, and the stored request keep the choice of versions', async () => {
+  for (const versions of ['3', 'all', null]) {
+    const history = {
+      request: { documents: ['https://a'], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: false, versions },
+      events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+    };
+    const calls = [];
+    const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_history' ? history : {}; }, undefined, history);
+    await a.run('eventsReady');
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    a.el('o-resume').click();
+    await new Promise(setImmediate);
+    assert.equal(calls.find(c => c[0] === 'onshape_start')[1].versions, versions ?? undefined);
+  }
+  const a = app();
+  const stored = versions => plain(a.run(`checkedRequest(${JSON.stringify({ links: ['https://a'], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, versions })})`));
+  assert.equal(stored('3').versions, '3');
+  assert.equal(stored('all').versions, 'all');
+  assert.equal('versions' in stored(7), false);
+});
+
+test('Resume and a reload keep the choice of other workspaces', async () => {
+  for (const all_workspaces of [true, false, undefined]) {
+    const history = {
+      request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, all_workspaces },
+      events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+    };
+    const calls = [];
+    const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_history' ? history : {}; }, undefined, history);
+    await a.run('eventsReady');
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    a.el('o-resume').click();
+    await new Promise(setImmediate);
+    const start = calls.find(c => c[0] === 'onshape_start')[1];
+    assert.equal(start.allDocuments, true);
+    assert.equal(start.allWorkspaces, all_workspaces ? true : undefined);
+  }
+});
+
+test('a reload restores the kind of request and the count, with nothing to agree to', async () => {
+  const history = {
+    request: { documents: [], output_dir: '/out', step: true, slow: false, wait_for_allowance: true, all_documents: true },
+    events: [
+      { sequence: 1, output_dir: '/out', event: { type: 'started' } },
+      { sequence: 2, event: { type: 'listed', documents: 3, not_owned: 0, trashed: 0, folders: 0, folders_not_opened: 0 } },
+    ],
+  };
+  const open = app(undefined, undefined, history);
+  await open.run('eventsReady');
+  assert.equal(open.run('lastRequest.allDocuments'), true);
+  assert.match(open.el('o-step-text').textContent, /You own 3 documents/);
+  assert.doesNotMatch(html, /id="[or]-confirm"/);
+});
+
+test('an empty account and a list cut off say so at the end', () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'listed', documents:0, not_owned:4, trashed:0, folders:0})");
+  a.run("handleEvent({type:'finished', saved:0, failed:0, skipped:0, renamed:0}); handleEvent({type:'ended', state:'done'})");
+  assert.match(a.el('o-step-text').textContent, /This account owns no documents on cad\.onshape\.com\. Left out: 4 owned by another account\./);
+  a.run("beginRun(null); handleEvent({type:'finished', saved:0, failed:0, skipped:0, renamed:0, halted:'list_incomplete'})");
+  a.run("handleEvent({type:'ended', state:'failed', message:'x'})");
+  assert.match(a.el('o-step-text').textContent, /could not be read to the end, so nothing was exported/);
+});
+
+test('folders that could not be opened are named once at the end, whatever the result', () => {
+  const a = app();
+  const end = (listed, state) => {
+    a.run(`beginRun(null); handleEvent({type:'listed', not_owned:0, trashed:0, ${listed}})`);
+    a.run("handleEvent({type:'finished', saved:1, failed:0, skipped:0, renamed:0})");
+    a.run(`handleEvent({type:'ended', state:'${state}', message:''})`);
+    return a.el('o-step-text').textContent;
+  };
+  for (const state of ['done', 'failed', 'canceled']) {
+    const text = end('documents:4, folders:5, folders_not_opened:2', state);
+    assert.equal(text.split('2 folders could not be opened, so documents in them may be missing.').length, 2, text);
+  }
+  const none = end('documents:0, folders:1, folders_not_opened:1', 'done');
+  assert.match(none, /No documents were found on cad\.onshape\.com\./);
+  assert.equal(none.split('1 folder could not be opened').length, 2, none);
+  assert.doesNotMatch(end('documents:4, folders:5, folders_not_opened:0', 'done'), /folder[s]? could not/);
 });
 
 test('links box preserves blank lines and spaces for backend line numbers', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
   a.el('o-links').value = ' \r\n  https://company.onshape.com/documents/a/w/b?view=1#tab  \n\nhttps://example.com/';
   a.el('o-folder').value = '/out';
   a.el('o-form').submit({ preventDefault() {} });
@@ -813,7 +1041,7 @@ test('controls have names and preserve native tab order', () => {
     assert.ok(/aria-label="[^"]+"/.test(match[1]) || match[2].replace(/<[^>]*>/g, '').trim());
   }
   assert.match(html, /for="o-folder"/);
-  for (const id of ['o-links', 'o-pace', 'o-step']) {
+  for (const id of ['o-links', 'o-pace', 'o-step', 'o-shape-formats', 'o-drawings', 'o-drawing-formats']) {
     assert.ok(new RegExp('<label[^>]*>[\\s\\S]*?id="' + id + '"[\\s\\S]*?<\\/label>').test(html), id);
   }
   assert.doesNotMatch(html, /tabindex="[1-9]/);
@@ -1047,20 +1275,23 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
   const report = 'f-open-report';
   const folder = 'f-open-folder';
   const ready = { installed: { version: '1.2.0' }, plan: { action: 'up_to_date' } };
+  // The buttons of the start panel, shown once an add-in is in Fusion.
+  const own = ['f-choose', 'f-start'];
+  const start = 'f-start';
   const rows = [
     { name: 'Fusion missing on this platform', status: { supported: false }, buttons: [back], primary: null },
     { name: 'add-in missing', status: {}, buttons: [back, copy, install], primary: install },
-    { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install], primary: install },
-    { name: 'newer', status: { installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy], primary: null },
-    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: 'job' } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, copy], primary: null },
-    { name: 'not started', status: { ...ready, agent: { state: 'not_running' } }, setup: true, buttons: [back, copy], primary: null },
-    ...['button', 'job'].map(busy => ({ name: 'busy with ' + busy, status: { ...ready, agent: { state: 'running', busy } }, live: /Wait for the export to finish/, setup: false, buttons: [back, copy], primary: null })),
-    { name: 'finished with failures', status: ready, result: { state: 'done', counts: { failed: 2 }, report_available: true, folder_available: true }, guidance: /finished with failures.*Export again to retry/s, buttons: [back, copy, report, folder], primary: report },
-    { name: 'stopped for memory', status: ready, result: { state: 'failed', stopped_code: 'memory', report_available: true }, guidance: /Restart Fusion/, buttons: [back, copy, report], primary: report },
-    { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
-    { name: 'done with report', status: ready, result: { state: 'done', report_available: true, folder_available: true }, buttons: [back, copy, report, folder], primary: report },
-    { name: 'done without report', status: ready, result: { state: 'done', folder_available: true }, buttons: [back, copy, folder], primary: folder },
-    { name: 'job file damaged', status: ready, damaged: true, buttons: [back, copy], primary: null },
+    { name: 'outdated', status: { installed: { version: '1.0.0' }, plan: { action: 'update' } }, buttons: [back, copy, install, ...own], primary: install },
+    { name: 'newer', status: { installed: { version: '2.0.0' }, plan: { action: 'installed_is_newer', installed: '2.0.0' } }, buttons: [back, copy, ...own], primary: start },
+    { name: 'running export', status: { ...ready, agent: { state: 'running', busy: 'job' } }, job: { updated: new Date().toISOString(), done: 1, total: 2 }, buttons: [back, 'fv-copy'], primary: null },
+    { name: 'not started', status: { ...ready, agent: { state: 'not_running' } }, setup: true, buttons: [back, copy, ...own], primary: start },
+    ...['button', 'job'].map(busy => ({ name: 'busy with ' + busy, status: { ...ready, agent: { state: 'running', busy } }, live: /Wait for the export to finish/, setup: false, buttons: [back, 'fv-copy'], primary: null })),
+    { name: 'finished with failures', status: ready, result: { state: 'done', counts: { failed: 2 }, report_available: true, folder_available: true }, guidance: /finished with failures.*Export again to retry/s, buttons: [back, copy, report, folder, ...own], primary: report },
+    { name: 'stopped for memory', status: ready, result: { state: 'failed', stopped_code: 'memory', report_available: true }, guidance: /Restart Fusion/, buttons: [back, copy, report, ...own], primary: report },
+    { name: 'stopped', status: ready, result: { state: 'stopped', report_available: true, folder_available: true }, buttons: [back, copy, report, folder, ...own], primary: report },
+    { name: 'done with report', status: ready, result: { state: 'done', report_available: true, folder_available: true }, buttons: [back, copy, report, folder, ...own], primary: report },
+    { name: 'done without report', status: ready, result: { state: 'done', folder_available: true }, buttons: [back, copy, folder, ...own], primary: folder },
+    { name: 'job file damaged', status: ready, damaged: true, buttons: [back, copy, ...own], primary: start },
   ];
   for (const row of rows) await t.test(row.name, async () => {
     let status = fusionStatus(row.status);
@@ -1084,8 +1315,11 @@ test('Fusion state table shows the right buttons, at most one primary, and focus
       a.el(id).hidden = /\bhidden\b/.test(attrs);
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
-      a.el(id).closest = () => a.el('fusion').hidden || a.el('fusion-main').hidden ? {} : null;
+      const panel = id.startsWith('fv-') ? 'f-view' : 'fusion-main';
+      const inExport = ['f-choose', 'f-start'].includes(id);
+      a.el(id).closest = () => a.el('fusion').hidden || a.el(panel).hidden || inExport && a.el('f-export').hidden ? {} : null;
     }
+    a.el('f-view').hidden = true;
     const visible = id => !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => assert.ok(visible(a.active()), 'focused control must be visible');
     a.run("show('fusion')");
@@ -1143,9 +1377,9 @@ test('Fusion damaged manifest offers repair through update and an unwritable fol
 
 test('Onshape state table shows the right buttons, at most one primary, visible focus, and failure guidance', async t => {
   const back = 'onshape[data-back]';
-  const form = [back, 'o-choose', 'o-start', 'o-forget'];
-  const running = [back, 'o-stop', 'o-forget'];
-  const stopped = [back, 'o-resume', 'o-open', 'o-again', 'o-forget'];
+  const form = [back, 'o-start', 'o-choose', 'o-pick', 'c-choose', 'o-forget'];
+  const running = [back, 'o-stop', 'c-choose', 'o-forget'];
+  const stopped = [back, 'o-resume', 'o-open', 'o-again', 'c-choose', 'o-forget'];
   const rows = [
     { name: 'empty', buttons: form, primary: 'o-start' },
     { name: 'invalid links', error: 'Line 1 is not an Onshape document link. Open the document in Onshape and copy the address bar.', buttons: form, primary: 'o-start', next: /Open the document in Onshape and copy the address bar\./ },
@@ -1153,7 +1387,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
     { name: 'running', event: { type: 'progress', n: 1, total: 2 }, buttons: running },
     { name: 'paused', event: { type: 'paused', until: '2026-12-16T12:00:00Z' }, buttons: running, next: /CAD Lifeboat carries on by itself\./ },
     { name: 'stopped', event: { type: 'ended', state: 'canceled' }, buttons: stopped, primary: 'o-resume' },
-    { name: 'finished', event: { type: 'ended', state: 'done' }, buttons: [back, 'o-open', 'o-again', 'o-forget'] },
+    { name: 'finished', event: { type: 'ended', state: 'done' }, buttons: [back, 'o-open', 'o-again', 'c-choose', 'o-forget'] },
     { name: 'finished with failures', event: { type: 'ended', state: 'failed', message: 'Saved 1 Part Studio; 1 could not be saved. Run it again to retry them. See lifeboat-onshape.log for details.' }, buttons: stopped, primary: 'o-resume', next: /Run it again to retry them\./ },
     { name: 'disk full', event: { type: 'ended', state: 'failed', message: 'The output disk is full. The export stopped; finished files are kept. Free some space or choose another folder, then run the export again.' }, buttons: stopped, primary: 'o-resume', next: /Free some space or choose another folder, then run the export again\./ },
     { name: 'browser missing', event: { type: 'ended', state: 'failed', message: 'Install Google Chrome, Microsoft Edge, or Chromium, then open this app again.' }, buttons: stopped, primary: 'o-resume', next: /Install Google Chrome, Microsoft Edge, or Chromium, then open this app again\./ },
@@ -1176,14 +1410,14 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-message'].includes(id) ? 'o-form'
-        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : null;
+      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-versions', 'o-all', 'o-workspaces', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
+        : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('o-docs-') ? 'o-docs' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
     const visible = id => !!id && !a.el(id).hidden && !a.el(id).closest?.('[hidden]');
     const assertFocus = () => {
       assert.ok(visible(a.active()), 'focused control must be visible');
-      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-result-title', 'o-links', 'o-folder', 'o-pace', 'o-step'].includes(a.active()), 'focus must be on the heading or a control');
+      assert.ok(ids.includes(a.active()) || ['onshapeh1, h2', 'o-result-title', 'o-links', 'o-folder', 'o-pace', 'o-step', 'o-drawings'].includes(a.active()), 'focus must be on the heading or a control');
       assert.equal(a.el(a.active()).disabled, false);
     };
     await a.run('eventsReady');
@@ -1248,7 +1482,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'open_folder', 'onshape_forget_sign_in',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -1394,8 +1628,8 @@ test('Fusion call line follows the optional agent field for every call kind', as
 test('every screen has a heading focus target and buttons in reading order', () => {
   const expected = {
     home: ['go-fusion', 'go-onshape'],
-    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install'],
-    onshape: ['back', 'o-choose', 'o-start', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-forget'],
+    fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'f-choose', 'f-start', 'fv-report', 'fv-folder', 'fv-back', 'fv-stop', 'fv-copy'],
+    onshape: ['back', 'o-start', 'o-choose', 'o-pick', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -1486,6 +1720,152 @@ test('Onshape final summaries use exporter counts once and replace transient pro
   });
 });
 
+test('empty tabs are counted apart, and not as failures', async () => {
+  for (const [empty_tabs, text] of [[1, ' 1 empty tab, nothing to save.'], [12, ' 12 empty tabs, nothing to save.']]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, empty_tabs }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + text));
+  }
+});
+
+test('tabs whose configurations all looked like the default one are said at the end', () => {
+  for (const [same_shape_tabs, text] of [[1, 'Configurations of 1 tab were not saved'], [3, 'Configurations of 3 tabs were not saved']]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, same_shape_tabs }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes(text));
+  }
+});
+
+test('one end message has the counts, the tabs left out, and the folders not opened', () => {
+  const a = app();
+  a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0, renamed:0, not_saved:{drawing:1, feature_studio:2}}); handleEvent({type:'ended', state:'done'})");
+  assert.equal(a.el('o-step-text').textContent, '3 saved, 0 failed, 0 already saved. Not saved: 1 drawing tab and 2 feature studio tabs. Open the folder to see your files or choose Export more. 1 folder could not be opened, so documents in it may be missing. Export those documents with their links.');
+});
+
+test('drawing formats beside PDF are sent, and restored, only when chosen', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  a.el('o-folder').value = '/out';
+  a.el('o-links').value = 'https://a';
+  a.el('o-step').checked = true;
+  a.el('o-wait').checked = true;
+  a.el('o-drawings').checked = true;
+  a.el('o-drawing-formats').value = 'pdf,dwg,dxf';
+  a.el('o-form').submit({ preventDefault() {} });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(requests[0].drawingFormats, 'pdf,dwg,dxf');
+  assert.equal(a.run(`checkedRequest(${JSON.stringify(requests[0])}).drawingFormats`), 'pdf,dwg,dxf');
+
+  for (const [drawings, value] of [[true, 'pdf'], [false, 'pdf,dwg']]) {
+    const other = [];
+    const b = app(async (cmd, args) => { if (cmd === 'onshape_start') other.push(plain(args)); return {}; });
+    b.el('o-folder').value = '/out';
+    b.el('o-links').value = 'https://a';
+    b.el('o-drawings').checked = drawings;
+    b.el('o-drawing-formats').value = value;
+    b.el('o-form').submit({ preventDefault() {} });
+    await b.run('eventsReady');
+    await new Promise(setImmediate);
+    assert.equal('drawingFormats' in other[0], false);
+  }
+
+  const restored = app(undefined, undefined, {
+    request: { documents: ['https://a'], output_dir: '/out', step: true, drawings: true, drawing_dwg: false, drawing_dxf: true, slow: false, wait_for_allowance: true },
+    events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+  });
+  await restored.run('eventsReady');
+  assert.equal(restored.run('lastRequest.drawingFormats'), 'pdf,dxf');
+});
+
+test('every configuration is sent only when chosen, with STEP files, and kept for a resume', async () => {
+  for (const [step, chosen, sent] of [[true, false, false], [true, true, true], [false, true, false]]) {
+    const requests = [];
+    const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+    a.el('o-folder').value = '/out';
+    a.el('o-links').value = 'https://a';
+    a.el('o-step').checked = step;
+    a.el('o-drawings').checked = true;
+    a.el('o-wait').checked = true;
+    a.el('o-configurations').checked = chosen;
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    assert.equal(requests[0].configurations === true, sent);
+    assert.equal(a.run(`checkedRequest(${JSON.stringify(requests[0])}).configurations === true`), sent);
+  }
+});
+
+test('Parasolid beside STEP is sent, and restored, only when chosen', async () => {
+  for (const [step, value, sent] of [[true, 'step,parasolid', 'step,parasolid'], [true, 'step', undefined], [false, 'step,parasolid', undefined]]) {
+    const requests = [];
+    const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+    a.el('o-folder').value = '/out';
+    a.el('o-links').value = 'https://a';
+    a.el('o-wait').checked = true;
+    a.el('o-drawings').checked = true;
+    a.el('o-step').checked = step;
+    a.el('o-shape-formats').value = value;
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    assert.equal(requests[0].shapeFormats, sent);
+    assert.equal(a.run(`checkedRequest(${JSON.stringify(requests[0])}).shapeFormats`), sent);
+  }
+
+  const restored = app(undefined, undefined, {
+    request: { documents: ['https://a'], output_dir: '/out', step: true, drawings: true, shape_parasolid: true, slow: false, wait_for_allowance: true },
+    events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+  });
+  await restored.run('eventsReady');
+  assert.equal(restored.run('lastRequest.shapeFormats'), 'step,parasolid');
+
+  const unfinished = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, shapeFormats: 'step,parasolid' };
+  const b = app(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
+  await b.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(b.el('o-shape-formats').value, 'step,parasolid');
+});
+
+test('all documents and drawings are sent together and restored together', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  a.el('o-all').checked = true;
+  a.el('o-drawings').checked = true;
+  a.el('o-folder').value = '/out';
+  a.el('o-form').submit({ preventDefault() {} });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(requests[0].allDocuments, true);
+  assert.equal(requests[0].drawings, true);
+  const history = {
+    request: { documents: [], output_dir: '/out', step: true, drawings: false, slow: false, wait_for_allowance: true, all_documents: true },
+    events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+  };
+  const restored = app(undefined, undefined, history);
+  await restored.run('eventsReady');
+  assert.equal(restored.run('lastRequest.allDocuments'), true);
+  assert.equal(restored.run('lastRequest.drawings'), false);
+});
+
+test('tabs of types that are not saved are counted in the end message', () => {
+  for (const [not_saved, expected] of [
+    [{ drawing: 1 }, ' Not saved: 1 drawing tab.'],
+    [{ drawing: 2, feature_studio: 1 }, ' Not saved: 2 drawing tabs and 1 feature studio tab.'],
+    [{ assembly: 1, drawing: 2, variable_studio: 3 }, ' Not saved: 1 assembly tab, 2 drawing tabs, and 3 variable studio tabs.'],
+    [undefined, ''],
+  ]) {
+    const a = app();
+    a.run('beginRun(null)');
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 0, failed: 0, skipped: 0, not_saved }) + ')');
+    a.run("handleEvent({type:'ended',state:'done'})");
+    assert.equal(a.el('o-step-text').textContent, '0 saved, 0 failed, 0 already saved.' + expected + ' Open the folder to see your files or choose Export more.');
+  }
+});
+
 test('a halt code in the finished event gives one plain sentence', async t => {
   const cases = {
     limit: /0 saved, 0 failed, 0 already saved\. Onshape's request allowance is used up; continue later\.$/,
@@ -1530,9 +1910,8 @@ test('the line about a wait shows the local date and time, for a job too', () =>
 });
 
 test('the wait hint says how to carry on after closing the app', () => {
-  assert.match(html, /Closing the app is safe\. Start again with the same links and folder to carry on\./);
-  assert.match(html, /If the browser window closes, CAD Lifeboat opens it again\./);
-  assert.doesNotMatch(html, /Resume carries on/);
+  assert.match(html, /id="o-wait-hint" class="hint">[^<]*<\/span><\/summary><p class="hint">[^<]*even if you close the browser window, or close the app and open it again later/);
+  assert.doesNotMatch(html, /same links/);
 });
 
  test('damaged and future pace settings reset visibly without rewriting storage', () => {
@@ -1597,7 +1976,7 @@ test('Fusion busy polling clears a previous result and its output buttons', () =
   assert.equal(a.el('f-open-report').hidden, true);
 });
 
-test('relaunch keeps pace but requires reselecting the previous export folder and links', async () => {
+test('relaunch without an unfinished export keeps pace and starts with a fresh form', async () => {
   const storage = new Map();
   const first = app(undefined, undefined, undefined, storage);
   first.el('o-pace').value = 'slow';
@@ -1614,6 +1993,7 @@ test('relaunch keeps pace but requires reselecting the previous export folder an
   assert.equal(next.el('o-links').value, '');
   assert.equal(next.run('lastRequest'), null);
   assert.match(html, /id="o-step"[^>]*checked/);
+  assert.match(html, /id="o-drawings"[^>]*checked/);
 });
 
 test('result headings receive focus once and never on a hidden screen', () => {
@@ -1816,4 +2196,1837 @@ test('a job from another program shows no speed, and going back is explained', (
   assert.equal(a.el('o-run-speed').hidden, true);
   assert.equal(a.el('o-live').hidden, false);
   assert.match(html, /Going back doesn’t stop the export/);
+});
+
+// ---- the page of a running export (run.js) ----
+const VIEW = {
+  type: 'overview', state: 'running', step: 'save', document: { n: 14, total: 312, name: 'Vise' }, part: { n: 3, total: 5, name: 'Jaw' },
+  saved: 11, skipped: 2, failed: 0, eta_after: 25, eta_after_break: false, waits: 0,
+  documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Clip', state: 'failed', reason: 'It has an error in Onshape.' }, { name: 'Vise', state: 'now' }],
+};
+async function running(invoke = async () => true, view = {}) {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return invoke(cmd, args); });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  a.run("show('onshape')");
+  await a.run("startOnshape({links: ['x'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true})");
+  const send = event => { a.context.sent = event; a.run('handleEvent(sent)'); };
+  send({ ...VIEW, ...view });
+  return { a, calls, send, text: id => a.el(id).textContent, shown: id => !a.el(id).hidden };
+}
+const planOf = a => a.el('r-plan').children.map(row => row.children.map(part => part.textContent).join('|'));
+
+test('a running export says where it is, how much is left, and what comes next', async () => {
+  const { a, text, shown } = await running();
+  assert.ok(shown('o-view') && !shown('o-run') && !shown('o-form'));
+  assert.equal(text('r-headline'), 'Saving your documents');
+  assert.equal(text('r-document-n'), 'Document 14 of 312');
+  assert.equal(text('r-document'), 'Vise');
+  assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
+  // One number, also when an earlier run saved a part of it.
+  assert.equal(text('r-saved'), '13 of 312 saved');
+  assert.ok(!shown('r-failed-row') && !shown('r-shapes-row') && !shown('r-history-time'));
+  assert.equal(text('r-time-left'), 'I’ll know after the first 25 documents.');
+  assert.equal(text('r-pause'), 'Pause');
+  assert.ok(!shown('r-next') && !shown('r-more') && !shown('r-browser'));
+  assert.deepEqual(planOf(a), ['✓|Sign in to Onshape|done', '✓|Find your documents|done', '●|Save the documents|now', '○|Check the saved files|later', '○|Done|later']);
+  assert.equal(a.active(), 'r-headline');
+});
+
+test('the time left is a range in one unit, and never a number before it is known', () => {
+  const a = app();
+  const left = eta => { a.context.view = { eta }; return a.run('timeLeft(view)'); };
+  assert.equal(left({ low_hours: 44, high_hours: 70, mostly_waiting: true }), 'About 1 to 3 days, most of it waiting for Onshape');
+  assert.equal(left({ low_hours: 2.4, high_hours: 4.3, mostly_waiting: false }), 'About 2 to 5 hours');
+  assert.equal(left({ low_hours: 0.2, high_hours: 0.36, mostly_waiting: false }), 'About 10 to 25 minutes');
+  assert.equal(left({ low_hours: 0.001, high_hours: 0.002, mostly_waiting: false }), 'About 5 minutes');
+  assert.equal(left({ low_hours: 120, high_hours: 288, mostly_waiting: true, rough: true }), 'About 5 to 12 days for everything; more exact after the next break');
+  a.context.view = { eta_after_break: true };
+  assert.equal(a.run('timeLeft(view)'), 'I’ll know after Onshape’s first break.');
+});
+
+test('shapes and histories have their own counts, times, and places in the plan', async () => {
+  const shapes = { saved: 40, total: 312, done: false };
+  const { a, send, text, shown } = await running(undefined, { shapes, tabs: [{ name: 'Plate', state: 'later', shape: true, kind: 'part_studio' }],
+    documents: [{ name: 'Lamp', state: 'shape' }, { name: 'Vise', state: 'now' }] });
+  assert.equal(text('r-headline'), 'Saving the shapes first');
+  assert.match(text('r-why'), /only so many of them at a time, so a large account takes days/);
+  assert.deepEqual(['r-shapes', 'r-saved-name', 'r-saved'].map(text), ['40 of 312 saved', 'History', '13 of 312 saved']);
+  assert.equal(text('r-shapes-time'), 'I’ll know after the first 10 shapes.');
+  assert.equal(text('r-history-time'), 'I’ll know after Onshape’s first break.');
+  assert.ok(shown('r-shapes-row') && !shown('r-time'));
+  assert.equal(a.el('r-list').children[0].children.map(part => part.textContent).join('|'), '◐|Lamp|shape saved');
+  assert.equal(a.el('r-tabs').children[0].children[0].textContent, '◐');
+  assert.ok(planOf(a).includes('●|Save the shapes, drawings, and files|now'));
+  assert.ok(planOf(a).includes('○|Save the histories|later'));
+  const eta = { low_hours: 5, high_hours: 9, mostly_waiting: false, rough: false };
+  send({ ...VIEW, shapes: { ...shapes, eta }, eta: { low_hours: 120, high_hours: 288, mostly_waiting: true, rough: true } });
+  assert.equal(text('r-shapes-time'), 'About 5 to 9 hours');
+  assert.match(text('r-history-time'), /^About 5 to 12 days for everything/);
+  send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'waiting', wait: { kind: 'onshape' }, limits: [LIMIT], history: [{ at: 1, what: 'shape', name: 'Gear' }] });
+  assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
+  assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
+  // Used-up STEP files do not stop the histories, and the page says how many come each day.
+  const step = { kind: 'step', left: 0, highest: 10, waiting: true, used_up: true, per_day: 90, back_at: Date.now() + 7200000 };
+  const days = { low_hours: 270, high_hours: 290, mostly_waiting: true, rough: false };
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
+  assert.equal(text('r-headline'), 'Saving the histories meanwhile');
+  assert.match(text('r-why'), /Onshape lets us save about 90 shapes and about 100 histories a day\. The shapes take longest, so this will take about 13 days, until around \w+ \d+\.$/);
+  send({ ...VIEW, shapes: { ...shapes, eta: { ...days, high_hours: 200 } }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, per_day: 60 }] });
+  assert.match(text('r-why'), /about 90 shapes and about 60 histories a day\. The histories take longest, so this will take about 13 days/);
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, learned_seconds: 17100 }] });
+  assert.match(text('r-why'), /about 90 shapes a day\. The shapes take longest, so/);
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
+  // The headline, the plan, and the limits say the same.
+  assert.ok(planOf(a).includes('◐|Save the shapes, drawings, and files|goes on after'));
+  assert.ok(planOf(a).includes('●|Save the histories|now'));
+  assert.equal(shown('r-limits-still') && text('r-limits-still'), 'Still saved meanwhile: histories, drawings, and files.');
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step, LIMIT] });
+  assert.equal(text('r-headline'), 'Saving the rest meanwhile');
+  assert.match(text('r-why'), /The histories need a break, too\./);
+  assert.ok(planOf(a).includes('●|Save the shapes, drawings, and files|now'));
+  assert.ok(planOf(a).includes('◐|Save the histories|goes on after'));
+  assert.equal(text('r-limits-still'), 'Still saved meanwhile: drawings and files.');
+  send({ ...VIEW, shapes, limits: [LIMIT] });
+  assert.equal(text('r-limits-still'), 'Still saved meanwhile: shapes, drawings, and files.');
+  send({ ...VIEW, shapes });
+  assert.ok(!shown('r-limits-still'));
+  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
+  assert.ok(!shown('r-limits-still'));
+  assert.equal(text('r-why').match(/about 90 shapes and/g).length, 1);
+  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
+  assert.match(text('r-why'), /about 90 shapes and about 100 histories a day\. The shapes take longest, so this will take about 13 days/);
+  // The plan names the day when every document has something first, then that of everything.
+  const planned = eta => { send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step], each_document: eta }); return shown('r-plan-dates') && text('r-plan-dates'); };
+  assert.match(planned({ low_hours: 44, high_hours: 68, mostly_waiting: true, rough: true }), /^As a rough guess: around \w+ \d+, every document has at least one shape and one history\. Everything is here around \w+ \d+\.$/);
+  assert.equal(planned(undefined), false);
+  // The 10 of a minute are never called the number of a day.
+  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
+  assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);
+  assert.doesNotMatch(text('r-why'), /10/);
+  // Nothing is called safe while a shape is missing.
+  send({ ...VIEW, shapes: { ...shapes, saved: 311, done: true } });
+  assert.doesNotMatch(text('r-why'), /safe/);
+  assert.equal(text('r-shapes-time'), 'The rest is tried again with the history');
+  send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, history: [{ at: 1, what: 'shape', name: 'Gear' }] });
+  assert.match(a.el('r-history').children[0].children[1].textContent, /Saved the shape of Gear/);
+  send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
+  assert.ok(!shown('r-shapes-row') && !shown('r-time'));
+  assert.equal(text('r-headline'), 'All 312 documents saved');
+});
+
+test('a wait says why, counts down to the next try, and stands in the plan', async () => {
+  const { a, text, shown } = await running(undefined, { state: 'waiting', waits: 1, wait: { kind: 'onshape', until: '2026-12-22T15:40:00Z', per_round: 90 } });
+  assert.equal(text('r-headline'), 'Waiting for Onshape');
+  assert.match(text('r-why'), /about 90 tabs at a time.*goes on by itself/);
+  const next = seconds => { a.run(`renderNextTry(runView, Date.parse('2026-12-22T15:40:00Z') - ${seconds * 1000})`); return text('r-next'); };
+  assert.match(next(720), /^Next try: .*, in 12 minutes$/);
+  assert.match(next(5400), /, in 1 hour 30 minutes$/);
+  assert.match(next(7200), /, in 2 hours$/);
+  assert.match(next(42), /, in 42 seconds$/);
+  assert.match(next(7200), /, in 2 hours$/);
+  assert.match(next(-5), /, now$/);
+  assert.ok(shown('r-next'));
+  assert.ok(planOf(a).includes('◐|Save the documents|goes on after'));
+  assert.ok(planOf(a).includes('●|Wait for Onshape (1 time)|now'));
+});
+
+test('the check of the saved files stands in the plan, and the end shows its result', async () => {
+  const check = { n: 4, total: 9, files: 12, not_right: 0 };
+  const { a, send, text, shown } = await running(undefined, { step: 'check', part: undefined, check });
+  assert.equal(text('r-headline'), 'Checking the saved files');
+  assert.equal(text('r-document'), '312 documents');
+  assert.equal(text('r-part'), 'Checking tab 4 of 9');
+  assert.ok(!shown('r-time'));
+  assert.ok(planOf(a).includes('✓|Save the documents|done'));
+  assert.ok(planOf(a).includes('●|Check the saved files (4 of 9 tabs)|now'));
+  // A file that was not right is saved again: the check comes once more afterwards.
+  send({ ...VIEW, check: { ...check, n: 9, not_right: 2 } });
+  assert.ok(planOf(a).includes('○|Check the saved files|later'));
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 312, check: { n: 2, total: 2, files: 1234, not_right: 2 } });
+  assert.ok(planOf(a).includes('✓|Check the saved files (1234 files checked, 2 not right)|done'));
+  assert.match(text('r-why'), /Saved files: 1234 files checked, 2 not right; those were saved once more\./);
+});
+
+const LIMIT = { kind: 'features', left: 0, highest: 100, waiting: true };
+const limitsOf = a => a.el('r-limit-list').children.map(row => row.children.map(part => part.textContent).filter(Boolean).join('|'));
+
+test('a wait says which limit it is, and only what was measured about it', async () => {
+  const wait = { kind: 'onshape', per_round: 90 };
+  const { send, text } = await running(undefined, { state: 'waiting', wait, limits: [LIMIT] });
+  assert.equal(text('r-why'), 'Onshape lets us read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
+  const why = learned_seconds => { send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, learned_seconds }] }); return text('r-why'); };
+  assert.match(why(17100), /then it needs a break of up to 5 hours\./);
+  assert.match(why(2000), /then it needs a break of up to 35 minutes\./);
+  for (const kind of ['features', 'featurescript', 'body_details', 'sketches', 'step', 'assembly', 'drawing', 'other', 'new']) {
+    send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, kind }] });
+    assert.match(text('r-why'), /^Onshape lets us .* about 100 .*, then it needs a break\. /, kind);
+  }
+});
+
+test('the limits show what is left, and a time only when it is known', async () => {
+  const back = new Date(2026, 11, 22, 21, 30).getTime();
+  const { a, send, shown, text } = await running(undefined, { limits: [
+    { kind: 'sketches', left: 500, highest: 500 }, { kind: 'features', left: 25, highest: 100, back_at: Date.now() + 9e6 }, { kind: 'step', left: 0, highest: 60 }, { kind: 'drawing' }] });
+  assert.ok(shown('r-limits'));
+  const rows = limitsOf(a);
+  assert.equal(rows[0], 'STEP files|used up|Back later; not known when yet');
+  assert.match(rows[1], /^Features\|25 of 100 left\|More at about .*\d:\d\d/);
+  assert.equal(rows.length, 2);
+  assert.equal(text('r-limits-rest'), 'Nothing used yet: sketches');
+  a.context.back = back;
+  a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], { state: 'running' }, back - 1000)");
+  assert.match(limitsOf(a)[0], /\|Back at about .*9:30/);
+  send(VIEW);
+  assert.ok(!shown('r-limits'));
+});
+
+test('the tabs of the current document stand with their kind and state, and the page works without them', async () => {
+  const tabs = [{ name: 'Plate', state: 'saved', kind: 'part_studio' }, { name: 'Jaw', state: 'now', kind: 'assembly' }, { name: 'Sheet', state: 'later', kind: 'drawing' }];
+  const { a, send, shown, text } = await running(undefined, { tabs });
+  assert.deepEqual(a.el('r-tabs').children.map(row => row.children[0].textContent + row.children[1].textContent + ' ' + row.children[2].textContent), ['✓Plate Part Studio', '●Jaw assembly', '○Sheet drawing']);
+  assert.equal(a.el('r-tabs').children[1].children[2].children[0].textContent, ', now');
+  assert.equal(text('r-part'), 'Tab 3 of 5');
+  send(VIEW);
+  assert.ok(!shown('r-tabs'));
+  assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
+});
+
+test('only the rows that changed are touched', async () => {
+  const documents = Array.from({ length: 1000 }, (_, i) => ({ name: 'D' + i, state: i ? 'later' : 'now' }));
+  const { a, send } = await running(undefined, { documents });
+  const before = a.el('r-list').children;
+  const nodes = [...before], parts = before.map(row => row.children);
+  send({ ...VIEW, documents: documents.map((d, i) => ({ ...d, state: i === 0 ? 'saved' : i === 1 ? 'now' : 'later' })) });
+  const after = a.el('r-list').children;
+  assert.ok(after.every((row, i) => row === nodes[i]));
+  assert.deepEqual(after.flatMap((row, i) => row.children === parts[i] ? [] : [i]), [0, 1]);
+});
+
+test('the list follows the current document until the person scrolls away', async () => {
+  const documents = Array.from({ length: 50 }, (_, i) => ({ name: 'D' + i, state: i < 20 ? 'saved' : i === 20 ? 'now' : 'later' }));
+  const { a, send, shown } = await running(undefined, { documents });
+  const list = a.el('r-list');
+  list.clientHeight = 200;
+  list.children.forEach((row, i) => Object.assign(row, { offsetTop: 30 * i, offsetHeight: 30 }));
+  const next = n => send({ ...VIEW, documents: documents.map((d, i) => ({ ...d, state: i < n ? 'saved' : i === n ? 'now' : 'later' })) });
+  next(21);
+  assert.equal(list.scrollTop, 19 * 30);
+  list.scroll();
+  assert.ok(!shown('r-follow'));
+  list.scrollTop = 0;
+  list.scroll();
+  next(22);
+  assert.equal(list.scrollTop, 0);
+  assert.ok(shown('r-follow'));
+  a.el('r-follow').click();
+  assert.equal(list.scrollTop, 20 * 30);
+  assert.ok(!shown('r-follow'));
+});
+
+test('only a running export makes the page wide', async () => {
+  const { a } = await running();
+  const wide = () => a.el('page').classList.contains('run-page');
+  assert.ok(wide());
+  a.run("show('home')");
+  assert.ok(!wide());
+  a.run("show('onshape')");
+  assert.ok(wide());
+});
+
+test('no connection is its own reason', async () => {
+  const { text } = await running(undefined, { state: 'waiting', wait: { kind: 'network' } });
+  assert.equal(text('r-headline'), 'Waiting for the internet');
+  assert.equal(text('r-next'), 'Next try: within a minute');
+});
+
+// The line "Right now", at a second of the test's own clock. T is when the work began.
+const T = Date.parse('2026-12-22T15:00:00Z');
+async function watching(now, view) {
+  const run = await running(undefined, view);
+  if (now) run.send({ type: 'now', doing: 'load_step', since: T, heard: T, answered: false, bytes: 0, attempt: 1, attempts: 5, gives_up: T + 60000, retry_at: null, found: null, ...now });
+  return { ...run, at: seconds => { run.a.run(`renderSeconds(${T + seconds * 1000})`); return run.text('r-doing'); } };
+}
+
+test('the page says what is done right now and counts every second by itself', async () => {
+  const { a, send, at, text, shown } = await watching({ bytes: 3565158, heard: T + 11000 });
+  assert.equal(at(12), 'Downloading the STEP file of Jaw: 3.4 MB, 12 seconds');
+  assert.equal(at(13), 'Downloading the STEP file of Jaw: 3.4 MB, 13 seconds');
+  assert.ok(shown('r-right-now') && !shown('r-last'));
+  const says = now => { send({ type: 'now', since: T, heard: T + 39000, answered: true, bytes: 0, attempt: 1, attempts: 5, ...now }); return at(40); };
+  assert.equal(says({ doing: 'make_step' }), 'Onshape is making the STEP file of Jaw: 40 seconds so far; big parts take a few minutes');
+  assert.equal(says({ doing: 'make_assembly' }), 'Onshape is making the STEP file of the assembly Jaw: 40 seconds so far; big parts take a few minutes');
+  assert.equal(says({ doing: 'tabs' }), 'Looking at what is in Vise: 40 seconds');
+  for (const doing of ['sign_in', 'list', 'document', 'tabs', 'geometry', 'make_step', 'load_step', 'make_assembly', 'load_assembly', 'make_drawing', 'load_drawing', 'file', 'connect']) {
+    assert.doesNotMatch(says({ doing }), /Working with Onshape|undefined|null/, doing);
+  }
+  // Long work still shows its seconds, and the line ends with the export.
+  assert.equal(at(3725), 'Checking the connection to Onshape: 1 h 2 min 5 s');
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
+  a.run(`renderSeconds(${T})`);
+  assert.ok(!shown('r-right-now'));
+  assert.doesNotMatch(text('r-doing'), /undefined/);
+});
+
+test('the seconds are not read aloud, the headline is', () => {
+  for (const id of ['r-right-now', 'r-next', 'r-last']) assert.match(html, new RegExp(`id="${id}"[^>]*aria-live="off"`));
+  const spoken = html.split('id="r-now"')[1].split('</div>')[0];
+  assert.match(spoken, /aria-live="polite"[\s\S]*r-headline/);
+  assert.doesNotMatch(spoken, /r-doing/);
+});
+
+test('no answer for 30 seconds is said, with the next try and its number', async () => {
+  const { send, at } = await watching({});
+  assert.equal(at(29), 'Downloading the STEP file of Jaw: 29 seconds');
+  assert.equal(at(45), 'No answer from Onshape for 45 seconds. Trying again in 15 seconds (try 2 of 5)');
+  assert.equal(at(61), 'No answer from Onshape for 1 minute 1 second. Trying again now (try 2 of 5)');
+  const last = { type: 'now', doing: 'load_step', since: T, heard: T, answered: false, attempt: 5, attempts: 5, gives_up: T + 60000 };
+  send(last);
+  assert.equal(at(45), 'No answer from Onshape for 45 seconds. This is the last try; it ends in 15 seconds');
+  // An answered one waits for nobody, and a new byte ends the silence.
+  send({ ...last, answered: true });
+  assert.doesNotMatch(at(45), /No answer/);
+  send({ ...last, heard: T + 40000, bytes: 2097152 });
+  assert.equal(at(45), 'Downloading the STEP file of Jaw: 2.0 MB, 45 seconds');
+  send({ ...last, attempt: 1, attempts: 4, retry_at: T + 49000 });
+  assert.equal(at(45), 'The connection to Onshape failed. Trying again in 4 seconds (try 2 of 4)');
+});
+
+test('nothing slides, and nothing is promised for shortly', () => {
+  const code = css + ['app.js', 'run.js', 'check.js', 'index.html'].map(name => fs.readFileSync(__dirname + '/' + name, 'utf8')).join('');
+  assert.doesNotMatch(code, /indeterminate|slide|\bshortly\b/);
+});
+
+test('looking for documents shows how many were found and no bar', async () => {
+  const { a, send, at } = await watching({ doing: 'list', found: 214, answered: true }, { step: 'count', part: undefined, document: { n: 0, total: 214, name: '' }, saved: 0, skipped: 0 });
+  assert.equal(at(8), 'Looking for your documents: 214 found so far, 8 seconds');
+  assert.equal(a.el('r-all.progress').hidden, true);
+  // Afterwards the bar moves by what is saved: a failure does not move it.
+  send({ ...VIEW, document: { ...VIEW.document, total: 100 }, saved: 30, skipped: 10, failed: 20 });
+  assert.equal(a.el('r-all.progress').hidden, false);
+  assert.equal(a.el('r-all.fill').style.width, '40%');
+});
+
+test('the last saved tab and what happened stand on the page, newest first', async () => {
+  const history = [
+    { at: T, what: 'saved', name: 'P05f' }, { at: T - 1, what: 'failed', name: 'P04', detail: 'It has an error in Onshape.' },
+    { at: T - 2, what: 'waited', detail: 'onshape', seconds: 720 }, { at: T - 3, what: 'tried_again' }, { at: T - 4, what: 'signed_in' },
+    { at: T - 5, what: 'sign_in_needed' }, { at: T - 6, what: 'browser_opened' }, { at: T - 7, what: 'held', detail: 'Paused by a test on this computer' },
+    ...Array.from({ length: 15 }, () => ({ at: T - 9, what: 'saved', name: 'Old' })),
+  ];
+  const { a, at, text, shown } = await watching({}, { last_saved: { name: 'P05f', at: T }, history });
+  at(125);
+  assert.equal(text('r-last'), 'Last saved: P05f, 2 minutes ago');
+  at(0);
+  assert.equal(text('r-last'), 'Last saved: P05f, just now');
+  assert.ok(shown('r-happened'));
+  const rows = a.el('r-history').children;
+  assert.equal(rows.length, 20);
+  assert.deepEqual(rows.slice(0, 8).map(row => row.children[1].textContent), ['Saved P05f', 'Could not save P04', 'Waited for Onshape, 12 minutes', 'Tried again', 'You signed in to Onshape', 'Onshape asked for your sign-in', 'Opened the browser window again', 'Paused by a test on this computer']);
+  assert.equal(rows[1].children[1].children[0].textContent, 'It has an error in Onshape.');
+  assert.match(rows[0].children[2].textContent, /\d:\d\d/);
+});
+
+test('every wait says since when, and a pause by another program is never called the internet', async () => {
+  const { send, at, text } = await watching(null, { state: 'waiting', wait: { kind: 'held', since: T, reason: 'Paused by a test on this computer' } });
+  assert.match(at(245), /^Waiting since .*\d:\d\d.*, 4 minutes 5 seconds so far$/);
+  assert.equal(text('r-headline'), 'Paused by a test on this computer');
+  assert.equal(text('r-next'), 'Goes on as soon as that program allows it');
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'held', since: T, reason: 'Paused by a test on this computer', until: '2026-12-22T15:20:00Z' } });
+  at(245);
+  assert.match(text('r-next'), /^Goes on: .*, in 15 minutes 55 seconds$/);
+  send({ ...VIEW, state: 'sign_in', history: [{ at: T, what: 'sign_in_needed' }] });
+  assert.equal(at(65), 'Waiting for your sign-in, 1 minute 5 seconds so far');
+});
+
+test('after Pause the line shows what is still being finished, then since when it is paused', async () => {
+  const { a, send, at } = await watching({ bytes: 1048576 });
+  await a.el('r-pause').click();
+  assert.equal(at(5), 'Downloading the STEP file of Jaw: 1.0 MB, 5 seconds');
+  send({ type: 'now', doing: 'load_step', since: T, heard: T, answered: true, attempt: 1, attempts: 5 });
+  a.run(`runPausedAt = ${T}`);
+  assert.match(at(70), /^Paused by you since .*, 1 minute 10 seconds so far$/);
+});
+
+test('Pause and Resume act at once and never stop the export', async () => {
+  const { a, calls, send, text } = await running();
+  await a.el('r-pause').click();
+  assert.equal(text('r-headline'), 'Paused');
+  assert.equal(text('r-pause'), 'Resume');
+  // The export still finishes what it was doing, and says so; the page stays paused.
+  send({ ...VIEW, part: { n: 4, total: 5, name: 'Screw' } });
+  assert.equal(text('r-headline'), 'Paused');
+  await a.el('r-pause').click();
+  assert.equal(text('r-headline'), 'Saving your documents');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([cmd]) => ['onshape_pause', 'onshape_stop'].includes(cmd)))), [['onshape_pause', { paused: true }], ['onshape_pause', { paused: false }]]);
+});
+
+test('a pause that did not work is not shown as one', async () => {
+  const { a, text } = await running(async cmd => { if (cmd === 'onshape_pause') throw Error('Unavailable'); return true; });
+  await a.el('r-pause').click();
+  assert.equal(text('r-headline'), 'Saving your documents');
+  assert.match(text('r-pause-hint'), /did not work/);
+});
+
+test('a needed sign-in offers the browser window', async () => {
+  const { a, calls, shown, text } = await running(async cmd => cmd !== 'onshape_show_browser', { state: 'sign_in' });
+  assert.equal(text('r-headline'), 'Sign in to Onshape again');
+  assert.match(text('r-why'), /^The export waits here and loses nothing\./);
+  assert.match(text('r-why'), /Everything saved so far stays\. .* goes on by itself\./);
+  assert.ok(shown('r-browser') && !shown('r-pause'));
+  await a.el('r-browser').click();
+  assert.ok(calls.some(([cmd]) => cmd === 'onshape_show_browser'));
+  assert.match(text('r-browser-hint'), /not open yet/);
+});
+
+test('another account than at the start is named as the reason', async () => {
+  const { shown, text } = await running(undefined, { state: 'sign_in', other_account: true });
+  assert.equal(text('r-headline'), 'Another account is signed in');
+  assert.match(text('r-why'), /sign in with the one you used at the start/);
+  assert.ok(shown('r-browser'));
+});
+
+test('the end lists what is missing and why, and Try again starts the same export', async () => {
+  const { a, calls, send, shown, text } = await running();
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 309, failed: 1, waits: 2 });
+  send({ type: 'ended', state: 'failed', message: 'Saved 309 tabs; 1 could not be saved.' });
+  assert.equal(text('r-headline'), '311 of 312 documents saved');
+  assert.equal(text('r-all-title'), 'Not saved completely');
+  const seen = () => a.el('r-list').children.filter(row => !row.hidden);
+  assert.equal(seen().length, 1);
+  assert.equal(seen()[0].children[1].textContent, 'Clip');
+  assert.equal(seen()[0].children[1].children[0].textContent, 'It has an error in Onshape.');
+  a.el('r-show-all').click();
+  assert.equal(seen().length, 3);
+  assert.equal(a.el('r-show-all').attrs['aria-pressed'], 'true');
+  assert.equal(text('r-folder'), '/exports');
+  assert.ok(shown('r-more') && !shown('r-pause') && !shown('r-stop') && !shown('r-foot') && shown('r-again'));
+  assert.ok(planOf(a).every(row => row.endsWith('done')));
+  const starts = () => calls.filter(([cmd]) => cmd === 'onshape_start').length;
+  assert.equal(starts(), 1);
+  await a.el('r-again').click();
+  await new Promise(setImmediate);
+  assert.equal(starts(), 2);
+});
+
+test('a stopped export says so, keeps its reason, and can go on', async () => {
+  for (const [ended, why] of [[{ state: 'canceled', message: 'Stopped.' }, /Everything saved so far/], [{ state: 'failed', message: 'The output disk is full.' }, /output disk is full/]]) {
+    const { a, calls, send, text } = await running();
+    send({ type: 'ended', ...ended });
+    assert.equal(text('r-headline'), 'Stopped: 13 of 312 documents saved');
+    assert.match(text('r-why'), why);
+    assert.equal(text('r-pause'), 'Resume');
+    await a.el('r-pause').click();
+    await new Promise(setImmediate);
+    assert.equal(calls.filter(([cmd]) => cmd === 'onshape_start').length, 2);
+    assert.ok(!calls.some(([cmd]) => cmd === 'onshape_pause'));
+  }
+});
+
+test('the page uses no words of a programmer', () => {
+  const page = html.split('id="o-view"')[1].split('id="o-run"')[0] + fs.readFileSync(__dirname + '/run.js', 'utf8').replace(/\/\/.*$/gm, '');
+  for (const word of [/\brequests?\b(?=[^(]*['’])/i, /\bbundle/i, /\bAPI\b/, /allowance/i]) assert.doesNotMatch(page.replace(/lastRequest/g, ''), word);
+});
+
+test('an export that was running when the app closed goes on by itself, paused if it was', async () => {
+  for (const paused of [false, true]) {
+    const calls = [];
+    const saved = { links: ['a', 'b'], outputDir: '/exports', step: true, slow: true, waitForAllowance: true };
+    const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_unfinished' ? { ...saved, paused } : {}; });
+    for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+    const sent = JSON.parse(JSON.stringify(calls));
+    assert.deepEqual(sent.filter(([cmd]) => cmd === 'onshape_start'), [['onshape_start', saved]]);
+    assert.equal(sent.filter(([cmd]) => cmd === 'onshape_pause').length, paused ? 1 : 0);
+    assert.equal(a.el('onshape').hidden, false);
+    assert.equal(a.el('o-links').value, 'a\nb');
+  }
+});
+
+test('without an unfinished export the app opens on its first page', async () => {
+  const calls = [];
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? null : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.ok(!calls.includes('onshape_start'));
+  assert.equal(a.el('onshape').hidden, true);
+});
+
+// An unfinished Onshape export is remembered across restarts.
+const UNFINISHED = 'onshape-unfinished';
+const LINK = 'https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567';
+const linkRequest = (over = {}) => ({ links: [LINK], outputDir: '/exports', step: false, drawings: true, slow: true, waitForAllowance: false, ...over });
+const record = (request = linkRequest(), over = {}) => JSON.stringify({ version: 1, lastRan: Date.UTC(2026, 11, 20, 12), request, ...over });
+const stored = storage => storage.has(UNFINISHED) ? JSON.parse(storage.get(UNFINISHED)) : null;
+async function reopened(storage, invoke = async () => ({}), history) {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return invoke(cmd, args); }, undefined, history, storage);
+  await a.run('eventsReady');
+  a.starts = () => calls.filter(c => c[0] === 'onshape_start').map(c => c[1]);
+  return a;
+}
+let sequence = 0;
+const send = (a, event, output_dir = '/exports') => a.run('receiveOrdered(' + JSON.stringify({ sequence: ++sequence, output_dir, event }) + ')');
+async function exporting(storage, request = linkRequest()) {
+  const a = await reopened(storage);
+  await a.run('startOnshape(' + JSON.stringify(request) + ')');
+  send(a, { type: 'started', documents: request.allDocuments ? [] : [LINK] }, request.outputDir);
+  return a;
+}
+
+test('an unfinished export shows one line with its time, and never starts by itself', async () => {
+  const a = await reopened(new Map([[UNFINISHED, record()]]));
+  await new Promise(setImmediate);
+  assert.equal(a.el('unfinished').hidden, false);
+  const when = new Date(Date.UTC(2026, 11, 20, 12)).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  assert.equal(a.el('unfinished-text').textContent, 'An Onshape export (1 link) into /exports was not finished. It last ran on ' + when + '.');
+  assert.deepEqual(a.starts(), []);
+  assert.equal(a.run('onshapeRunning'), false);
+  const none = await reopened(new Map());
+  assert.equal(none.el('unfinished').hidden, true);
+});
+
+test('Resume after a restart sends the same request, for links and for all documents', async () => {
+  const requests = [linkRequest(), linkRequest({ links: [], allDocuments: true, step: true, slow: false }),
+    linkRequest({ links: [], allDocuments: true, drawings: false, waitForAllowance: true }),
+    linkRequest({ links: [], allDocuments: true, allWorkspaces: true }),
+    linkRequest({ folders: false })];
+  for (const request of requests) {
+    const storage = new Map();
+    await exporting(storage, request);
+    const a = await reopened(storage);
+    if (request.allDocuments) assert.match(a.el('unfinished-text').textContent, request.allWorkspaces ? /\(all documents you own, with their other workspaces\)/ : /\(all documents you own\)/);
+    await a.el('unfinished-resume').click();
+    assert.deepEqual(a.starts(), [request]);
+    assert.equal(a.el('unfinished').hidden, true);
+    assert.equal(a.el('onshape').hidden, false);
+    assert.equal(a.el('o-run').hidden, false);
+  }
+});
+
+test('the request is stored when the export starts, with checked links instead of the pasted text', async () => {
+  const storage = new Map();
+  const a = await reopened(storage);
+  await a.run('startOnshape(' + JSON.stringify(linkRequest({ links: ['password hunter2 ' + LINK + '?token=abc'], cookie: 'abc' })) + ')');
+  assert.equal(stored(storage), null);
+  send(a, { type: 'started', documents: [LINK] });
+  assert.deepEqual(stored(storage).request, linkRequest());
+  assert.doesNotMatch(storage.get(UNFINISHED), /hunter2|token|cookie|abc"/);
+});
+
+test('a stored request without the choice of other workspaces, or for links, leaves them out', async () => {
+  for (const request of [linkRequest({ links: [], allDocuments: true }), linkRequest({ allWorkspaces: true }), linkRequest({ links: [], allDocuments: true, allWorkspaces: 'yes' })]) {
+    const a = await reopened(new Map([[UNFINISHED, record(request)]]));
+    await a.el('unfinished-resume').click();
+    assert.equal('allWorkspaces' in a.starts()[0], false);
+  }
+});
+
+test('only a finished export is forgotten; canceled, failed, and closed ones are kept', async () => {
+  for (const [state, kept] of [['done', false], ['canceled', true], ['failed', true], [null, true]]) {
+    const storage = new Map();
+    const a = await exporting(storage);
+    if (state) send(a, { type: 'ended', state });
+    assert.equal(storage.has(UNFINISHED), kept, String(state));
+    assert.equal(a.el('unfinished').hidden, true, 'the result panel has its own Resume');
+    const next = await reopened(storage);
+    assert.equal(next.el('unfinished').hidden, !kept, String(state));
+  }
+});
+
+test('folders that did not open keep Resume and the unfinished request, and what was saved is counted', async () => {
+  const storage = new Map();
+  const request = linkRequest({ links: [], allDocuments: true });
+  const a = await exporting(storage, request);
+  const missing = '2 folders could not be opened, so documents in them may be missing. Export those documents with their links.';
+  send(a, { type: 'listed', documents: 4, not_owned: 0, trashed: 0, folders: 5, folders_not_opened: 2 });
+  send(a, { type: 'finished', saved: 3, failed: 0, skipped: 1, renamed: 0, folders_not_opened: 2 });
+  send(a, { type: 'ended', state: 'failed', message: 'Saved 3 tabs. ' + missing + ' Run it again to retry.' });
+  assert.equal(a.el('o-step-text').textContent, 'Error: 3 saved, 0 failed, 1 already saved. ' + missing + ' Run it again to retry.');
+  assert.equal(a.el('o-resume').hidden, false);
+  assert.deepEqual(stored(storage).request, request);
+  const next = await reopened(storage);
+  assert.equal(next.el('unfinished').hidden, false);
+});
+
+test('the time of the last run moves on while the export runs', async () => {
+  const storage = new Map();
+  const a = await exporting(storage);
+  storage.set(UNFINISHED, record());
+  a.run('touchUnfinished()');
+  assert.ok(stored(storage).lastRan > Date.UTC(2026, 11, 20, 12));
+  assert.deepEqual(stored(storage).request, linkRequest());
+});
+
+test('Dismiss forgets the export and moves focus to the heading', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage);
+  a.el('unfinished-dismiss').focus();
+  await a.el('unfinished-dismiss').click();
+  assert.equal(storage.has(UNFINISHED), false);
+  assert.equal(a.el('unfinished').hidden, true);
+  assert.equal(a.active(), 'homeh1, h2');
+  assert.deepEqual(a.starts(), []);
+  const locked = { get: () => record(), set() {}, delete() { throw Error('locked'); } };
+  const b = await reopened(locked);
+  await b.el('unfinished-dismiss').click();
+  assert.equal(b.el('unfinished').hidden, false);
+  assert.equal(b.el('unfinished-message').textContent, 'Error: This could not be dismissed. Try again.');
+});
+
+test('a refused Resume says why, keeps the line, and creates nothing', async () => {
+  const reasons = ['The output folder is no longer available. Reconnect the drive or choose an existing folder.',
+    'An export is already running for this folder. Wait for it to finish, or stop it.', 'Line 1 is not an Onshape document link.'];
+  for (const reason of reasons) {
+    const storage = new Map([[UNFINISHED, record()]]);
+    const used = new Set();
+    const a = await reopened(storage, async cmd => { used.add(cmd); if (cmd === 'onshape_start') throw reason; return {}; });
+    await a.el('unfinished-resume').click();
+    assert.equal(a.el('unfinished').hidden, false);
+    assert.equal(a.el('unfinished-message').textContent, 'Error: ' + reason);
+    assert.equal(a.el('unfinished-message').attrs.role, 'alert');
+    assert.equal(a.active(), 'unfinished-resume');
+    assert.equal(storage.get(UNFINISHED), record());
+    assert.equal(a.run('onshapeRunning'), false);
+    assert.deepEqual([...used], ['app_info', 'onshape_unfinished', 'onshape_start']);
+  }
+});
+
+test('a running export hides the line, and a double Resume starts one export', async () => {
+  const history = { request: { documents: [LINK], output_dir: '/exports', step: false, drawings: true, slow: true, wait_for_allowance: false },
+    events: [{ sequence: 1, output_dir: '/exports', event: { type: 'started', documents: [LINK] } }] };
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage, undefined, history);
+  assert.equal(a.el('unfinished').hidden, true);
+  assert.equal(storage.get(UNFINISHED), record(), 'a replayed start changes nothing');
+  await a.el('unfinished-resume').click();
+  assert.deepEqual(a.starts(), []);
+  const b = await reopened(storage);
+  b.el('unfinished-resume').click();
+  b.el('unfinished-resume').click();
+  await new Promise(setImmediate);
+  assert.equal(b.starts().length, 1);
+});
+
+test('two app windows: a line that is out of date starts and removes nothing', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage);
+  storage.delete(UNFINISHED);
+  await a.el('unfinished-resume').click();
+  assert.deepEqual(a.starts(), []);
+  assert.equal(a.el('unfinished').hidden, true);
+  assert.equal(a.active(), 'homeh1, h2');
+
+  storage.set(UNFINISHED, record());
+  const b = await reopened(storage);
+  const other = record(linkRequest({ outputDir: '/other' }));
+  storage.set(UNFINISHED, other);
+  b.el('unfinished-dismiss').click();
+  assert.equal(storage.get(UNFINISHED), other);
+  assert.match(b.el('unfinished-text').textContent, /into \/other /);
+
+  // The end of this window's run leaves the other window's export alone.
+  const c = await exporting(new Map());
+  c.run('localStorage.setItem(' + JSON.stringify(UNFINISHED) + ',' + JSON.stringify(other) + ')');
+  send(c, { type: 'ended', state: 'done' });
+  assert.equal(c.run('readUnfinished().request.outputDir'), '/other');
+});
+
+test('a job from another program is not remembered and does not forget the export', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const a = await reopened(storage);
+  for (const state of ['running', 'done']) {
+    a.run('receiveOrdered(' + JSON.stringify({ sequence: ++sequence, job: 'j', output_dir: '/exports', event: { type: 'job_status', status: { state, saved: [] } } }) + ')');
+  }
+  assert.equal(storage.get(UNFINISHED), record());
+  a.el('o-again').click();
+  assert.equal(a.el('unfinished').hidden, false);
+});
+
+test('damaged, older, and newer stored exports are ignored without an error', async () => {
+  const bad = ['', '{', 'null', '[]', '7', '"text"', '{}', record(undefined, { version: 0 }), record(undefined, { version: 2 }),
+    record(undefined, { version: undefined }), record(undefined, { lastRan: 'yesterday' }), record(undefined, { lastRan: 1e300 }),
+    record(null), record(linkRequest({ links: [] })), record(linkRequest({ links: [1] })), record(linkRequest({ links: 'x' })),
+    record(linkRequest({ outputDir: '' })), record(linkRequest({ step: 'yes' })), record(linkRequest({ waitForAllowance: undefined }))];
+  for (const value of bad) {
+    const storage = new Map([[UNFINISHED, value]]);
+    const a = await reopened(storage);
+    assert.equal(a.el('unfinished').hidden, true, value);
+    assert.equal(a.el('o-message').textContent, '', value);
+    assert.equal(storage.get(UNFINISHED), value);
+  }
+});
+
+test('storage that cannot be used does not stop an export', async () => {
+  const fail = () => { throw Error('permission denied'); };
+  const a = await exporting({ get: fail, set: fail, delete: fail });
+  send(a, { type: 'ended', state: 'done' });
+  assert.equal(a.run('onshapeRunning'), false);
+  assert.equal(a.el('unfinished').hidden, true);
+});
+
+test('Windows long folder names from a reload match the stored folder', async () => {
+  const a = app();
+  for (const [long, short] of [['\\\\?\\D:\\Exports', 'D:\\Exports'], ['\\\\?\\UNC\\server\\share', '\\\\server\\share'], ['/exports', '/exports']]) {
+    assert.equal(a.run('plainFolder(' + JSON.stringify(long) + ')'), short);
+  }
+});
+
+test('the line has names, live text, and room for long folder names', async () => {
+  const line = html.match(/<div id="unfinished"[\s\S]*?<\/div>\s*<\/div>/)[0];
+  assert.match(line, /class="panel info" role="region" aria-label="Unfinished Onshape export" hidden/);
+  assert.match(line, /id="unfinished-text" role="status" aria-live="polite"/);
+  assert.match(line, /id="unfinished-message"[^>]*role="status" aria-live="polite"/);
+  assert.deepEqual([...line.matchAll(/<button id="([^"]+)" type="button" aria-describedby="unfinished-text">([^<]+)</g)].map(m => [m[1], m[2]]),
+    [['unfinished-resume', 'Resume'], ['unfinished-dismiss', 'Dismiss']]);
+  assert.doesNotMatch(line, /tabindex/);
+  assert.ok(html.indexOf('id="unfinished"') < html.indexOf('id="home"'));
+  assert.match(css, /\.panel, \.message[^{]*\{ overflow-wrap: anywhere; \}/);
+  const folder = '/' + 'long'.repeat(100);
+  const a = await reopened(new Map([[UNFINISHED, record(linkRequest({ outputDir: folder }))]]));
+  assert.ok(a.el('unfinished-text').textContent.includes(folder));
+});
+
+test('every failed item stays listed with document, tab, and reason after days of failures', async () => {
+  const failed = Array.from({ length: 700 }, (_, i) => ({ sequence: i + 2, output_dir: '/exports',
+    event: { type: 'failed_item', document: 'Document ' + i, tab: i % 2 ? 'Tab ' + i : '', reason: 'Reason ' + i + '.', link: 'link-' + i } }));
+  const history = { request: null, events: [
+    { sequence: 1, output_dir: '/exports', event: { type: 'started' } }, ...failed,
+    { sequence: 5000, output_dir: '/exports', event: { type: 'error', plain: 'Only the newest error.' } },
+    { sequence: 5001, output_dir: '/exports', event: { type: 'ended', state: 'failed', message: 'Some failed. Run it again.' } },
+  ] };
+  const a = app(undefined, undefined, history);
+  const rows = [];
+  a.el('o-failed-list').appendChild = row => rows.push(row);
+  await a.run('eventsReady');
+  assert.equal(rows.length, 700);
+  assert.equal(rows[0].textContent, 'Document 0: Reason 0.');
+  assert.equal(rows[699].textContent, 'Document 699, Tab 699: Reason 699.');
+  assert.equal(rows[699].title, 'link-699');
+  assert.equal(a.el('o-failed').hidden, false);
+  assert.equal(a.run('onshapeRunning'), false);
+});
+
+test('a new run starts with an empty list of failed items', () => {
+  const a = app();
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-failed').hidden, true);
+  a.run("handleEvent({type:'failed_item', document:'<b>D</b>', tab:'T', reason:'No.', link:''})");
+  assert.equal(a.el('o-failed').hidden, false);
+  a.el('o-failed-list').textContent = 'old rows';
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-failed').hidden, true);
+  assert.equal(a.el('o-failed-list').textContent, '');
+  assert.match(html, /id="o-failed" hidden/);
+  assert.match(html, /lifeboat-onshape-failed\.txt/);
+});
+
+test('progress without a known total says how many items are done and claims no share', () => {
+  const a = app();
+  a.run('beginRun(null)');
+  a.run("handleEvent({type:'progress', n:3, total:0})");
+  assert.equal(a.el('o-run.progress-text').textContent, '3 items so far');
+  assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], undefined);
+  assert.equal(a.el('o-run.bar').hidden, true);
+  a.run("handleEvent({type:'progress', n:4, total:8})");
+  assert.equal(a.el('o-run.progress-text').textContent, '4 of 8 items');
+  assert.equal(a.el('o-run.bar').hidden, false);
+  assert.equal(a.el('o-run.bar').attrs['aria-valuenow'], '50');
+});
+
+test('the note beside the checkbox says which workspaces of each document are saved', () => {
+  assert.match(html, /id="o-all-hint"[^>]*>[^<]*Company documents and other workspaces \(branches\) are under More options/i);
+});
+
+// ---- all documents I own, on the page of a running export and after a restart ----
+const ALL = { links: [], outputDir: '/chosen', step: false, drawings: false, slow: true, waitForAllowance: true, allDocuments: true, allWorkspaces: true };
+
+test('all documents start with no second click, and the end says what was left out', async () => {
+  const calls = [];
+  const a = app(async cmd => { calls.push(cmd); return true; });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  a.run("show('onshape')");
+  await a.run('startOnshape(' + JSON.stringify(ALL) + ')');
+  const send = event => a.run('handleEvent(' + JSON.stringify(event) + ')');
+  const before = { ...VIEW, step: 'count', document: undefined, part: undefined, saved: 0, skipped: 0, failed: 0, documents: [] };
+  send(before);
+  send({ type: 'listed', documents: 12, not_owned: 0, trashed: 0, folders: 3, folders_not_opened: 1 });
+  assert.equal(a.el('r-headline').textContent, 'Finding your documents');
+  assert.equal(a.el('r-pause').hidden, false);
+  assert.equal(a.el('r-stop').hidden, false);
+  assert.equal(calls.filter(cmd => cmd === 'onshape_start').length, 1);
+  send({ ...before, step: 'save', document: { n: 0, total: 12, name: '' } });
+  assert.equal(a.el('r-document').textContent, '12 documents');
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 12, skipped: 0, failed: 0, document: { n: 12, total: 12, name: 'Vise' } });
+  send({ type: 'finished', saved: 30, failed: 0, skipped: 0, renamed: 0, folders_not_opened: 1, not_saved: { feature_studio: 2 } });
+  send({ type: 'ended', state: 'failed', message: 'Saved 30 tabs. 1 folder could not be opened.' });
+  assert.equal(a.el('r-headline').textContent, 'Not everything was saved');
+  assert.match(a.el('r-why').textContent, /1 folder could not be opened/);
+});
+
+test('an export of all documents goes on after a restart with the same choices and folder', async () => {
+  const calls = [];
+  const saved = { ...ALL };
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_unfinished' ? { ...saved, paused: false } : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.filter(([cmd]) => cmd === 'onshape_start'))), [['onshape_start', saved]]);
+  assert.equal(a.el('o-all').checked, true);
+  assert.equal(a.el('o-workspaces').checked, true);
+  assert.equal(a.el('o-folder').value, '/chosen');
+});
+
+test('a restart while the documents are counted goes on by itself, with nothing to agree to', async () => {
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, args]); return cmd === 'onshape_unfinished' ? { ...ALL, paused: false } : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.equal(calls.filter(([cmd]) => cmd === 'onshape_start').length, 1);
+  a.run("handleEvent({type:'listed', documents:3, not_owned:0, trashed:0, folders:0, folders_not_opened:0})");
+  assert.doesNotMatch(a.el('o-step-text').textContent, /Nothing is exported yet/);
+});
+
+test('the page says when an export ends, and what a wait is for', () => {
+  assert.match(html, /The export ends early only when you press Stop, when the disk is full, when the folder cannot be written/);
+  const a = app();
+  for (const [kind, headline] of [['list', /list of documents/], ['refused', /next try/]]) {
+    const words = a.run("runWords(" + JSON.stringify({ state: 'waiting', wait: { kind }, saved: 0, skipped: 0, failed: 0 }) + ")");
+    assert.match(words[0], headline);
+  }
+});
+
+test('the first sign-in is not said to be one that Onshape has ended', () => {
+  const a = app();
+  // The overview of a first run while the browser waits for the sign-in: nothing is found yet.
+  const why = a.run("runWords({ state: 'sign_in', step: 'sign_in', saved: 0, skipped: 0, failed: 0 })[1]");
+  assert.doesNotMatch(why, /has ended your sign-in/);
+});
+
+test('Dismiss also stops what would start the export at the next login', async () => {
+  const used = [];
+  const a = await reopened(new Map([[UNFINISHED, record()]]), async cmd => { used.push(cmd); return {}; });
+  await a.el('unfinished-dismiss').click();
+  assert.equal(used.filter(cmd => cmd === 'onshape_forget_unfinished').length, 1);
+});
+
+// "Choose documents", with a fake of the fragment the page uses.
+function picker(found, more = async () => ({})) {
+  const calls = [];
+  const events = {};
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, args ? plain(args) : {}]);
+    return cmd === 'onshape_list_documents' ? found() : more(cmd, args);
+  }, async (name, fn) => { events[name] = fn; return () => {}; });
+  a.context.document.createDocumentFragment = () => ({ children: [], append(node) { this.children.push(node); } });
+  for (const id of ['o-docs-body', 'o-docs-export', 'o-docs-newest-field']) a.el(id).hidden = true;
+  a.el('o-docs').hidden = true;
+  vm.runInContext(fs.readFileSync(__dirname + '/choose.js', 'utf8'), a.context);
+  a.el('o-folder').value = '/out';
+  const names = () => a.el('o-docs-list').children[0].children.map(li => li.children[0].children[1].textContent);
+  const rows = () => a.run('picking.rows');
+  const started = () => calls.filter(c => c[0] === 'onshape_start').map(c => c[1]);
+  const finish = async () => { await a.run('eventsReady'); await new Promise(setImmediate); };
+  return { a, calls, events, names, rows, started, finish };
+}
+const listed = {
+  folders_not_opened: 0,
+  documents: [
+    { id: 'aa', name: 'Bracket', modified: '2026-01-01', saved: true },
+    { id: 'bb', name: 'Gear box', modified: '2026-03-01', saved: false },
+    { id: 'cc', name: 'gear cover' },
+  ],
+};
+
+test('the page has the button beside All documents, and the list in the Onshape screen', () => {
+  assert.match(html, /All documents I own<\/label>\s*<button id="o-pick" type="button">Choose documents<\/button>/);
+  assert.match(html, /<div id="o-docs" class="panel" role="region" aria-labelledby="o-docs-title" hidden>/);
+  assert.match(html, /<script src="run\.js"><\/script>\s*<script src="choose\.js"><\/script>/);
+  assert.match(html, /<span class="label">Search by name<\/span>\s*<input id="o-docs-search" type="search"/);
+});
+
+test('Choose documents lists without exporting, and Export leaves the unchecked ones out', async () => {
+  const p = picker(async () => listed);
+  await p.a.el('o-pick').click();
+  assert.equal(p.a.el('o-docs').hidden, false);
+  assert.equal(p.a.el('o-form').hidden, true);
+  assert.deepEqual(p.calls.find(c => c[0] === 'onshape_list_documents')[1], { outputDir: '/out', slow: false });
+  assert.equal(p.started().length, 0);
+  assert.deepEqual(p.names(), ['Bracket', 'Gear box', 'gear cover']);
+  assert.ok(p.rows().every(row => row.box.checked));
+  assert.deepEqual(p.rows().map(row => row.li.children[0].children[2]?.textContent), ['Has saved files', 'Nothing saved yet', undefined]);
+  assert.equal(p.a.el('o-docs-export').textContent, 'Export 3 documents');
+
+  // Searching narrows the list and what the two buttons change.
+  p.a.el('o-docs-search').value = 'GEAR';
+  p.a.el('o-docs-search').input();
+  assert.deepEqual(p.rows().map(row => row.li.hidden), [true, false, false]);
+  assert.equal(p.a.el('o-docs-uncheck').textContent, 'Uncheck shown');
+  p.a.el('o-docs-uncheck').click();
+  assert.equal(p.a.el('o-docs-count').textContent, '1 of 3 documents chosen, 2 shown. Takes less than an hour.');
+  assert.equal(p.a.el('o-docs-export').textContent, 'Export 1 document');
+
+  assert.equal(p.a.el('o-docs-newest-field').hidden, false);
+  p.a.el('o-docs-newest').checked = true;
+  p.a.el('o-docs-newest').change();
+  assert.deepEqual(p.names(), ['Gear box', 'Bracket', 'gear cover']);
+
+  p.a.el('o-docs-export').click();
+  await p.finish();
+  assert.equal(p.a.el('o-docs').hidden, true);
+  const [start] = p.started();
+  assert.equal(start.allDocuments, true);
+  assert.deepEqual(start.links, []);
+  assert.deepEqual(start.skipDocuments, ['bb', 'cc']);
+  assert.equal(start.newestFirst, true);
+});
+
+test('with every document checked the request is that of All documents, and none cannot start', async () => {
+  const p = picker(async () => ({ folders_not_opened: 0, documents: [{ id: 'cc', name: 'gear cover' }] }));
+  await p.a.el('o-pick').click();
+  assert.equal(p.a.el('o-docs-newest-field').hidden, true);
+  p.a.el('o-docs-uncheck').click();
+  assert.equal(p.a.el('o-docs-export').disabled, true);
+  p.a.el('o-docs-export').click();
+  assert.equal(p.a.el('o-docs').hidden, false);
+  assert.equal(p.a.el('o-form').hidden, true);
+  p.a.el('o-docs-check').click();
+  p.a.el('o-docs-export').click();
+  await p.finish();
+  const [start] = p.started();
+  assert.equal('skipDocuments' in start, false);
+  assert.equal('newestFirst' in start, false);
+});
+
+test('closing while the list is read stops it, and Start waits for it to end', async () => {
+  let reply;
+  const p = picker(() => new Promise(r => reply = r));
+  const opened = p.a.el('o-pick').click();
+  p.events['onshape-list']({ payload: { type: 'sign_in_needed' } });
+  assert.match(p.a.el('o-docs-status').textContent, /Sign in to Onshape/);
+  let prevented = false;
+  await p.a.el('o-docs').keydown({ key: 'Escape', preventDefault() { prevented = true; } });
+  // So the page's own handler does not also leave the screen.
+  assert.equal(prevented, true);
+  assert.equal(p.a.el('o-form').hidden, false);
+  assert.equal(p.a.el('o-docs').hidden, true);
+  assert.ok(p.calls.some(c => c[0] === 'onshape_stop'));
+  assert.equal(p.a.el('o-start').disabled, true);
+  reply(listed);
+  await opened;
+  assert.equal(p.a.el('o-start').disabled, false);
+  assert.equal(p.a.el('o-pick').disabled, false);
+  assert.equal(p.started().length, 0);
+});
+
+test('a list that cannot be read says why', async () => {
+  const p = picker(async () => { throw 'An export is already running.'; });
+  await p.a.el('o-pick').click();
+  assert.match(p.a.el('o-docs-status').textContent, /already running/);
+  assert.equal(p.a.el('o-docs-export').hidden, true);
+  assert.equal(p.a.el('o-docs-cancel').textContent, 'Close');
+});
+
+test('Resume and a restart keep the chosen documents', async () => {
+  const storage = new Map();
+  const request = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, skipDocuments: ['bb'], newestFirst: true };
+  const a = app(undefined, undefined, undefined, storage);
+  a.run(`storeUnfinished(${JSON.stringify(request)})`);
+  assert.deepEqual(plain(a.run('readUnfinished().request')), request);
+  a.run('renderUnfinished()');
+  assert.match(a.el('unfinished-text').textContent, /the documents you chose/);
+  const history = {
+    request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, skip_documents: ['bb'], newest_first: true },
+    events: [],
+  };
+  const reloaded = app(undefined, undefined, history);
+  await reloaded.run('eventsReady');
+  assert.deepEqual(plain(reloaded.run('lastRequest.skipDocuments')), ['bb']);
+  assert.equal(reloaded.run('lastRequest.newestFirst'), true);
+});
+
+test('5,000 documents are listed and searched', async () => {
+  const documents = Array.from({ length: 5000 }, (_, n) => ({ id: 'id' + n, name: 'Part ' + n }));
+  const p = picker(async () => ({ folders_not_opened: 0, documents }));
+  await p.a.el('o-pick').click();
+  p.a.el('o-docs-search').value = 'part 4999';
+  p.a.el('o-docs-search').input();
+  assert.match(p.a.el('o-docs-count').textContent, /^5000 of 5000 documents chosen, 1 shown\. Takes roughly /);
+});
+
+// ---- check a saved backup (check.js) ----
+const REQUEST = { links: [], outputDir: '/backup', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
+const found = (over = {}) => ({ list: 'read', total: 3, checked: 3, bad: [], moved: false, rename_pending: false, stopped: false, not_checked: 0, folders_not_opened: 0, ...over });
+const gone = { file: 'Bracket - Part Studio 1.step', fault: 'missing', uploaded: false, replaced: true };
+const flipped = { file: 'a - b - c.onshape-bundle', fault: 'damaged', uploaded: false, replaced: false };
+
+async function checked(result, storage = new Map()) {
+  const calls = [];
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, plain(args || {})]);
+    if (cmd === 'choose_folder') return '/backup';
+    if (cmd === 'onshape_check') { if (result instanceof Error) throw result; return result; }
+    return {};
+  }, async () => () => {}, undefined, storage);
+  await a.run('eventsReady');
+  await a.el('c-choose').click();
+  return { a, calls, rows: () => a.el('c-list').textContent };
+}
+
+test('a check of a good folder says so and offers no export', async () => {
+  const { a, calls } = await checked(found());
+  assert.deepEqual(calls.find(([cmd]) => cmd === 'onshape_check')[1], { folder: '/backup' });
+  assert.equal(a.el('c-text').textContent, 'All 3 files are right.');
+  assert.equal(a.el('c-again').hidden, true);
+  assert.equal(a.el('c-advice').hidden, true);
+  assert.equal(a.el('c-list').hidden, true);
+  assert.equal(a.el('c-choose').disabled, false);
+  assert.equal(a.el('c-stop').hidden, true);
+  assert.ok(!calls.some(([cmd]) => cmd === 'onshape_start'));
+});
+
+test('export again is offered only with the last request of that folder, and sends it', async () => {
+  const none = await checked(found({ bad: [gone] }));
+  assert.match(none.a.el('c-text').textContent, /2 of 3 files are right\. 1 is missing\./);
+  assert.match(none.a.el('c-advice').textContent, /saves the missing ones.*Start an export/);
+  assert.equal(none.a.el('c-again').hidden, true);
+
+  const storage = new Map([['onshape-requests', JSON.stringify([{ ...REQUEST, outputDir: '/backup/' }])]]);
+  const known = await checked(found({ bad: [gone] }), storage);
+  assert.equal(known.a.el('c-again').hidden, false);
+  await known.a.el('c-again').click();
+  assert.deepEqual(known.calls.find(([cmd]) => cmd === 'onshape_start')[1], { ...REQUEST, outputDir: '/backup/' });
+});
+
+test('a moved folder, a folder without a list, and files an export keeps get no button', async () => {
+  const storage = () => new Map([['onshape-requests', JSON.stringify([REQUEST])]]);
+  for (const [result, advice] of [
+    [found({ bad: [gone], moved: true }), /put the folder back/],
+    [found({ bad: [flipped] }), /Move them out of the folder \(do not delete them\)/],
+    [found({ list: 'missing', bad: [{ ...flipped, replaced: false }] }), /into a new folder/],
+  ]) {
+    const { a } = await checked(result, storage());
+    assert.equal(a.el('c-again').hidden, true);
+    assert.match(a.el('c-advice').textContent, advice);
+    assert.doesNotMatch(a.el('c-advice').textContent, /saves the missing/);
+  }
+  const without = await checked(found({ list: 'missing', not_checked: 2 }));
+  assert.match(without.a.el('c-notes').textContent, /no list of saved files.*cannot tell whether a file is missing[\s\S]*2 other files were not checked/);
+});
+
+test('a file is named by document and tab only when the name can be read one way', () => {
+  const a = app();
+  assert.equal(a.run(`checkName(${JSON.stringify(gone)})`), 'Document “Bracket”, tab “Part Studio 1”, file Bracket - Part Studio 1.step');
+  assert.equal(a.run(`checkName(${JSON.stringify(flipped)})`), flipped.file);
+  const inFolder = { ...gone, file: 'Bracket/workspace b - Part Studio 1.step' };
+  assert.equal(a.run(`checkName(${JSON.stringify(inFolder)})`), inFolder.file);
+  assert.equal(a.run(`checkName(${JSON.stringify({ ...gone, uploaded: true })})`), gone.file);
+});
+
+test('a refused check shows why, and a started export is remembered for its folder', async () => {
+  const { a } = await checked(new Error('An export is using this folder.'));
+  assert.match(a.el('c-text').textContent, /^Error: An export is using this folder\./);
+  assert.equal(a.el('c-choose').disabled, false);
+
+  const storage = new Map();
+  const b = app(async () => ({}), undefined, undefined, storage);
+  await b.run(`startOnshape(${JSON.stringify(REQUEST)})`);
+  assert.deepEqual(JSON.parse(storage.get('onshape-requests')), [REQUEST]);
+});
+
+// ---- the page of a running Fusion export (fusion-run.js) ----
+const FT = Date.parse('2026-11-23T09:30:00Z');
+function fusionPage() {
+  const a = app();
+  a.el('fusion').hidden = false;
+  a.el('f-view').hidden = true;
+  const step = (agent, job, result, now = FT) => {
+    Object.assign(a.context, { agent, job, result, now });
+    a.run(`renderAgent(agent); renderFusionJob(job, now); renderFusionResult(result); fusionRun(now)`);
+  };
+  return { a, step, text: id => a.el(id).textContent, shown: id => !a.el(id).hidden };
+}
+const fvBusy = busy => ({ state: 'running', version: '0.8.0', busy });
+const JOB = { done: 120, total: 480, failed: 0, started: '2026-11-23T09:00:00Z', updated: '2026-11-23T09:29:50Z',
+  step: { step: 'step', started: FT / 1000 - 65, minutes_left: 125 } };
+const DONE = { state: 'done', finished: '2026-11-23T10:00:00Z', report_available: true, folder_available: true,
+  counts: { exported: 470, up_to_date: 7, failed: 3, skipped: 0 } };
+
+test('a running Fusion export shows in one view what is known, and at its end what was saved', async () => {
+  const { a, step, text, shown } = fusionPage();
+  step({ state: 'running', version: '0.8.0', busy: null }, null, null);
+  assert.ok(!shown('f-view') && shown('fusion-main'));
+  step(fvBusy('job'), JOB, null);
+  assert.ok(shown('f-view') && !shown('fusion-main'));
+  assert.equal(a.active(), 'fv-headline');
+  assert.equal(text('fv-headline'), 'Fusion is exporting');
+  assert.equal(text('fv-count'), '120 of 480 items done');
+  assert.equal(text('fv-doing'), 'Writing the STEP: 1 minute 5 seconds');
+  assert.equal(text('fv-next'), 'Time left: about 2 h 05 min.');
+  assert.ok(!shown('fv-back') && !shown('fv-report') && !shown('fv-hint') && !shown('fv-counts'));
+  // The add-in's file is being rewritten: the page stays as it is.
+  step({ state: 'running', version: null, busy: null }, JOB, null);
+  assert.equal(text('fv-headline'), 'Fusion is exporting');
+  step(fvBusy('job'), { ...JOB, failed: 3 }, null);
+  assert.match(a.el('fv-history').children[0].children[1].textContent, /3 items could not be saved/);
+
+  a.context.failures = { finished: DONE.finished, total: 3, items: [{ name: 'Clip', reason: 'No solid' }] };
+  a.context.window.__TAURI__.core.invoke = async cmd => cmd === 'fusion_failures' ? a.context.failures : {};
+  step({ state: 'running', version: '0.8.0', busy: null }, null, DONE);
+  await new Promise(setImmediate);
+  assert.equal(text('fv-headline'), 'The export finished with failures.');
+  assert.ok(shown('fv-back') && shown('fv-report') && shown('fv-folder') && !shown('fv-right-now'));
+  assert.deepEqual(a.el('fv-counts').children.map(row => row.children.map(part => part.textContent).join(' ')), ['Designs saved 477', 'Not saved 3']);
+  assert.equal(a.el('fv-failures').children[0].children[1].textContent, 'Clip');
+  assert.match(text('fv-failures-note'), /first 1 of 3/);
+  // Nothing runs any more, and an end with failures gets no check mark.
+  assert.ok(!shown('fv-foot'));
+  assert.equal(a.el('fv-history').children[0].children[0].textContent, '!');
+});
+
+test('an export from the button in Fusion claims no counts, and an older result is not its end', () => {
+  const { a, step, text, shown } = fusionPage();
+  // A job file left by a crash says nothing about the button's export.
+  step(fvBusy('button'), JOB, null);
+  assert.ok(!shown('fv-count') && !shown('fv-bar') && !shown('fv-next') && shown('fv-hint'));
+  assert.match(text('fv-note'), /not reported here/);
+  assert.equal(text('fv-doing'), 'Exporting, seen here for 0 seconds');
+  step({ state: 'running', version: '0.8.0', busy: null }, null, DONE);
+  assert.equal(text('fv-headline'), 'Fusion is no longer exporting');
+  assert.ok(!shown('fv-report') && !shown('fv-counts') && !shown('fv-failures'));
+  step(fvBusy('button'), null, null);
+  step({ state: 'not_running' }, null, null);
+  assert.equal(text('fv-headline'), 'Fusion stopped answering');
+  a.run("show('home')");
+  assert.ok(!shown('f-view') && shown('fusion-main'));
+});
+
+// What a newer add-in reports about an export from the button, as the app's side passes it on.
+const PRESSED = { done: 11, total: 40, failed: 0, started: '2026-11-23T09:12:40+00:00', updated: '2026-11-23T09:29:50+00:00',
+  step: { step: 'f3d', started: FT / 1000 - 65, minutes_left: null }, minutes_left: 25 };
+const pressed = (over = {}, busy = 'button') => ({ ...fvBusy(busy), progress: { ...PRESSED, ...over } });
+
+test('an export from the button shows the counts, the step, and the time left that the add-in reports', () => {
+  const { a, step, text, shown } = fusionPage();
+  // A job file left by a crash does not get in the way.
+  step(pressed(), JOB, null);
+  assert.equal(text('fv-count'), '11 of 40 items done');
+  assert.ok(shown('fv-bar') && !shown('fv-note') && !shown('fv-counts'));
+  assert.equal(text('fv-doing'), 'Writing the .f3d: 1 minute 5 seconds');
+  assert.equal(text('fv-next'), 'Time left: about 25 minutes.');
+  assert.equal(text('fv-last'), 'Last news from Fusion: 10 seconds ago');
+  // It can be stopped only in Fusion.
+  assert.ok(!shown('fv-stop') && shown('fv-hint'));
+  assert.match(text('fv-hint'), /Cancel in Fusion/);
+  step(pressed({ failed: 2, step: null }), null, null);
+  assert.deepEqual(a.el('fv-counts').children.map(row => row.children.map(part => part.textContent).join(' ')), ['Not saved 2']);
+  assert.match(a.el('fv-history').children[0].children[1].textContent, /2 items could not be saved/);
+  assert.equal(text('fv-doing'), 'Exporting for 17 minutes 20 seconds');
+  assert.equal(text('fv-next'), 'Time left: about 25 minutes.');
+  for (const [code, words] of [['listing', 'Listing the designs'], ['tool_libraries', 'Saving the tool libraries'], ['f3z', 'Building the .f3z files']]) {
+    step(pressed({ step: { step: code, started: FT / 1000 - 5, minutes_left: null } }), null, null);
+    assert.equal(text('fv-doing'), words + ': 5 seconds');
+  }
+});
+
+test('an export from the button without a total has no bar, and without counts promises none', () => {
+  const { step, text, shown } = fusionPage();
+  step(pressed({ total: null, minutes_left: null }), null, null);
+  assert.equal(text('fv-count'), '11 items done');
+  assert.ok(!shown('fv-bar') && !shown('fv-next'));
+  assert.equal(text('fv-note'), 'Fusion has not reported a total.');
+  const nothing = Object.fromEntries(Object.keys(PRESSED).map(key => [key, null]));
+  step(pressed(nothing), null, null);
+  assert.ok(!shown('fv-count') && !shown('fv-last') && !shown('fv-counts'));
+  assert.equal(text('fv-note'), 'No counts yet.');
+});
+
+test('old news of an export from the button says that Fusion may be busy', () => {
+  const { step, text } = fusionPage();
+  step(pressed(), null, null, FT + 289000);
+  assert.doesNotMatch(text('fv-why'), /No news/);
+  step(pressed(), null, null, FT + 290000);
+  assert.match(text('fv-why'), /No news for a while\. Fusion may be busy with one large design\./);
+  assert.equal(text('fv-last'), 'Last news from Fusion: 5 minutes ago');
+});
+
+test('the last counts of an export from the button are not shown as its result', () => {
+  for (const [agent, headline] of [[{ state: 'running', version: '0.8.0', busy: null }, 'Fusion is no longer exporting'],
+    [{ state: 'not_running' }, 'Fusion stopped answering']]) {
+    const { step, text, shown } = fusionPage();
+    step(pressed({ done: 40 }), null, null);
+    // The result of a job that ended later belongs to that job.
+    step(agent, null, DONE);
+    assert.equal(text('fv-headline'), headline);
+    assert.ok(!shown('fv-count') && !shown('fv-bar') && !shown('fv-counts') && !shown('fv-next') && !shown('fv-right-now') && !shown('fv-report'));
+    assert.equal(text('fv-note'), 'Last news before the end: 40 of 40 items done. This is not the final count.');
+  }
+});
+
+test('an export from the command line gets no Stop, and its counts do not stay for the next one', () => {
+  const { a, step, text, shown } = fusionPage();
+  a.run('fusionMine = { waiting: true, stopping: false }');
+  step(pressed({}, 'job'), null, null);
+  assert.equal(text('fv-count'), '11 of 40 items done');
+  assert.ok(!shown('fv-stop') && !shown('fv-hint'));
+  // It ends, and the export started here is next.
+  step({ state: 'running', version: '0.8.0', busy: null }, null, null);
+  assert.equal(text('fv-headline'), 'Waiting for Fusion to start the export');
+  assert.ok(!shown('fv-count') && shown('fv-stop'));
+});
+
+// "Keep this backup up to date".
+const NEXT = Date.UTC(2099, 11, 28, 12) / 1000;
+const backupDay = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
+const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, covers_finished: false, ...over });
+const allRequest = { links: [], outputDir: '/exports', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
+async function withBackup(view = { state: 'off' }) {
+  const calls = [];
+  const box = { view };
+  const a = app(async (cmd, args) => {
+    calls.push([cmd, plain(args ?? {})]);
+    if (cmd === 'backup_status') return box.view;
+    if (cmd === 'backup_on') box.view = switchedOn({ covers_finished: true });
+    if (cmd === 'backup_off') box.view = { state: 'off' };
+    return cmd === 'onshape_unfinished' ? null : {};
+  });
+  a.run(fs.readFileSync(__dirname + '/backup.js', 'utf8'));
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  a.calls = name => calls.filter(c => c[0] === name).map(c => c[1]);
+  a.box = box;
+  return a;
+}
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+async function exportedAll(a, state = 'done', request = allRequest) {
+  await a.run('startOnshape(' + JSON.stringify(request) + ')');
+  send(a, { type: 'started', documents: [] });
+  send(a, { type: 'ended', state });
+  await settle();
+}
+
+test('with no backup nothing about one is shown', async () => {
+  const a = await withBackup();
+  assert.equal(a.el('backup').hidden, true);
+});
+
+test('a finished export of all documents offers to keep it up to date', async () => {
+  const a = await withBackup();
+  await exportedAll(a);
+  assert.equal(a.el('backup').hidden, false);
+  assert.equal(a.el('backup-offer').hidden, false);
+  a.el('backup-every').value = 'month';
+  await a.el('backup-on').click();
+  await settle();
+  assert.deepEqual(a.calls('backup_on'), [{ every: 'month' }]);
+  assert.equal(a.el('backup-offer').hidden, true);
+  assert.equal(a.el('backup-on-state').hidden, false);
+});
+
+test('a stopped export and an export of links offer nothing', async () => {
+  const stopped = await withBackup();
+  await exportedAll(stopped, 'canceled');
+  assert.equal(stopped.el('backup').hidden, true);
+  const links = await withBackup();
+  await exportedAll(links, 'done', linkRequest());
+  assert.equal(links.el('backup').hidden, true);
+});
+
+test('not now closes the offer', async () => {
+  const a = await withBackup();
+  await exportedAll(a);
+  a.el('backup-not-now').click();
+  assert.equal(a.el('backup').hidden, true);
+  assert.deepEqual(a.calls('backup_on'), []);
+});
+
+test('the page says when the next backup is and how the last one ended, and switches it off', async () => {
+  const a = await withBackup(switchedOn());
+  const text = () => a.el('backup-text').textContent;
+  assert.equal(text(), 'All documents you own are backed up every week into /exports.\nNext backup: ' + backupDay(NEXT)
+    + '.\nLast backup: ' + backupDay(NEXT - 604800) + '. It finished.');
+  for (const [over, expected] of [
+    [{ last: { at: 0, outcome: 'sign_in' } }, /waiting for you to sign in to Onshape\. Click Back up now\./],
+    [{ last: { at: 0, outcome: 'running' } }, /It did not finish\./],
+    [{ next: 1 }, /Next backup: as soon as nothing else is running\./],
+    [{ folder_missing: true }, /That folder is not there now\./],
+  ]) {
+    a.box.view = switchedOn(over);
+    await a.run('backupRefresh()');
+    assert.match(text(), expected);
+  }
+  await a.el('backup-off').click();
+  await settle();
+  assert.equal(a.el('backup').hidden, true);
+});
+
+test('damaged backup settings are said, and nothing is on', async () => {
+  const a = await withBackup({ state: 'damaged' });
+  assert.equal(a.el('backup').hidden, false);
+  assert.equal(a.el('backup-damaged').hidden, false);
+  assert.equal(a.el('backup-on-state').hidden, true);
+});
+
+test('a backup the app started is shown with its own choices, and is resumed by a click as usual', async () => {
+  const a = await withBackup(switchedOn({ covers_finished: true }));
+  send(a, { type: 'started', documents: [], request: { ...allRequest, slow: true, outputDir: '\\\\?\\D:\\Exports' } });
+  await settle();
+  assert.equal(a.run('lastRequest.outputDir'), 'D:\\Exports');
+  assert.equal(a.run('lastRequest.slow'), true);
+  assert.equal(a.el('backup-now').disabled, true);
+  send(a, { type: 'ended', state: 'done' });
+  await settle();
+  assert.equal(a.el('backup-now').disabled, false);
+  assert.equal(a.el('backup-offer').hidden, true);
+  await a.el('backup-now').click();
+  assert.equal(a.calls('backup_now').length, 1);
+});
+
+test('a quiet export goes on quietly after a restart, and Resume by a click does not', async () => {
+  const saved = { ...allRequest, quiet: true };
+  const calls = [];
+  const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_unfinished' ? saved : {}; });
+  await settle();
+  assert.equal(calls.find(c => c[0] === 'onshape_start')[1].quiet, true);
+  send(a, { type: 'ended', state: 'failed', message: 'Please sign in to Onshape.' });
+  assert.equal(a.run('lastRequest.quiet'), undefined);
+});
+
+test('a finished export offers the overview only when the page is there', async () => {
+  for (const there of [true, false]) {
+    const { a, calls, send, shown } = await running(async cmd => cmd === 'has_overview' ? there : {});
+    send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
+    assert.ok(!shown('r-overview'));
+    send({ type: 'ended', state: 'done' });
+    await new Promise(setImmediate);
+    assert.equal(!!shown('r-overview'), there);
+    if (!there) continue;
+    await a.el('r-overview').click();
+    assert.deepEqual(plain(calls.find(c => c[0] === 'open_overview')[1]), { path: '/exports' });
+  }
+});
+
+// The script of the overview page that the export writes, run on a small stand-in for a browser.
+function overview(rows) {
+  const nodes = new Map();
+  const node = tag => ({
+    tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
+    append(...more) { this.children.push(...more); },
+    replaceChildren(...more) { this.children = more; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    addEventListener(type, fn) { this[type] = fn; },
+  });
+  const el = id => {
+    if (!nodes.has(id)) nodes.set(id, node(id));
+    return nodes.get(id);
+  };
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows });
+  vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
+    { document: { getElementById: el, createElement: node }, Intl });
+  const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
+  const all = (n, tag) => typeof n === 'string' ? [] : [...(n.tag === tag ? [n] : []), ...n.children.flatMap(c => all(c, tag))];
+  const shownRows = () => el('rows').children;
+  return { el, shownRows, text, all, documents: () => shownRows().map(row => text(row.children[0])) };
+}
+const pageRow = (d, t, more = {}) => ({ d, t, k: 'part_studio', s: 'complete', r: null, b: 0, m: '', f: [], ...more });
+
+test('the overview page shows names as text and links only to files beside it', () => {
+  const page = overview([pageRow('</script><b>x</b>', 'javascript:alert(1)\u202e"', {
+    b: 1500,
+    f: [{ h: './a%20b.step', n: 'a b.step', old: false }, { h: 'javascript:alert(1)', n: 'javascript:alert(1)', old: true }],
+  })]);
+  const [row] = page.shownRows();
+  assert.equal(page.text(row.children[0]), '</script><b>x</b>');
+  assert.equal(row.children[0].children[0].tag, 'bdi');
+  assert.deepEqual(page.all(row, 'a').map(a => a.attrs.href), ['./a%20b.step']);
+  assert.match(page.text(row.children[6]), /javascript:alert\(1\) \(earlier version\)/);
+  assert.equal(page.text(row.children[4]), '1.5 KB');
+  assert.match(page.el('totals').textContent, /2 documents, 1 file, 1.5 KB/);
+});
+
+test('the overview page searches, filters, sorts, and pages through many rows', () => {
+  const rows = Array.from({ length: 20000 }, (_, n) => pageRow('Doc ' + n, 'Tab', n === 7 ? { s: 'failed', r: 'Refused.' } : {}));
+  const page = overview(rows);
+  assert.equal(page.shownRows().length, 200);
+  assert.equal(page.el('previous').disabled, true);
+  assert.deepEqual(page.documents().slice(0, 3), ['Doc 0', 'Doc 1', 'Doc 2']);
+  page.el('next').click();
+  assert.equal(page.documents()[0], 'Doc 200');
+  page.el('columns').children[0].children[0].click();
+  assert.equal(page.documents()[0], 'Doc 19999');
+  assert.equal(page.el('columns').children[0].attrs['aria-sort'], 'descending');
+  page.el('search').value = 'doc 1999 tab';
+  page.el('search').input();
+  assert.equal(page.shownRows().length, 12); // 1999, 11999, and 19990 to 19999
+  page.el('search').value = '';
+  page.el('filter').value = 'failed';
+  page.el('filter').change();
+  assert.deepEqual(page.documents(), ['Doc 7']);
+  assert.match(page.text(page.shownRows()[0].children[3]), /Failed: Refused\./);
+});
+
+test('company documents and another address are chosen only with all documents', async () => {
+  const requests = [];
+  const storage = new Map();
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; }, undefined, undefined, storage);
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
+  assert.match(html, /id="o-company" type="checkbox"[^>]*> Also documents my company or school owns/);
+  assert.match(html, /id="o-company-hint" class="hint">Ask first whether you may keep copies\./);
+  assert.doesNotMatch(html, /id="o-company"[^>]*checked/);
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  await a.run('eventsReady');
+  a.el('o-folder').value = '/exports';
+  for (const id of ['o-step', 'o-drawings', 'o-wait']) a.el(id).checked = true;
+  a.el('o-company').checked = true;
+  a.el('o-address').value = ' acme.onshape.com ';
+  a.el('o-links').value = 'x';
+  await submit();
+  assert.equal('companyDocuments' in requests[0] || 'address' in requests[0], false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-company-field').hidden, false);
+  await submit();
+  assert.equal(requests[1].companyDocuments, true);
+  assert.equal(requests[1].address, 'acme.onshape.com');
+  const kept = plain(a.run('checkedRequest(lastRequest)'));
+  assert.equal(kept.companyDocuments, true);
+  assert.equal(kept.address, 'acme.onshape.com');
+});
+
+test('the count says own and company documents apart, and names the address', () => {
+  const a = app();
+  const text = ev => a.run('listedText(' + JSON.stringify({ not_owned: 0, trashed: 0, folders_not_opened: 0, ...ev }) + ')');
+  assert.equal(text({ documents: 2 }), 'You own 2 documents on cad.onshape.com.');
+  assert.equal(text({ documents: 4, company: 3, host: 'acme.onshape.com' }),
+    'You own 1 document on acme.onshape.com. Your company or school owns 3 more that you can open.');
+  assert.equal(text({ documents: 0, company: 0 }), 'No documents were found on cad.onshape.com.');
+});
+
+test('Choose documents lists with the company choice and the address of the export', async () => {
+  const p = picker(async () => ({ folders_not_opened: 0, documents: [] }));
+  p.a.el('o-company').checked = true;
+  p.a.el('o-address').value = ' acme.onshape.com ';
+  await p.a.el('o-pick').click();
+  assert.deepEqual(p.calls.find(c => c[0] === 'onshape_list_documents')[1],
+    { outputDir: '/out', slow: false, companyDocuments: true, address: 'acme.onshape.com' });
+  assert.match(p.a.el('o-docs-status').textContent, /No documents were found on acme\.onshape\.com\./);
+});
+
+test('a backup of chosen documents does not say all documents', async () => {
+  const a = await withBackup(switchedOn({ some_left_out: true }));
+  assert.match(a.el('backup-text').textContent, /^The documents you chose are backed up every week into \/exports\./);
+});
+
+test('the start of an export shows few choices, and the rest is under More options, closed', () => {
+  const form = html.slice(html.indexOf('<div id="o-band"'), html.indexOf('</form>'));
+  const from = text => form.indexOf(text);
+  const [start, card] = [from('<details id="o-more"'), from('<div id="o-files-card"')];
+  assert.match(form.slice(start), /^<details id="o-more" class="more">\s*<summary>More options</);
+  assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
+  const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
+  assert.deepEqual(ids(form.slice(0, start)), ['o-start', 'o-folder', 'o-choose', 'o-all', 'o-pick', 'o-links']);
+  assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-versions']);
+  // The other cards stand beside the first one only while More options is open.
+  const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
+  assert.match(css, /#page:not\(\.options-open\) \.o-card \{ display: none; \}/);
+  // Nested rules need a newer macOS than the app asks for.
+  const flat = css.replace(/\/\*[\s\S]*?\*\//g, '').replace(/@keyframes[^{]*\{(?:[^{}]*\{[^{}]*\})*\s*\}/g, '')
+    .replace(/@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g, '$1');
+  assert.equal(flat.match(/\{[^{}]*\{/), null);
+  assert.equal(form.match(/<div id="o-(?:files|pace)-card" class="[^"]*\bo-card\b/g).length, 2);
+  assert.deepEqual(ids(form.slice(card)), ['o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
+});
+
+test('the start page has a band and three cards with plain headings, and no hint is longer than two sentences', () => {
+  const start = html.slice(html.indexOf('<div id="o-band"'), html.indexOf('</form>'));
+  assert.deepEqual([...start.matchAll(/<h3 id="[^"]+">([^<]+)<\/h3>/g)].map(m => m[1]),
+    ['Save documents by link', 'Where and which documents', 'Which files', 'Folders and pace']);
+  // The band with Start comes first.
+  assert.ok(start.indexOf('id="o-start"') < start.indexOf('id="o-first-title"'));
+  // The limit on conversions is said once for all formats.
+  assert.equal(start.match(/one more conversion/g).length, 1);
+  const hints = [...start.matchAll(/<(p|span)\b[^>]*class="hint"[^>]*>([^<]*)<\/\1>/g)].map(m => m[2]);
+  assert.ok(hints.length >= 12);
+  for (const hint of hints) {
+    assert.match(hint, /\.$/, hint);
+    const ends = hint.replace(/\.x_t|\w+\.onshape\.com(?!\.$)/g, '').match(/[.!?](\s|$)/g);
+    assert.ok(ends.length <= 2 && !hint.includes(';'), hint);
+    assert.doesNotMatch(hint, /allowance|daily|translation|\bkinds?\b|tabs with a revision/, hint);
+  }
+});
+
+// The page as it opens: the fake elements do not read the HTML.
+function startForm(invoke, storage) {
+  const a = app(invoke, undefined, undefined, storage);
+  for (const id of ['o-step', 'o-drawings', 'o-wait', 'o-folders']) a.el(id).checked = true;
+  const changed = () => { a.el('o-more').change(); return a.el('o-more-changed').textContent; };
+  return { a, changed };
+}
+
+test('the closed More options names what differs from the default', () => {
+  const { a, changed } = startForm();
+  assert.equal(changed(), '');
+  a.el('o-versions').value = 'all';
+  assert.equal(changed(), ': 1 changed (named versions)');
+  a.el('o-pace').value = 'slow';
+  a.el('o-wait').checked = false;
+  a.el('o-folders').checked = false;
+  a.el('o-drawing-formats').value = 'pdf,dwg,dxf';
+  a.el('o-shape-formats').value = 'step,parasolid';
+  a.el('o-configurations').checked = true;
+  assert.equal(changed(), ': 7 changed (named versions, Parasolid, configurations, DWG and DXF, folders off, slower speed, no carrying on)');
+  // What does not apply is not counted.
+  a.el('o-step').checked = false;
+  a.el('o-drawings').checked = false;
+  assert.equal(changed(), ': 6 changed (named versions, no STEP, no drawings, folders off, slower speed, no carrying on)');
+  // The count is part of the summary's name, so it is not announced a second time.
+  assert.match(html, /<summary>More options<span id="o-more-changed" class="changed"><\/span><\/summary>/);
+});
+
+test('options of all documents count only with all documents, and keep their values', () => {
+  const { a, changed } = startForm();
+  a.el('o-all').checked = false; // For links, a first-time user unchecks this.
+  a.el('o-all').change();
+  a.el('o-company').checked = true;
+  a.el('o-address').value = ' name.onshape.com ';
+  a.el('o-workspaces').checked = true;
+  assert.equal(changed(), '');
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (company documents, Onshape address, other workspaces)');
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-more-changed').textContent, '');
+  assert.equal(a.el('o-workspaces').checked, true);
+});
+
+test('an option that does not apply is hidden, not greyed out, and keeps its value', () => {
+  const { a, changed } = startForm();
+  a.el('o-shape-formats').value = 'step,parasolid';
+  a.el('o-drawing-formats').value = 'pdf,dxf';
+  a.el('o-configurations').checked = true;
+  for (const on of [false, true]) {
+    a.el('o-step').checked = on;
+    a.el('o-drawings').checked = on;
+    changed();
+    assert.equal(a.el('o-step-field').hidden, !on);
+    for (const id of ['o-shape-formats', 'o-drawing-formats']) assert.equal(a.el(id).hidden, !on);
+    assert.equal(a.el('o-step-name').textContent, on ? 'Shapes as' : 'Shapes as STEP files');
+    assert.equal(a.el('o-drawings-name').textContent, on ? 'Drawings as' : 'Drawings as PDF files');
+    for (const id of ['o-shape-formats', 'o-drawing-formats', 'o-configurations']) assert.equal(a.el(id).disabled, false);
+  }
+  assert.equal(a.el('o-shape-formats').value, 'step,parasolid');
+  assert.equal(a.el('o-drawing-formats').value, 'pdf,dxf');
+  assert.equal(a.el('o-configurations').checked, true);
+});
+
+test('folders count as changed only when they differ from what the output folder has', async () => {
+  const { a, changed } = startForm(async cmd => cmd === 'onshape_folders' ? false : {});
+  a.el('o-folder').value = '/old';
+  await a.run('showFolders()');
+  assert.equal(changed(), '');
+  a.el('o-folders').checked = true;
+  a.el('o-folders').change();
+  assert.equal(changed(), ': 1 changed (folders on)');
+});
+
+test('the form shows and counts every choice of a resumed export, and a remembered speed', async () => {
+  const unfinished = { links: [], outputDir: '/out', step: false, drawings: false, slow: true, waitForAllowance: false, allDocuments: true, allWorkspaces: true, versions: '3' };
+  const { a } = startForm(async cmd => cmd === 'onshape_unfinished' ? unfinished : {});
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  for (const id of ['o-step', 'o-drawings', 'o-wait']) assert.equal(a.el(id).checked, false, id);
+  assert.equal(a.el('o-more-changed').textContent, ': 6 changed (other workspaces, named versions, no STEP, no drawings, slower speed, no carrying on)');
+
+  const { changed } = startForm(undefined, new Map([['onshape-pace', 'slow']]));
+  assert.equal(changed(), ': 1 changed (slower speed)');
+});
+
+// Start and Stop on the Fusion page. `fake` is what the app's side answers, changed by a test.
+async function startPage(over = {}, storage = new Map([['fusion-folder', '/exports']])) {
+  const fake = {
+    status: fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent: { state: 'running', version: '1.2.0', busy: null } }),
+    agent: { state: 'running', version: '1.2.0', busy: null }, current: null, job: null, result: null,
+    refuse: null, withdrawn: false, calls: [], ...over,
+  };
+  const a = app(async (cmd, args) => {
+    fake.calls.push([cmd, args]);
+    if (cmd === 'fusion_status') return fake.status;
+    if (cmd === 'fusion_agent') return fake.agent;
+    if (cmd === 'fusion_export_current') return fake.current;
+    if (cmd === 'fusion_job_progress') return fake.job;
+    if (cmd === 'fusion_result') return fake.result;
+    if (cmd === 'fusion_export_start') {
+      if (fake.refuse) throw fake.refuse;
+      fake.current = { waiting: true, stopping: false };
+    }
+    if (cmd === 'fusion_export_stop') return { withdrawn: fake.withdrawn };
+    if (cmd === 'choose_folder') return '/elsewhere';
+    return {};
+  }, undefined, undefined, storage);
+  // The test page starts with every part shown.
+  a.el('f-view').hidden = true;
+  a.run("show('fusion')");
+  await new Promise(setImmediate);
+  return { a, fake, storage, poll: () => a.run('pollFusion()'), sent: name => fake.calls.filter(call => call[0] === name) };
+}
+const mineRunning = { waiting: false, stopping: false };
+const busyWithJob = { state: 'running', version: '1.2.0', busy: 'job' };
+const progress = mine => ({ done: 2, total: 5, failed: 0, mine, updated: new Date().toISOString(), started: new Date().toISOString(), step: null });
+
+test('Start export sends the remembered folder and the wide view follows the export to its failures', async () => {
+  const { a, fake, poll, sent } = await startPage();
+  assert.equal(a.el('f-export').hidden, false);
+  assert.equal(a.el('f-folder').value, '/exports');
+  assert.match(html, /cannot use Fusion while it exports, and Fusion must stay signed in/);
+  await a.el('f-start').click();
+  assert.deepEqual(plain(sent('fusion_export_start')), [['fusion_export_start', { outputDir: '/exports' }]]);
+  assert.equal(a.el('f-view').hidden, false);
+  assert.equal(a.el('fv-headline').textContent, 'Waiting for Fusion to start the export');
+  assert.equal(a.el('fv-stop').textContent, 'Cancel the export');
+  Object.assign(fake, { agent: busyWithJob, current: mineRunning, job: progress(true) });
+  await poll();
+  assert.equal(a.el('fv-headline').textContent, 'Fusion is exporting');
+  assert.match(a.el('fv-why').textContent, /You started this export here/);
+  assert.equal(a.el('fv-stop').hidden, false);
+  assert.equal(a.el('fv-stop').textContent, 'Stop after this design');
+  assert.equal(a.el('fv-count').textContent, '2 of 5 items done');
+  assert.match(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
+  Object.assign(fake, { agent: { state: 'running', version: '1.2.0', busy: null }, current: null, job: null,
+    result: { state: 'done', finished: new Date(Date.now() + 1000).toISOString(), counts: { failed: 1 }, report_available: true } });
+  await poll();
+  assert.equal(a.el('fv-headline').textContent, 'The export finished with failures.');
+  assert.equal(a.el('fv-stop').hidden, true);
+  assert.equal(a.el('fv-report').hidden, false);
+});
+
+test('an export that fails before any progress still shows why', async () => {
+  const { a, fake, poll } = await startPage();
+  await a.el('f-start').click();
+  Object.assign(fake, { current: null, result: { state: 'failed', reason: 'folder_busy', finished: new Date().toISOString() } });
+  await poll();
+  assert.equal(a.el('fv-headline').textContent, 'Another export is using the output folder.');
+});
+
+test('a refused start says what to do, and no folder starts nothing', async () => {
+  const refused = 'Update the add-in with the button on this page, quit Fusion and open it again, then click Start export.';
+  let page = await startPage({ refuse: refused });
+  await page.a.el('f-start').click();
+  assert.equal(page.a.el('f-export-message').textContent, 'Error: ' + refused);
+  assert.equal(page.a.el('f-view').hidden, true);
+  assert.equal(page.a.el('f-start').disabled, false);
+  page = await startPage({}, new Map());
+  await page.a.el('f-start').click();
+  assert.match(page.a.el('f-export-message').textContent, /Choose a folder/);
+  assert.equal(page.sent('fusion_export_start').length, 0);
+  await page.a.el('f-choose').click();
+  assert.equal(page.a.el('f-folder').value, '/elsewhere');
+  assert.equal(page.storage.get('fusion-folder'), '/elsewhere');
+});
+
+test('after a restart the page finds its export again, and Stop stops after this design', async () => {
+  const { a, fake, poll, sent } = await startPage({ agent: busyWithJob, current: mineRunning, job: progress(true),
+    status: fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent: busyWithJob }) });
+  assert.equal(a.el('f-view').hidden, false);
+  assert.equal(a.el('fv-stop').hidden, false);
+  await a.el('fv-stop').click();
+  assert.equal(sent('fusion_export_stop').length, 1);
+  assert.equal(a.el('fv-stop').disabled, true);
+  assert.match(a.el('fv-why').textContent, /Stopping after this design/);
+  fake.current = { waiting: false, stopping: true };
+  await poll();
+  assert.equal(a.el('fv-stop').disabled, true);
+});
+
+test('canceling before Fusion takes the export goes back to setup', async () => {
+  const { a } = await startPage({ withdrawn: true });
+  await a.el('f-start').click();
+  await a.el('fv-stop').click();
+  assert.equal(a.el('f-view').hidden, true);
+  assert.equal(a.el('fusion-main').hidden, false);
+  assert.equal(a.el('f-export-message').textContent, 'The export was not started.');
+});
+
+test('exports of another program and of the button in Fusion get no Stop', async () => {
+  for (const [busy, job] of [['job', progress(false)], ['button', null]]) {
+    const agent = { state: 'running', version: '1.2.0', busy };
+    // Even with an export of our own still waiting behind it.
+    const current = { waiting: true, stopping: false };
+    const { a } = await startPage({ agent, current, job,
+      status: fusionStatus({ installed: { version: '1.2.0' }, plan: { action: 'up_to_date' }, agent }) });
+    assert.equal(a.el('fv-headline').textContent, 'Fusion is exporting');
+    assert.equal(a.el('fv-stop').hidden, true, busy);
+    assert.doesNotMatch(a.el('fv-foot-text').textContent, /close CAD Lifeboat/);
+  }
+});
+
+test('all documents are checked for somebody who has not exported yet, and only for them', async () => {
+  const opens = storage => startForm(undefined, storage).a; // As the scripts leave it.
+  const first = opens(new Map());
+  assert.equal(first.el('o-all').checked, true);
+  assert.equal(first.el('o-links-field').hidden, true);
+  assert.equal(first.el('o-band-title').textContent, 'Save all your documents');
+  assert.equal(first.el('o-count').textContent, 'Counted after you sign in');
+  // Some documents were left out last time: the next Start must not take all of them.
+  const before = { links: [], outputDir: '/out', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true, skipDocuments: ['a'] };
+  const later = opens(new Map([['onshape-requests', JSON.stringify([before])]]));
+  assert.equal(later.el('o-all').checked, false);
+  assert.equal(later.el('o-links-field').hidden, false);
+  assert.equal(later.el('o-band-title').textContent, 'Save documents by link');
+});
+
+test('the number of documents and a rough time stand in the band once they were counted', async () => {
+  const storage = new Map();
+  const { a, changed } = startForm(undefined, storage);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  const text = () => a.el('o-count').textContent + ' | ' + a.el('o-owned').textContent;
+  assert.match(text(), /^Counted after you sign in \| A large account can take several days\. /);
+  a.run('rememberOwned(formRequest(true), 187)');
+  assert.match(text(), /^187 documents \| Roughly 18 days, because Onshape allows only so many files a day\. Counted .+\.$/);
+  // Without carrying on after Onshape's breaks, no time is promised for the histories.
+  a.el('o-wait').checked = false;
+  changed();
+  assert.match(text(), /More than one export/);
+  a.el('o-wait').checked = true;
+  // The count belongs to the choices it was made with.
+  a.el('o-company').checked = true;
+  changed();
+  assert.doesNotMatch(text(), /187/);
+  a.el('o-company').checked = false;
+  a.el('o-address').value = 'acme.onshape.com';
+  changed();
+  assert.doesNotMatch(text(), /187/);
+  a.el('o-address').value = '';
+  changed();
+  assert.match(text(), /^187 documents/);
+  // Few documents need no break, and one is not many.
+  a.run('rememberOwned(formRequest(true), 1)');
+  assert.match(text(), /^1 document \| Roughly 5 minutes\. Counted /);
+  // Damaged data counts as nothing known.
+  storage.set('onshape-owned', '{');
+  changed();
+  assert.match(text(), /^Counted after you sign in/);
+});
+
+test('the band says what will be saved, and counts pasted links', () => {
+  const { a, changed } = startForm();
+  const what = () => a.el('o-band-what').textContent;
+  changed();
+  assert.equal(what(), 'You get feature histories, STEP files, drawings as PDF, studios, and uploaded files.');
+  a.el('o-shape-formats').value = 'step,parasolid';
+  a.el('o-drawings').checked = false;
+  a.el('o-versions').value = 'all';
+  a.el('o-configurations').checked = true;
+  a.el('o-files-card').change();
+  assert.equal(what(), 'You get feature histories, STEP files, Parasolid files, studios, and uploaded files. Also named versions and every configuration.');
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-count').textContent, 'No links yet');
+  a.el('o-links').value = 'https://a\n\nhttps://b\nhttps://a';
+  a.el('o-links').input();
+  assert.equal(a.el('o-count').textContent, '2 links');
+  // No STEP files, no time for them.
+  a.el('o-step').checked = false;
+  changed();
+  assert.equal(a.el('o-owned').textContent, 'Less than an hour.');
+});
+
+test('the band goes with the form: no Start above a running export or the list of documents', () => {
+  const { a } = startForm();
+  a.run("show('onshape')");
+  const wide = () => a.el('page').classList.contains('start-page');
+  a.run('showStart(true)');
+  assert.equal(a.el('o-band').hidden, false);
+  assert.equal(wide(), true);
+  a.run('beginRun(null)');
+  assert.equal(a.el('o-form').hidden, true);
+  assert.equal(a.el('o-band').hidden, true);
+  assert.equal(wide(), false);
+  for (const file of ['app.js', 'choose.js', 'options.js']) assert.doesNotMatch(fs.readFileSync(__dirname + '/' + file, 'utf8'), /\$\('o-form'\)\.hidden = /);
+});
+
+test('the band shrinks while the options scroll by, and the page does not jump', () => {
+  const { a } = startForm();
+  const band = a.el('o-band'), { window } = a.context;
+  band.style = {};
+  let top = 40;
+  band.getBoundingClientRect = () => ({ top });
+  Object.defineProperty(band, 'offsetHeight', { get: () => band.classList.contains('scrolled') ? 58 : 200 });
+  const scroll = y => { window.scrollY = y; top = Math.max(0, 40 - y); window.onscroll(); };
+  scroll(10);
+  assert.equal(band.classList.contains('scrolled'), false);
+  scroll(300);
+  assert.equal(band.classList.contains('scrolled'), true);
+  assert.equal(band.style.marginBottom, '156px'); // The usual 14, and what the band gave up.
+  window.onresize();
+  assert.equal(band.style.marginBottom, '156px');
+  scroll(0);
+  assert.equal(band.classList.contains('scrolled'), false);
+  assert.equal(band.style.marginBottom, '');
+  // In the grid the band would leave with its own row.
+  assert.ok(html.indexOf('id="o-band"') < html.indexOf('class="o-grid"'));
+  assert.match(html, /<button id="o-start"[^>]* form="o-form"/);
+});
+
+test('an export of all documents keeps their number, and one without some of them does not', async () => {
+  for (const skip of [undefined, ['x']]) {
+    const storage = new Map();
+    const { a } = startForm(async () => ({}), storage);
+    a.run('lastRequest = ' + JSON.stringify({ allDocuments: true, ...(skip ? { skipDocuments: skip } : {}) }));
+    a.run("handleEvent({type:'listed', documents: 40, not_owned: 0, trashed: 0})");
+    assert.equal(storage.has('onshape-owned'), !skip);
+  }
+});
+
+test('both rounds have their own bar, and 100% only when nothing is missing', async () => {
+  const shapes = { saved: 187, total: 187, done: true };
+  const { a, send, shown } = await running(undefined, { saved: 13, skipped: 0, document: { n: 41, total: 187, name: 'Lamp' }, shapes });
+  assert.equal(a.el('r-all.progress-text').textContent, 'Shapes 100%');
+  assert.equal(a.el('r-all-history.progress-text').textContent, 'Histories 7%');
+  assert.ok(shown('r-all-history'));
+  send({ ...VIEW, saved: 186, skipped: 0, document: { n: 41, total: 187, name: 'Lamp' }, shapes: { ...shapes, saved: 186 } });
+  assert.equal(a.el('r-all.progress-text').textContent, 'Shapes 99%');
+  assert.equal(a.el('r-all-history.progress-text').textContent, 'Histories 99%');
+  send({ ...VIEW, saved: 312, skipped: 0 });
+  assert.equal(a.el('r-all.progress-text').textContent, '100% saved');
+  assert.ok(!shown('r-all-history'));
+});
+
+test('the next try and the limit it waits for name the same time', async () => {
+  const until = new Date(Date.now() + 4 * 3600000).toISOString();
+  const { a, send } = await running(undefined, { state: 'waiting', wait: { kind: 'onshape', until }, limits: [LIMIT] });
+  const time = a.run('waitUntil(' + JSON.stringify(until) + ')');
+  const back = () => a.el('r-limit-list').children.map(row => row.children[row.children.length - 1].textContent);
+  assert.ok(a.el('r-next').textContent.startsWith('Next try: ' + time));
+  assert.deepEqual(back(), ['Next try at ' + time]);
+  // Another time was expected for the same limit: still one time on the page.
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'onshape', until }, limits: [{ ...LIMIT, back_at: Date.now() + 3600000 }] });
+  assert.deepEqual(back(), ['Next try at ' + time]);
+  // No connection says nothing about the limit.
+  send({ ...VIEW, state: 'waiting', wait: { kind: 'network', until }, limits: [LIMIT] });
+  assert.deepEqual(back(), ['Back later; not known when yet']);
+});
+
+test('what is saved right now is named before the first detail about it arrives', async () => {
+  const { a } = await running();
+  assert.equal(a.el('r-doing').textContent, 'Saving Jaw');
+});
+
+test('the document list shows whole rows only', async () => {
+  const { a } = await running();
+  const list = a.el('r-list');
+  Object.assign(list, { clientHeight: 300, scrollHeight: 5000, offsetTop: 80 });
+  a.el('r-all').clientHeight = 400;
+  a.run('for (const r of listRows) r.row.offsetHeight = 29;');
+  a.run('fitList()');
+  assert.equal(list.style.maxHeight, '290px');
+  // All of them fit: no height is set.
+  Object.assign(list, { scrollHeight: 300 });
+  a.el('r-all').clientHeight = 401;
+  a.run('fitList()');
+  assert.equal(list.style.maxHeight, '');
 });

@@ -7,12 +7,18 @@ const commandLabels = {
   fusion_status: 'Checking Fusion installation and updates',
   fusion_job_progress: 'Reading Fusion export progress', fusion_result: 'Reading Fusion export results',
   fusion_install: 'Installing Fusion Bulk Export', fusion_agent: 'Checking Fusion connection',
-  fusion_open_output: 'Opening Fusion output', onshape_available: 'Checking Onshape availability',
+  fusion_export_start: 'Asking Fusion to export', fusion_export_current: 'Looking for your Fusion export',
+  fusion_export_stop: 'Asking Fusion to stop',
+  fusion_open_output: 'Opening Fusion output', fusion_failures: 'Reading what was not saved', onshape_available: 'Checking Onshape availability',
   default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
-  onshape_pace: 'Changing the export speed',
+  has_overview: 'Looking for the overview', open_overview: 'Opening the overview',
+  onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export', onshape_forget_unfinished: 'Dismissing the unfinished export',
+  onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
   onshape_forget_sign_in: 'Removing saved Onshape sign-in',
+  onshape_check_stop: 'Stopping the check',
+  backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
 };
 const commandWaits = new Map();
 function renderCommandWaits() {
@@ -56,7 +62,9 @@ const $ = (id) => document.getElementById(id);
 let previousScreen = 'fusion';
 
 function show(id) {
+  if (id !== 'fusion') fusionViewClose();
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
+  layoutPage();
   window.scrollTo(0, 0);
   // Back on Home, focus returns to the button that opened the screen; a new screen starts at its heading.
   if (id === 'home') $('go-' + previousScreen).focus();
@@ -98,12 +106,13 @@ function setProgress(root, done, total, text) {
   bar.setAttribute('aria-valuetext', text || 'In progress');
   if (total) {
     bar.setAttribute('aria-valuenow', Math.max(0, Math.min(100, Math.round(100 * done / total))));
-    bar.classList.remove('indeterminate');
+    bar.hidden = false;
     fill.style.width = Math.min(100, Math.round((100 * done) / total)) + '%';
   } else {
     bar.removeAttribute('aria-valuenow');
-    bar.classList.add('indeterminate');
-    fill.style.width = '';
+    // Without a total nobody knows how far it is, so there is no bar: only the text.
+    bar.hidden = true;
+    fill.style.width = '0%';
   }
   const progressText = root.querySelector('.progress-text');
   progressText.setAttribute('aria-live', 'polite');
@@ -145,12 +154,17 @@ let fusionWatch = null;
 let fusionBusy = false;
 let fusionAgent = null;
 let fusionReady = false;
+// The export started here that has not ended: {waiting, stopping}.
+let fusionMine = null;
+function fusionReadMine(current) {
+  fusionMine = typeof current?.waiting === 'boolean' ? current : null;
+}
 
 // At most one highlighted button: what a person most likely wants next. Copy and Back never are.
 // When a button that has the focus disappears, the focus moves to the first one still there.
 function fusionActions() {
-  const next = [$('f-install'), $('f-open-report'), $('f-open-folder')];
-  const actions = [...next, $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
+  const next = [$('f-install'), $('f-open-report'), $('f-open-folder'), $('f-start')];
+  const actions = [...next, $('f-choose'), $('f-copy-diagnostics'), $('fusion').querySelector('[data-back]')];
   const visible = element => !element.hidden && !element.closest?.('[hidden]');
   const primary = next.find(visible);
   for (const element of next) element.classList.toggle('primary', element === primary);
@@ -164,6 +178,7 @@ async function fusionOpen() {
   $('fusion-unsupported').hidden = true;
   $('fusion-main').hidden = false;
   $('f-done').hidden = true;
+  $('f-export').hidden = true;
   $('f-progress').hidden = true;
   message($('f-message'), '');
   $('f-installed').textContent = 'Checking…';
@@ -189,7 +204,9 @@ async function fusionOpen() {
   }
   renderFusionJob(await invoke('fusion_job_progress').catch(() => null));
   renderFusionResult(await invoke('fusion_result').catch(() => null));
+  fusionReadMine(await invoke('fusion_export_current').catch(() => null));
   fusionAddinVersion = status.installed?.version;
+  $('f-export').hidden = !(status.installed || status.agent.state === 'running');
   fusionStopWatching();
   fusionWatch = setInterval(pollFusion, 3000);
   const inst = status.installed;
@@ -233,6 +250,7 @@ async function fusionOpen() {
     message($('f-message'), 'Fusion is exporting right now. Update after the export has finished.');
   }
   fusionActions();
+  fusionRun();
 }
 
 $('f-install').addEventListener('click', async () => {
@@ -259,6 +277,7 @@ $('f-install').addEventListener('click', async () => {
     button.hidden = true;
     fusionActions();
     fusionAddinVersion = done.version;
+    $('f-export').hidden = false;
     $('f-installed').textContent = 'Fusion Bulk Export ' + done.version;
     const panel = $('f-done');
     panel.textContent = '';
@@ -301,34 +320,46 @@ function showSteps(agent, restart) {
 
 async function pollFusion(restart = false) {
   try { renderAgent(await invoke('fusion_agent'), restart); } catch (_) { /* keep waiting */ }
+  // Before the progress and the result: an export that has just ended has its result by then.
+  try { fusionReadMine(await invoke('fusion_export_current')); } catch (_) { /* keep waiting */ }
   try { renderFusionJob(await invoke('fusion_job_progress')); } catch (_) { /* keep waiting */ }
   try { renderFusionResult(await invoke('fusion_result')); } catch (_) { /* keep waiting */ }
+  fusionRun();
 }
 
+// What the add-in writes while it exports.
+const fusionSteps = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
+  ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
+  ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
+  ['thumbnail', 'Saving the thumbnail'],
+  // Only for an export started with the button in Fusion:
+  ['listing', 'Listing the designs'], ['tool_libraries', 'Saving the tool libraries'], ['f3z', 'Building the .f3z files']]);
+const fusionCalls = { open: 'opening a design', export: 'exporting a design', close: 'closing a design',
+  listing: 'listing folders', references: 'reading links between designs' };
+function fusionMinutes(left) {
+  return Number.isInteger(left) && left > 0 ? `Time left: about ${left < 60 ? left + (left === 1 ? ' minute' : ' minutes')
+    : Math.floor(left / 60) + ' h ' + String(left % 60).padStart(2, '0') + ' min'}.` : '';
+}
+
+let fusionJob = null;
 function renderFusionJob(job, now = Date.now()) {
   const panel = $('f-job');
   job = fusionRecord(job) ? job : null;
+  fusionJob = job;
   panel.hidden = !job;
   panel.textContent = '';
   if (!job) return;
   // A job Fusion never finished writing (it crashed) keeps "running": not shown after a day.
   if (now - Date.parse(job.updated) > 86400000) { panel.hidden = true; return; }
   const lines = [`${fusionCount(job.done)} of ${fusionCount(job.total)} items done; ${fusionCount(job.failed)} failed.`];
-  const labels = new Map([['references', 'Reading links'], ['link_tree', 'Reading linked designs'],
-    ['open', 'Opening'], ['inspect', 'Inspecting the design'], ['f3d', 'Writing the .f3d'],
-    ['step', 'Writing the STEP'], ['formats', 'Writing other formats'], ['close', 'Closing'],
-    ['thumbnail', 'Saving the thumbnail']]);
   const step = job.step;
   const elapsed = step && (now / 1000 - step.started);
-  if (labels.has(step?.step) && typeof step.started === 'number' &&
+  if (fusionSteps.has(step?.step) && typeof step.started === 'number' &&
       Number.isFinite(elapsed) && elapsed >= 0 && elapsed <= 86400) {
     const seconds = Math.floor(elapsed);
-    lines.push(`${labels.get(step.step)}, ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' s'}.`);
-    const left = step.minutes_left;
-    if (Number.isInteger(left) && left > 0) {
-      lines.push(`Time left: about ${left < 60 ? left + (left === 1 ? ' minute' : ' minutes')
-        : Math.floor(left / 60) + ' h ' + String(left % 60).padStart(2, '0') + ' min'}.`);
-    }
+    lines.push(`${fusionSteps.get(step.step)}, ${seconds < 60 ? seconds + ' s' : Math.floor(seconds / 60) + ' min ' + seconds % 60 + ' s'}.`);
+    const left = fusionMinutes(step.minutes_left);
+    if (left) lines.push(left);
   }
   const updated = job.updated ? Date.parse(job.updated) : NaN;
   if (Number.isFinite(updated)) {
@@ -348,15 +379,14 @@ function renderAgent(agent, restart) {
     typeof call.seconds === 'number' && Number.isFinite(call.seconds) && call.seconds >= 0;
   $('f-call').hidden = !showCall;
   $('f-call').textContent = showCall
-    ? `Fusion has been ${{ open: 'opening a design', export: 'exporting a design', close: 'closing a design',
-      listing: 'listing folders', references: 'reading links between designs' }[call.kind]} for ${Math.floor(call.seconds / 60)} minutes. Large designs can take this long.`
+    ? `Fusion has been ${fusionCalls[call.kind]} for ${Math.floor(call.seconds / 60)} minutes. Large designs can take this long.`
     : '';
   const live = $('f-live');
   const on = agent?.state === 'running' && !restart;
   live.classList.toggle('on', on);
   live.classList.toggle('waiting', !on);
   live.querySelector('.live-text').textContent = on
-    ? 'The add-in is on in Fusion. To export, open the Utilities tab and click Fusion Bulk Export (the orange cube).'
+    ? 'The add-in is on in Fusion. To export, click Start export on this page, or open the Utilities tab in Fusion and click Fusion Bulk Export (the orange cube).'
     : 'Waiting for Fusion. Follow the steps above to start the add-in.';
   renderFusionNext(restart);
 }
@@ -438,6 +468,16 @@ const fusionNumber = value => typeof value === 'number' && Number.isFinite(value
 const fusionKey = key => /^[a-z][a-z0-9_]{0,40}$/.test(key);
 const fusionCount = value => Number.isSafeInteger(value) && value >= 0 ? value : '?';
 
+// What a finished job's result says happened: [what, what to do next], or nothing.
+function fusionOutcome(result) {
+  const code = result.stopped_code || result.reason || result.state;
+  if (code === 'done' && result.counts?.failed > 0) {
+    return ['The export finished with failures.', 'Export again to retry them; the export report says why each failed.'];
+  }
+  if (!code) return [];
+  return typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error;
+}
+
 function renderFusionResult(result) {
   result = fusionRecord(result) && !(fusionAgent?.state === 'running' && fusionAgent.busy) ? result : null;
   // Polling the same completed export must not repeatedly take keyboard focus.
@@ -448,10 +488,7 @@ function renderFusionResult(result) {
   $('f-open-folder').hidden = !(result?.folder_available === true);
   const lines = [];
   if (result) {
-    const code = result.stopped_code || result.reason || result.state;
-    if (code === 'done' && result.counts?.failed > 0) {
-      lines.push('The export finished with failures.', 'Export again to retry them; the export report says why each failed.');
-    } else if (code) lines.push(...(typeof code === 'string' && Object.hasOwn(fusionGuidance, code) ? fusionGuidance[code] : fusionGuidance.error));
+    lines.push(...fusionOutcome(result));
     if (fusionRecord(result.counts)) {
       const counts = Object.entries(result.counts)
         .filter(([key, value]) => fusionKey(key) && fusionCount(value) !== '?');
@@ -502,10 +539,13 @@ function fusionStopWatching() {
 let onshapeRunning = false;
 let onshapeSaved = 0;
 let onshapeSummary = null;
+let onshapeListed = null;
 let hasSavedFiles = false;
 let lastRequest = null;
 let runFolder = null;
 $('o-pace').value = 'normal';
+$('o-drawing-formats').value = 'pdf';
+$('o-shape-formats').value = 'step';
 $('o-wait').checked = true;
 try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
 $('o-wait').addEventListener('change', () => {
@@ -535,6 +575,7 @@ $('o-run-pace').addEventListener('change', async () => {
     if (request) request.slow = slow;
     message(text, 'Changed. It applies from the next request on.');
     $('o-pace').value = slow ? 'slow' : 'normal';
+    refreshOptions();
     try { localStorage.setItem('onshape-pace', $('o-pace').value); } catch (_) {}
   } catch (e) {
     $('o-run-pace').value = slow ? 'normal' : 'slow';
@@ -547,14 +588,216 @@ $('o-pace').addEventListener('change', () => {
   }
 });
 
+// The last export that did not finish, kept so that it can be resumed after a restart. Only the
+// checked links are stored, never the pasted text, which could hold anything.
+const UNFINISHED_KEY = 'onshape-unfinished';
+const UNFINISHED_VERSION = 1;
+let shownUnfinished = null;
+let runPanelShown = false;
+
+// Drawing formats beside PDF, as a request names them; nothing when it is PDF only.
+function extraFormats(list) {
+  return ['pdf,dwg', 'pdf,dxf', 'pdf,dwg,dxf'].includes(list) ? { drawingFormats: list } : {};
+}
+
+// Shape formats beside STEP, as a request names them; nothing when it is STEP only.
+function extraShapes(list) {
+  return list === 'step,parasolid' ? { shapeFormats: list } : {};
+}
+
+// The form shows what a resumed export was started with.
+function showBasics(r) {
+  $('o-step').checked = r.step !== false;
+  $('o-drawings').checked = r.drawings !== false;
+  $('o-wait').checked = r.waitForAllowance !== false;
+  $('o-pace').value = r.slow ? 'slow' : 'normal';
+}
+
+// The known fields of a request, or null when one is missing or has the wrong type.
+function checkedRequest(r) {
+  if (!r || !Array.isArray(r.links) || !r.links.every(link => typeof link === 'string')) return null;
+  if (typeof r.outputDir !== 'string' || !r.outputDir) return null;
+  if (['step', 'drawings', 'slow', 'waitForAllowance'].some(name => typeof r[name] !== 'boolean')) return null;
+  const all = r.allDocuments === true;
+  if (!all && !r.links.length) return null;
+  return {
+    links: all ? [] : [...r.links], outputDir: r.outputDir, step: r.step, drawings: r.drawings,
+    slow: r.slow, waitForAllowance: r.waitForAllowance,
+    ...extraFormats(r.drawingFormats),
+    ...(r.configurations === true ? { configurations: true } : {}),
+    ...extraShapes(r.shapeFormats),
+    ...(all ? { allDocuments: true } : {}),
+    ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
+    ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
+    ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
+    ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
+    ...(all && r.companyDocuments === true ? { companyDocuments: true } : {}),
+    ...(all && typeof r.address === 'string' && r.address ? { address: r.address } : {}),
+    ...(['3', 'all'].includes(r.versions) ? { versions: r.versions } : {}),
+  };
+}
+
+// Damaged data and data of another version count as nothing stored.
+function readUnfinished() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(UNFINISHED_KEY));
+    if (stored?.version !== UNFINISHED_VERSION) return null;
+    if (typeof stored.lastRan !== 'number' || isNaN(new Date(stored.lastRan))) return null;
+    const request = checkedRequest(stored.request);
+    return request && { lastRan: stored.lastRan, request };
+  } catch (_) {
+    return null;
+  }
+}
+
+function storeUnfinished(request) {
+  const checked = checkedRequest(request);
+  if (!checked) return;
+  try {
+    localStorage.setItem(UNFINISHED_KEY, JSON.stringify({ version: UNFINISHED_VERSION, lastRan: Date.now(), request: checked }));
+  } catch (_) {}
+}
+
+// Another app window can have stored its own export since: change only the one of this run.
+function ownUnfinished() {
+  const saved = readUnfinished();
+  return saved && lastRequest && saved.request.outputDir === lastRequest.outputDir ? saved : null;
+}
+
+function touchUnfinished(changes = {}) {
+  const saved = ownUnfinished();
+  if (saved) storeUnfinished({ ...saved.request, ...changes });
+}
+// A closed app or a power cut sends no last event, so the time is kept up to date during a run.
+setInterval(() => { if (onshapeRunning) touchUnfinished(); }, 60000);
+
+// The last request for each folder, for "Export again into this folder" after a check.
+const REQUESTS_KEY = 'onshape-requests';
+const REQUESTS_MAX = 20;
+const folderKey = folder => plainFolder(folder).replace(/([^:\\/])[\\/]+$/, '$1');
+
+function storedRequests() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(REQUESTS_KEY));
+    return Array.isArray(stored) ? stored.map(checkedRequest).filter(Boolean) : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function rememberRequest(request) {
+  const checked = checkedRequest(request);
+  if (!checked) return;
+  const others = storedRequests().filter(r => folderKey(r.outputDir) !== folderKey(checked.outputDir));
+  try {
+    localStorage.setItem(REQUESTS_KEY, JSON.stringify([...others, checked].slice(-REQUESTS_MAX)));
+  } catch (_) {}
+}
+
+function knownRequest(folder) {
+  return storedRequests().find(r => folderKey(r.outputDir) === folderKey(folder)) || null;
+}
+
+function forgetUnfinished() {
+  try { localStorage.removeItem(UNFINISHED_KEY); return true; } catch (_) { return false; }
+}
+
+// Shown only while no export runs and no result, with its own Resume button, is on the screen.
+function renderUnfinished() {
+  const saved = onshapeRunning || runPanelShown ? null : readUnfinished();
+  shownUnfinished = saved;
+  $('unfinished').hidden = !saved;
+  message($('unfinished-message'), '');
+  if (!saved) return;
+  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, address } = saved.request;
+  const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
+  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
+    + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
+}
+
+function focusScreen() {
+  for (const s of document.querySelectorAll('.screen')) if (!s.hidden) s.querySelector('h1, h2').focus();
+}
+
+// Another app window can have finished, dismissed, or replaced the export this line names.
+function unfinishedAsShown() {
+  const saved = readUnfinished();
+  if (saved && shownUnfinished && JSON.stringify(saved.request) === JSON.stringify(shownUnfinished.request)) return saved;
+  renderUnfinished();
+  if ($('unfinished').hidden) focusScreen();
+  return null;
+}
+
+$('unfinished-resume').addEventListener('click', () => {
+  const saved = unfinishedAsShown();
+  if (saved) return startOnshape(saved.request, true);
+});
+$('unfinished-dismiss').addEventListener('click', async () => {
+  if (!unfinishedAsShown()) return;
+  // Also what would start it by itself at the next login.
+  let forgotten = true;
+  try { await invoke('onshape_forget_unfinished'); } catch (_) { forgotten = false; }
+  if (!forgotten || !forgetUnfinished()) {
+    message($('unfinished-message'), 'This could not be dismissed. Try again.', true);
+    return;
+  }
+  renderUnfinished();
+  focusScreen();
+});
+
+// The account's own documents need no links, so the link box makes room for the note.
+// Only they can have their other workspaces saved: a link names its workspace.
+$('o-all').checked = false;
+$('o-workspaces').checked = false;
+$('o-company').checked = false;
+$('o-address').value = '';
+$('o-versions').value = '';
+function updateScope() {
+  $('o-company-field').hidden = !$('o-all').checked;
+  $('o-links-field').hidden = $('o-all').checked;
+  $('o-all-hint').hidden = !$('o-all').checked;
+  $('o-workspaces-field').hidden = !$('o-all').checked;
+  refreshOptions();
+}
+// options.js loads after this script.
+function refreshOptions() {
+  if (typeof updateOptions === 'function') updateOptions();
+}
+$('o-all').addEventListener('change', () => {
+  message($('o-message'), '');
+  updateScope();
+});
+
+// The checkbox shows what the output folder had last, and is sent only once the person changed it.
+let foldersChosen = false;
+let foldersShown = true;
+$('o-folders').checked = true;
+$('o-folders').addEventListener('change', () => { foldersChosen = true; });
+async function showFolders() {
+  if (foldersChosen) return;
+  const outputDir = $('o-folder').value;
+  try {
+    const sorted = await invoke('onshape_folders', { outputDir });
+    if (!foldersChosen && $('o-folder').value === outputDir) {
+      $('o-folders').checked = foldersShown = sorted !== false;
+      refreshOptions();
+    }
+  } catch (_) {
+    // The export decides by the folder then, as long as nothing was chosen.
+  }
+}
+
 async function onshapeOpen() {
   const available = await invoke('onshape_available');
   $('o-unavailable').hidden = available;
   $('o-start').disabled = !available || onshapeRunning;
+  $('o-pick').disabled = !available || onshapeRunning;
   if (!$('o-folder').value) {
     $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
     updateFolderText();
   }
+  await showFolders();
 }
 
 function updateFolderText() {
@@ -567,24 +810,42 @@ $('o-choose').addEventListener('click', async () => {
   if (folder) {
     $('o-folder').value = folder;
     updateFolderText();
+    foldersChosen = false;
+    await showFolders();
   }
 });
 
 // An error about the links goes away as soon as they are edited.
-$('o-links').addEventListener('input', () => message($('o-message'), ''));
+$('o-links').addEventListener('input', () => { message($('o-message'), ''); refreshOptions(); });
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
-  startOnshape({
-    links: $('o-links').value.split(/\r?\n/),
-    outputDir: $('o-folder').value,
-    step: $('o-step').checked,
-    slow: $('o-pace').value === 'slow',
-    waitForAllowance: $('o-wait').checked,
-  });
+  startOnshape(formRequest($('o-all').checked));
 });
 
-async function startOnshape(request) {
+// What the form asks for. "all": every document of the account instead of the links.
+function formRequest(all) {
+  return {
+    links: all ? [] : $('o-links').value.split(/\r?\n/),
+    outputDir: $('o-folder').value,
+    step: $('o-step').checked,
+    drawings: $('o-drawings').checked,
+    ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
+    ...($('o-step').checked && $('o-configurations').checked ? { configurations: true } : {}),
+    ...($('o-step').checked ? extraShapes($('o-shape-formats').value) : {}),
+    slow: $('o-pace').value === 'slow',
+    waitForAllowance: $('o-wait').checked,
+    ...(all ? { allDocuments: true } : {}),
+    ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
+    ...(all && $('o-company').checked ? { companyDocuments: true } : {}),
+    ...(all && $('o-address').value.trim() ? { address: $('o-address').value.trim() } : {}),
+    ...($('o-versions').value ? { versions: $('o-versions').value } : {}),
+    ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
+  };
+}
+
+// fromLine: resumed from the line about an unfinished export, which then also shows a refusal.
+async function startOnshape(request, fromLine = false) {
   if (onshapeRunning) return;
   lastRequest = request;
   runFolder = request.outputDir;
@@ -593,24 +854,58 @@ async function startOnshape(request) {
   try {
     await eventsReady;
     await invoke('onshape_start', request);
+    rememberRequest(request);
+    if (fromLine && $('onshape').hidden) show('onshape');
   } catch (e) {
     onshapeRunning = false;
+    runPanelShown = false;
     $('o-run').hidden = true;
-    $('o-form').hidden = false;
+    showStart(true);
+    renderUnfinished();
+    if (fromLine && shownUnfinished) {
+      message($('unfinished-message'), e?.message || String(e), true);
+      $('unfinished-resume').focus();
+      return;
+    }
     message($('o-message'), e?.message || String(e), true);
-    if (!$('onshape').hidden) $('o-links').focus();
+    if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
   }
+}
+
+// Every item that was not saved stays listed: the status line shows only the newest error.
+function clearFailedItems() {
+  $('o-failed').hidden = true;
+  $('o-failed-list').textContent = '';
+}
+function showFailedItem(ev) {
+  const name = [ev.document, ev.tab].filter(Boolean).join(', ');
+  $('o-failed-list').appendChild(resultRow(name + ': ' + ev.reason, ev.link || name));
+  $('o-failed').hidden = false;
 }
 
 let countedProgress = false;
 function beginRun(job) {
+  clearFailedItems();
   onshapeRunning = true;
+  runView = null;
+  runNow = null;
+  runPaused = false;
+  runPausedAt = 0;
+  $('o-view').hidden = true;
+  layoutPage();
+  listFilter = null;
+  listFollows = true;
+  $('r-stop').disabled = false;
+  runPanelShown = true;
+  renderUnfinished();
   countedProgress = false;
   onshapeSaved = 0;
   onshapeSummary = null;
+  onshapeListed = null;
   hasSavedFiles = false;
   $('o-run').querySelector('.progress').hidden = false;
-  $('o-form').hidden = true;
+  showStart(false);
+  $('o-docs').hidden = true;
   $('o-run').hidden = false;
   $('o-result-title').hidden = true;
   $('o-paused').hidden = true;
@@ -643,23 +938,61 @@ const ONSHAPE_HALT = {
   disk_full: 'The output disk is full. Free some space or choose another folder, then run it again.',
   browser_closed: 'The browser window was closed. Run it again to carry on.',
   network: 'Onshape could not be reached. Check the internet connection, then run it again.',
+  list_incomplete: 'The list of your documents could not be read to the end, so nothing was exported. Check that Onshape opens in your browser, then run it again.',
   other: 'The export stopped early. Check lifeboat-onshape.log in the output folder, then run it again.',
 };
+
+// Counts only; what was left out is said, so a short list never passes for the whole account.
+function listedText(ev) {
+  const parts = [[ev.not_owned, 'owned by another account'], [ev.trashed, 'in the trash']]
+    .filter(([count]) => count > 0).map(([count, what]) => count + ' ' + what);
+  const host = ev.host || 'cad.onshape.com';
+  const company = ev.company ?? null;
+  const own = ev.documents - (company || 0);
+  return (ev.documents ? 'You own ' + own + ' document' + (own === 1 ? '' : 's') + ' on ' + host + '.'
+      + (company === null ? '' : ' Your company or school owns ' + company + ' more that you can open.')
+    : ev.folders_not_opened || company !== null ? 'No documents were found on ' + host + '.' : 'This account owns no documents on ' + host + '.')
+    + (parts.length ? ' Left out: ' + parts.join('; ') + '.' : '') + notOpenedText(ev);
+}
+
+// Said with the count and again at the end: documents in these folders may be missing.
+function notOpenedText(ev) {
+  const n = ev?.folders_not_opened;
+  return n > 0 ? ' ' + n + (n === 1 ? ' folder could not be opened, so documents in it' : ' folders could not be opened, so documents in them')
+    + ' may be missing. Export those documents with their links.' : '';
+}
+
+// "2 drawing tabs and 1 feature studio tab" from the counts per type in `finished`.
+function notSavedText(counts) {
+  const parts = Object.entries(counts || {}).map(([kind, n]) => n + ' ' + kind.replace(/_/g, ' ') + ' tab' + (n === 1 ? '' : 's'));
+  if (parts.length < 3) return parts.join(' and ');
+  return parts.slice(0, -1).join(', ') + ', and ' + parts[parts.length - 1];
+}
+
+// Tabs with nothing in them are not failures, and no file is missing for them.
+function emptyText(n) {
+  return n ? n + ' empty tab' + (n === 1 ? '' : 's') + ', nothing to save' : '';
+}
+
+function sameShapeText(n) {
+  return n ? 'Configurations of ' + n + ' tab' + (n === 1 ? '' : 's') + ' were not saved, because Onshape gave the same shape for all of them' : '';
+}
 
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.';
+    const { saved, failed, skipped, renamed, notSaved, empty, sameShape } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
     // `other` has no fixed cause, so the message that came with it says more.
     if (state === 'failed' && onshapeSummary.halted && !(onshapeSummary.halted === 'other' && guidance)) guidance = ONSHAPE_HALT[onshapeSummary.halted] || ONSHAPE_HALT.other;
-    if (state === 'done') guidance = 'Open the folder to see your files or choose Export more.';
+    if (state === 'done') guidance = onshapeListed && !onshapeListed.documents ? listedText(onshapeListed) : 'Open the folder to see your files or choose Export more.';
     if (state === 'failed' && !guidance) guidance = 'Check lifeboat-onshape.log in the output folder before trying again.';
     if (state === 'failed' && !/run (?:it|the export) again|retry|trying again|continue|free|space/i.test(guidance)) guidance += ' Run it again to retry the remaining items.';
     text = counts + ' ' + guidance;
+    if (!text.includes(notOpenedText(onshapeListed))) text += notOpenedText(onshapeListed);
     message($('o-step-text'), '');
   }
   // Never pull focus out of a field the person may be typing in.
@@ -671,7 +1004,6 @@ function endRun(state, text) {
   $('o-paused').hidden = true;
   $('o-run').querySelector('.progress').hidden = state !== 'done' && !hasSavedFiles && !countedProgress;
   const bar = $('o-run').querySelector('.bar');
-  bar.classList.remove('indeterminate');
   if (state === 'done') {
     $('o-step-text').textContent = text || ('Saved ' + onshapeSaved + ' Part Studio' + (onshapeSaved === 1 ? '' : 's') + '. Open the folder to see your files or choose Export more.');
     setProgress($('o-run'), 1, 1, 'Complete');
@@ -713,6 +1045,11 @@ setInterval(clearOldAllowance, 60000);
 
 function handleEvent(ev) {
   switch (ev.type) {
+    case 'started':
+      // A replayed start is already stored, or was finished or dismissed since.
+      if (!restoring && lastRequest && ev.documents) storeUnfinished({ ...lastRequest, links: ev.documents });
+      if (typeof backupEvent === 'function') backupEvent(ev);
+      break;
     case 'allowance': {
       clearOldAllowance();
       if (ev.day !== allowanceDay) break;
@@ -738,11 +1075,19 @@ function handleEvent(ev) {
     case 'step':
       message($('o-step-text'), ev.text);
       break;
+    case 'listed':
+      onshapeListed = ev;
+      if (lastRequest?.allDocuments && !lastRequest.skipDocuments) rememberOwned(lastRequest, ev.documents);
+      message($('o-step-text'), listedText(ev));
+      break;
     case 'progress':
       countedProgress = ev.n > 0 || ev.total > 0;
       $('o-run').querySelector('.progress').hidden = false;
       $('o-paused').hidden = true;
-      setProgress($('o-run'), ev.n, ev.total, ev.n + ' of ' + ev.total + ' items');
+      setProgress($('o-run'), ev.n, ev.total, ev.total ? ev.n + ' of ' + ev.total + ' items' : ev.n + ' items so far');
+      break;
+    case 'failed_item':
+      showFailedItem(ev);
       break;
     case 'paused':
       $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
@@ -773,10 +1118,31 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '' };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
+      break;
+    case 'overview':
+      runView = ev;
+      showRun();
+      break;
+    case 'now':
+      runNow = ev;
+      renderSeconds();
+      break;
+    case 'pause':
+      setPaused(ev.paused);
+      showRun();
       break;
     case 'ended':
+      if (ev.state === 'done') {
+        if (ownUnfinished()) forgetUnfinished();
+      } else if (!restoring) {
+        touchUnfinished();
+      }
       endRun(ev.state, ev.message);
+      endOfRun(ev.state, ev.message);
+      // Resume after this is a click, so the browser window may show.
+      if (lastRequest) delete lastRequest.quiet;
+      if (typeof backupEvent === 'function') backupEvent(ev);
       break;
   }
 }
@@ -812,12 +1178,20 @@ function receiveEvent(payload) {
   handleEvent(ev);
 }
 
+// Windows folders come back in their long form (\\?\D:\Exports); use the form the person chose.
+function plainFolder(path) {
+  return String(path).replace(/^\\\\\?\\UNC\\/, '\\\\').replace(/^\\\\\?\\/, '');
+}
+
 let lastSequence = 0;
 function receiveOrdered(payload) {
   if (payload.sequence <= lastSequence) return;
   lastSequence = payload.sequence;
   if (!payload.job && (payload.event.type === 'started' || (!onshapeRunning && payload.event.type !== 'ended'))) {
     runFolder = payload.output_dir;
+    // A backup was started by the app, not by this window: it says what it asked for.
+    const request = payload.event.request;
+    if (request) lastRequest = { ...request, outputDir: plainFolder(request.outputDir) };
     beginRun(null);
   }
   receiveEvent(payload);
@@ -832,8 +1206,20 @@ const eventsReady = listen('onshape-event', payload => {
   try {
     const history = await invoke('onshape_history');
     if (history.request) lastRequest = {
-      links: history.request.documents, outputDir: history.request.output_dir, step: history.request.step,
+      links: history.request.documents, outputDir: plainFolder(history.request.output_dir), step: history.request.step,
+      drawings: history.request.drawings,
       slow: history.request.slow, waitForAllowance: history.request.wait_for_allowance,
+      ...extraFormats(['pdf', history.request.drawing_dwg && 'dwg', history.request.drawing_dxf && 'dxf'].filter(Boolean).join(',')),
+      ...(history.request.configurations ? { configurations: true } : {}),
+      ...extraShapes(history.request.shape_parasolid ? 'step,parasolid' : ''),
+      ...(history.request.all_documents ? { allDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.all_workspaces ? { allWorkspaces: true } : {}),
+      ...(history.request.all_documents && history.request.skip_documents?.length ? { skipDocuments: history.request.skip_documents } : {}),
+      ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
+      ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
+      ...(history.request.all_documents && history.request.company_documents ? { companyDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.address ? { address: history.request.address } : {}),
+      ...(history.request.versions ? { versions: history.request.versions } : {}),
     };
     if (history.events.length) show('onshape');
     for (const payload of history.events) receiveOrdered(payload);
@@ -841,7 +1227,7 @@ const eventsReady = listen('onshape-event', payload => {
     restoring = false;
     for (const payload of pendingEvents) receiveOrdered(payload);
   }
-}).catch(e => message($('o-message'), String(e), true));
+}).catch(e => message($('o-message'), String(e), true)).then(renderUnfinished);
 
 $('o-stop').addEventListener('click', async () => {
   $('o-stop').disabled = true;
@@ -859,8 +1245,17 @@ $('o-resume').addEventListener('click', () => { if (lastRequest) startOnshape(la
 $('o-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
 $('o-again').addEventListener('click', () => {
   $('o-run').hidden = true;
-  $('o-form').hidden = false;
+  showStart(true);
   $('o-links').value = '';
+  $('o-all').checked = false;
+  $('o-workspaces').checked = false;
+  foldersChosen = false;
+  $('o-company').checked = false;
+  $('o-address').value = '';
+  $('o-versions').value = '';
+  updateScope();
+  runPanelShown = false;
+  renderUnfinished();
   $('o-links').focus();
   onshapeOpen();
 });

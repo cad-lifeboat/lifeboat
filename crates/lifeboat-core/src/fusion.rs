@@ -9,6 +9,7 @@
 //! - Never replace the add-in while it is exporting; never install an older version over a newer.
 //! - Only the person can switch it on in Fusion; Lifeboat says how and watches for it.
 
+use crate::fusion_progress::ButtonProgress;
 use crate::version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -28,6 +29,9 @@ pub struct JobResult {
     pub result_path: Option<PathBuf>,
     #[serde(default)]
     pub state: Option<String>,
+    /// When the job ended, from its status file.
+    #[serde(default)]
+    pub finished: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
@@ -79,6 +83,7 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         };
         value["state"] = status["state"].clone();
         value["reason"] = status["reason"].clone();
+        value["finished"] = status["finished"].as_str().into();
         let mut result: JobResult = serde_json::from_value(value).ok()?;
         result.result_path = Some(PathBuf::from(path));
         result.folder_available = finished_output_path(&result, false).is_ok();
@@ -125,16 +130,35 @@ pub struct JobProgress {
     pub total: Option<u64>,
     pub failed: Option<u64>,
     pub updated: Option<String>,
+    pub started: Option<String>,
     pub step: Option<JobStep>,
+    /// CAD Lifeboat asked for this export (fusion_export.rs).
+    pub mine: bool,
 }
 
 /// Only known step codes and a recent timestamp leave the reader.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct JobStep {
     pub step: String,
     pub started: f64,
     /// A rough estimate for the designs still to export (Fusion Bulk Export after 0.7.0).
     pub minutes_left: Option<u64>,
+}
+
+/// What the add-in does for one design.
+pub(crate) fn is_design_step(step: &str) -> bool {
+    matches!(
+        step,
+        "references"
+            | "link_tree"
+            | "open"
+            | "inspect"
+            | "f3d"
+            | "step"
+            | "formats"
+            | "close"
+            | "thumbnail"
+    )
 }
 
 pub fn read_job_step(output: &Path) -> Option<JobStep> {
@@ -145,18 +169,7 @@ pub fn read_job_step(output: &Path) -> Option<JobStep> {
         minutes_left: value["minutes_left"].as_u64(),
     };
     progress.minutes_left = progress.minutes_left.filter(|m| (1..1_000_000).contains(m));
-    if !matches!(
-        progress.step.as_str(),
-        "references"
-            | "link_tree"
-            | "open"
-            | "inspect"
-            | "f3d"
-            | "step"
-            | "formats"
-            | "close"
-            | "thumbnail"
-    ) {
+    if !is_design_step(&progress.step) {
         return None;
     }
     let now = SystemTime::now()
@@ -196,7 +209,12 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
                 total: status["progress"]["total"].as_u64(),
                 failed: status["counts"]["failed"].as_u64(),
                 updated: updated.map(str::to_owned),
+                started: status["started"]
+                    .as_str()
+                    .filter(|s| parse_utc(s).is_some())
+                    .map(str::to_owned),
                 step: None,
+                mine: false,
             },
         ));
     }
@@ -208,10 +226,12 @@ pub fn running_job_progress(home: &Path) -> Option<JobProgress> {
             .and_then(|n| n.to_str())
             .and_then(|n| n.strip_suffix(".status.json"))
         {
-            progress.step = crate::jobs::read_job(&path.with_file_name(format!("{id}.json")))
-                .ok()
-                .and_then(|job| job["output_dir"].as_str().map(PathBuf::from))
-                .and_then(|output| read_job_step(&output));
+            if let Ok(job) = crate::jobs::read_job(&path.with_file_name(format!("{id}.json"))) {
+                progress.mine = crate::fusion_export::is_ours(&job);
+                progress.step = job["output_dir"]
+                    .as_str()
+                    .and_then(|output| read_job_step(Path::new(output)));
+            }
         }
         progress
     })
@@ -332,6 +352,9 @@ pub enum Agent {
         busy: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         fusion_call: Option<FusionCall>,
+        /// How far an export is that has no job file. None when the add-in does not report it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        progress: Option<Box<ButtonProgress>>,
     },
 }
 
@@ -362,6 +385,7 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
             version: None,
             busy: None,
             fusion_call: None,
+            progress: None,
         };
     };
     let fresh = value
@@ -399,6 +423,7 @@ pub fn agent_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Ag
                 ) && call.seconds.is_finite()
                     && call.seconds >= 0.0
             }),
+        progress: crate::fusion_progress::read(&value, now).map(Box::new),
     }
 }
 

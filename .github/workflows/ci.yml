@@ -13,6 +13,12 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # Windows runners need up to 30 minutes for all Rust tests, about half of it for these. There they
+  # run in a job of their own, and "Tests (windows-latest)" leaves out exactly the same names, so
+  # every test runs once. A test that matches none of them stays in "Tests".
+  LONG_TESTS: "tests::seeded_export tests::resume_after tests::cancel_at_every unattended_tests::"
+
 jobs:
   release-metadata:
     runs-on: ubuntu-latest
@@ -41,18 +47,26 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           components: rustfmt
       - name: Rust formatting
         if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked -p lifeboat-core -p onshape-export
+      - name: Rust tests
+        shell: bash
+        timeout-minutes: 30
         env:
           # The tests write many small files. On Windows the usual folder for them is on the slow system drive.
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
+        run: |
+          leave_out=()
+          if [ "$RUNNER_OS" = Windows ]; then
+            for name in $LONG_TESTS; do leave_out+=(--skip "$name"); done
+          fi
+          cargo test --locked -p lifeboat-core -p onshape-export -- "${leave_out[@]}"
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
@@ -75,6 +89,8 @@ jobs:
               export LIFEBOAT_TEST_BROWSER="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
               # Keep Chromium's temporary Unix socket paths below the platform limit.
               export TMPDIR=/tmp
+              # Nobody is there to answer macOS's question at the first start of a downloaded app.
+              sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app"
               ;;
             Windows)
               export LIFEBOAT_TEST_BROWSER="C:/Program Files/Google/Chrome/Application/chrome.exe"
@@ -82,7 +98,7 @@ jobs:
             *) exit 1 ;;
           esac
           test -f "$LIFEBOAT_TEST_BROWSER"
-          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart real_browser_stays_open browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
       - name: Real browser tests (Edge on Windows)
         if: runner.os == 'Windows'
         shell: bash
@@ -91,7 +107,19 @@ jobs:
           LIFEBOAT_TEST_BROWSER: C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe
         run: |
           test -f "$LIFEBOAT_TEST_BROWSER"
-          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+          cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart real_browser_stays_open browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+
+  long-tests:
+    name: Long tests (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: The Rust tests that "Tests (windows-latest)" leaves out
+        shell: bash
+        timeout-minutes: 30
+        run: cargo test --locked -p lifeboat-core -p onshape-export -- $LONG_TESTS
 
   build:
     uses: ./.github/workflows/installers.yml

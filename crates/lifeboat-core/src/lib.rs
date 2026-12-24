@@ -1,7 +1,11 @@
 //! Lifeboat's work without a window. The app (`app/`) shows it; tests drive it directly.
 
 pub mod fusion;
+pub mod fusion_export;
+pub mod fusion_failures;
+pub mod fusion_progress;
 pub mod jobs;
+pub mod schedule;
 pub mod version;
 
 /// A remembered output must still exist: recreating it could write onto a mount point

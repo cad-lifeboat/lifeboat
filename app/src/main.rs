@@ -1,7 +1,11 @@
 // No console window behind the app on Windows (release builds).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
+mod check;
+mod fusion_export;
 mod onshape;
+mod unattended;
 
 use lifeboat_core::fusion;
 use serde::Serialize;
@@ -105,6 +109,19 @@ fn fusion_result() -> Result<Option<fusion::JobResult>, String> {
     Ok(fusion::latest_job_result(&home()?))
 }
 
+/// What the last finished export could not save, from the list in its folder. Read once at the
+/// end; a large list takes a moment, so it runs off the window's thread.
+#[tauri::command]
+async fn fusion_failures() -> Result<Option<lifeboat_core::fusion_failures::Failures>, String> {
+    let home = home()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        fusion::latest_job_result(&home)
+            .and_then(|result| lifeboat_core::fusion_failures::read(&result))
+    })
+    .await
+    .map_err(failed)
+}
+
 #[tauri::command]
 fn fusion_open_output(report: bool) -> Result<(), String> {
     let result = fusion::latest_job_result(&home()?)
@@ -175,12 +192,14 @@ async fn fusion_install(
 
 /// Pick a folder; None when the person cancels.
 #[tauri::command]
-async fn choose_folder(app: AppHandle, start: Option<String>) -> Result<Option<String>, String> {
+async fn choose_folder(
+    app: AppHandle,
+    start: Option<String>,
+    title: Option<String>,
+) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app
-            .dialog()
-            .file()
-            .set_title("Choose where to save your designs");
+        let title = title.unwrap_or_else(|| "Choose where to save your designs".into());
+        let mut dialog = app.dialog().file().set_title(title);
         if let Some(start) = start.filter(|s| std::path::Path::new(s).is_dir()) {
             dialog = dialog.set_directory(start);
         }
@@ -220,6 +239,26 @@ fn open_folder(path: String) -> Result<(), String> {
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
+/// The page in an output folder that lists what an Onshape export saved.
+fn overview_page(path: &str) -> Option<PathBuf> {
+    let folder = PathBuf::from(path);
+    if !folder.is_absolute() {
+        return None;
+    }
+    onshape_export::summary_page_in(&folder)
+}
+
+#[tauri::command]
+fn has_overview(path: String) -> bool {
+    overview_page(&path).is_some()
+}
+
+#[tauri::command]
+fn open_overview(path: String) -> Result<(), String> {
+    let page = overview_page(&path).ok_or("The overview is not in the folder.")?;
+    tauri_plugin_opener::open_path(page, None::<&str>).map_err(failed)
+}
+
 /// Open one of Lifeboat's help pages in the default browser. Only these sites.
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
@@ -247,30 +286,51 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init())
         .manage(AppState::default())
         .manage(onshape::OnshapeState::default())
+        .manage(check::CheckState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
             set_zoom,
             fusion_status,
             fusion_agent,
             fusion_result,
+            fusion_failures,
             fusion_open_output,
             fusion_job_progress,
+            fusion_export::fusion_export_start,
+            fusion_export::fusion_export_current,
+            fusion_export::fusion_export_stop,
             fusion_install,
             choose_folder,
             default_folder,
             open_folder,
+            has_overview,
+            open_overview,
             open_link,
             onshape::onshape_history,
             onshape::onshape_available,
             onshape::onshape_start,
+            onshape::list::onshape_list_documents,
+            onshape::onshape_folders,
+            onshape::onshape_unfinished,
+            onshape::onshape_forget_unfinished,
             onshape::onshape_stop,
             onshape::onshape_pace,
+            onshape::onshape_pause,
+            onshape::onshape_show_browser,
             onshape::onshape_forget_sign_in,
+            check::onshape_check,
+            check::onshape_check_stop,
+            backup::backup_status,
+            backup::backup_on,
+            backup::backup_off,
+            backup::backup_now,
         ])
         .setup(|app| {
             onshape::start_job_watcher(app.handle().clone());
+            backup::start_timer(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())
