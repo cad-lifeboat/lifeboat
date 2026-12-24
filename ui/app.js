@@ -632,6 +632,7 @@ function checkedRequest(r) {
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
     ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
     ...(all && r.companyDocuments === true ? { companyDocuments: true } : {}),
+    ...(all && r.linkedDocuments === true ? { linkedDocuments: true } : {}),
     ...(all && typeof r.address === 'string' && r.address ? { address: r.address } : {}),
     ...(['3', 'all'].includes(r.versions) ? { versions: r.versions } : {}),
   };
@@ -709,9 +710,9 @@ function renderUnfinished() {
   $('unfinished').hidden = !saved;
   message($('unfinished-message'), '');
   if (!saved) return;
-  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, address } = saved.request;
+  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, linkedDocuments, address } = saved.request;
   const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
-  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') + (linkedDocuments ? ', and documents your designs use' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
   $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
     + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
 }
@@ -751,6 +752,7 @@ $('unfinished-dismiss').addEventListener('click', async () => {
 $('o-all').checked = false;
 $('o-workspaces').checked = false;
 $('o-company').checked = false;
+$('o-linked').checked = false;
 $('o-address').value = '';
 $('o-versions').value = '';
 function updateScope() {
@@ -758,6 +760,7 @@ function updateScope() {
   $('o-links-field').hidden = $('o-all').checked;
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
+  $('o-linked-field').hidden = !$('o-all').checked;
   refreshOptions();
 }
 // options.js loads after this script.
@@ -838,6 +841,7 @@ function formRequest(all) {
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
     ...(all && $('o-company').checked ? { companyDocuments: true } : {}),
+    ...(all && $('o-linked').checked ? { linkedDocuments: true } : {}),
     ...(all && $('o-address').value.trim() ? { address: $('o-address').value.trim() } : {}),
     ...($('o-versions').value ? { versions: $('o-versions').value } : {}),
     ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
@@ -978,11 +982,22 @@ function sameShapeText(n) {
   return n ? 'Configurations of ' + n + ' tab' + (n === 1 ? '' : 's') + ' were not saved, because Onshape gave the same shape for all of them' : '';
 }
 
+// A note and never a failure: the overview page names these documents.
+function linkedText(linked) {
+  const { designs, documents, other_revision: older } = linked || {};
+  if (!designs) return '';
+  const start = designs + (designs === 1 ? ' design uses' : ' designs use') + ' parts from ';
+  const missing = documents === 1 ? '1 document that isn’t in this backup' : documents + ' documents that aren’t in this backup';
+  if (!older) return start + missing;
+  if (!documents) return start + older + (older === 1 ? ' document' : ' documents') + ' that this backup has only in part or at another revision';
+  return start + missing + ', and from ' + older + ' that it has only in part or at another revision';
+}
+
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed, notSaved, empty, sameShape } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '');
+    const { saved, failed, skipped, renamed, notSaved, empty, sameShape, linked } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '') + (linked ? ' ' + linked + '.' : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
@@ -1118,7 +1133,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs), linked: linkedText(ev.linked_documents) };
       break;
     case 'overview':
       runView = ev;
@@ -1218,6 +1233,7 @@ const eventsReady = listen('onshape-event', payload => {
       ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
       ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
       ...(history.request.all_documents && history.request.company_documents ? { companyDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.linked_documents ? { linkedDocuments: true } : {}),
       ...(history.request.all_documents && history.request.address ? { address: history.request.address } : {}),
       ...(history.request.versions ? { versions: history.request.versions } : {}),
     };
@@ -1251,6 +1267,7 @@ $('o-again').addEventListener('click', () => {
   $('o-workspaces').checked = false;
   foldersChosen = false;
   $('o-company').checked = false;
+  $('o-linked').checked = false;
   $('o-address').value = '';
   $('o-versions').value = '';
   updateScope();

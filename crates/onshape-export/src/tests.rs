@@ -439,6 +439,7 @@ fn event_json_contract() {
                 not_saved: Default::default(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: None,
             },
             "finished",
         ),

@@ -57,6 +57,8 @@ beside! {
     Empty => ".empty", None;
     Limits => ".limits", None;
     Recent => ".recent", None;
+    // The tabs of other documents that saved designs use.
+    Linked => ".linked", None;
     // A plan of moves, which the moved folder rewrite reads in its own way.
     Rename => ".rename", Full;
     // What the file that is getting its name will be noted as.
@@ -88,6 +90,7 @@ impl Beside {
             | Self::Empty
             | Self::Limits
             | Self::Recent
+            | Self::Linked
             | Self::Rename
             | Self::Pending
             | Self::Lock => Vec::new(),
@@ -114,6 +117,7 @@ impl Beside {
             | Self::Empty
             | Self::Limits
             | Self::Recent
+            | Self::Linked
             | Self::Rename
             | Self::Pending
             | Self::Lock => Vec::new(),

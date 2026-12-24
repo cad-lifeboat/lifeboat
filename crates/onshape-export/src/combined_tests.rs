@@ -538,6 +538,7 @@ pub(super) fn everything(dir: &Path) -> Options {
     opts.shapes_first = true;
     opts.all_workspaces = true;
     opts.company_documents = true;
+    opts.linked_documents = true;
     opts.assembly_definitions = true;
     opts.part_properties = true;
     opts.configurations = true;

@@ -302,6 +302,29 @@
         "same_shape_tabs": {
           "type": "integer",
           "description": "Tabs whose configurations all came back with the same shape as the default one, so none was saved. Absent when none."
+        },
+        "linked_documents": {
+          "type": "object",
+          "description": "Saved designs that use documents which the backup lacks. A note, never a failure. Absent when none.",
+          "properties": {
+            "designs": {
+              "type": "integer",
+              "description": "Saved assemblies and Part Studios that use any of these documents."
+            },
+            "documents": {
+              "type": "integer",
+              "description": "Documents that are not in the backup at all."
+            },
+            "other_revision": {
+              "type": "integer",
+              "description": "Documents that the backup has only in part or at another revision than the one that is used."
+            }
+          },
+          "required": [
+            "designs",
+            "documents",
+            "other_revision"
+          ]
         }
       },
       "required": [

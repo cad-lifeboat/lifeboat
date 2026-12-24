@@ -34,6 +34,9 @@ pub fn record(request: &Request) -> Value {
     if request.company_documents {
         record["companyDocuments"] = json!(true);
     }
+    if request.linked_documents {
+        record["linkedDocuments"] = json!(true);
+    }
     if let Some(address) = &request.address {
         record["address"] = json!(address);
     }
@@ -387,6 +390,7 @@ mod tests {
             newest_first: true,
             folders: Some(false),
             company_documents: false,
+            linked_documents: true,
             address: None,
             versions: Some("3".into()),
         };
@@ -397,7 +401,7 @@ mod tests {
                 "drawings": false, "slow": true, "waitForAllowance": true,
                 "allDocuments": true, "allWorkspaces": true,
                 "skipDocuments": ["0123456789abcdef01234567"], "newestFirst": true,
-                "folders": false, "versions": "3", "paused": false})
+                "folders": false, "linkedDocuments": true, "versions": "3", "paused": false})
         );
         std::fs::remove_dir_all(dir).unwrap();
     }
