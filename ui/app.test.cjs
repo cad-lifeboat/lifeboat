@@ -2272,11 +2272,11 @@ test('shapes and histories have their own counts, times, and places in the plan'
   const days = { low_hours: 270, high_hours: 290, mostly_waiting: true, rough: false };
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
   assert.equal(text('r-headline'), 'Saving the histories meanwhile');
-  assert.match(text('r-why'), /Onshape allows about 90 STEP files a day\. Everything should be here around \w+ \d+\.$/);
+  assert.match(text('r-why'), /Onshape lets us save about 90 shapes a day, so this will take about 13 days, until around \w+ \d+\. Histories don’t count toward that\.$/);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
-  assert.equal(text('r-why').match(/about 90 STEP files a day/g).length, 1);
+  assert.equal(text('r-why').match(/about 90 shapes a day/g).length, 1);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
-  assert.match(text('r-why'), /As a rough guess, everything is here around/);
+  assert.match(text('r-why'), /about 90 shapes a day, so this will take about 13 days/);
   // The 10 of a minute are never called the number of a day.
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);
@@ -3861,7 +3861,7 @@ test('the number of documents and a rough time stand in the band once they were 
   const text = () => a.el('o-count').textContent + ' | ' + a.el('o-owned').textContent;
   assert.match(text(), /^Counted after you sign in \| A large account can take several days\. /);
   a.run('rememberOwned(formRequest(true), 187)');
-  assert.match(text(), /^187 documents \| Roughly 13 days, because Onshape allows only so many files a day\. Counted .+\.$/);
+  assert.match(text(), /^187 documents \| Roughly 18 days, because Onshape allows only so many files a day\. Counted .+\.$/);
   // Without carrying on after Onshape's breaks, no time is promised for the histories.
   a.el('o-wait').checked = false;
   changed();

@@ -751,16 +751,18 @@ impl<'a> Report<'a> {
         });
     }
 
-    /// How many Part Studios for which `open` is true are ahead. A document that was not looked at
-    /// yet counts as many as the others have on average.
     fn part_studios(&self, open: impl Fn(&Tab) -> bool) -> f64 {
-        let studios = |t: &Tally| t.tabs.iter().filter(|t| t.kind == "part_studio").count();
+        self.tabs_ahead("part_studio", open)
+    }
+
+    /// How many tabs of this kind for which `open` is true are ahead. A document that was not
+    /// looked at yet counts as many as the others have on average.
+    fn tabs_ahead(&self, kind: &str, open: impl Fn(&Tab) -> bool) -> f64 {
+        let studios = |t: &Tally| t.tabs.iter().filter(|t| t.kind == kind).count();
         let looked = self.items.iter().filter(|t| t.looked);
         let (count, known) = looked.fold((0, 0), |(n, sum), t| (n + 1, sum + studios(t)));
         let listed = self.items.iter().flat_map(|t| &t.tabs);
-        let open = listed
-            .filter(|tab| tab.kind == "part_studio" && open(tab))
-            .count();
+        let open = listed.filter(|tab| tab.kind == kind && open(tab)).count();
         let each = known as f64 / f64::from(count.max(1));
         open as f64 + each * (self.items.len() - count as usize) as f64
     }
@@ -780,7 +782,11 @@ impl<'a> Report<'a> {
                 rough: false,
             });
         }
-        if let Some(time) = self.steps_by_day(left) {
+        // Onshape counts the files of assemblies in the same day.
+        let assemblies = self.tabs_ahead("assembly", |tab| {
+            !matches!(tab.state, "saved" | "skipped" | "failed")
+        });
+        if let Some(time) = self.steps_by_day(left + assemblies) {
             if let Some(shapes) = self.view.shapes.as_mut().filter(|shapes| !shapes.done) {
                 shapes.eta = Some(time);
             }
@@ -1268,6 +1274,13 @@ mod tests {
         // The account's own number, of which nine tenths are used: 5 days.
         step.per_day = Some(50);
         assert_eq!(hours(&mut r, &step), (102.0, 126.0, false));
+        // Assemblies count toward the same number: 30 more take one day more.
+        for id in 0..30 {
+            let mut assembly = tab(&format!("assembly {id}"));
+            assembly.kind = "assembly";
+            r.tab_found(place, assembly);
+        }
+        assert_eq!(hours(&mut r, &step), (126.0, 150.0, false));
     }
 
     #[test]
