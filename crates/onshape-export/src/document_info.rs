@@ -243,7 +243,13 @@ impl Documents {
         }
 
         // The document's own folder, when files are sorted.
-        let home = match layout.document_dir(&key.0, &key.1, seen.name) {
+        let dir = loop {
+            match layout.document_dir(&key.0, &key.1, seen.name) {
+                Err(e) if f.disk_again(&e)? => {}
+                dir => break dir,
+            }
+        };
+        let home = match dir {
             Ok(None) => Some(String::new()),
             Ok(Some(dir)) => dir
                 .strip_prefix(&self.out_dir)
@@ -563,7 +569,8 @@ impl Documents {
                 Ok(_) if written == sha256 => return,
                 Ok(there) if digest(&there) == written => {
                     f.expect(note_as(&host, &document, &sha256));
-                    if f.publish_over(&path, &bytes).is_err() {
+                    if let Err(e) = f.publish_over(&path, &bytes) {
+                        disk::report(&e);
                         return;
                     }
                     file = Some(name);
@@ -665,6 +672,9 @@ fn write_new(f: &mut Fetcher<'_>, path: &Path, bytes: &[u8]) -> bool {
         .and_then(|mut pending| {
             pending.file().write_all(bytes)?;
             f.publish(vec![(pending, path.to_path_buf())])
+        })
+        .inspect_err(|e| {
+            disk::report(e);
         })
         .is_ok()
 }

@@ -709,7 +709,8 @@ fn export_source(
     }
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
-    let _state_lock = resume::lock(opts.state_file.as_deref())?;
+    // Held to the end, like the lock.
+    let _watching = disk::watch(opts, resume::lock(opts.state_file.as_deref())?);
     // The page in the output folder that lists what was exported hears of every failed item.
     let page = std::cell::RefCell::new(summary_page::Summaries::load(opts.state_file.as_deref()));
     let outer = events;
@@ -718,7 +719,12 @@ fn export_source(
         outer(event);
     };
     let events: &dyn Fn(Event) = &noted;
-    disk::check(&opts.out_dir, free_space, events, true)?;
+    if let Err(e) = disk::check(&opts.out_dir, free_space, events, true) {
+        // A full disk is waited for before the first request.
+        if !disk::watched() {
+            return Err(e);
+        }
+    }
     // A backup folder that was moved or copied goes on with its own files.
     if let Some(state_file) = opts.state_file.as_deref() {
         if moved::follow(&opts.out_dir, state_file)? {
@@ -765,6 +771,10 @@ fn export_source(
     let break_length = std::cell::Cell::new(None);
     let forward = |event: Event| {
         match &event {
+            Event::Waiting { cause, .. } if *cause == fetch::DISK_BACK => {
+                log.borrow_mut().reopen();
+                return;
+            }
             Event::Waiting { cause, until } => {
                 report
                     .borrow_mut()
@@ -818,6 +828,7 @@ fn export_source(
         opts.min_interval,
     );
     f.wait_for_allowance = opts.wait_for_allowance;
+    f.free_space = Some(free_space);
     f.limits = limits::Limits::load(opts.state_file.as_deref());
     f.break_length = Some(&break_length);
     f.live_interval = opts.live_interval.clone();
@@ -840,8 +851,11 @@ fn export_source(
     let mut shapes = resume::Shapes::default();
     let mut loaded = false;
     let run = (|| -> Result<(), String> {
-        std::fs::create_dir_all(&opts.out_dir)
-            .map_err(|_| "Could not open the chosen output folder.")?;
+        // Not once more when a disk can come back: it was made above, and may be away by now.
+        if !disk::watched() {
+            std::fs::create_dir_all(&opts.out_dir)
+                .map_err(|_| "Could not open the chosen output folder.")?;
+        }
         cleanup_temps(&opts.out_dir).map_err(|_| "Could not clean up unfinished export files.")?;
         if let Some(parent) = opts.state_file.as_deref().and_then(Path::parent) {
             cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
@@ -1389,7 +1403,9 @@ fn export_source(
                         host: &mut current_host,
                     };
                     let saved = formats.save(&mut lent, job.clone());
-                    if aside.end(&mut f, Some(Kind::DrawingFormats), events) {
+                    if aside.end(&mut f, Some(Kind::DrawingFormats), events)
+                        || disk_again(&mut f, &saved)?
+                    {
                         formats.put_back(job);
                         continue;
                     }
@@ -1415,7 +1431,9 @@ fn export_source(
                         host: &mut current_host,
                     };
                     let saved = shapes_as.save(&mut lent, job.clone());
-                    if aside.end(&mut f, Some(Kind::ShapeFormats), events) {
+                    if aside.end(&mut f, Some(Kind::ShapeFormats), events)
+                        || disk_again(&mut f, &saved)?
+                    {
                         shapes_as.put_back(job);
                         continue;
                     }
@@ -1427,7 +1445,8 @@ fn export_source(
                     .then(|| found.definitions.pop_front())
                     .flatten()
                 {
-                    let Some(step) = definitions.wanted(&item, &state) else {
+                    let wanted = f.with_disk(|| definitions.wanted(&item, &state))?;
+                    let Some(step) = wanted else {
                         continue;
                     };
                     let link = &item.document.link;
@@ -1445,7 +1464,9 @@ fn export_source(
                     let started = clock.now();
                     aside.begin(&mut f, Some(Kind::Definitions));
                     let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts);
-                    if aside.end(&mut f, Some(Kind::Definitions), events) {
+                    if aside.end(&mut f, Some(Kind::Definitions), events)
+                        || disk_again(&mut f, &done)?
+                    {
                         found.definitions.push_front(item);
                         continue;
                     }
@@ -1471,7 +1492,7 @@ fn export_source(
                     .then(|| found.parts.pop_front())
                     .flatten()
                 {
-                    if lists.wanted(&item, &state, &shapes)? {
+                    if f.with_disk(|| lists.wanted(&item, &state, &shapes))?? {
                         let link = &item.document.link;
                         f.check()?;
                         disk::check(&opts.out_dir, free_space, events, false)?;
@@ -1487,7 +1508,9 @@ fn export_source(
                         let started = clock.now();
                         aside.begin(&mut f, Some(Kind::Parts));
                         let done = lists.ask(&mut f, &item, &state, &shapes);
-                        if aside.end(&mut f, Some(Kind::Parts), events) {
+                        if aside.end(&mut f, Some(Kind::Parts), events)
+                            || disk_again(&mut f, &done)?
+                        {
                             found.parts.push_front(item);
                             continue;
                         }
@@ -1515,6 +1538,7 @@ fn export_source(
                     .then(|| configured.pop())
                     .flatten()
                 {
+                    f.disk_ready()?;
                     aside.begin(&mut f, Some(Kind::Configurations));
                     let mut lent = configurations::Run {
                         f: &mut f,
@@ -1530,7 +1554,9 @@ fn export_source(
                         shapes: &shapes,
                     };
                     let saved = configured.save(&mut lent, item.clone());
-                    if aside.end(&mut f, Some(Kind::Configurations), events) {
+                    if aside.end(&mut f, Some(Kind::Configurations), events)
+                        || disk_again(&mut f, &saved)?
+                    {
                         configured.put_back(item);
                         continue;
                     }
@@ -1538,6 +1564,7 @@ fn export_source(
                     show(true);
                     continue;
                 } else if let Some((at, lane)) = versions.next_open(&aside, clock.now()) {
+                    f.disk_ready()?;
                     disk::check(&opts.out_dir, free_space, events, false)?;
                     aside.begin(&mut f, Some(lane));
                     let stepped = versions.step(
@@ -1555,7 +1582,8 @@ fn export_source(
                             layout: &mut layout,
                         },
                     );
-                    if !aside.end(&mut f, Some(lane), events) {
+                    // What failed keeps its place there.
+                    if !aside.end(&mut f, Some(lane), events) && !disk_again(&mut f, &stepped)? {
                         stepped?;
                     }
                     show(true);
@@ -1632,16 +1660,24 @@ fn export_source(
                         if !looked_at.insert(key.map(str::to_owned)) {
                             continue;
                         }
-                        let tab = verify::check_tab(&mut state, key, opts.save_step)?;
+                        let mut restored = Vec::new();
+                        let tab = f.with_disk(|| {
+                            let tab = verify::check_tab(&mut state, key, opts.save_step);
+                            // A look that is done once more finds these files again.
+                            if let Ok(tab) = &tab {
+                                restored.extend(tab.restored.iter().cloned());
+                            }
+                            tab
+                        })??;
                         // A folder that is gone says nothing about the files in it.
-                        if tab.not_right > 0 && !opts.out_dir.is_dir() {
+                        if tab.not_right > 0 && !disk::watched() && !opts.out_dir.is_dir() {
                             return Err(disk::UNAVAILABLE.into());
                         }
                         if first_look {
                             summary.checked += tab.files;
                             summary.not_right += tab.not_right;
                         }
-                        for path in &tab.restored {
+                        for path in &restored {
                             events(Event::Saved {
                                 path: bundle::display_path(path),
                             });
@@ -1739,6 +1775,15 @@ fn export_source(
                     };
                     formats.check(&mut lent)?;
                     shapes_as.check(&mut lent)?;
+                    // The files that say what was saved, while a disk that fails is still waited
+                    // for. After this they are written only when something changed.
+                    while disk::watched() {
+                        about.flush(&mut f);
+                        lists.flush(&mut f, &mut layout);
+                        if !f.disk_ready()? {
+                            break;
+                        }
+                    }
                     if summary.not_right > 0 {
                         log.borrow_mut().append(&format!(
                             "{}\tcheck\tchecked={};not_right={};not_repaired={not_repaired}\n",
@@ -1777,6 +1822,7 @@ fn export_source(
                 // Files of named versions are saved ones too, beside the tabs found.
                 f.total_items =
                     total.map(|total| total.saturating_sub(without_file) + versions.saved);
+                f.disk_ready()?;
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 // Only a tab saved again after the check can be of another host.
@@ -1827,18 +1873,22 @@ fn export_source(
                     mid.clone_from(current);
                 }
                 page.borrow_mut().trying(&link, eid, &mid);
+                let saved_before = f.with_disk(|| {
+                    resume::saved_host(&state, &link.host, &link.document_id, eid, &mid)
+                })?;
                 let shape_only = opts.shapes_first
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
-                    && !resume::saved_host(&state, &link.host, &link.document_id, eid, &mid);
+                    && !saved_before;
                 if shape_only {
-                    let known = shapes
-                        .get(&link.host, &link.document_id, eid, &mid)
-                        .is_some();
                     let mut waited_for_limit = false;
                     // The list of parts that comes with the shape.
                     let mut listed = None;
                     let result = loop {
+                        let known = f.with_disk(|| {
+                            let shape = shapes.get(&link.host, &link.document_id, eid, &mid);
+                            shape.is_some()
+                        })?;
                         if known {
                             break Ok(false);
                         }
@@ -1896,11 +1946,14 @@ fn export_source(
                             }
                             Err(e) => e,
                         };
+                        if f.disk_again(&e)? {
+                            continue;
+                        }
                         f.check()?;
-                        let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
-                        let broken = disk::halt_reason(&e).or(gone).or_else(|| {
-                            (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
-                        });
+                        let gone = disk::gone(&opts.out_dir);
+                        let broken = disk::halt_reason(&e)
+                            .or(gone)
+                            .or_else(|| disk::unwritable(&opts.out_dir));
                         if let Some(reason) = broken {
                             name_failure(&mut log.borrow_mut(), events, names, reason);
                             return Err(if gone.is_some() { e } else { reason.to_owned() });
@@ -1987,7 +2040,7 @@ fn export_source(
                 }
                 // How this tab was counted, when it has files.
                 let mut counted = None;
-                if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                if saved_before {
                     found.settle(&link, eid, &listed_mid, Some(&mid));
                     // The name follows the place the file is in, not the choice of this run.
                     let in_folder = state
@@ -2009,18 +2062,31 @@ fn export_source(
                                 workspace.map(|_| link.workspace_or_version_id.as_str());
                             record.workspace.as_deref() == named_after
                         });
-                    let renamed = if own_name {
-                        resume::rename_saved(
+                    let mut finished = false;
+                    let renamed = loop {
+                        if !own_name {
+                            break Ok(false);
+                        }
+                        let progress = opts.state_file.as_deref();
+                        let renamed = resume::rename_saved(
                             &mut state,
-                            opts.state_file.as_deref(),
+                            progress,
                             &link.host,
                             &link.document_id,
                             eid,
                             &mid,
                             &stem,
-                        )
-                    } else {
-                        Ok(false)
+                        );
+                        match renamed {
+                            Err(e) if f.disk_again(&e)? => {
+                                // One that was begun is finished from its plan.
+                                if progress.is_some_and(|path| resume::journal(path).exists()) {
+                                    state = resume::load(progress)?;
+                                    finished = true;
+                                }
+                            }
+                            renamed => break renamed.map(|renamed| renamed || finished),
+                        }
                     };
                     let renamed = match renamed {
                         Ok(renamed) => renamed,
@@ -2044,10 +2110,19 @@ fn export_source(
                         }
                     };
                     if opts.save_step {
-                        let record = state
-                            .saved_record_mut(&link.host, &link.document_id, eid, &mid)
-                            .unwrap();
-                        if let Some(path) = resume::restore_step(record)? {
+                        let restored = loop {
+                            // None: the file was removed in this moment. The check at the end finds
+                            // that.
+                            let record =
+                                state.saved_record_mut(&link.host, &link.document_id, eid, &mid);
+                            let missing = record.is_none();
+                            let restored = record.map_or(Ok(None), resume::restore_step);
+                            if missing && f.disk_ready()? || disk_again(&mut f, &restored)? {
+                                continue;
+                            }
+                            break restored?;
+                        };
+                        if let Some(path) = restored {
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
                             });
@@ -2146,9 +2221,8 @@ fn export_source(
                                 let Some(path) = path else {
                                     return Ok(None);
                                 };
-                                let size = std::fs::metadata(&path)
-                                    .map_err(|_| "Could not check the saved file.")?
-                                    .len();
+                                let size =
+                                    disk::size_of(&path, "Could not check the saved file.")?;
                                 Ok(Some((path, None, false, size)))
                             })
                         } else if uploaded {
@@ -2178,6 +2252,9 @@ fn export_source(
                             )
                             .map(Some)
                         };
+                        if disk_again(&mut f, &result)? {
+                            continue;
+                        }
                         if let Err(e) = &result {
                             // A translation reports a limit in its answer, not as a refusal. It can
                             // be the account's, or one of this item only, such as its size. When
@@ -2229,7 +2306,7 @@ fn export_source(
                                 && !studios::is_studio(&tab)
                                 && !fetch::ends_run(e)
                                 && disk::halt_reason(e).is_none()
-                                && disk::writable(&opts.out_dir)
+                                && (disk::watched() || disk::writable(&opts.out_dir))
                                 && refused_items.another_try(e, &refusal_reason(&tab, e))
                             {
                                 if let Err(e) = f.wait_after_refusals(e) {
@@ -2361,10 +2438,10 @@ fn export_source(
                         }
                         Err(e) => {
                             f.check()?;
-                            let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
-                            let broken = disk::halt_reason(&e).or(gone).or_else(|| {
-                                (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
-                            });
+                            let gone = disk::gone(&opts.out_dir);
+                            let broken = disk::halt_reason(&e)
+                                .or(gone)
+                                .or_else(|| disk::unwritable(&opts.out_dir));
                             if let Some(reason) = broken {
                                 name_failure(&mut log.borrow_mut(), events, names, reason);
                                 // The end of the run finds a folder that is gone by itself.
@@ -2502,6 +2579,9 @@ fn export_source(
         }
         Ok(())
     })();
+    if disk::finish(free_space) {
+        log.borrow_mut().reopen();
+    }
     // Also after a run that ended early: what it saved is in the files. No requests.
     about.flush(&mut f);
     lists.flush(&mut f, &mut layout);
@@ -2603,6 +2683,7 @@ fn export_source(
         let page = page.borrow();
         page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
+    disk::finish(free_space);
     events(Event::Finished {
         renamed: summary.renamed,
         skipped: summary.skipped,
@@ -2616,6 +2697,13 @@ fn export_source(
         same_shape_tabs: summary.same_shape_tabs,
     });
     Ok(summary)
+}
+/// Whether something failed because of the disk. Then the disk is back now, and it is done again.
+fn disk_again<T>(f: &mut Fetcher<'_>, result: &Result<T, String>) -> Result<bool, String> {
+    match result {
+        Err(e) => f.disk_again(e),
+        Ok(_) => Ok(false),
+    }
 }
 /// How the overview tells the tabs of a document and its workspaces apart.
 fn shown_tab(link: &Link, tab: &str) -> String {
@@ -3175,15 +3263,19 @@ impl PendingFile {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let path = PathBuf::from(name);
+        disk::guard(&path)?;
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .open(&path)?;
-        Ok(Self {
+        let pending = Self {
             path,
             file: Some(file),
-        })
+        };
+        // The disk may have gone in this moment. Then the file goes too.
+        disk::guard(&pending.path)?;
+        Ok(pending)
     }
     fn file(&mut self) -> &mut std::fs::File {
         self.file.as_mut().unwrap()
@@ -3197,6 +3289,9 @@ impl PendingFile {
     fn publish(mut self, destination: &Path, no_replace: bool) -> std::io::Result<()> {
         #[cfg(test)]
         fault::point();
+        if no_replace {
+            disk::settled()?;
+        }
         self.file().sync_all()?;
         drop(self.file.take());
         if no_replace {
@@ -3230,7 +3325,16 @@ impl PendingFile {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            std::fs::File::open(parent)?.sync_all()?;
+            let kept = std::fs::File::open(parent).and_then(|folder| folder.sync_all());
+            if let Err(error) = kept {
+                if no_replace {
+                    disk::undo(destination, &bundle::save_error(&error));
+                }
+                return Err(error);
+            }
+        }
+        if no_replace {
+            disk::saved(destination);
         }
         Ok(())
     }
@@ -3243,11 +3347,22 @@ impl Drop for PendingFile {
         if fault::dead() {
             return;
         }
-        let _ = std::fs::remove_file(&self.path);
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            disk::left(&self.path, &error);
+        }
     }
 }
+/// Writes a file of our own. While an export waits for its disk, the content is kept and written
+/// when the disk is back, and that is no error here.
 fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    match write_now(path, data) {
+        Err(error) if disk::keep(path, data, &error) => Ok(()),
+        result => result,
+    }
+}
+fn write_now(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    disk::writing(path, data);
     let mut pending = PendingFile::new(path)?;
     #[cfg(test)]
     let mut output = fault::Writer(pending.file());
@@ -3256,7 +3371,9 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     let output = &mut output;
     output.write_all(data)?;
-    pending.commit(path)
+    pending.commit(path)?;
+    disk::wrote(path);
+    Ok(())
 }
 // Thread-local so unrelated tests cannot consume an interruption point.
 #[cfg(test)]
