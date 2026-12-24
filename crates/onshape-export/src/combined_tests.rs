@@ -138,13 +138,16 @@ fn options(dir: &Path) -> Options {
     opts
 }
 fn run(opts: &Options, account: &mut Account) -> (Summary, Vec<Event>) {
+    run_at(opts, account, UNIX_EPOCH)
+}
+fn run_at(opts: &Options, account: &mut Account, start: SystemTime) -> (Summary, Vec<Event>) {
     let events = RefCell::new(Vec::new());
     let summary = export_all_with_transport(
         opts,
         &|e| events.borrow_mut().push(e),
         Arc::new(AtomicBool::new(false)),
         account,
-        &TestClock(RefCell::new(UNIX_EPOCH)),
+        &TestClock(RefCell::new(start)),
         &|documents| documents == 2,
     )
     .unwrap();
@@ -204,9 +207,17 @@ fn the_allowance_can_run_out_before_any_item_and_the_next_run_repeats_none() {
             Some(Event::Finished { halted: Some("limit"), not_saved, .. }) if not_saved.len() == 1
         ));
 
+        // Too early: the wait that the first run saved still counts, and nothing refused is sent.
+        let mut early = Account::default();
+        let (summary, _) = run(&opts, &mut early);
+        assert!(summary.halted.unwrap().contains("used up until"));
+        assert_eq!(early.count("/externaldata/"), 0, "{limit_at}");
+        assert_eq!(summary.saved, 0, "{limit_at}");
+
         // Only what is not saved yet is asked for.
+        let later = UNIX_EPOCH + Duration::from_secs(3 * 3600);
         let mut second = Account::default();
-        let (summary, _) = run(&opts, &mut second);
+        let (summary, _) = run_at(&opts, &mut second, later);
         assert_eq!(counts(&summary), (3 - saved, saved, 0), "{limit_at}");
         assert!(summary.halted.is_none());
         let [files, studios, drawings, downloads] = second.items();
@@ -217,7 +228,7 @@ fn the_allowance_can_run_out_before_any_item_and_the_next_run_repeats_none() {
 
         // Everything is saved: only the lists are read again.
         let mut third = Account::default();
-        let (summary, _) = run(&opts, &mut third);
+        let (summary, _) = run_at(&opts, &mut third, later);
         assert_eq!(counts(&summary), (0, 3, 0), "{limit_at}");
         assert_eq!(third.items(), [0; 4], "{limit_at}");
         assert_all_saved(&dir, 3);

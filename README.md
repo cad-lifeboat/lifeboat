@@ -227,7 +227,7 @@ or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exp
 
 ## Building
 
-- Rust (stable) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
+- Rust (CI uses 1.100.1) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
   build step).
 - Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, and `patchelf`.
 - CI checks Rust formatting with rustfmt.

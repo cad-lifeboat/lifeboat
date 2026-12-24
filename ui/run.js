@@ -56,22 +56,37 @@ const LIMITS = {
 const limitOf = kind => LIMITS[kind] || LIMITS.other;
 const limitName = kind => limitOf(kind)[0].replace(/^(?!STEP)./, c => c.toLowerCase());
 
-// How many files Onshape gives out in a day, and when everything is there, for an export of days.
+// The time when these hours are over. They count from when they were worked out, so a page that is drawn again names the same day.
+function whenOver(view, eta, now) { return new Date(Math.max(now, (view.eta_at || now) + eta.high_hours * 3600000)); }
+
+// How many files come in a day, and when everything is there, for an export of days.
 function dayWords(view, now = Date.now()) {
-  const limits = view.limits || [], ends = view.eta && view.eta.high_hours > 36 ? new Date(now + view.eta.high_hours * 3600000) : null;
+  const limits = view.limits || [], ends = view.eta && view.eta.high_hours > 36 ? whenOver(view, view.eta, now) : null;
   // Shapes and assemblies have one number together. 90 were measured, while the account's own is not known.
   const step = view.shapes && !view.shapes.done && limits.find(l => l.kind === 'step' && (l.used_up || l.per_day));
-  if (step && ends) return ' Onshape lets us save about ' + (step.per_day || 90) + ' shapes a day, so this will take about ' + plural(Math.ceil(view.eta.high_hours / 24), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '. Histories don’t count toward that.';
+  if (step && ends) {
+    // Both have a number of their own a day, and the slower one decides. 100 histories were measured.
+    // `a_day` is what the app really asks for: it stops before Onshape’s own number.
+    const features = limits.find(l => l.kind === 'features');
+    const histories = features?.learned_seconds ? '' : ' and about ' + (features?.a_day || 100) + ' histories';
+    const slower = view.shapes.eta && view.shapes.eta.high_hours >= view.eta.high_hours ? 'shapes' : 'histories';
+    return ' CAD Lifeboat saves about ' + (step.a_day || 90) + ' shapes' + histories + ' a day, because Onshape gives out only so many. The ' + slower + ' take longest, so this will take about ' + plural(Math.ceil(view.eta.high_hours / 24), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.';
+  }
   const known = limits.filter(l => l.per_day && !(l.kind === 'assembly' && limits.some(s => s.kind === 'step' && s.per_day))).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
-  const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day.' : '';
+  const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day, and CAD Lifeboat stops at nine tenths of that.' : '';
   return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 
 // In an export of days: first when every document has something, then when everything is there.
 function planDates(view, now = Date.now()) {
-  if (!view.each_document || !view.eta || view.state === 'finished' || view.state === 'stopped') return '';
-  const day = eta => new Date(now + eta.high_hours * 3600000).toLocaleDateString([], { month: 'long', day: 'numeric' });
-  return (view.eta.rough || view.each_document.rough ? 'As a rough guess: around ' : 'Around ') + day(view.each_document) + ', every document has at least one shape and one history. Everything is here around ' + day(view.eta) + '.';
+  const { each_document: each, eta } = view;
+  if (!each || view.state === 'finished' || view.state === 'stopped') return '';
+  const day = time => whenOver(view, time, now).toLocaleDateString([], { month: 'long', day: 'numeric' });
+  // On the last day, the end of these hours is a time by which it is done, not a day around which.
+  const today = whenOver(view, each, now).toDateString() === new Date(now).toDateString();
+  const first = each.high_hours > 24 ? 'around ' + day(each) : today ? 'by the end of today' : 'by ' + day(each);
+  const text = each.rough || eta?.rough ? 'As a rough guess: ' + first : first[0].toUpperCase() + first.slice(1);
+  return text + ', every document has at least one shape and one history.' + (eta ? ' Everything is here around ' + day(eta) + '.' : '');
 }
 
 // Which limit a wait is for, and only what was measured about it.
@@ -83,6 +98,21 @@ function limitWords(view) {
   const hours = limit.learned_seconds / 3600;
   const longest = !limit.learned_seconds ? '' : hours > 1.5 ? ' of up to ' + plural(Math.ceil(hours), 'hour') : ' of up to ' + plural(Math.max(5, Math.ceil(hours * 12) * 5), 'minute');
   return 'Onshape lets us ' + limitOf(limit.kind)[1](limit.highest) + ', then it needs a break' + longest + '.';
+}
+
+// What Onshape gives out no more for now: the time of the next STEP files, and whether the histories need a break.
+function closedNow(view, now = Date.now()) {
+  const limits = view.limits || [];
+  const steps = limits.find(l => l.kind === 'step' && l.used_up && l.back_at > now);
+  return { steps: view.shapes && !view.shapes.done && steps ? steps.back_at : null, histories: limits.some(l => ['features', 'featurescript', 'body_details', 'sketches'].includes(l.kind) && l.waiting) };
+}
+
+// Beside a limit that is used up: what goes on all the same.
+function stillSaved(view, now = Date.now()) {
+  const closed = closedNow(view, now);
+  if (view.state !== 'running' || view.step !== 'save' || !closed.steps && !closed.histories) return '';
+  const drawings = !(view.limits || []).some(l => l.kind === 'drawing' && l.waiting);
+  return 'Still saved meanwhile: ' + listed([!closed.steps && 'shapes', !closed.histories && 'histories', drawings && 'drawings', 'files'].filter(Boolean)) + '.';
 }
 
 function renderLimits(limits, view, now = Date.now()) {
@@ -112,7 +142,10 @@ function renderLimits(limits, view, now = Date.now()) {
   }));
   const rest = known.filter(l => !used.includes(l)).map(l => limitName(l.kind));
   $('r-limits-rest').hidden = !rest.length;
-  setText('r-limits-rest', 'Nothing used yet: ' + (rest.length > 2 ? rest.slice(0, -1).join(', ') + ', and ' + rest[rest.length - 1] : rest.join(' and ')));
+  setText('r-limits-rest', 'Nothing used yet: ' + listed(rest));
+  const still = stillSaved(view, now);
+  $('r-limits-still').hidden = !still;
+  setText('r-limits-still', still);
 }
 
 // The headline with what is happening and the reason.
@@ -154,8 +187,10 @@ function runWords(view) {
       if (view.shapes) {
         const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape may ask you to sign in again about once a day.';
         if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + dayWords(view) + ' CAD Lifeboat goes on by itself.'];
-        const steps = view.limits?.find(l => l.kind === 'step' && l.used_up && l.back_at > Date.now());
-        if (steps) return ['Saving the histories meanwhile', 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(steps.back_at) + ', and until then CAD Lifeboat saves the histories and the rest.' + dayWords(view)];
+        const closed = closedNow(view);
+        const used = 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(closed.steps);
+        if (closed.steps && closed.histories) return ['Saving the rest meanwhile', used + '. The histories need a break, too. Until then, CAD Lifeboat goes through your documents and saves what does not have to wait.' + dayWords(view)];
+        if (closed.steps) return ['Saving the histories meanwhile', used + ', and until then CAD Lifeboat saves the histories and the rest.' + dayWords(view)];
         return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow + dayWords(view)];
       }
       return ['Saving your documents', 'CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
@@ -505,6 +540,9 @@ function renderRun(view) {
 
   const order = ['sign_in', 'count', 'shapes', 'save', 'check', 'done'];
   const now = finished ? order.length : order.indexOf(view.step === 'save' && view.shapes && !view.shapes.done ? 'shapes' : view.step);
+  // While no STEP file comes, the histories are saved, or have begun.
+  const closed = closedNow(view);
+  const meanwhile = view.state === 'running' && view.step === 'save' && closed.steps;
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id === 'shapes' ? view.shapes : id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
@@ -515,6 +553,8 @@ function renderRun(view) {
       if (state === 'done') what += ' (' + checkResult(view.check) + ')';
       else if (state === 'now') what += ' (' + view.check.n + ' of ' + view.check.total + ' tabs)';
     }
+    if (meanwhile && id === 'save') state = !closed.histories ? 'now' : saved ? 'begun' : 'later';
+    if (meanwhile && id === 'shapes' && !closed.histories) state = 'begun';
     // Interrupted by a wait or a new sign-in: begun, but not what happens now.
     if (view.state === 'waiting' && place === now) state = 'begun';
     if (view.state === 'sign_in' && id !== 'wait') state = id === 'sign_in' ? 'now' : place < now ? 'done' : place === now ? 'begun' : 'later';

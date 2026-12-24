@@ -17,6 +17,14 @@ pub(super) struct Account<'a> {
     used: u64,
     /// Until then, every STEP export is refused for the whole account, in its answer.
     no_steps_before: Duration,
+    /// What that answer says.
+    refusal: &'static str,
+    /// But so many are given out before the first refusal.
+    steps_first: usize,
+    /// Onshape cannot make a STEP file of this document: it is too large.
+    too_large: Option<usize>,
+    /// When each STEP file was asked for, and its path.
+    asked_steps: Vec<(Duration, String)>,
     /// So many STEP files in 24 hours from the first one. Then Onshape says when it goes on.
     steps_a_day: Option<usize>,
     /// When each STEP file was asked for, and whether it was refused.
@@ -39,6 +47,10 @@ impl<'a> Account<'a> {
             since: None,
             used: 0,
             no_steps_before: Duration::ZERO,
+            refusal: "Daily limit reached",
+            steps_first: 0,
+            too_large: None,
+            asked_steps: Vec::new(),
             steps_a_day: None,
             steps: Vec::new(),
             edited: false,
@@ -94,6 +106,10 @@ impl Transport for Account<'_> {
         _: bool,
     ) -> Result<Response, String> {
         self.asked.push(path.to_owned());
+        if path.ends_with("/export/step") {
+            let now = self.clock.monotonic();
+            self.asked_steps.push((now, path.to_owned()));
+        }
         if path.ends_with("/features") {
             if self.closed_at == Some(self.histories()) {
                 self.closed_at = None;
@@ -141,8 +157,15 @@ impl Transport for Account<'_> {
             ])
         } else if path.starts_with("/parts/") && path.ends_with("/none") {
             json!([])
-        } else if path.ends_with("/export/step") && self.clock.monotonic() < self.no_steps_before {
-            json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
+        } else if path.ends_with("/export/step")
+            && self.too_large.is_some_and(|n| path.contains(&id(n)))
+        {
+            json!({"requestState": "FAILED", "failureReason": "Size limit reached"})
+        } else if path.ends_with("/export/step")
+            && self.asked_steps.len() > self.steps_first
+            && self.clock.monotonic() < self.no_steps_before
+        {
+            json!({"requestState": "FAILED", "failureReason": self.refusal})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else if path.ends_with("/translations") && path.starts_with("/partstudios/") {
@@ -320,6 +343,7 @@ fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
     let clock = TestClock::new();
     let mut account = Account::new(&clock);
     account.no_steps_before = clock.monotonic() + HOUR;
+    account.refusal = "Hourly limit reached";
     let run = run(&dir, &mut account, true);
     let s = &run.summary;
     assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
@@ -330,6 +354,96 @@ fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
     assert_eq!(account.count("/externaldata/step"), DOCUMENTS);
     assert!(account.count("/export/step") <= 2 * DOCUMENTS);
     assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 24 hours, and 10 minutes more.
+const DAY: Duration = Duration::from_secs(24 * 3600 + 600);
+
+#[test]
+fn after_a_daily_limit_in_an_answer_no_step_file_is_asked_for_that_day() {
+    // Also when the app is closed at the first history, and started again.
+    for closed_at in [None, Some(1)] {
+        let dir = tmp_dir("shapes-answer-day");
+        let clock = TestClock::new();
+        let mut account = Account::new(&clock);
+        // The third one is refused, and everything else is answered.
+        account.no_steps_before = clock.monotonic() + HOUR;
+        account.steps_first = 2;
+        account.closed_at = closed_at;
+        let mut last = run(&dir, &mut account, true);
+        assert_eq!(last.summary.stopped, closed_at.is_some());
+        if closed_at.is_some() {
+            assert_eq!(account.asked_steps.len(), 3);
+            last = run(&dir, &mut account, true);
+        }
+        assert_eq!(last.summary.failed, 0);
+        assert!(last.summary.halted.is_none(), "{:?}", last.summary.halted);
+        let steps = &account.asked_steps;
+        assert_eq!(steps.len(), DOCUMENTS + 1, "{steps:?}");
+        assert!(steps[3].0 >= steps[2].0 + DAY, "{steps:?}");
+        assert!(steps[3].0 < steps[2].0 + DAY + HOUR, "{steps:?}");
+        // The histories of the shapes that are there are asked for meanwhile.
+        let asked = account.asked.iter();
+        let after = asked.skip_while(|path| **path != steps[2].1).skip(1);
+        let meanwhile = after.take_while(|path| !path.ends_with("/export/step"));
+        let histories = meanwhile.filter(|path| path.ends_with("/features"));
+        assert!(histories.count() >= 2, "{closed_at:?}");
+        assert_complete(&dir);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_history_that_needs_a_step_file_waits_alone() {
+    let dir = tmp_dir("shapes-history-step");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.closed_at = Some(1);
+    let first = run(&dir, &mut account, true);
+    assert!(first.summary.stopped);
+    assert_eq!(account.asked_steps.len(), DOCUMENTS);
+    // This shape is not what was saved, so its history asks for it once more. On that day Onshape
+    // gives out no other.
+    let changed = dir.join("out/Doc 0 - Gear.step");
+    std::fs::write(&changed, "ISO-10303-21;\nEND-iso-10303-21;\n").unwrap();
+    account.no_steps_before = clock.monotonic() + HOUR;
+    account.asked.clear();
+    account.asked_steps.clear();
+    let second = run(&dir, &mut account, true);
+    let s = &second.summary;
+    assert_eq!((s.saved, s.failed), (2 * DOCUMENTS, 0));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    let steps = &account.asked_steps;
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert!(steps.iter().all(|(_, path)| path.contains(&id(0))));
+    assert!(steps[1].0 >= steps[0].0 + DAY, "{steps:?}");
+    // The other histories go on.
+    let mut asked = account.asked.iter();
+    asked.find(|path| path.ends_with("/export/step"));
+    let meanwhile = asked.take_while(|path| !path.ends_with("/export/step"));
+    let sketches = meanwhile.filter(|path| path.ends_with("/sketches"));
+    assert!(sketches.count() >= 3);
+    // Its feature list was there already.
+    let own = format!("/partstudios/d/{}/m/mid/e/gear/features", id(0));
+    assert_eq!(account.asked.iter().filter(|path| **path == own).count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_shape_that_is_too_large_does_not_stop_the_others() {
+    let dir = tmp_dir("shapes-too-large");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.too_large = Some(2);
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS - 1, 1));
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    let mut others = account.asked_steps.clone();
+    others.retain(|(_, path)| !path.contains(&id(2)));
+    assert_eq!(others.len(), DOCUMENTS - 1);
+    assert!(others.iter().all(|(at, _)| *at < HOUR), "{others:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1550,7 +1550,8 @@ impl Tab {
         } else {
             format!("{origin}/api/v10{path}?{query}")
         };
-        let request_id = self.next.to_string();
+        // The page keeps downloads by this name: two programs must never use the same one.
+        let request_id = format!("{}-{}", std::process::id(), self.next);
         let args = json!({"method":method,"path":full,"body":body,"binary":binary,"request_id":request_id});
         let result = self.eval(&format!("({FETCH_JS})({args})"));
         if result.is_err() {
