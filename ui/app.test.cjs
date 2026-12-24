@@ -2268,19 +2268,42 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
   assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
   // Used-up STEP files do not stop the histories, and the page says how many come each day.
-  const step = { kind: 'step', left: 0, highest: 10, waiting: true, used_up: true, per_day: 90, back_at: Date.now() + 7200000 };
+  const step = { kind: 'step', left: 0, highest: 10, waiting: true, used_up: true, per_day: 90, a_day: 81, back_at: Date.now() + 7200000 };
   const days = { low_hours: 270, high_hours: 290, mostly_waiting: true, rough: false };
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
   assert.equal(text('r-headline'), 'Saving the histories meanwhile');
-  assert.match(text('r-why'), /Onshape lets us save about 90 shapes a day, so this will take about 13 days, until around \w+ \d+\. Histories don’t count toward that\.$/);
+  assert.match(text('r-why'), /CAD Lifeboat saves about 81 shapes and about 100 histories a day, because Onshape gives out only so many\. The shapes take longest, so this will take about 13 days, until around \w+ \d+\.$/);
+  send({ ...VIEW, shapes: { ...shapes, eta: { ...days, high_hours: 200 } }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, per_day: 60, a_day: 54 }] });
+  assert.match(text('r-why'), /about 81 shapes and about 54 histories a day, .*\. The histories take longest, so this will take about 13 days/);
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step, { ...LIMIT, waiting: false, left: 50, learned_seconds: 17100 }] });
+  assert.match(text('r-why'), /about 81 shapes a day, .*\. The shapes take longest, so/);
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
+  // The headline, the plan, and the limits say the same.
+  assert.ok(planOf(a).includes('◐|Save the shapes, drawings, and files|goes on after'));
+  assert.ok(planOf(a).includes('●|Save the histories|now'));
+  assert.equal(shown('r-limits-still') && text('r-limits-still'), 'Still saved meanwhile: histories, drawings, and files.');
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step, LIMIT] });
+  assert.equal(text('r-headline'), 'Saving the rest meanwhile');
+  assert.match(text('r-why'), /The histories need a break, too\./);
+  assert.ok(planOf(a).includes('●|Save the shapes, drawings, and files|now'));
+  assert.ok(planOf(a).includes('◐|Save the histories|goes on after'));
+  assert.equal(text('r-limits-still'), 'Still saved meanwhile: drawings and files.');
+  send({ ...VIEW, shapes, limits: [LIMIT] });
+  assert.equal(text('r-limits-still'), 'Still saved meanwhile: shapes, drawings, and files.');
+  send({ ...VIEW, shapes });
+  assert.ok(!shown('r-limits-still'));
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
-  assert.equal(text('r-why').match(/about 90 shapes a day/g).length, 1);
-  send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
-  assert.match(text('r-why'), /about 90 shapes a day, so this will take about 13 days/);
+  assert.ok(!shown('r-limits-still'));
+  assert.equal(text('r-why').match(/about 81 shapes and/g).length, 1);
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined, a_day: undefined }] });
+  assert.match(text('r-why'), /about 90 shapes and about 100 histories a day, .*\. The shapes take longest, so this will take about 13 days/);
   // The plan names the day when every document has something first, then that of everything.
   const planned = eta => { send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step], each_document: eta }); return shown('r-plan-dates') && text('r-plan-dates'); };
   assert.match(planned({ low_hours: 44, high_hours: 68, mostly_waiting: true, rough: true }), /^As a rough guess: around \w+ \d+, every document has at least one shape and one history\. Everything is here around \w+ \d+\.$/);
   assert.equal(planned(undefined), false);
+  // No time for the shapes alone: they fit into the day, and the histories are the reason.
+  send({ ...VIEW, shapes, eta: days, limits: [step] });
+  assert.match(text('r-why'), /The histories take longest, so/);
   // The 10 of a minute are never called the number of a day.
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);
@@ -2294,6 +2317,42 @@ test('shapes and histories have their own counts, times, and places in the plan'
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
   assert.ok(!shown('r-shapes-row') && !shown('r-time'));
   assert.equal(text('r-headline'), 'All 312 documents saved');
+});
+
+test('the dates of an export of days count from one moment, and the first one fits its last day', () => {
+  const a = app();
+  const HOURS = 3600000, start = new Date(2026, 11, 22, 10).getTime();
+  const dates = (view, now) => { a.context.view = view; a.context.at = now; return a.run('planDates(view, at)'); };
+  const day = n => new Date(2026, 11, n).toLocaleDateString([], { month: 'long', day: 'numeric' });
+  const time = high_hours => ({ low_hours: 0, high_hours, mostly_waiting: true, rough: false });
+  const view = { state: 'sign_in', eta_at: start, each_document: time(48), eta: time(120) };
+  // 48 and 120 hours after December 22, 10:00, also when the page is drawn 30 hours later.
+  const words = `Around ${day(24)}, every document has at least one shape and one history. Everything is here around ${day(27)}.`;
+  assert.equal(dates(view, start), words);
+  assert.equal(dates(view, start + 30 * HOURS), words);
+  a.context.view = { ...view, limits: [{ kind: 'features', left: 0, highest: 100, per_day: 100, a_day: 90 }] };
+  assert.equal(a.run('dayWords(view, at)'), ` Onshape allows about 100 features a day, and CAD Lifeboat stops at nine tenths of that. Everything should be here around ${day(27)}.`);
+  // The last day: 24 hours end on December 23, and 5 hours end today.
+  assert.match(dates({ ...view, each_document: time(24) }, start), new RegExp(`^By ${day(23)}, every document has`));
+  assert.match(dates({ ...view, each_document: time(5) }, start), /^By the end of today, every document has/);
+  assert.match(dates({ ...view, each_document: { ...time(24), rough: true } }, start), new RegExp(`^As a rough guess: by ${day(23)}, every`));
+  // The time for everything is not known: the first date stays.
+  assert.equal(dates({ ...view, state: 'running', eta: undefined }, start), `Around ${day(24)}, every document has at least one shape and one history.`);
+  assert.equal(dates({ ...view, state: 'finished' }, start), '');
+});
+
+test('the focus ring on the sign-in band has a contrast of at least 3 to 1', () => {
+  const color = (theme, name) => theme.match(new RegExp(`--${name}: (#[0-9a-f]{6})`))[1];
+  const light = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const ring = css.match(/\.r-now\.is-sign_in :focus-visible \{ outline: 3px solid var\(--([\w-]+)\)/)[1];
+  const band = css.match(/\.r-now\.is-sign_in \{ background: var\(--([\w-]+)\); \}/)[1];
+  const themes = css.split('prefers-color-scheme: dark');
+  for (const theme of [themes[0], themes[1]]) {
+    const [low, high] = [light(color(theme, ring)), light(color(theme, band))].sort((a, b) => a - b);
+    assert.ok((high + 0.05) / (low + 0.05) >= 3);
+  }
 });
 
 test('a wait says why, counts down to the next try, and stands in the plan', async () => {
@@ -2419,6 +2478,29 @@ test('no connection is its own reason', async () => {
   const { text } = await running(undefined, { state: 'waiting', wait: { kind: 'network' } });
   assert.equal(text('r-headline'), 'Waiting for the internet');
   assert.equal(text('r-next'), 'Next try: within a minute');
+});
+
+test('a disk that is away or full is a wait of its own, with what to do', async () => {
+  const waits = [
+    ['disk_gone', 'Connect your backup disk again to go on', 'Waited for your backup disk, 2 minutes'],
+    ['disk_full', 'Free some space to go on', 'Waited for free space, 2 minutes'],
+    ['disk_unwritable', 'Your backup folder takes no files', 'Waited for a folder that takes files, 2 minutes'],
+  ];
+  for (const [kind, headline, waited] of waits) {
+    const { a, send, text, shown } = await running(undefined, { state: 'waiting', waits: 1, wait: { kind, since: T } });
+    a.run(`renderSeconds(${T + 65000})`);
+    assert.equal(text('r-headline'), headline);
+    assert.match(text('r-why'), /Everything saved so far stays.* goes on by itself\.$/);
+    assert.match(text('r-doing'), /^Waiting since .*, 1 minute 5 seconds so far$/);
+    assert.equal(text('r-next'), 'CAD Lifeboat looks again within a minute');
+    assert.equal(text('r-leave-line'), 'It goes on by itself when the disk is ready.');
+    assert.ok(shown('r-stop') && shown('r-pause'));
+    // It does not wait for Onshape, and the plan does not say so.
+    assert.ok(planOf(a).some(row => row.includes('Wait for Onshape')) && !planOf(a).some(row => row.startsWith('●|Wait for Onshape')));
+    send({ ...VIEW, history: [{ at: T, what: 'waited', detail: kind, seconds: 120 }] });
+    assert.equal(text('r-headline'), 'Saving your documents');
+    assert.equal(a.el('r-history').children[0].children[1].textContent, waited);
+  }
 });
 
 // The line "Right now", at a second of the test's own clock. T is when the work began.
@@ -2549,6 +2631,31 @@ test('a pause that did not work is not shown as one', async () => {
   assert.match(text('r-pause-hint'), /did not work/);
 });
 
+test('a stop that takes long says why, and what else works', async () => {
+  const { a, send, text } = await running();
+  const usual = text('r-stop-hint');
+  const slow = () => [...a.timers.values()].filter(timer => timer.ms === 10000);
+  await a.el('r-stop').click();
+  assert.equal(text('r-stop-hint'), 'Stopping…');
+  assert.equal(slow().length, 1);
+  slow()[0].fn();
+  assert.match(text('r-stop-hint'), /may not be answering\. You can also close CAD Lifeboat/);
+  assert.ok(a.el('r-stop').disabled);
+  send({ type: 'ended', state: 'canceled', message: 'Stopped.' });
+  assert.equal(slow().length, 0);
+  await a.run("startOnshape({links: ['x'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true})");
+  assert.equal(text('r-stop-hint'), usual);
+  assert.ok(!a.el('r-stop').disabled);
+});
+
+test('a stop that did not work can be tried again', async () => {
+  const { a, text } = await running(async cmd => { if (cmd === 'onshape_stop') throw Error('Unavailable'); return true; });
+  await a.el('r-stop').click();
+  assert.match(text('r-stop-hint'), /did not work/);
+  assert.ok(!a.el('r-stop').disabled);
+  assert.ok(![...a.timers.values()].some(timer => timer.ms === 10000));
+});
+
 test('a needed sign-in offers the browser window', async () => {
   const { a, calls, shown, text } = await running(async cmd => cmd !== 'onshape_show_browser', { state: 'sign_in' });
   assert.equal(text('r-headline'), 'Sign in to Onshape again');
@@ -2621,6 +2728,39 @@ test('an export that was running when the app closed goes on by itself, paused i
     assert.equal(a.el('onshape').hidden, false);
     assert.equal(a.el('o-links').value, 'a\nb');
   }
+});
+
+test('after a restart nothing starts while an empty folder is where the disk belongs', async () => {
+  const calls = [];
+  const saved = { links: ['a'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true };
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? { ...saved, paused: false, away: true } : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.ok(!calls.includes('onshape_start'));
+  assert.match(a.el('o-message').textContent, /Connect your backup disk again/);
+});
+
+test('after a restart the export waits longer than an hour for its disk, leaves the page alone, and then goes on', async () => {
+  const calls = [];
+  let away = true;
+  const saved = { links: ['a'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true };
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? { ...saved, paused: false, ...(away && { away }) } : {}; });
+  const settled = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+  // The newest timer of a minute is the next look.
+  const minute = async () => {
+    const [id, look] = [...a.timers].filter(([, timer]) => timer.ms === 60000).at(-1);
+    a.timers.delete(id);
+    look.fn();
+    await settled();
+  };
+  await settled();
+  a.el('o-links').value = 'typed meanwhile';
+  for (let i = 0; i < 90; i++) await minute();
+  assert.ok(!calls.includes('onshape_start'));
+  assert.equal(a.el('o-links').value, 'typed meanwhile');
+  away = false;
+  await minute();
+  assert.equal(calls.filter(cmd => cmd === 'onshape_start').length, 1);
+  assert.equal(a.el('o-links').value, 'a');
 });
 
 test('without an unfinished export the app opens on its first page', async () => {
@@ -3426,7 +3566,7 @@ test('the page says when the next backup is and how the last one ended, and swit
     [{ last: { at: 0, outcome: 'sign_in' } }, /waiting for you to sign in to Onshape\. Click Back up now\./],
     [{ last: { at: 0, outcome: 'running' } }, /It did not finish\./],
     [{ next: 1 }, /Next backup: as soon as nothing else is running\./],
-    [{ folder_missing: true }, /That folder is not there now\./],
+    [{ folder_missing: true }, /That folder is not there now, or it is empty\./],
   ]) {
     a.box.view = switchedOn(over);
     await a.run('backupRefresh()');

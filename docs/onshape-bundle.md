@@ -172,3 +172,5 @@ warns and continues. It checks again before each item and stops when no space
 remains. Disk-full errors while saving also stop the run immediately. Finished
 files are kept; free space or select another folder before trying again.
 An output folder that disappears (a disconnected drive, for example) stops the run too.
+All of this is without `--wait-for-allowance`. With it, as in the app, the run waits until the same folder can be used
+again: see [What ends an export that waits](cli.md#what-ends-an-export-that-waits).

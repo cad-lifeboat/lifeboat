@@ -1,1 +1,0 @@
-- **Change the speed during an export**: choose Normal or Slower on the export's own screen, and it applies from the next request on. The screen also says that going back doesn't stop the export.

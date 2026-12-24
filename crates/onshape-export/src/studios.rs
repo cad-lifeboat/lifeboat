@@ -64,7 +64,8 @@ impl Refused {
             self.0[kind] = GIVE_UP_AFTER;
             return Err(message.into());
         }
-        if !fetch::ends_run(&error) {
+        // A disk that fails says nothing about studios.
+        if !fetch::ends_run(&error) && disk::trouble(&error).is_none() {
             self.0[kind] += 1;
         }
         Err(error)

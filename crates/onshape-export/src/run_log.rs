@@ -1,8 +1,8 @@
-use crate::Event;
+use crate::{disk, Event};
 use std::{
     fs::{File, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 pub(crate) const LIMIT: usize = 1024 * 1024;
@@ -21,7 +21,15 @@ pub(crate) struct RunLog<'a> {
     events: &'a dyn Fn(Event),
     /// Failed items in the local list so far, or None when it cannot be written.
     failed: Option<usize>,
+    folder: PathBuf,
+    /// The disk is away. What is to be written is kept until it is back.
+    away: bool,
+    kept: Vec<String>,
+    kept_failed: Vec<String>,
 }
+
+/// So many lines are kept at most while the disk is away. The export waits, so there are few.
+const KEPT: usize = 1000;
 
 impl<'a> RunLog<'a> {
     pub(crate) fn open(folder: &Path, events: &'a dyn Fn(Event)) -> Self {
@@ -59,6 +67,10 @@ impl<'a> RunLog<'a> {
                 size,
                 events,
                 failed: Some(0),
+                folder: folder.to_path_buf(),
+                away: false,
+                kept: Vec::new(),
+                kept_failed: Vec::new(),
             },
             Err(_) => {
                 events(Event::Step {
@@ -70,8 +82,37 @@ impl<'a> RunLog<'a> {
                     size: 0,
                     events,
                     failed: None,
+                    folder: folder.to_path_buf(),
+                    away: false,
+                    kept: Vec::new(),
+                    kept_failed: Vec::new(),
                 }
             }
+        }
+    }
+
+    /// After a wait for the disk: the files that were open belong to the disk as it was before.
+    /// They are opened again, and get what was kept.
+    pub(crate) fn reopen(&mut self) {
+        // It was not written before either, for another reason.
+        if self.lock.is_none() {
+            return;
+        }
+        let failed = self.failed;
+        let kept = std::mem::take(&mut self.kept);
+        let kept_failed = std::mem::take(&mut self.kept_failed);
+        // The lock goes first, or this run would be in its own way.
+        (self.file, self.lock) = (None, None);
+        let folder = self.folder.clone();
+        *self = Self::open(&folder, self.events);
+        if self.lock.is_some() {
+            self.failed = failed;
+        }
+        for line in kept {
+            self.append(&line);
+        }
+        for line in kept_failed {
+            self.add_failed(line);
         }
     }
 
@@ -100,13 +141,24 @@ impl<'a> RunLog<'a> {
 
     /// Adds a document, tab, reason, and link to the local list, which is made at the first one.
     pub(crate) fn failed_item(&mut self, columns: [&str; 4]) {
-        let (Some(count), Some((_, lock))) = (self.failed, &self.lock) else {
-            return;
-        };
         let line = columns
             .map(|column| column.replace(|c: char| c.is_control(), " "))
             .join("\t");
+        self.add_failed(line);
+    }
+
+    fn add_failed(&mut self, line: String) {
+        let (Some(count), Some((_, lock))) = (self.failed, &self.lock) else {
+            return;
+        };
+        if self.away {
+            if self.kept_failed.len() < KEPT {
+                self.kept_failed.push(line);
+            }
+            return;
+        }
         let result = (|| -> std::io::Result<()> {
+            disk::guard(lock)?;
             let mut options = OpenOptions::new();
             options.create(true);
             if count == 0 {
@@ -118,6 +170,11 @@ impl<'a> RunLog<'a> {
             let header = if count == 0 { FAILED_HEADER } else { "" };
             file.write_all(format!("{header}{line}\n").as_bytes())
         })();
+        if result.as_ref().is_err_and(disk::report) {
+            self.away = true;
+            self.kept_failed.push(line);
+            return;
+        }
         self.failed = result.is_ok().then_some(count + 1);
         if result.is_err() {
             (self.events)(Event::Step {
@@ -127,14 +184,22 @@ impl<'a> RunLog<'a> {
     }
 
     pub(crate) fn has_failed_items(&self) -> bool {
-        self.failed.is_some_and(|count| count > 0)
+        self.failed
+            .is_some_and(|count| count > 0 || !self.kept_failed.is_empty())
     }
 
     pub(crate) fn append(&mut self, line: &str) {
+        if self.away {
+            if self.kept.len() < KEPT {
+                self.kept.push(line.to_owned());
+            }
+            return;
+        }
         let Some(file) = self.file.as_mut() else {
             return;
         };
         let result = (|| -> std::io::Result<()> {
+            disk::heard()?;
             // Bound even a single unusually long name; preserve UTF-8 and the final newline.
             let mut end = line.len().min(LIMIT / 2 - 1);
             while !line.is_char_boundary(end) {
@@ -150,7 +215,10 @@ impl<'a> RunLog<'a> {
             self.size += line.trim_end_matches('\n').len() + 1;
             Ok(())
         })();
-        if result.is_err() {
+        if result.as_ref().is_err_and(disk::report) {
+            self.away = true;
+            self.kept.push(line.to_owned());
+        } else if result.is_err() {
             self.file = None;
             (self.events)(Event::Step {
                 text: NOTICE.into(),
@@ -161,10 +229,13 @@ impl<'a> RunLog<'a> {
 
 impl Drop for RunLog<'_> {
     fn drop(&mut self) {
+        let log = self.file.take();
         // Close (and unlock) before removing: Windows cannot delete an open file.
         if let Some((file, path)) = self.lock.take() {
-            drop(file);
-            let _ = std::fs::remove_file(path);
+            disk::close(move || {
+                drop((log, file));
+                let _ = std::fs::remove_file(path);
+            });
         }
     }
 }

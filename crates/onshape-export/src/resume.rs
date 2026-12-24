@@ -330,6 +330,11 @@ pub(crate) fn hold_for_reading(lock_file: &Path) -> Result<Option<std::fs::File>
         Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(file)),
     }
 }
+/// The lock, when nobody holds it at this moment.
+pub(crate) fn lock_now(path: &Path) -> Option<std::fs::File> {
+    let file = open_lock(path).ok()?;
+    file.try_lock().is_ok().then_some(file)
+}
 pub(crate) fn lock(path: Option<&Path>) -> Result<Option<std::fs::File>, String> {
     let Some(path) = path else {
         return Ok(None);
@@ -385,7 +390,7 @@ fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
             return Err(RENAME_ERROR.into());
         }
     }
-    store(Some(path), &plan.state)?;
+    store_now(path, &plan.state)?;
     std::fs::remove_file(journal(path)).map_err(|_| RENAME_ERROR)?;
     Ok(())
 }
@@ -460,7 +465,7 @@ pub(crate) fn rename_saved(
         }
     }
     let plan = Rename { moves, state: next };
-    store(Some(&journal(progress)), &plan)?;
+    store_now(&journal(progress), &plan)?;
     finish_rename(progress, &plan)?;
     *state = load(Some(progress))?;
     Ok(true)
@@ -614,6 +619,12 @@ pub(crate) fn store<T: Serialize + ?Sized>(p: Option<&Path>, s: &T) -> Result<()
         .map_err(bundle::save_error)?;
     }
     Ok(())
+}
+
+/// The same for a step that the next one builds on: never kept for later while a disk is away.
+fn store_now<T: Serialize + ?Sized>(path: &Path, s: &T) -> Result<(), String> {
+    let data = serde_json::to_vec_pretty(s).map_err(bundle::save_error)?;
+    write_now(path, &data).map_err(bundle::save_error)
 }
 
 /// Local repair only: no transport or request is needed.

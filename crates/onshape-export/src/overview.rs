@@ -10,12 +10,22 @@ const ENOUGH: usize = 25;
 const SHAPES_ENOUGH: usize = 10;
 /// STEP files in a day, while the account's own number is not known: measured on one account. One
 /// that gave out more than this without a refusal has no such limit.
-const STEPS_A_DAY: f64 = 90.0;
+const STEPS_A_DAY: u64 = 90;
 /// The same for the histories of Part Studios.
-const HISTORIES_A_DAY: f64 = 100.0;
+const HISTORIES_A_DAY: u64 = 100;
+/// The number above for a kind of [`Limit`]. Assemblies share theirs with the STEP files.
+pub(crate) fn usual_a_day(kind: &str) -> Option<u64> {
+    match kind {
+        "step" | "assembly" => Some(STEPS_A_DAY),
+        "features" => Some(HISTORIES_A_DAY),
+        _ => None,
+    }
+}
 /// Hours a break takes at least, as long as none was measured. The shortest one seen in a real
 /// account was a little under five hours.
 const BREAK_AT_LEAST: f64 = 5.0;
+/// A limit whose highest number is lower than this does not show how long the histories take.
+const COUNTS: u64 = 20;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Place {
@@ -27,7 +37,8 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Wait {
     /// `onshape` (a limit), `network` (no connection, or Onshape is not available), `list`,
-    /// `refused`, or `held` (another program on this computer holds the export).
+    /// `refused`, `held` (another program on this computer holds the export), or, about the output
+    /// folder, `disk_full`, `disk_gone` (it is not there), or `disk_unwritable`.
     pub kind: String,
     /// When it began, in milliseconds since 1970.
     pub since: u64,
@@ -118,6 +129,17 @@ pub struct TimeLeft {
     pub rough: bool,
 }
 
+impl TimeLeft {
+    /// Not later than another time, when there is one.
+    fn at_most(mut self, other: Option<Self>) -> Self {
+        if let Some(other) = other {
+            self.low_hours = self.low_hours.min(other.low_hours);
+            self.high_hours = self.high_hours.min(other.high_hours);
+        }
+        self
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Document {
     pub name: String,
@@ -177,6 +199,13 @@ pub struct Limit {
     /// About how many Onshape gives out in a day, once a day has shown it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per_day: Option<u64>,
+    /// How many the export asks for in a day: a part of `per_day`. Without that number, the most
+    /// that came in a day, when that is more than usual.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub a_day: Option<u64>,
+    /// Onshape refused this kind for hours in the last days, so it does have such a number.
+    #[serde(skip)]
+    pub refused: bool,
     /// How long it takes to come back, once two waits agree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learned_seconds: Option<u64>,
@@ -202,8 +231,11 @@ pub struct Overview {
     pub failed: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub eta: Option<TimeLeft>,
-    /// Until every document has at least one shape and one history. Only while that takes days, and
-    /// clearly less time than everything.
+    /// When the hours in all times left were worked out, in milliseconds since 1970: they count from
+    /// then, not from when the page is drawn.
+    pub eta_at: u64,
+    /// Until every document has at least one shape and one history. It comes when that takes days,
+    /// and clearly less time than everything. Then it stays until every document has both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub each_document: Option<TimeLeft>,
     pub eta_after: usize,
@@ -239,7 +271,12 @@ pub(crate) struct Report<'a> {
     view: Overview,
     /// For the times of day. Tests of the counts alone need none.
     clock: Option<&'a dyn crate::Clock>,
+    /// The person was asked to sign in and has not done it yet, also while the connection is gone.
     signing_in: bool,
+    /// The person is asked now, and the history has no line about it yet.
+    asked: bool,
+    /// The window shows the day when every document has something.
+    each_shown: bool,
     items: Vec<Tally>,
     /// Where each document is in the list, by its id.
     places: HashMap<String, usize>,
@@ -298,6 +335,7 @@ impl Default for Report<'_> {
                 skipped: 0,
                 failed: 0,
                 eta: None,
+                eta_at: 0,
                 each_document: None,
                 eta_after: ENOUGH,
                 eta_after_break: false,
@@ -313,6 +351,8 @@ impl Default for Report<'_> {
             },
             clock: None,
             signing_in: false,
+            asked: false,
+            each_shown: false,
             items: Vec::new(),
             places: HashMap::new(),
             current: 0,
@@ -443,6 +483,11 @@ impl<'a> Report<'a> {
 
     pub fn tried_again(&mut self) {
         self.happened("tried_again", None, None);
+    }
+
+    /// The person is asked to sign in. The wait for it, which can be told several times, follows.
+    pub fn asked_to_sign_in(&mut self) {
+        self.asked = true;
     }
 
     pub fn browser_opened(&mut self) {
@@ -591,6 +636,8 @@ impl<'a> Report<'a> {
         self.view.step = "check";
         self.view.part = None;
         self.view.eta = None;
+        self.view.each_document = None;
+        self.each_shown = false;
         self.view.eta_after_break = false;
         self.view.check = Some(Check {
             n,
@@ -692,19 +739,38 @@ impl<'a> Report<'a> {
             // Both go on side by side: the slower one decides.
             let shapes = self.view.shapes.as_ref().and_then(|shapes| shapes.eta);
             if let Some(shapes) = shapes.filter(|shapes| shapes.mostly_waiting) {
+                let histories = self.histories_by_day();
                 let all = self.view.eta.get_or_insert(shapes);
-                all.low_hours = all.low_hours.max(shapes.low_hours);
-                all.high_hours = all.high_hours.max(shapes.high_hours);
+                for time in [Some(shapes), histories].into_iter().flatten() {
+                    all.low_hours = all.low_hours.max(time.low_hours);
+                    all.high_hours = all.high_hours.max(time.high_hours);
+                    all.rough |= time.rough && time.high_hours >= all.high_hours;
+                }
             }
             self.view.eta_after_break &= self.view.eta.is_none();
         }
         self.view.each_document = self.each_document();
+        self.each_shown = self.view.each_document.is_some();
+        self.view.eta_at = self.at();
+    }
+
+    /// The time for the histories in an export of days, when Onshape gives out only so many in a day.
+    /// None when they fit into a day, or when the breaks between them are known.
+    fn histories_by_day(&self) -> Option<TimeLeft> {
+        let mut limits = self.view.limits.iter();
+        let limit = limits.find(|limit| limit.kind == "features");
+        if limit.is_some_and(|limit| limit.learned_seconds.is_some()) {
+            return None;
+        }
+        let left = self.histories_ahead();
+        let time = self.by_day("features", left)?;
+        (time.high_hours > 24.0).then_some(time)
     }
 
     /// Until every document has one shape and one history: those come before any second one.
     fn each_document(&self) -> Option<TimeLeft> {
-        let all = self.view.eta.filter(|eta| eta.mostly_waiting)?;
-        self.view.shapes.as_ref().filter(|shapes| !shapes.done)?;
+        let all_shapes = self.view.shapes.as_ref()?.eta;
+        let all = self.view.eta;
         let through = |tab: &Tab| matches!(tab.state, "saved" | "skipped");
         let without = |kinds: &[&str], has: &dyn Fn(&Tab) -> bool| {
             let missing = self.items.iter().filter(|tally| {
@@ -719,24 +785,51 @@ impl<'a> Report<'a> {
         });
         let histories = without(&["part_studio"], &through);
         let ends = [
-            self.by_day("step", STEPS_A_DAY, shapes),
-            self.by_day("features", HISTORIES_A_DAY, histories),
+            // The first ones take no longer than all of them.
+            self.by_day("step", shapes)
+                .map(|time| time.at_most(all_shapes)),
+            self.first_histories(histories),
         ];
         let time = ends
             .into_iter()
             .flatten()
-            .max_by(|a, b| a.high_hours.total_cmp(&b.high_hours))?;
-        (time.high_hours > 24.0 && time.high_hours + 24.0 < all.high_hours).then_some(time)
+            .max_by(|a, b| a.high_hours.total_cmp(&b.high_hours))?
+            .at_most(all);
+        let days_away = time.high_hours > 24.0
+            && all.is_some_and(|all| all.mostly_waiting && time.high_hours + 24.0 < all.high_hours);
+        (self.each_shown || days_away).then_some(time)
     }
 
-    /// The time for `left` files of a kind of which Onshape gives out `usual` in a day, as long as
-    /// the account's own number is not known. None when nothing is left.
-    fn by_day(&self, kind: &str, usual: f64, left: f64) -> Option<TimeLeft> {
+    /// The time for one history of each of `left` documents.
+    fn first_histories(&self, left: f64) -> Option<TimeLeft> {
+        let mut limits = self.view.limits.iter();
+        let breaks = limits.find(|limit| {
+            limit.kind == "features"
+                && limit.per_day.is_none()
+                && limit.learned_seconds.is_some()
+                && limit.highest >= COUNTS
+        });
+        if breaks.is_none() {
+            return self.by_day("features", left);
+        }
+        // The breaks are known: Onshape does not count these by the day.
+        let soon = TimeLeft {
+            low_hours: 0.0,
+            high_hours: 24.0,
+            mostly_waiting: false,
+            rough: false,
+        };
+        (left > 0.0).then(|| self.by_breaks(left).unwrap_or(soon))
+    }
+
+    /// The time for `left` files of a kind that Onshape counts by the day. None when nothing is left.
+    fn by_day(&self, kind: &str, left: f64) -> Option<TimeLeft> {
         let limit = self.view.limits.iter().find(|limit| limit.kind == kind);
         let known = limit.and_then(|limit| limit.per_day).filter(|all| *all > 0);
-        // The export itself stops at nine tenths of a number it knows.
-        let each = known.map_or(usual, |all| all as f64 * 0.9);
-        let days = (left / each).ceil();
+        let each = limit
+            .and_then(|limit| limit.a_day)
+            .or_else(|| usual_a_day(kind))?;
+        let days = (left / each.max(1) as f64).ceil();
         let back = limit.filter(|l| l.used_up).and_then(|l| l.back_at);
         let begins = back.map_or(0.0, |at| at.saturating_sub(self.at()) as f64 / 3_600_000.0);
         (left > 0.0).then_some(TimeLeft {
@@ -851,35 +944,47 @@ impl<'a> Report<'a> {
     /// they fit into this day.
     fn steps_by_day(&self, left: f64) -> Option<TimeLeft> {
         let limit = self.view.limits.iter().find(|limit| limit.kind == "step");
-        let known = limit.and_then(|limit| limit.per_day).filter(|all| *all > 0);
-        let used_up = limit.is_some_and(|limit| limit.used_up);
-        if known.is_none() && !used_up && self.worked_shapes as f64 > STEPS_A_DAY {
+        // More than usual came, and Onshape never refused: then it has no such number here.
+        let counted =
+            limit.is_some_and(|limit| limit.per_day.is_some() || limit.used_up || limit.refused);
+        let many = self.worked_shapes as u64 > STEPS_A_DAY
+            || limit.is_some_and(|limit| limit.a_day.is_some());
+        if !counted && many {
             return None;
         }
         let waits = limit.is_some_and(|limit| limit.used_up && limit.back_at.is_some());
-        let time = self.by_day("step", STEPS_A_DAY, left)?;
+        let time = self.by_day("step", left)?;
         (waits || time.high_hours > 24.0).then_some(time)
+    }
+
+    /// How many histories are ahead. One that is reused costs less.
+    fn histories_ahead(&self) -> f64 {
+        let open = |tab: &Tab| !matches!(tab.state, "saved" | "skipped" | "failed");
+        let tabs = self.items.iter().flat_map(|t| &t.tabs);
+        let reused = tabs
+            .filter(|tab| open(tab) && self.reused.contains(&tab.id))
+            .count();
+        self.part_studios(open) - (1.0 - REUSED_COSTS) * reused as f64
     }
 
     /// The time for the histories from Onshape's limit, while the length of its breaks is not
     /// learned: as long as the only one so far, or, in the first one, between [`BREAK_AT_LEAST`],
     /// or as long as it takes already, and a day.
     fn rough(&self) -> Option<TimeLeft> {
+        self.by_breaks(self.histories_ahead())
+    }
+
+    /// The same for so many histories.
+    fn by_breaks(&self, left: f64) -> Option<TimeLeft> {
         let limit = self.view.limits.iter().find(|l| l.kind == "features")?;
         let round = limit
             .highest
             .saturating_sub(crate::fetch::reserve(limit.highest));
         // A limit that was hardly used does not show how high it is.
         let measured = limit.learned_seconds.map(|s| (s, s)).or(limit.last_wait);
-        if limit.highest < 20 || !limit.waiting && measured.is_none() {
+        if limit.highest < COUNTS || !limit.waiting && measured.is_none() {
             return None;
         }
-        let open = |tab: &Tab| !matches!(tab.state, "saved" | "skipped" | "failed");
-        let tabs = self.items.iter().flat_map(|t| &t.tabs);
-        let reused = tabs
-            .filter(|tab| open(tab) && self.reused.contains(&tab.id))
-            .count();
-        let left = self.part_studios(open) - (1.0 - REUSED_COSTS) * reused as f64;
         let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
         let low_since = limit.low_since.unwrap_or(u64::MAX);
         let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
@@ -901,15 +1006,17 @@ impl<'a> Report<'a> {
             self.waited += now.saturating_sub(since);
         }
         let at = self.at();
+        let mut waited = false;
         if let Some(wait) = self.view.wait.take() {
+            waited = true;
             let seconds = at.saturating_sub(self.wait_began) / 1000;
             if seconds >= 5 {
                 self.happened("waited", Some(seconds), Some(wait.kind));
             }
         }
         self.view.other_account = cause == "other_account";
-        let signing_in = matches!(cause, "sign_in" | "other_account");
-        if std::mem::replace(&mut self.signing_in, signing_in) && cause.is_empty() {
+        // The end of an outage or a hold in between is no sign-in.
+        if cause.is_empty() && !waited && std::mem::take(&mut self.signing_in) {
             self.happened("signed_in", None, None);
         }
         self.view.state = "running";
@@ -917,9 +1024,15 @@ impl<'a> Report<'a> {
             "" => {}
             "sign_in" => {
                 self.view.state = "sign_in";
-                self.happened("sign_in_needed", None, None);
+                self.signing_in = true;
+                if std::mem::take(&mut self.asked) {
+                    self.happened("sign_in_needed", None, None);
+                }
             }
-            "other_account" => self.view.state = "sign_in",
+            "other_account" => {
+                self.view.state = "sign_in";
+                self.signing_in = true;
+            }
             _ => {
                 self.waiting_since = Some(now);
                 self.view.state = "waiting";
@@ -937,7 +1050,10 @@ impl<'a> Report<'a> {
                     until,
                     per_round: self.per_round,
                 });
-                self.time_left(now);
+                // Nothing goes on without a sign-in: the dates that were told stay.
+                if !self.signing_in {
+                    self.time_left(now);
+                }
             }
         }
     }
@@ -971,6 +1087,7 @@ impl<'a> Report<'a> {
         self.view.wait = None;
         self.view.part = None;
         self.view.eta = None;
+        self.view.each_document = None;
         self.view.eta_after_break = false;
     }
 
@@ -1176,6 +1293,7 @@ mod tests {
         );
         clock.0.set(170);
         r.wait("", None, HOUR);
+        r.asked_to_sign_in();
         r.wait("sign_in", None, HOUR);
         r.wait("", None, HOUR);
         let lines: Vec<_> = r
@@ -1300,6 +1418,8 @@ mod tests {
             back_at: Some(6 * 3_600_000),
             used_up: true,
             per_day: None,
+            a_day: None,
+            refused: false,
             learned_seconds: None,
             last_wait: None,
         };
@@ -1315,7 +1435,7 @@ mod tests {
         // It begins in 6 hours. 200 shapes at 90 a day: 3 days.
         assert_eq!(hours(&mut r, &step), (54.0, 78.0, true));
         // The account's own number, of which nine tenths are used: 5 days.
-        step.per_day = Some(50);
+        (step.per_day, step.a_day) = (Some(50), Some(45));
         assert_eq!(hours(&mut r, &step), (102.0, 126.0, false));
         // Assemblies count toward the same number: 30 more take one day more.
         for id in 0..30 {
@@ -1324,6 +1444,51 @@ mod tests {
             r.tab_found(place, assembly);
         }
         assert_eq!(hours(&mut r, &step), (126.0, 150.0, false));
+    }
+
+    #[test]
+    fn the_slower_of_shapes_and_histories_sets_the_end() {
+        let mut r = Report::default();
+        r.shapes_first();
+        let place = r.document("a", Some("Gear"));
+        for part in 0..300 {
+            r.tab_found(place, tab(&part.to_string()));
+        }
+        r.looked(place);
+        for part in 0..250 {
+            r.shape_done(place, &part.to_string(), Ok(true), HOUR);
+        }
+        let limit = |kind, per_day: Option<u64>, learned_seconds| Limit {
+            kind,
+            left: 0,
+            highest: 10,
+            waiting: false,
+            low_since: None,
+            back_at: (kind == "step").then_some(6 * 3_600_000),
+            used_up: kind == "step",
+            per_day,
+            a_day: per_day.map(crate::limits::nine_tenths),
+            refused: false,
+            learned_seconds,
+            last_wait: None,
+        };
+        let ends = |r: &mut Report, features: Option<Limit>| {
+            let mut limits = vec![limit("step", None, None)];
+            limits.extend(features);
+            r.limits(limits);
+            r.wait("network", None, HOUR);
+            r.wait("", None, HOUR);
+            let shapes = r.view.shapes.as_ref().unwrap().eta.unwrap();
+            (shapes.high_hours, r.view.eta.unwrap().high_hours)
+        };
+        // 50 shapes come in the day that begins in 6 hours. 300 histories take 3 days.
+        assert_eq!(ends(&mut r, None), (30.0, 72.0));
+        // Nine tenths of the account's own number, 60: 54 a day.
+        let own = limit("features", Some(60), None);
+        assert_eq!(ends(&mut r, Some(own)), (30.0, 144.0));
+        // The breaks are known: Onshape does not count these by the day.
+        let breaks = limit("features", None, Some(5 * 3600));
+        assert_eq!(ends(&mut r, Some(breaks)), (30.0, 30.0));
     }
 
     #[test]
@@ -1346,6 +1511,8 @@ mod tests {
             back_at,
             used_up: back_at.is_some(),
             per_day: None,
+            a_day: None,
+            refused: false,
             learned_seconds: None,
             last_wait: None,
         };
@@ -1374,6 +1541,174 @@ mod tests {
         assert_eq!(time(&mut r).0, None);
     }
 
+    /// Documents with 6 Part Studios each, in an export that saves the shapes first.
+    fn studios(r: &mut Report, documents: usize) {
+        r.shapes_first();
+        for n in 0..documents {
+            let place = r.document(&n.to_string(), Some("Gear"));
+            for part in 0..6 {
+                r.tab_found(place, tab(&format!("{n}/{part}")));
+            }
+            r.looked(place);
+        }
+    }
+
+    fn day_limit(kind: &'static str, back_hours: Option<u64>, a_day: Option<u64>) -> Limit {
+        Limit {
+            kind,
+            left: 0,
+            highest: 10,
+            waiting: back_hours.is_some(),
+            low_since: None,
+            back_at: back_hours.map(|hours| hours * 3_600_000),
+            used_up: back_hours.is_some(),
+            per_day: None,
+            a_day,
+            refused: back_hours.is_some(),
+            learned_seconds: None,
+            last_wait: None,
+        }
+    }
+
+    /// The hours until every document has something, worked out again.
+    fn first_date(r: &mut Report) -> Option<f64> {
+        r.wait("network", None, HOUR);
+        r.wait("", None, HOUR);
+        r.view.each_document.map(|time| time.high_hours)
+    }
+
+    #[test]
+    fn the_first_date_counts_with_the_accounts_own_numbers() {
+        let mut r = Report::default();
+        studios(&mut r, 150);
+        // The app asks for 45 a day, of 50: 150 first shapes take 4 days after 12 hours.
+        let mut step = day_limit("step", Some(12), Some(45));
+        step.per_day = Some(50);
+        r.limits(vec![step]);
+        assert_eq!(first_date(&mut r), Some(108.0));
+        // 160 came in a day: one day after 12 hours. 150 histories at the usual 100 take 2 days.
+        let step = day_limit("step", Some(12), Some(160));
+        r.limits(vec![step.clone()]);
+        assert_eq!(first_date(&mut r), Some(48.0));
+        // 160 histories came in a day, too: the shapes decide.
+        r.limits(vec![step, day_limit("features", None, Some(160))]);
+        assert_eq!(first_date(&mut r), Some(36.0));
+    }
+
+    #[test]
+    fn a_limit_that_was_refused_still_counts_after_its_wait() {
+        let mut r = Report::default();
+        studios(&mut r, 150);
+        for n in 0..100 {
+            r.shape_done(n, &format!("{n}/0"), Ok(true), HOUR);
+        }
+        let eta = |r: &mut Report, step: Limit| {
+            r.limits(vec![step]);
+            first_date(r);
+            r.view.shapes.as_ref().unwrap().eta.unwrap()
+        };
+        // 800 shapes are left, at 90 a day: 9 days.
+        let mut step = day_limit("step", None, None);
+        step.refused = true;
+        assert_eq!(eta(&mut r, step.clone()).high_hours, 216.0);
+        // Never refused after more than 90: only the own speed counts.
+        step.refused = false;
+        assert!(!eta(&mut r, step).mostly_waiting);
+    }
+
+    #[test]
+    fn the_first_date_stays_until_every_document_has_both() {
+        let mut r = Report::default();
+        studios(&mut r, 50);
+        // 50 documents fit into one day, so there was no date to begin with.
+        assert_eq!(first_date(&mut r), None);
+
+        let mut r = Report::default();
+        studios(&mut r, 150);
+        r.limits(vec![day_limit("step", Some(12), None)]);
+        // 150 shapes at 90 a day: 2 days after 12 hours.
+        assert_eq!(first_date(&mut r), Some(60.0));
+        for n in 0..150 {
+            r.shape_done(n, &format!("{n}/0"), Ok(true), HOUR);
+        }
+        for n in 0..50 {
+            r.set_tab(n, &format!("{n}/0"), "saved");
+        }
+        // 100 histories are left, at 100 a day: the last day.
+        assert_eq!(first_date(&mut r), Some(24.0));
+        // The first round ends, and the time for everything is not known.
+        r.histories(HOUR);
+        assert_eq!(r.view.eta, None);
+        assert_eq!(first_date(&mut r), Some(24.0));
+        // The histories are used up for 6 hours: a day after that.
+        r.limits(vec![day_limit("features", Some(6), None)]);
+        assert_eq!(first_date(&mut r), Some(30.0));
+        for n in 50..149 {
+            r.set_tab(n, &format!("{n}/0"), "saved");
+        }
+        assert_eq!(first_date(&mut r), Some(30.0));
+        r.set_tab(149, "149/0", "saved");
+        assert_eq!(first_date(&mut r), None);
+    }
+
+    struct Wall(std::cell::Cell<u64>);
+    impl crate::Clock for Wall {
+        fn now(&self) -> std::time::SystemTime {
+            std::time::UNIX_EPOCH + Duration::from_secs(self.0.get())
+        }
+        fn sleep(&self, _: Duration) {}
+    }
+
+    #[test]
+    fn the_dates_stay_while_the_sign_in_is_missing() {
+        let clock = Wall(std::cell::Cell::new(100));
+        let mut r = Report::new(&clock);
+        studios(&mut r, 150);
+        r.limits(vec![day_limit("step", Some(12), None)]);
+        assert!(first_date(&mut r).is_some());
+        let dates = |r: &Report| (r.view.eta_at, r.view.eta, r.view.each_document);
+        let before = dates(&r);
+        assert_eq!(before.0, 100_000);
+        r.asked_to_sign_in();
+        r.wait("sign_in", None, HOUR);
+        // Ten hours later the connection was gone for a while, and still nobody has signed in.
+        clock.0.set(36_100);
+        assert!(first_date(&mut r).is_some());
+        r.wait("sign_in", None, HOUR);
+        assert_eq!(dates(&r), before);
+        // Signed in: from the next look on, the hours count from then.
+        r.wait("", None, HOUR);
+        first_date(&mut r);
+        assert_eq!(r.view.eta_at, 36_100_000);
+    }
+
+    #[test]
+    fn a_connection_that_comes_and_goes_asks_for_no_new_sign_in() {
+        let lines = |r: &Report| {
+            let history = r.view.history.iter();
+            history.map(|line| line.what.clone()).collect::<Vec<_>>()
+        };
+        let mut r = report(3);
+        r.asked_to_sign_in();
+        r.wait("sign_in", None, HOUR);
+        for _ in 0..3 {
+            r.wait("network", None, HOUR);
+            r.wait("", None, HOUR);
+            r.wait("sign_in", None, HOUR);
+        }
+        assert_eq!(lines(&r), ["sign_in_needed"]);
+        // The person signs in while the connection is gone.
+        r.wait("network", None, HOUR);
+        r.wait("", None, HOUR);
+        r.wait("", None, HOUR);
+        assert_eq!(lines(&r), ["signed_in", "sign_in_needed"]);
+        // The next day the person is asked again.
+        r.asked_to_sign_in();
+        r.wait("sign_in", None, HOUR);
+        assert_eq!(lines(&r)[0], "sign_in_needed");
+        assert_eq!(lines(&r).len(), 3);
+    }
+
     #[test]
     fn a_first_break_gives_a_rough_time_and_its_real_start() {
         let mut r = Report::default();
@@ -1393,6 +1728,8 @@ mod tests {
             back_at: None,
             used_up: false,
             per_day: None,
+            a_day: None,
+            refused: false,
             learned_seconds,
             last_wait,
         };

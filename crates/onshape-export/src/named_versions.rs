@@ -563,10 +563,16 @@ impl Saver {
         let model = tab.kind == "PARTSTUDIO" || tab.kind == "ASSEMBLY";
         let turned_off = (model && !run.opts.save_step)
             || (drawing::is_drawing(&listing) && !run.opts.save_drawings);
-        if turned_off || tab.empty || tab.there() {
+        if turned_off || tab.empty || run.f.with_disk(|| tab.there())? {
             return Ok(());
         }
-        if self.saved_before(run, row, index) {
+        let before = loop {
+            let before = self.saved_before(run, row, index);
+            if before || !run.f.disk_ready()? {
+                break before;
+            }
+        };
+        if before {
             self.index(row, index);
             return self.store();
         }
@@ -629,9 +635,7 @@ impl Saver {
             let Some(path) = path else {
                 return Ok(None);
             };
-            let size = std::fs::metadata(&path)
-                .map_err(|_| "Could not check the saved file.")?
-                .len();
+            let size = disk::size_of(&path, "Could not check the saved file.")?;
             Ok(Some((path, size)))
         })?;
         let identity = (host.as_str(), document.as_str(), tab.element.as_str());
@@ -882,20 +886,23 @@ fn attempt<T>(
             Err(e) => e,
         };
         run.f.check()?;
+        // The export waits for the disk, and then does this piece once more.
+        if let Some(reason) = disk::trouble(&e).filter(|_| !fetch::ends_run(&e)) {
+            return Err(reason.into());
+        }
         let out = &run.opts.out_dir;
-        let gone = (!out.is_dir()).then_some(disk::UNAVAILABLE);
+        let gone = disk::gone(out);
         let broken = disk::halt_reason(&e)
             .or(gone)
-            .or_else(|| (!disk::writable(out)).then_some(disk::UNWRITABLE));
+            .or_else(|| disk::unwritable(out));
         if let Some(reason) = broken {
             return Err(if gone.is_some() { e } else { reason.to_owned() });
         }
         if fetch::translation_limit(&e) {
-            let wait = run.opts.wait_for_allowance;
-            if run.f.session_works()? && (waited_for_limit || !wait) {
+            if run.f.only_this_limit(&e, waited_for_limit)? {
                 return Ok(Err(fetch::item_limit(&e, waited_for_limit)));
             }
-            if wait {
+            if run.opts.wait_for_allowance {
                 waited_for_limit = true;
                 run.f.wait_for_limit()?;
                 continue;

@@ -138,8 +138,6 @@ pub(crate) struct Run<'a, 'f, 'l> {
     pub clock: &'a dyn Clock,
     pub free_space: &'a dyn Fn(&Path) -> std::io::Result<u64>,
     pub summary: &'a mut Summary,
-    /// Items in a row that failed with a limit although Onshape answered other requests.
-    pub own_limits: &'a mut usize,
     pub not_repaired: &'a mut usize,
     /// The website the browser is on.
     pub host: &'a mut String,
@@ -227,7 +225,7 @@ impl Formats {
     /// Save the formats of one drawing that are not saved yet.
     pub(crate) fn save(&mut self, run: &mut Run<'_, '_, '_>, job: Job) -> Result<(), String> {
         for format in self.wanted.names() {
-            if !self.saved(&job, format) {
+            if !run.f.with_disk(|| self.saved(&job, format))? {
                 let given_up = self.limited
                     || self
                         .refused
@@ -290,23 +288,24 @@ impl Formats {
                 Err(e) => e,
             };
             run.f.check()?;
-            let gone = (!run.opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+            // The export waits for the disk, and then saves this once more.
+            if let Some(reason) = disk::trouble(&e).filter(|_| !fetch::ends_run(&e)) {
+                return Err(reason.into());
+            }
+            let gone = disk::gone(&run.opts.out_dir);
             let broken = disk::halt_reason(&e)
                 .or(gone)
-                .or_else(|| (!disk::writable(&run.opts.out_dir)).then_some(disk::UNWRITABLE));
+                .or_else(|| disk::unwritable(&run.opts.out_dir));
             if let Some(reason) = broken {
                 name_failure(&mut run.log.borrow_mut(), run.events, names, reason);
                 return Err(if gone.is_some() { e } else { reason.to_owned() });
             }
-            // The same rules as for a whole tab: one limit can be that of the item, a second one
-            // in a row is the account's.
+            // The same rules as for a whole tab: see `Fetcher::only_this_limit`.
             if fetch::translation_limit(&e) {
-                let wait = run.opts.wait_for_allowance;
-                if run.f.session_works()? && (waited || *run.own_limits == 0 || !wait) {
-                    *run.own_limits += 1;
+                if run.f.only_this_limit(&e, waited)? {
                     break Err(fetch::item_limit(&e, waited));
                 }
-                if wait {
+                if run.opts.wait_for_allowance {
                     waited = true;
                     run.f.wait_for_limit()?;
                     continue;
@@ -366,7 +365,6 @@ impl Formats {
                     Some(size),
                     started,
                 )?;
-                *run.own_limits = 0;
                 self.refused.remove(format);
                 Ok(true)
             }
@@ -414,23 +412,34 @@ impl Formats {
         self.repairing = true;
         for (job, format) in std::mem::take(&mut self.kept) {
             run.f.check()?;
-            let (files, not_right) = self.row(&job, format).map_or((0, 0), |row| {
-                let wrong = row.files.iter().filter(|file| !file.there()).count();
-                (row.files.len(), wrong)
-            });
+            let (files, not_right) = run.f.with_disk(|| {
+                self.row(&job, format).map_or((0, 0), |row| {
+                    let wrong = row.files.iter().filter(|file| !file.there()).count();
+                    (row.files.len(), wrong)
+                })
+            })?;
             run.summary.checked += files;
             run.summary.not_right += not_right;
             if not_right == 0 {
                 continue;
             }
             // A folder that is gone says nothing about the files in it.
-            if !run.opts.out_dir.is_dir() {
+            if !disk::watched() && !run.opts.out_dir.is_dir() {
                 return Err(disk::UNAVAILABLE.into());
             }
-            if !self.limited && !self.save_one(run, &job, format)? && !self.limited {
+            let saved = loop {
+                if self.limited {
+                    break false;
+                }
+                let saved = self.save_one(run, &job, format);
+                if !disk_again(run.f, &saved)? {
+                    break saved?;
+                }
+            };
+            if !self.limited && !saved {
                 // It failed, and is listed with its reason.
                 *run.not_repaired += 1;
-            } else if self.limited || !self.saved(&job, format) {
+            } else if self.limited || !run.f.with_disk(|| self.saved(&job, format))? {
                 let reason = if self.limited {
                     "A saved file was missing or damaged, and Onshape's request limit kept it from being saved again."
                 } else {

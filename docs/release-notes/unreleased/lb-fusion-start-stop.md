@@ -1,1 +1,0 @@
-- **Start and stop a Fusion export from the app**: the Fusion page now has a folder to choose and a **Start export** button. The wide view follows the export and has **Stop after this design**. The folder is remembered, starting again with it carries on, and the export goes on when you close CAD Lifeboat.
