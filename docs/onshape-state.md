@@ -64,6 +64,16 @@ The file is a JSON array, pretty printed, with one object per saved Part Studio,
     "path": "<output folder>/<name>.onshape-bundle",
     "step_path": "<output folder>/<name>.step",
     "file_size": 12345
+  },
+  {
+    "document": "<document id>",
+    "element": "<tab id>",
+    "microversion": "<version id>",
+    "path": "<output folder>/<file name>",
+    "step_path": null,
+    "uploaded": true,
+    "tab": { "revision": "<the tab's own version id>", "name": "<tab name in Onshape>" },
+    "file_size": 12345
   }
 ]
 ```
@@ -73,6 +83,7 @@ The file is a JSON array, pretty printed, with one object per saved Part Studio,
 - `path` is the saved file. `step_path` is the STEP file beside a bundle and may be missing. A Part Studio record points `path` at its bundle. An assembly record points `path` at its STEP file, and a drawing record at its PDF.
 - `uploaded` is `true` for a file tab saved as it is, and left out otherwise. Such a file may be empty. It is never read as a bundle, STEP file, or drawing PDF, and it keeps its name when the tab is renamed in Onshape. The `.fs` file of a Feature Studio and the `.variables.json` file of a Variable Studio have it too, so that every version of the app checks only that they are there with their size.
 - `workspace` is the id of the workspace the file is named after, when that is not the default one of its document. It is left out for every other record. A record without it, also one of an older version, is read as one of the default workspace or of a link.
+- `tab` is only there for an uploaded file or a Feature Studio: the revision of the tab itself, and its name in Onshape, when the file was saved. It is left out when Onshape names no such revision. See "Files that did not change" below. Older versions ignore it, and leave it out when they write the state file again.
 - `file_size` is the size in bytes when the file was saved. It may be missing.
 - Paths are stored as the run was given them. A relative `--out` gives relative paths, which then depend on the folder you run from.
 
@@ -84,6 +95,18 @@ Reading it back:
 - Unknown fields are ignored.
 
 The file is rewritten whole by writing a temporary file and renaming it over the old one, so a crash leaves either the old or the new file.
+
+## Files that did not change
+
+<!-- Code: `carry_over`, `learn`, `own_content` (unchanged.rs); `State::of_tab` (resume.rs); `saved_before` (named_versions.rs) -->
+
+Each edit gives the whole document a new version id, but each tab also has a revision of its own. When a document is listed, every uploaded file and Feature Studio is looked up by that revision. When it and the name are those in `tab`, and the file is there with its `file_size`, the tab gets one more record with the new `microversion` and the same `path`. Nothing is fetched, and the tab counts as unchanged. Several records can therefore name one file. It is checked and shown once.
+
+- This is never done for a Part Studio, an assembly, or a drawing, since these can change through another tab. It is not done for a Variable Studio either: nothing shows that its variables cannot depend on another tab.
+- A file named after a workspace beside the default one stands for that workspace only. A file with a plain name can stand for all workspaces.
+- A named version uses a file of the current state in the same way, whatever the tab was called then.
+- A record of an older version has no `tab`. It gets one, without a request, only while its document is still at `microversion` and the file has the name that the tab gives it today. Otherwise the file is saved once more, also when the size is the same.
+- The rename journal, the rewrite of a moved folder, and the check of a folder treat all records of one file alike.
 
 ## Rename and move journals
 
