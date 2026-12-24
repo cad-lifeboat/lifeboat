@@ -478,6 +478,103 @@ fn a_fault_at_any_request_costs_no_file_and_saves_none_twice() {
     assert!(step > 30, "only {step} requests");
 }
 
+/// A complete backup in `dir/out` that was made in another folder, so an export into it has to
+/// rewrite its lists before it reads them.
+fn moved_backup(dir: &Path) {
+    let first = dir.join("first");
+    std::fs::create_dir(&first).unwrap();
+    let world = World::new(&first, MINUTE);
+    let made = run(
+        &shapes_first(&first),
+        &world,
+        &mut Account::new(&world.clock),
+    );
+    assert_eq!(
+        (made.summary.saved, made.summary.failed),
+        (4 * DOCUMENTS, 0)
+    );
+    std::fs::rename(first.join("out"), dir.join("out")).unwrap();
+}
+
+#[test]
+fn a_disk_that_is_full_when_an_export_begins_costs_no_list() {
+    let dir = tmp_dir("disk-begin");
+    moved_backup(&dir);
+    let world = World::new(&dir, 5 * MINUTE);
+    world.begin(Fault::Full);
+    let mut account = Faulty {
+        inner: Account::new(&world.clock),
+        world: &world,
+        planned: Vec::new(),
+    };
+    let s = run(&shapes_first(&dir), &world, &mut account).summary;
+    assert!(s.halted.is_none(), "{:?}", s.halted);
+    assert_eq!((s.saved, s.skipped, s.failed), (0, 4 * DOCUMENTS, 0));
+    assert_eq!(*world.waits.borrow(), ["disk_full"]);
+    assert_complete(&dir);
+    assert_eq!(progress(&dir), untroubled());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stop_works_also_while_an_export_waits_to_begin() {
+    let dir = tmp_dir("disk-begin-stop");
+    moved_backup(&dir);
+    let before = std::fs::read(dir.join("out/state.json")).unwrap();
+    let world = World::new(&dir, 100_000 * MINUTE);
+    world.stop_after.set(Some(Duration::from_secs(95)));
+    world.begin(Fault::Full);
+    let mut account = Account::new(&world.clock);
+    let s = run(&shapes_first(&dir), &world, &mut account).summary;
+    world.repair();
+    assert!(s.stopped && s.halted.is_none());
+    assert_eq!((s.saved, s.failed), (0, 0));
+    assert!(account.asked.is_empty(), "{:?}", account.asked);
+    assert_eq!(std::fs::read(dir.join("out/state.json")).unwrap(), before);
+    assert!(!dir.join("out").join(disk::MARKER).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_list_is_kept_only_after_the_beginning_and_said_when_it_stays_unwritten() {
+    let dir = tmp_dir("disk-kept");
+    let opts = shapes_first(&dir);
+    let state_file = opts.state_file.clone().unwrap();
+    let (out, away) = (&opts.out_dir, dir.join("away"));
+    std::fs::create_dir(out).unwrap();
+    std::fs::write(&state_file, "[1]").unwrap();
+    let free = |_: &Path| Ok(PLENTY);
+    let _watching = disk::watch(&opts, None);
+
+    std::fs::rename(out, &away).unwrap();
+    assert!(atomic_write(&state_file, b"[1,2]").is_err());
+    assert!(!disk::unwritten());
+    disk::started();
+    atomic_write(&state_file, b"[1,2]").unwrap();
+    atomic_write(&state_file, b"[1,2,3]").unwrap();
+    assert!(disk::unwritten() && !disk::finish(&free));
+    assert!(!out.exists());
+
+    std::fs::rename(&away, out).unwrap();
+    assert!(disk::finish(&free) && !disk::unwritten());
+    assert_eq!(std::fs::read(&state_file).unwrap(), b"[1,2,3]");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_used_up_quota_is_a_full_disk_only_for_an_export_that_waits() {
+    let dir = tmp_dir("disk-quota");
+    let opts = shapes_first(&dir);
+    std::fs::create_dir(&opts.out_dir).unwrap();
+    let code = if cfg!(target_os = "linux") { 122 } else { 69 };
+    let error = bundle::save_error(std::io::Error::from_raw_os_error(code));
+    assert_eq!(disk::trouble(&error), None);
+    assert_eq!(disk::halt_reason(&error), None);
+    let _watching = disk::watch(&opts, None);
+    assert_eq!(disk::trouble(&error), Some(disk::FULL));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn only_the_folder_of_this_export_is_the_right_one() {
     let dir = tmp_dir("disk-same");

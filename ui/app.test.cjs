@@ -2636,6 +2636,30 @@ test('after a restart nothing starts while an empty folder is where the disk bel
   assert.match(a.el('o-message').textContent, /Connect your backup disk again/);
 });
 
+test('after a restart the export waits longer than an hour for its disk, leaves the page alone, and then goes on', async () => {
+  const calls = [];
+  let away = true;
+  const saved = { links: ['a'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true };
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? { ...saved, paused: false, ...(away && { away }) } : {}; });
+  const settled = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+  // The newest timer of a minute is the next look.
+  const minute = async () => {
+    const [id, look] = [...a.timers].filter(([, timer]) => timer.ms === 60000).at(-1);
+    a.timers.delete(id);
+    look.fn();
+    await settled();
+  };
+  await settled();
+  a.el('o-links').value = 'typed meanwhile';
+  for (let i = 0; i < 90; i++) await minute();
+  assert.ok(!calls.includes('onshape_start'));
+  assert.equal(a.el('o-links').value, 'typed meanwhile');
+  away = false;
+  await minute();
+  assert.equal(calls.filter(cmd => cmd === 'onshape_start').length, 1);
+  assert.equal(a.el('o-links').value, 'a');
+});
+
 test('without an unfinished export the app opens on its first page', async () => {
   const calls = [];
   const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? null : {}; });
@@ -3439,7 +3463,7 @@ test('the page says when the next backup is and how the last one ended, and swit
     [{ last: { at: 0, outcome: 'sign_in' } }, /waiting for you to sign in to Onshape\. Click Back up now\./],
     [{ last: { at: 0, outcome: 'running' } }, /It did not finish\./],
     [{ next: 1 }, /Next backup: as soon as nothing else is running\./],
-    [{ folder_missing: true }, /That folder is not there now\./],
+    [{ folder_missing: true }, /That folder is not there now, or it is empty\./],
   ]) {
     a.box.view = switchedOn(over);
     await a.run('backupRefresh()');

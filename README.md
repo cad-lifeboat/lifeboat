@@ -122,7 +122,7 @@ are not sure you may keep copies. If your company or school signs in at its own 
   export waits and sends a notification. Finished files are kept. Connect the disk again, or free some space: about
   512 MB, and more for very large files. The export looks again at least once a minute, saves what was interrupted once
   more, and goes on by itself. It goes on only in the same folder with its saved progress, and never makes that folder
-  again. An empty folder in its place stays empty.
+  again. An empty folder in its place stays empty. A backup that is due waits for its folder in the same way.
 - With **Carry on by itself when Onshape allows it again** switched off, a full disk or a folder that is gone stops the
   export instead. A new export does not begin when its folder is missing or takes no file at all.
 - `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, studio, and uploaded file, with a

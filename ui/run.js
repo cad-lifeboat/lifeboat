@@ -637,6 +637,9 @@ async function resumeUnfinished(tries = 60) {
   if (onshapeRunning) return;
   const { paused, away, ...request } = await invoke('onshape_unfinished') || {};
   if (!Array.isArray(request.links) || onshapeRunning) return;
+  const again = left => setTimeout(() => resumeUnfinished(left).catch(() => {}), 60000);
+  // For as long as it takes. The page says so already: what the person does there stays.
+  if (away && tries < 60) { again(tries); return; }
   $('o-links').value = request.links.join('\n');
   $('o-all').checked = !!request.allDocuments;
   $('o-workspaces').checked = !!request.allWorkspaces;
@@ -656,13 +659,13 @@ async function resumeUnfinished(tries = 60) {
   $('o-folder').value = request.outputDir;
   show('onshape');
   showFolders();
-  // An empty folder where the disk belongs: nothing may be saved into it.
-  if (away) message($('o-message'), 'Connect your backup disk again. The folder of your unfinished export is empty. The export goes on by itself when the disk is back.', true);
+  // No folder, or an empty one where the disk belongs: nothing may be saved into it.
+  if (away) message($('o-message'), 'Connect your backup disk again. What your unfinished export saved is not in its folder now. The export goes on by itself when the disk is back.', true);
   else await startOnshape(request);
   if (paused && onshapeRunning) {
     setPaused(true);
     await invoke('onshape_pause', { paused: true });
   }
-  if (!onshapeRunning && !runView && tries > 1) setTimeout(() => resumeUnfinished(tries - 1).catch(() => {}), 60000);
+  if (!onshapeRunning && !runView && tries > 1) again(tries - 1);
 }
 eventsReady.then(() => resumeUnfinished()).catch(() => {});
