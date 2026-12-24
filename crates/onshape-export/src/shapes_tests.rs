@@ -364,10 +364,20 @@ fn a_changed_document_waits_for_its_new_shape_without_the_other_histories() {
     assert_eq!(run.summary.failed, 0);
     let refused = account.steps.iter().filter(|(_, refused)| *refused);
     assert_eq!(refused.count(), 1, "{:?}", account.steps);
+    // The files of the changed document can have a number: the name is taken by its first shape.
+    let text = std::fs::read_to_string(dir.join("out/state.json")).unwrap();
+    let records: Vec<Value> = serde_json::from_str(&text).unwrap();
     for n in 0..DOCUMENTS {
-        assert!(dir
-            .join(format!("out/Doc {n} - Gear.onshape-bundle"))
-            .is_file());
+        let mid = if n == 0 { "changed" } else { "mid" };
+        for tab in ["gear", "none"] {
+            let saved = records.iter().any(|record| {
+                record["document"] == id(n)
+                    && record["element"] == tab
+                    && record["microversion"] == mid
+                    && Path::new(record["path"].as_str().unwrap()).is_file()
+            });
+            assert!(saved, "{n} {tab} {mid}: {text}");
+        }
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
