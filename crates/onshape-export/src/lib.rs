@@ -1877,9 +1877,6 @@ fn export_source(
                     mid.clone_from(current);
                 }
                 page.borrow_mut().trying(&link, eid, &mid);
-                if unchanged::saved_meanwhile(&mut state, &link, workspace, &tab, &mid) {
-                    resume::store(opts.state_file.as_deref(), &state)?;
-                }
                 let shape_only = opts.shapes_first
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
