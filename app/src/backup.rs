@@ -97,7 +97,7 @@ pub fn backup_status(app: AppHandle) -> Result<View, String> {
         every: backup.as_ref().map(|b| b.every),
         next: backup.as_ref().map(|b| b.next),
         last: backup.as_ref().and_then(|b| b.last),
-        folder_missing: backup.as_ref().is_some_and(|b| !b.output_dir.is_dir()),
+        folder_missing: backup.as_ref().is_some_and(|b| !b.folder_there()),
         output_dir: backup.map(|b| b.output_dir.display().to_string()),
     })
 }
@@ -143,6 +143,9 @@ pub fn backup_now(app: AppHandle) -> Result<(), String> {
     let Stored::On(backup) = schedule::load(&dir) else {
         return Err("The backup is switched off.".into());
     };
+    if !backup.folder_there() {
+        return Err("The folder of this backup is not there, or it is empty. Connect your backup disk again. If you emptied the folder yourself, start a new export of all documents into it.".into());
+    }
     onshape::start_export(&app, backup.request(), false, true)
 }
 
@@ -178,7 +181,10 @@ fn start_when_due(app: &AppHandle) {
     if !backup.due(now()) || waiting_job || unattended::unfinished(&dir).is_some() {
         return;
     }
-    // Refused while another export runs, or while the folder's drive is not there. The date stays
-    // due, so the next look tries again.
+    // Without its drive, the place of the folder can be an empty folder on another disk.
+    if !backup.folder_there() {
+        return;
+    }
+    // Refused while another export runs. The date stays due, so the next look tries again.
     let _ = onshape::start_export(app, backup.request(), true, true);
 }

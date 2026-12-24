@@ -37,7 +37,8 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Wait {
     /// `onshape` (a limit), `network` (no connection, or Onshape is not available), `list`,
-    /// `refused`, or `held` (another program on this computer holds the export).
+    /// `refused`, `held` (another program on this computer holds the export), or, about the output
+    /// folder, `disk_full`, `disk_gone` (it is not there), or `disk_unwritable`.
     pub kind: String,
     /// When it began, in milliseconds since 1970.
     pub since: u64,

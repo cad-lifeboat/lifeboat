@@ -122,6 +122,7 @@ Only while no export is running.
 | `<state>.names` and `index.html` | Yes | The next export writes them again. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
 | The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, studios, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
+| `.lifeboat-running` in the output folder | Yes | A word of the export that runs, by which it knows its folder again after the disk was away. It is removed at the end. One that a cut-off export left is replaced by the next one. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |
 | `<state>.pending` | Better not | It exists only after an export was cut off. Without it, a saved file that is not yet noted is saved again under a numbered name. |
 | `<state>.rename` | No | It is the record of a half-done move. Let a run finish it. Delete it only if every run keeps failing on it, and expect some files to be exported again. |
@@ -157,4 +158,5 @@ When `--out` is on another disk than the state file:
 - A rename moves files within the output folder only, so it never copies across disks.
 - The disk check (low-space warning, and a stop when no space is left) looks at the output folder's disk, not the state file's.
 - If the output disk is not mounted, the run creates the empty folder at that path and finds no saved files. The old records are dropped when the state file is read, and the next write of the state file leaves them out. Mount the disk first. The app refuses a missing folder for this reason.
+- If the disk goes away while an export with `--wait-for-allowance` (or the app's) runs, the export waits. It goes on when the folder has its `.lifeboat-running` file and a state file that this run read or wrote, takes the lock again, and then writes the lists that it could not write.
 - Keep the state file with the folder it describes. A state file for one folder used with another `--out` drops its records the same way.

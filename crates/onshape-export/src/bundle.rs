@@ -435,6 +435,8 @@ pub(crate) fn save_shape(
 /// A copy of the shape saved before, or None when the file is not what was saved.
 fn reuse(f: &Fetcher<'_>, step: &resume::StepFile) -> Result<Option<PendingFile>, String> {
     let Ok(mut saved) = std::fs::File::open(&step.path) else {
+        // Without the disk, the file only seems to be missing.
+        disk::guard(&step.path).map_err(save_error)?;
         return Ok(None);
     };
     let mut copy = PendingFile::new(&step.path).map_err(save_error)?;
@@ -847,15 +849,18 @@ pub(crate) fn save_with(
     .map_err(save_error)?;
     f.check()?;
     archive.commit_new(&out).map_err(save_error)?;
-    let file_size = std::fs::metadata(&out)
-        .map_err(|_| "Could not check the saved bundle file.")?
-        .len();
+    let file_size = disk::size_of(&out, "Could not check the saved bundle file.")?;
     let step_path = if opts.save_step {
         if let Some(step) = step {
             let path = out.with_extension("step");
             f.check()?;
             if !in_place {
-                step.commit_new(&path).map_err(save_error)?;
+                step.commit_new(&path).map_err(|e| {
+                    let e = save_error(e);
+                    // Both are saved once more when the disk is back.
+                    disk::undo(&out, &e);
+                    e
+                })?;
             }
             Some(path)
         } else {

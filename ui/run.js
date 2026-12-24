@@ -166,6 +166,9 @@ function runWords(view) {
       return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
       if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: everything saved so far stays. The export goes on by itself after this pause.'];
+      if (view.wait.kind === 'disk_gone') return ['Connect your backup disk again to go on', 'CAD Lifeboat cannot find the folder it saves into. Everything saved so far stays on that disk. Connect the disk or the network folder again. The export then goes on by itself.'];
+      if (view.wait.kind === 'disk_full') return ['Free some space to go on', 'The disk with your backup is full. Everything saved so far stays. Delete or move files you do not need, so that at least 512 MB are free, or more for very large files. The export then goes on by itself.'];
+      if (view.wait.kind === 'disk_unwritable') return ['Your backup folder takes no files', 'The folder is there, but nothing can be saved into it. Everything saved so far stays. Check that the disk is not locked, and that you may save files there. The export then goes on by itself.'];
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
       if (view.wait.kind === 'list') return ['Waiting for your list of documents', 'Onshape did not send the list of your documents. CAD Lifeboat tries again and goes on by itself.'];
       if (view.wait.kind === 'refused') return ['Waiting before the next try', 'Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour, and goes on by itself.'];
@@ -294,6 +297,9 @@ function renderSeconds(at = Date.now()) {
   if (last) setText('r-last', 'Last saved: ' + last.name + ', ' + (at - last.at < 1000 ? 'just now' : span(at - last.at < 3600000 && at - last.at >= 60000 ? Math.floor((at - last.at) / 60000) * 60 : (at - last.at) / 1000) + ' ago'));
 }
 
+// Whether it waits for the disk or the folder it saves into.
+const diskWait = view => view.state === 'waiting' && !!view.wait?.kind?.startsWith('disk_');
+
 // "Next try: 3:40 PM, in 12 minutes 4 seconds", counting down, so that a wait looks alive.
 function renderNextTry(view, now = Date.now()) {
   const row = $('r-next');
@@ -301,7 +307,7 @@ function renderNextTry(view, now = Date.now()) {
   const held = view.state === 'waiting' && view.wait.kind === 'held';
   row.hidden = !(view.state === 'waiting');
   if (row.hidden) return;
-  if (!until || isNaN(until)) { setText('r-next', held ? 'Goes on as soon as that program allows it' : 'Next try: within a minute'); return; }
+  if (!until || isNaN(until)) { setText('r-next', held ? 'Goes on as soon as that program allows it' : diskWait(view) ? 'CAD Lifeboat looks again within a minute' : 'Next try: within a minute'); return; }
   const seconds = Math.max(0, Math.round((until - now) / 1000));
   setText('r-next', (held ? 'Goes on: ' : 'Next try: ') + waitUntil(view.wait.until) + (seconds ? ', in ' + span(seconds) : ', now'));
 }
@@ -310,7 +316,7 @@ function renderNextTry(view, now = Date.now()) {
 function historyWords(entry) {
   const name = entry.name || 'a tab';
   const took = entry.seconds ? ', ' + span(entry.seconds) : '';
-  const waited = { onshape: 'for Onshape', network: 'for the internet', list: 'for your list of documents', refused: 'after Onshape refused several tabs', held: 'for another program on this computer', sign_in: 'for your sign-in' };
+  const waited = { onshape: 'for Onshape', network: 'for the internet', list: 'for your list of documents', refused: 'after Onshape refused several tabs', held: 'for another program on this computer', sign_in: 'for your sign-in', disk_gone: 'for your backup disk', disk_full: 'for free space', disk_unwritable: 'for a folder that takes files' };
   switch (entry.what) {
     case 'saved': return ['✓', 'Saved ' + name];
     case 'shape': return ['✓', 'Saved the shape of ' + name];
@@ -540,7 +546,7 @@ function renderRun(view) {
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id === 'shapes' ? view.shapes : id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
-    if (id === 'wait') state = view.state === 'waiting' ? 'now' : now > order.indexOf('save') ? 'done' : 'later';
+    if (id === 'wait') state = view.state === 'waiting' && !diskWait(view) ? 'now' : now > order.indexOf('save') ? 'done' : 'later';
     let what = id === 'save' && view.shapes ? 'Save the histories' : text;
     if (id === 'wait' && view.waits) what += ' (' + plural(view.waits, 'time') + ')';
     if (id === 'check' && view.check) {
@@ -568,7 +574,7 @@ function renderRun(view) {
   $('r-foot').hidden = ended;
   // Nobody should leave while the export needs them.
   $('r-leave').hidden = signIn;
-  setText('r-leave-line', view.state === 'paused' ? 'You can lock the screen or leave. It stays paused.' : 'You can lock the screen or leave. It goes on by itself.');
+  setText('r-leave-line', diskWait(view) ? 'It goes on by itself when the disk is ready.' : view.state === 'paused' ? 'You can lock the screen or leave. It stays paused.' : 'You can lock the screen or leave. It goes on by itself.');
 }
 
 // The window's own export. The last snapshot, whether the person paused, and what the end was.
@@ -696,8 +702,11 @@ $('r-more').addEventListener('click', () => {
 // Right after a login, the drive with the folder may not be there yet: then again every minute.
 async function resumeUnfinished(tries = 60) {
   if (onshapeRunning) return;
-  const { paused, ...request } = await invoke('onshape_unfinished') || {};
+  const { paused, away, ...request } = await invoke('onshape_unfinished') || {};
   if (!Array.isArray(request.links) || onshapeRunning) return;
+  const again = left => setTimeout(() => resumeUnfinished(left).catch(() => {}), 60000);
+  // For as long as it takes. The page says so already: what the person does there stays.
+  if (away && tries < 60) { again(tries); return; }
   $('o-links').value = request.links.join('\n');
   $('o-all').checked = !!request.allDocuments;
   $('o-workspaces').checked = !!request.allWorkspaces;
@@ -717,11 +726,13 @@ async function resumeUnfinished(tries = 60) {
   $('o-folder').value = request.outputDir;
   show('onshape');
   showFolders();
-  await startOnshape(request);
+  // No folder, or an empty one where the disk belongs: nothing may be saved into it.
+  if (away) message($('o-message'), 'Connect your backup disk again. What your unfinished export saved is not in its folder now. The export goes on by itself when the disk is back.', true);
+  else await startOnshape(request);
   if (paused && onshapeRunning) {
     setPaused(true);
     await invoke('onshape_pause', { paused: true });
   }
-  if (!onshapeRunning && !runView && tries > 1) setTimeout(() => resumeUnfinished(tries - 1).catch(() => {}), 60000);
+  if (!onshapeRunning && !runView && tries > 1) again(tries - 1);
 }
 eventsReady.then(() => resumeUnfinished()).catch(() => {});

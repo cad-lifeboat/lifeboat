@@ -86,7 +86,7 @@ impl List {
             });
         }
         let entry = Entry { note, files: rows };
-        atomic_write(&self.path, &serde_json::to_vec(&entry)?)?;
+        write_now(&self.path, &serde_json::to_vec(&entry)?)?;
         Ok(true)
     }
 
@@ -105,6 +105,10 @@ impl Fetcher<'_> {
 
     /// The published files are in their list now.
     pub(crate) fn noted(&self) {
+        // While their list is only kept for later, the entry says what arrived.
+        if disk::settled().is_err() {
+            return;
+        }
         if let Some(list) = &self.arriving {
             list.done();
         }
@@ -114,19 +118,36 @@ impl Fetcher<'_> {
     /// first one has its name.
     pub(crate) fn publish(&mut self, files: Vec<(PendingFile, PathBuf)>) -> std::io::Result<()> {
         let note = self.expected.take();
+        // The entry of the file before is still needed while its list is only kept for later.
+        disk::settled()?;
         let entry = match (&self.arriving, note) {
             // Without an entry the file is still worth saving.
-            (Some(list), Some(note)) => list.write(note, &files).unwrap_or(false),
+            (Some(list), Some(note)) => match list.write(note, &files) {
+                // On a disk that fails, a file without one could be saved a second time.
+                Err(e) if disk::report(&e) => return Err(e),
+                written => written.unwrap_or(false),
+            },
             _ => false,
         };
+        let mut named: Vec<PathBuf> = Vec::new();
         for (file, path) in files {
             if let Err(e) = file.commit_new(&path) {
+                let error = bundle::save_error(&e);
+                if disk::trouble(&error).is_some() {
+                    // All of them are saved once more. The entry stays for an export that is
+                    // stopped before that.
+                    for path in &named {
+                        disk::undo(path, &error);
+                    }
+                    return Err(e);
+                }
                 // What is at that name may be the person's: it is never taken over.
                 if let Some(list) = self.arriving.as_ref().filter(|_| entry) {
                     list.done();
                 }
                 return Err(e);
             }
+            named.push(path);
         }
         Ok(())
     }

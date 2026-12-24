@@ -8,7 +8,7 @@ use super::*;
 use crate::test_support::tmp_dir;
 
 /// One document with every kind of tab and a named version.
-fn account(out: PathBuf, shapes_first: bool) -> Account {
+pub(super) fn account(out: PathBuf, shapes_first: bool) -> Account {
     let mut account = Account::new(out, shapes_first);
     // The app is closed in one way only here: at a file.
     account.kills.clear();

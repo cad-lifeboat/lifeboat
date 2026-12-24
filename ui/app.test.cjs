@@ -2480,6 +2480,29 @@ test('no connection is its own reason', async () => {
   assert.equal(text('r-next'), 'Next try: within a minute');
 });
 
+test('a disk that is away or full is a wait of its own, with what to do', async () => {
+  const waits = [
+    ['disk_gone', 'Connect your backup disk again to go on', 'Waited for your backup disk, 2 minutes'],
+    ['disk_full', 'Free some space to go on', 'Waited for free space, 2 minutes'],
+    ['disk_unwritable', 'Your backup folder takes no files', 'Waited for a folder that takes files, 2 minutes'],
+  ];
+  for (const [kind, headline, waited] of waits) {
+    const { a, send, text, shown } = await running(undefined, { state: 'waiting', waits: 1, wait: { kind, since: T } });
+    a.run(`renderSeconds(${T + 65000})`);
+    assert.equal(text('r-headline'), headline);
+    assert.match(text('r-why'), /Everything saved so far stays.* goes on by itself\.$/);
+    assert.match(text('r-doing'), /^Waiting since .*, 1 minute 5 seconds so far$/);
+    assert.equal(text('r-next'), 'CAD Lifeboat looks again within a minute');
+    assert.equal(text('r-leave-line'), 'It goes on by itself when the disk is ready.');
+    assert.ok(shown('r-stop') && shown('r-pause'));
+    // It does not wait for Onshape, and the plan does not say so.
+    assert.ok(planOf(a).some(row => row.includes('Wait for Onshape')) && !planOf(a).some(row => row.startsWith('●|Wait for Onshape')));
+    send({ ...VIEW, history: [{ at: T, what: 'waited', detail: kind, seconds: 120 }] });
+    assert.equal(text('r-headline'), 'Saving your documents');
+    assert.equal(a.el('r-history').children[0].children[1].textContent, waited);
+  }
+});
+
 // The line "Right now", at a second of the test's own clock. T is when the work began.
 const T = Date.parse('2026-12-22T15:00:00Z');
 async function watching(now, view) {
@@ -2680,6 +2703,39 @@ test('an export that was running when the app closed goes on by itself, paused i
     assert.equal(a.el('onshape').hidden, false);
     assert.equal(a.el('o-links').value, 'a\nb');
   }
+});
+
+test('after a restart nothing starts while an empty folder is where the disk belongs', async () => {
+  const calls = [];
+  const saved = { links: ['a'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true };
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? { ...saved, paused: false, away: true } : {}; });
+  for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+  assert.ok(!calls.includes('onshape_start'));
+  assert.match(a.el('o-message').textContent, /Connect your backup disk again/);
+});
+
+test('after a restart the export waits longer than an hour for its disk, leaves the page alone, and then goes on', async () => {
+  const calls = [];
+  let away = true;
+  const saved = { links: ['a'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true };
+  const a = app(async cmd => { calls.push(cmd); return cmd === 'onshape_unfinished' ? { ...saved, paused: false, ...(away && { away }) } : {}; });
+  const settled = async () => { for (let i = 0; i < 5; i++) await new Promise(setImmediate); };
+  // The newest timer of a minute is the next look.
+  const minute = async () => {
+    const [id, look] = [...a.timers].filter(([, timer]) => timer.ms === 60000).at(-1);
+    a.timers.delete(id);
+    look.fn();
+    await settled();
+  };
+  await settled();
+  a.el('o-links').value = 'typed meanwhile';
+  for (let i = 0; i < 90; i++) await minute();
+  assert.ok(!calls.includes('onshape_start'));
+  assert.equal(a.el('o-links').value, 'typed meanwhile');
+  away = false;
+  await minute();
+  assert.equal(calls.filter(cmd => cmd === 'onshape_start').length, 1);
+  assert.equal(a.el('o-links').value, 'a');
 });
 
 test('without an unfinished export the app opens on its first page', async () => {
@@ -3485,7 +3541,7 @@ test('the page says when the next backup is and how the last one ended, and swit
     [{ last: { at: 0, outcome: 'sign_in' } }, /waiting for you to sign in to Onshape\. Click Back up now\./],
     [{ last: { at: 0, outcome: 'running' } }, /It did not finish\./],
     [{ next: 1 }, /Next backup: as soon as nothing else is running\./],
-    [{ folder_missing: true }, /That folder is not there now\./],
+    [{ folder_missing: true }, /That folder is not there now, or it is empty\./],
   ]) {
     a.box.view = switchedOn(over);
     await a.run('backupRefresh()');
