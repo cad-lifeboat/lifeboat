@@ -213,7 +213,7 @@ fn each_configuration_is_saved_once_and_only_when_its_shape_is_new() {
 }
 
 #[test]
-fn with_shapes_first_the_configurations_come_before_the_history() {
+fn with_shapes_first_the_configurations_come_after_the_history() {
     let dir = tmp_dir("configurations-shapes");
     let mut server = Server {
         part_studio: true,
@@ -235,7 +235,11 @@ fn with_shapes_first_the_configurations_come_before_the_history() {
         .iter()
         .position(|p| p.ends_with("/features"))
         .unwrap();
-    assert!(last < history);
+    let default = server
+        .asked
+        .iter()
+        .position(|p| p.ends_with("/export/step"));
+    assert!(default.unwrap() < history && history < last);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

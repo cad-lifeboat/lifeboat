@@ -8,7 +8,8 @@ use std::{collections::HashMap, time::Duration};
 const ENOUGH: usize = 25;
 /// Shapes to save before their time left is worked out.
 const SHAPES_ENOUGH: usize = 10;
-/// STEP files in a day, while the account's own number is not known: measured on one account.
+/// STEP files in a day, while the account's own number is not known: measured on one account. One
+/// that gave out more than this without a refusal has no such limit.
 const STEPS_A_DAY: f64 = 90.0;
 /// Hours a break takes at least, as long as none was measured. The shortest one seen in a real
 /// account was a little under five hours.
@@ -791,6 +792,10 @@ impl<'a> Report<'a> {
     fn steps_by_day(&self, left: f64) -> Option<TimeLeft> {
         let limit = self.view.limits.iter().find(|limit| limit.kind == "step");
         let known = limit.and_then(|limit| limit.per_day).filter(|all| *all > 0);
+        let used_up = limit.is_some_and(|limit| limit.used_up);
+        if known.is_none() && !used_up && self.worked_shapes as f64 > STEPS_A_DAY {
+            return None;
+        }
         // The export itself stops at nine tenths of a number it knows.
         let each = known.map_or(STEPS_A_DAY, |all| all as f64 * 0.9);
         let days = (left / each).ceil();

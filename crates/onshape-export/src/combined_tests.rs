@@ -630,14 +630,13 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
     };
     let current = |path: &str| path.contains("/w/") && !path.ends_with(" configured");
     let order = [
-        // What is known to cost little: shapes, the drawing, the file, and the versions' names.
+        // What is known to cost little: shapes, the drawing, and the file.
         (
             at(&|p| current(p) && p.ends_with("/export/step")).0,
             [
                 at(&|p| current(p) && p.ends_with("/translations")).1,
                 at(&|p| p.ends_with(" PDF") && p.contains("/w/")).1,
                 at(&|p| p.starts_with("/blobelements/") && p.contains("/w/")).1,
-                at(&|p| p.ends_with("/versions")).0,
             ]
             .into_iter()
             .max()
@@ -647,13 +646,15 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
             let studio = p.starts_with("/featurestudios/") || p.ends_with("/variables");
             studio && (p.contains("/m/now/e/code") || p.contains("/m/now/e/vars/"))
         }),
-        at(&|p| p.ends_with(" DWG")),
-        at(&|p| p.ends_with(" parasolid")),
         at(&|p| p.starts_with("/assemblies/") && p.ends_with("/e/box")),
         at(&|p| p.starts_with("/metadata/") || p.ends_with("/bom")),
-        at(&|p| p.ends_with(" configured")),
-        at(&|p| p.contains("/v/v1/")),
         at(&|p| p.ends_with("/features")),
+        // What every design needs once is there: now the second formats, and the rest.
+        at(&|p| p.ends_with(" DWG")),
+        at(&|p| p.ends_with(" parasolid")),
+        at(&|p| p.ends_with(" configured")),
+        at(&|p| p.ends_with("/versions")),
+        at(&|p| p.contains("/v/v1/")),
     ];
     for pair in order.windows(2) {
         assert!(pair[0].1 < pair[1].0, "{order:?} {asked:?}");
