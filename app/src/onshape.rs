@@ -668,6 +668,10 @@ pub fn start_export(
         if running.is_some() || state.quitting.load(Ordering::SeqCst) {
             return Err("An export is already running. Wait for it to finish, or stop it.".into());
         }
+        // Another copy of the app or the command. Before this export is noted as the unfinished one.
+        if onshape_export::profile_in_use(&profile_dir(&app)?) {
+            return Err(onshape_export::PROFILE_IN_USE.into());
+        }
         *running = Some(Running {
             cancel: cancel.clone(),
             pace: Some(pace),

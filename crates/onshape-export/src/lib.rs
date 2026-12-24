@@ -457,7 +457,7 @@ static PROFILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 pub fn delete_profile(p: &Path) -> std::io::Result<()> {
     let profiles = PROFILES.lock().unwrap();
     let p = std::fs::canonicalize(p)?;
-    if profiles.contains(&p) || browser_running(&p) {
+    if profiles.contains(&p) || profile_in_use(&p) || browser_running(&p) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,
             "The browser is still open.",
@@ -551,8 +551,9 @@ fn export_in_browser(
     }
     result
 }
-/// Holds the sign-in folder for one use of the browser in this program.
-struct ProfileClaim(PathBuf);
+/// Holds the sign-in folder for one use of the browser: in this program by its path, against another
+/// copy of the app or the command by a lock on a file in it, which ends with the program.
+struct ProfileClaim(PathBuf, #[allow(dead_code)] Option<std::fs::File>);
 impl Drop for ProfileClaim {
     fn drop(&mut self) {
         PROFILES.lock().unwrap().retain(|p| p != &self.0);
@@ -567,8 +568,37 @@ fn claim_profile(opts: &Options) -> Result<ProfileClaim, String> {
     if ps.contains(&p) || !opts.keep_browser_open && browser_running(&p) {
         return Err("Close the browser using this sign-in folder and try again.".into());
     }
+    // Two programs in one browser would share its Onshape page and could get each other's answers.
+    let lock = open_profile_lock(&p);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while lock.as_ref().is_some_and(is_locked) {
+        // A program that another thread starts just now can hold a copy of the lock for a moment.
+        if std::time::Instant::now() >= deadline {
+            return Err(PROFILE_IN_USE.into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     ps.push(p.clone());
-    Ok(ProfileClaim(p))
+    Ok(ProfileClaim(p, lock))
+}
+pub const PROFILE_IN_USE: &str = "Another CAD Lifeboat window or command is using Onshape now. Wait for it to finish, or stop it there.";
+fn open_profile_lock(profile: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(profile.join("lifeboat.lock"))
+        .ok()
+}
+/// Takes the lock, unless another holds it. Some drives cannot lock: go on there as before.
+fn is_locked(file: &std::fs::File) -> bool {
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+/// Whether an export, a list of documents, or a check uses this sign-in folder now, also in another
+/// copy of the app or the command.
+pub fn profile_in_use(profile: &Path) -> bool {
+    open_profile_lock(profile).as_ref().is_some_and(is_locked)
 }
 /// The browser window for a run. With waiting on, a window that does not open is tried again for
 /// an hour, unless there is no browser to open.
@@ -3738,6 +3768,27 @@ mod profile_probe_regressions {
         let error = result.unwrap_err();
         assert_eq!(error.lines().count(), 1);
         assert!(error.contains("Close the browser"));
+    }
+
+    #[test]
+    fn another_program_in_the_same_browser_is_refused() {
+        let dir = test_support::tmp_dir("two-programs");
+        let mut options = Options::new(dir.clone(), dir.join("output"));
+        options.keep_browser_open = true; // As the window does.
+        assert!(!profile_in_use(&dir));
+        // A lock on a file of its own counts like one of another program.
+        let other = open_profile_lock(&dir).unwrap();
+        other.try_lock().unwrap();
+        assert!(profile_in_use(&dir));
+        let result = export(&[], &options, &|_| {}, Arc::new(AtomicBool::new(false)));
+        assert_eq!(result.unwrap_err(), PROFILE_IN_USE);
+        assert!(delete_profile(&dir).is_err());
+        drop(other);
+        let claim = claim_profile(&options).unwrap();
+        assert!(profile_in_use(&dir));
+        drop(claim);
+        assert!(!profile_in_use(&dir));
+        delete_profile(&dir).unwrap();
     }
 
     #[test]
