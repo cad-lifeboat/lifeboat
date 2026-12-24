@@ -17,6 +17,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
 | `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
 | `--versions N\|all` | Also saves the named versions of each document: the newest `N` of them, or all. See [Named versions](#named-versions). Off by default. |
+| `--linked-documents` | Also saves the tabs of other documents that your assemblies and Part Studios use. See [Parts from other documents](#parts-from-other-documents). Off by default. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, studios, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--keep-browser` | Leaves the browser window open at the end, and uses the one that is already open for this profile. Closing the window can end the sign-in, so without this option the next export may ask you to sign in again. Use it for one export at a time. |
@@ -96,7 +97,7 @@ exports them. It cannot be combined with links or `--links-file`.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
 - What can cost more than is known comes after all current shapes, drawings, and files, in this order: Feature
   Studios and Variable Studios, other drawing formats, Parasolid files, `.assembly.json` lists, part properties with
-  parts lists, configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are
+  parts lists, configurations, and named versions. With `--linked-documents`, the parts from other documents follow. Histories come last. When Onshape refuses one of these, the others are
   still asked for. Without `--wait-for-allowance`, a request limit on one of them ends only that one, with a message,
   and the export goes on. A later run gets the rest.
 - When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
@@ -130,6 +131,31 @@ still name all your documents.
   current state only, not for versions.
 - After five refusals in a row for the same reason, one kind of file of versions (such as their drawings) is left out
   of that run, and the other kinds go on. Refused lists of versions leave the other versions out.
+
+### Parts from other documents
+
+An assembly or a Part Studio can use parts from another Onshape document. At the end, the command reads the saved files
+and says how many designs use documents that the backup lacks, for example
+"3 designs use parts from 2 documents that aren't in this backup". The overview page has a list, **Parts from other
+documents**, with links to Onshape and to your designs. This asks Onshape for nothing, and it is a note, not a failure:
+the exit code stays the same.
+
+- The STEP file of an assembly already has the shape of these parts. Only their own history is missing.
+- A document can also be in the backup at another revision than the one that is used. That is counted apart.
+
+`--linked-documents` also saves them:
+
+- It saves exactly the tabs that are used, at the version or revision that is used, and nothing else of those documents.
+- They come after your own documents, and their histories last. The parts in a history are known only once that history is
+  saved, so some follow later.
+- Documents that those documents use are saved too, at most 5 steps away and at most 200 documents in one export. The
+  command says when it reaches a limit. Each document is saved once, also when they use each other.
+- A document that your account can't open or save is named on the overview page. It is not a failure, and it doesn't count
+  toward the five refusals in a row that end other kinds.
+- It costs up to three requests for each document, and what its tabs need. `<state>.linked`, beside the state file, keeps
+  the lists of tabs, so that a later run asks only about documents it couldn't open.
+- It works with links and with `--all`. With `--no-step`, there are no assemblies, so only Part Studios are looked at.
+- Tabs that an earlier run saved stay in the folder when you leave out the option.
 
 ### Other workspaces
 
@@ -198,6 +224,8 @@ These still end it:
 An export that saved at least one file writes `index.html` into the output folder. Open it in a web browser. It lists every
 document with its tabs: the kind, the state (complete, shape only, failed with the reason, or not saved yet), the size, the
 date saved, and links to the files. It has totals, search, and sorting. It needs no network.
+When your designs use documents that the backup lacks, it lists them under **Parts from other documents**. Only the links
+to those documents lead to Onshape.
 
 It is written at the end of an export, and at most every 10 minutes during one. A page that cannot be written does not fail
 the export. An `index.html` that the export did not write is never replaced: the page is then `lifeboat-overview.html`.
@@ -287,11 +315,13 @@ finished summary (or the requested help or version).
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
-| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer), `linked_documents` appears only when saved designs use documents that the backup lacks (object; see below) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `empty_tabs` counts the tabs with nothing in them. They are not failures, and no file is missing for them. A STEP file that comes back without any shape is not kept. An assembly with nothing in it is not counted in `saved` or `skipped`. A Part Studio with no parts and no features is counted here in the run that saves its history, and in `skipped` in later runs. When unsure, the command saves what it got.
+
+`linked_documents` has three integers: `designs` (saved assemblies and Part Studios that use such documents), `documents` (documents that are not in the backup at all), and `other_revision` (documents that are in the backup, but not at the revision that is used). It is a note, never a failure. See [Parts from other documents](#parts-from-other-documents).
 
 `not_saved` counts, per type, the tabs left out because the exporter does not save their type. For example:
 `{"feature_studio": 1, "variable_studio": 2}`. Assemblies are counted here too with `--no-step`. So are drawings with `--no-drawings`. They are not failures.
