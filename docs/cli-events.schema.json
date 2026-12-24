@@ -317,7 +317,7 @@
             },
             "other_revision": {
               "type": "integer",
-              "description": "Documents that are in the backup, but not at the revision that is used."
+              "description": "Documents that the backup has only in part or at another revision than the one that is used."
             }
           },
           "required": [

@@ -109,7 +109,7 @@
   const otherDocument = other => {
     const item = make('li');
     item.append(make('bdi', other.n || (other.o ? 'A document whose name isn’t known' : 'A document that isn’t in this backup')));
-    if (other.o) item.append('. This backup has it, but at another revision');
+    if (other.o) item.append('. This backup has it only in part or at another revision');
     if (other.a) item.append('. Onshape didn’t let your account save it');
     item.append('. ');
     const links = other.u.filter(address => ONSHAPE.test(address)).slice(0, 5);
@@ -132,14 +132,20 @@
     item.append(designs);
     return item;
   };
-  if (data.others && data.others.length) {
+  const others = data.others || [];
+  if (others.length || data.unread) {
+    byId('others').append(make('h2', 'Parts from other documents'));
+  }
+  if (others.length) {
     const list = make('ul');
-    list.append(...data.others.map(otherDocument));
+    list.append(...others.map(otherDocument));
     byId('others').append(
-      make('h2', 'Parts from other documents'),
       make('p', 'Some of your designs use parts from these documents. The STEP file of an assembly already has the shape of these parts. Only their own history is missing.'),
       list,
     );
+  }
+  if (data.unread) {
+    byId('others').append(make('p', plural(data.unread, 'design') + ' could not be checked for parts from other documents: no history or list of parts is saved.'));
   }
 
   const headers = COLUMNS.map(([key, label]) => {

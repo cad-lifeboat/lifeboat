@@ -20,6 +20,9 @@ struct Doc {
     listed: bool,
     #[serde(default)]
     failed: Option<String>,
+    /// What failed is only the state of it that another design uses.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    use_failed: bool,
     #[serde(default)]
     tabs: Vec<Tab>,
 }
@@ -83,13 +86,16 @@ struct Page<'a> {
     /// Documents that saved designs use and that the backup lacks.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     others: Vec<OtherRow>,
+    /// Saved assemblies and Part Studios whose files do not say yet what they use.
+    #[serde(skip_serializing_if = "is_zero")]
+    unread: usize,
 }
 
 #[derive(Serialize)]
 struct OtherRow {
     /// Its name, which can be empty.
     n: String,
-    /// The backup has it, at another revision.
+    /// The backup has it only in part or at another revision.
     o: bool,
     /// Onshape did not let the account save it.
     a: bool,
@@ -121,6 +127,11 @@ pub(crate) struct Summaries {
     pub(crate) reader: linked::Reader,
     /// Documents that designs use and that Onshape did not give to this account in this run.
     no_access: HashSet<[String; 2]>,
+    /// The same for single tabs, at one revision.
+    refused: linked::Refused,
+    /// The lists of parts this run knows, by host, document, tab, and revision. Without a progress
+    /// file they are listed nowhere else.
+    lists: HashMap<[String; 4], PathBuf>,
 }
 
 /// Where the names are kept, beside the progress file.
@@ -233,6 +244,7 @@ impl Summaries {
         // What failed for another workspace of the document stays.
         if document.workspace.is_none() {
             doc.failed = None;
+            doc.use_failed = false;
         }
         // A link to one tab says nothing about the others.
         if link.element_id.is_none() {
@@ -296,14 +308,21 @@ impl Summaries {
         opts: &Options,
     ) {
         let link = &document.link;
+        let at = &link.workspace_or_version_id;
         let place = self.document(&link.host, &link.document_id, "");
-        let own = self.docs[place].tabs.iter().any(|tab| !tab.used);
-        let failed = self.docs[place].failed.take().filter(|_| own);
+        let doc = &mut self.docs[place];
+        let only_use = std::mem::take(&mut doc.use_failed);
+        let failed = doc.failed.take().filter(|_| !only_use);
+        // A link of the person's own can be to this very state.
+        let own = doc.tabs.iter().filter(|tab| !tab.used && tab.at == *at);
+        let own: HashSet<String> = own.map(|tab| tab.element.clone()).collect();
         self.listed(document, tabs, opts);
         self.docs[place].failed = failed;
         for tab in &tabs.0 {
             let element = tab["id"].as_str().unwrap_or("");
-            let at = &link.workspace_or_version_id;
+            if own.contains(element) {
+                continue;
+            }
             if let Some(tab) = self.tab(&link.host, &link.document_id, at, element) {
                 tab.used = true;
             }
@@ -315,12 +334,42 @@ impl Summaries {
         self.no_access.insert([host, id].map(str::to_owned));
     }
 
-    /// The same for one tab of it, which then has no row of its own.
+    /// Whether the document failed for another reason than that a design uses it.
+    pub(crate) fn failed_itself(&self, host: &str, id: &str) -> bool {
+        let place = self.documents.get(&[host, id].map(str::to_owned));
+        place.is_some_and(|&place| {
+            let doc = &self.docs[place];
+            doc.failed.is_some() && !doc.use_failed
+        })
+    }
+
+    /// The failure that was just noted is only about the state that a design uses.
+    pub(crate) fn use_failed(&mut self, host: &str, id: &str) {
+        let place = self.document(host, id, "");
+        self.docs[place].use_failed = true;
+    }
+
+    /// The saved list of parts of an assembly, which says what it uses.
+    pub(crate) fn parts_list(&mut self, item: &Item, list: Option<&Path>) {
+        let Some(list) = list else {
+            return;
+        };
+        let link = &item.document.link;
+        let element = item.tab["id"].as_str().unwrap_or("");
+        let mid = &item.document.mid;
+        let key = [link.host.as_str(), &link.document_id, element, mid];
+        self.lists
+            .insert(key.map(str::to_owned), list.to_path_buf());
+    }
+
+    /// The same for one tab of it, which then has a row only when its shape was saved before.
     pub(crate) fn not_given(&mut self, link: &Link, element: &str) {
         let at = &link.workspace_or_version_id;
         if let Some(tab) = self.tab(&link.host, &link.document_id, at, element) {
             tab.gone = true;
         }
+        let key = [link.host.as_str(), &link.document_id, at, element];
+        self.refused.insert(key.map(str::to_owned));
         self.no_access(&link.host, &link.document_id);
     }
 
@@ -383,6 +432,7 @@ impl Summaries {
         };
         let place = self.document(host, id, name);
         self.docs[place].failed = Some(reason.clone());
+        self.docs[place].use_failed = false;
     }
 
     /// Whether ten minutes went by since the page was last written, or since the run began.
@@ -444,6 +494,7 @@ impl Summaries {
                 let key = [file.host, file.document, file.element, file.microversion];
                 (key, file.path)
             })
+            .chain(self.lists.clone())
             .collect();
         // A bundle says itself what it uses, and an assembly's list of parts does.
         let source = |record: &resume::HostedRecord| {
@@ -530,7 +581,14 @@ impl Summaries {
         local: &document_info::Local<'_>,
     ) -> Vec<linked::Other> {
         let state_file = self.state_file.as_deref();
-        linked::others(designs, &self.reader, local, out_dir, state_file)
+        linked::others(
+            designs,
+            &self.reader,
+            local,
+            out_dir,
+            state_file,
+            &self.refused,
+        )
     }
 
     /// How many designs use documents that the backup lacks. None when there are none. Only reads
@@ -671,6 +729,7 @@ impl Summaries {
         let versions = versions.unwrap_or_default();
         let mut rows = Vec::new();
         let mut documents = 0;
+        let mut unread = 0;
         for doc in &self.docs {
             let name = if doc.name.is_empty() {
                 format!("Document {}", doc.id)
@@ -783,6 +842,16 @@ impl Summaries {
                 if tab.gone && links.is_empty() {
                     continue;
                 }
+                // A list of parts and a history say what a design uses; a shape does not.
+                let of_tab = [&doc.host, &doc.id, &tab.element, &tab.revision];
+                let listed = || {
+                    let is_list = |path: &&Path| path.to_string_lossy().ends_with(".assembly.json");
+                    let noted = more.get(&of_tab.map(String::as_str));
+                    noted.is_some_and(|paths| paths.iter().any(is_list))
+                        || self.lists.contains_key(&of_tab.map(String::clone))
+                };
+                let unknown = shape_only || tab.kind == "assembly" && newest && !listed();
+                unread += usize::from(unknown);
                 let tab_name = match &tab.workspace_name {
                     Some(workspace) => format!("{} (workspace {workspace})", tab.name),
                     None if tab.used => format!("{} (as used in another design)", tab.name),
@@ -937,6 +1006,7 @@ impl Summaries {
             bytes: sizes.map(|found| found.0).sum(),
             rows,
             others,
+            unread,
         }
     }
 }

@@ -141,7 +141,9 @@ documents**, with links to Onshape and to your designs. This asks Onshape for no
 the exit code stays the same.
 
 - The STEP file of an assembly already has the shape of these parts. Only their own history is missing.
-- A document can also be in the backup at another revision than the one that is used. That is counted apart.
+- The backup can also have a document only in part, or at another revision than the one that is used. That is counted apart.
+- An assembly without its `.assembly.json` file, or a Part Studio whose history isn't saved yet, doesn't say what it uses.
+  The overview page says how many of these there are. They aren't in the counts.
 
 `--linked-documents` also saves them:
 
@@ -321,7 +323,7 @@ finished summary (or the requested help or version).
 
 `empty_tabs` counts the tabs with nothing in them. They are not failures, and no file is missing for them. A STEP file that comes back without any shape is not kept. An assembly with nothing in it is not counted in `saved` or `skipped`. A Part Studio with no parts and no features is counted here in the run that saves its history, and in `skipped` in later runs. When unsure, the command saves what it got.
 
-`linked_documents` has three integers: `designs` (saved assemblies and Part Studios that use such documents), `documents` (documents that are not in the backup at all), and `other_revision` (documents that are in the backup, but not at the revision that is used). It is a note, never a failure. See [Parts from other documents](#parts-from-other-documents).
+`linked_documents` has three integers: `designs` (saved assemblies and Part Studios that use such documents), `documents` (documents that are not in the backup at all), and `other_revision` (documents that the backup has only in part or at another revision than the one that is used). It is a note, never a failure. See [Parts from other documents](#parts-from-other-documents).
 
 `not_saved` counts, per type, the tabs left out because the exporter does not save their type. For example:
 `{"feature_studio": 1, "variable_studio": 2}`. Assemblies are counted here too with `--no-step`. So are drawings with `--no-drawings`. They are not failures.

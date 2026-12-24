@@ -1742,8 +1742,8 @@ test('documents that designs use and the backup lacks are a note at the end, not
   for (const [linked_documents, text] of [
     [{ designs: 3, documents: 2, other_revision: 0 }, ' 3 designs use parts from 2 documents that aren’t in this backup.'],
     [{ designs: 1, documents: 1, other_revision: 0 }, ' 1 design uses parts from 1 document that isn’t in this backup.'],
-    [{ designs: 2, documents: 0, other_revision: 1 }, ' 2 designs use parts from 1 document that is in this backup only at another revision.'],
-    [{ designs: 4, documents: 1, other_revision: 2 }, ' 4 designs use parts from 1 document that isn’t in this backup, and from 2 that are in it only at another revision.'],
+    [{ designs: 2, documents: 0, other_revision: 1 }, ' 2 designs use parts from 1 document that this backup has only in part or at another revision.'],
+    [{ designs: 4, documents: 1, other_revision: 2 }, ' 4 designs use parts from 1 document that isn’t in this backup, and from 2 that it has only in part or at another revision.'],
   ]) {
     const a = app();
     a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents }) + ')');
@@ -3502,7 +3502,7 @@ test('a finished export offers the overview only when the page is there', async 
 });
 
 // The script of the overview page that the export writes, run on a small stand-in for a browser.
-function overview(rows, others) {
+function overview(rows, others, unread) {
   const nodes = new Map();
   const node = tag => ({
     tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
@@ -3515,7 +3515,7 @@ function overview(rows, others) {
     if (!nodes.has(id)) nodes.set(id, node(id));
     return nodes.get(id);
   };
-  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows, others });
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows, others, unread });
   vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
     { document: { getElementById: el, createElement: node }, Intl });
   const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
@@ -3550,13 +3550,16 @@ test('the overview page names other documents as text and links only to Onshape'
   const text = page.text(section);
   assert.equal(page.all(section, 'h2')[0].textContent, 'Parts from other documents');
   assert.match(text, /The STEP file of an assembly already has the shape of these parts\. Only their own history is missing\./);
-  assert.match(text, /<img src=x>\. This backup has it, but at another revision/);
+  assert.match(text, /<img src=x>\. This backup has it only in part or at another revision/);
   assert.match(text, /A document that isn’t in this backup\. Onshape didn’t let your account save it/);
   assert.match(text, /Used by 1 design/);
   assert.match(text, /Used by 2 designs/);
   assert.deepEqual(page.all(section, 'a').map(a => a.attrs.href), [address, './Top.step']);
   assert.equal(page.all(section, 'img').length, 0);
   assert.equal(overview([pageRow('Doc', 'Top')]).el('others').children.length, 0);
+  // Designs that say nothing yet are named too, also when no other document is known.
+  const unread = overview([pageRow('Doc', 'Top')], undefined, 2);
+  assert.match(unread.text(unread.el('others')), /2 designs could not be checked for parts from other documents/);
 });
 
 test('the overview page searches, filters, sorts, and pages through many rows', () => {
