@@ -77,7 +77,8 @@ pub struct FusionBackup {
 /// beginning, because nobody could see it in between.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ask {
-    starts: u64,
+    /// When the backup starts without an answer. None: it waits for one.
+    starts: Option<u64>,
     seen: u64,
     told: u64,
 }
@@ -272,6 +273,7 @@ pub fn switch_off(place: &Place, asking: &mut Option<Ask>) -> Result<(), String>
 }
 
 /// Change "Start by itself". A message on the screen begins again, with or without its ten minutes.
+/// The person is at the window, so no notification comes.
 pub fn set_start_by_itself(
     place: &Place,
     asking: &mut Option<Ask>,
@@ -282,7 +284,14 @@ pub fn set_start_by_itself(
     };
     backup.start_by_itself = start_by_itself;
     save(place.dir, &backup).map_err(|e| format!("This could not be saved. ({e})"))?;
-    *asking = None;
+    if let Some(ask) = asking {
+        let now = place.seconds();
+        *ask = Ask {
+            starts: start_by_itself.then_some(now + NOTICE),
+            seen: now,
+            told: now,
+        };
+    }
     Ok(())
 }
 
@@ -318,9 +327,10 @@ pub fn look(place: &Place, asking: &mut Option<Ask>) -> Option<Event> {
     };
     let before = backup.clone();
     let event = backup.look(place, asking);
-    if backup != before {
-        // When this fails, the running export is found again by its folder.
-        let _ = save(place.dir, &backup);
+    // When this fails, the running export is found again by its folder.
+    if backup != before && save(place.dir, &backup).is_err() {
+        // The next look would not know that this was told. The window has a line about it.
+        return event.filter(|event| !matches!(event, Event::Remind(_)));
     }
     event
 }
@@ -352,10 +362,20 @@ pub fn view(place: &Place, asking: &Option<Ask>) -> View {
         Stored::Off => "off",
         Stored::Damaged => "damaged",
     };
-    let backup = match stored {
+    let mut backup = match stored {
         Stored::On(backup) => Some(backup),
         _ => None,
     };
+    if let Some(backup) = &mut backup {
+        // An export that ended since the last look does not run. The next look saves and tells it.
+        let ended = backup.job.as_ref().is_some_and(|job| {
+            let state = fusion_export::job_at(place.home, &job.id, place.now, place.alive);
+            matches!(state, JobState::Ended(_))
+        });
+        if ended {
+            backup.follow(place);
+        }
+    }
     let running = matches!(place.readiness(), Readiness::Busy | Readiness::Ours);
     let offer = fusion_export::last_finished(place.home)
         .filter(|finished| {
@@ -368,17 +388,16 @@ pub fn view(place: &Place, asking: &Option<Ask>) -> View {
         })
         .map(|finished| finished.id);
     let phase = backup.as_ref().map(|backup| backup.phase(place));
-    let by_itself = backup.as_ref().is_some_and(|b| b.start_by_itself);
     View {
         state,
         phase,
         every: backup.as_ref().map(|b| b.every),
-        start_by_itself: by_itself,
+        start_by_itself: backup.as_ref().is_some_and(|b| b.start_by_itself),
         next: backup.as_ref().map(|b| b.next),
         later: backup.as_ref().and_then(|b| b.later),
         starts: asking
-            .filter(|_| by_itself && phase == Some(Phase::Asking))
-            .map(|ask| ask.starts),
+            .filter(|_| phase == Some(Phase::Asking))
+            .and_then(|ask| ask.starts),
         last: backup.as_ref().and_then(|b| b.last.clone()),
         output_dir: backup.map(|b| b.output_dir.display().to_string()),
         offer,
@@ -466,7 +485,8 @@ impl FusionBackup {
         let now = place.seconds();
         let before = *asking;
         let shown = before.filter(|ask| now >= ask.seen && now - ask.seen <= GAP);
-        if self.start_by_itself && shown.is_some_and(|ask| now >= ask.starts) {
+        let starts = shown.and_then(|ask| ask.starts);
+        if starts.is_some_and(|starts| now >= starts) {
             *asking = None;
             return Some(match self.start(place) {
                 Ok(()) => Event::Started,
@@ -477,17 +497,20 @@ impl FusionBackup {
                 }
             });
         }
+        // Settings that cannot be saved would forget the start and its end, and Fusion would be
+        // taken again and again. So nothing starts by itself then.
+        let new_minutes = self.start_by_itself && shown.is_none() && save(place.dir, self).is_ok();
+        let starts = starts.or(new_minutes.then_some(now + NOTICE));
         // One notification for a message, and one more for each day that it waits. Ten new minutes
         // before a start are always told.
-        let new_minutes = self.start_by_itself && shown.is_none();
         let tell = new_minutes || before.is_none_or(|ask| now.abs_diff(ask.told) >= DAY);
         *asking = Some(Ask {
-            starts: shown.map_or(now + NOTICE, |ask| ask.starts),
+            starts,
             seen: now,
             told: before.filter(|_| !tell).map_or(now, |ask| ask.told),
         });
         tell.then_some(Event::Ask {
-            by_itself: self.start_by_itself,
+            by_itself: starts.is_some(),
         })
     }
 

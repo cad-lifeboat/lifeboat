@@ -31,11 +31,21 @@ fn with<T>(app: &AppHandle, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) ->
     ))
 }
 
+/// When the export started whose end was told last.
+static TOLD: Mutex<Option<u64>> = Mutex::new(None);
+
 /// Tell the person and the window what happened.
 fn tell(app: &AppHandle, event: Option<Event>) {
     let Some(event) = event else {
         return;
     };
+    if let Event::Ended { last, ran } = &event {
+        // While the settings cannot be saved, every look finds the same end again.
+        let since = last.at.saturating_sub(*ran);
+        if TOLD.lock().unwrap().replace(since) == Some(since) {
+            return;
+        }
+    }
     if let Some((title, text)) = event.words() {
         onshape::notify(app, title, &text);
     }

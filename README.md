@@ -186,7 +186,7 @@ own **Back up now**. The Onshape and the Fusion backup don't wait for each other
   first, with **Start now**, **In an hour**, and **Skip this time**.
 - Without an answer, the backup waits for **Start now**. If **Start by itself** is checked, it starts
   10 minutes after the message. When the app or the computer was off or asleep in between, the 10 minutes
-  begin again.
+  begin again. While CAD Lifeboat cannot save its settings, nothing starts by itself.
 - CAD Lifeboat never opens Fusion. While Fusion is closed, or the add-in is off, the backup stays due, and you get one
   notification a day. When Fusion is open again, the message comes. If the folder's drive is not connected, the backup
   waits and you are told in the same way.

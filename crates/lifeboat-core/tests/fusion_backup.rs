@@ -615,9 +615,71 @@ fn start_by_itself_can_be_changed_during_the_message() {
     assert_eq!(test.pass(HOUR), [ASKED]);
     test.with(|place, asking| fusion_backup::set_start_by_itself(place, asking, true))
         .unwrap();
-    // Never at once: the ten minutes begin now.
-    assert_eq!(test.pass(10 * MINUTE), [TOLD]);
+    // Never at once: the ten minutes begin now, and the window says so at once.
+    assert_eq!(test.view().starts, Some(test.now + 10 * MINUTE));
+    assert_eq!(test.pass(9 * MINUTE), []);
+    test.with(|place, asking| fusion_backup::set_start_by_itself(place, asking, false))
+        .unwrap();
+    assert_eq!(test.view().starts, None);
+    assert_eq!(test.pass(HOUR), []);
+    assert!(!test.started());
+    test.with(|place, asking| fusion_backup::set_start_by_itself(place, asking, true))
+        .unwrap();
+    assert_eq!(test.pass(10 * MINUTE - 30), []);
     assert_eq!(test.pass(30), [Event::Started]);
+}
+
+#[test]
+fn an_export_that_has_just_ended_is_not_shown_as_running() {
+    let mut test = Test::due(false);
+    test.answer(Answer::Start).unwrap();
+    let id = test.job();
+    test.run(&id);
+    test.pass(MINUTE);
+    test.end(&id, "failed", json!("memory"), 0);
+    test.fusion = Fusion::Ready;
+    let view = test.view();
+    assert_eq!(view.phase, Some(Phase::NotDue));
+    assert_eq!(view.next, Some(test.now + 7 * DAY));
+    assert_eq!(view.last.unwrap().reason.as_deref(), Some("memory"));
+    // Only shown: the next look saves it and tells it.
+    assert_eq!(test.job(), id);
+    assert!(matches!(test.look(), Some(Event::Ended { .. })));
+    assert!(!test.started());
+    // One that Fusion has not taken stays as it is: looking at the window changes nothing.
+    test.answer(Answer::Start).unwrap();
+    let id = test.job();
+    test.fusion = Fusion::Off;
+    assert_eq!(test.phase(), Phase::Running);
+    assert!(test.jobs().join(format!("{id}.json")).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn nothing_starts_by_itself_while_the_settings_cannot_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut test = Test::due(true);
+    let allow = |mode| {
+        let dir = test.root.path().join("settings");
+        move || fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap()
+    };
+    let (lock, unlock) = (allow(0o500), allow(0o700));
+    lock();
+    if fs::write(test.dir().join("probe"), b"").is_ok() {
+        // An administrator may write anywhere.
+        return;
+    }
+    assert_eq!(test.look(), Some(ASKED));
+    assert_eq!(test.view().starts, None);
+    assert_eq!(test.pass(HOUR), []);
+    test.fusion = Fusion::Off;
+    // Not every half minute. The window has the line.
+    assert_eq!(test.pass(HOUR), []);
+    assert_eq!(test.phase(), Phase::Closed);
+    test.fusion = Fusion::Ready;
+    unlock();
+    assert!(!test.started());
+    assert_eq!(test.pass(30), [TOLD]);
 }
 
 #[test]
