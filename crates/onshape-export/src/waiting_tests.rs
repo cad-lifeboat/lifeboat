@@ -717,6 +717,9 @@ fn a_daily_limit_in_an_answer_still_counts_for_the_next_runs() {
             let job = json!({"requestState": "DONE", "resultExternalDataIds": ["step"]});
             return answer(200, job.to_string(), None);
         }
+        if path.contains("/externaldata/") {
+            return answer(200, "ISO-10303-21;\nEND-ISO-10303-21;\n".into(), None);
+        }
         solid(path)
     });
     let third = run(&dir, &mut account, &clock, true, false);

@@ -17,6 +17,8 @@ struct Account<'a> {
     used: u64,
     /// Until then, every STEP export is refused for the whole account, in its answer.
     no_steps_before: Duration,
+    /// What that answer says.
+    refusal: &'static str,
     /// But so many are given out before the first refusal.
     steps_first: usize,
     /// Onshape cannot make a STEP file of this document: it is too large.
@@ -45,6 +47,7 @@ impl<'a> Account<'a> {
             since: None,
             used: 0,
             no_steps_before: Duration::ZERO,
+            refusal: "Daily limit reached",
             steps_first: 0,
             too_large: None,
             asked_steps: Vec::new(),
@@ -162,7 +165,7 @@ impl Transport for Account<'_> {
             && self.asked_steps.len() > self.steps_first
             && self.clock.monotonic() < self.no_steps_before
         {
-            json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
+            json!({"requestState": "FAILED", "failureReason": self.refusal})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else if path.ends_with("/translations") && path.starts_with("/partstudios/") {
@@ -340,6 +343,7 @@ fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
     let clock = TestClock::new();
     let mut account = Account::new(&clock);
     account.no_steps_before = clock.monotonic() + HOUR;
+    account.refusal = "Hourly limit reached";
     let run = run(&dir, &mut account, true);
     let s = &run.summary;
     assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
@@ -422,7 +426,7 @@ fn a_history_that_needs_a_step_file_waits_alone() {
     assert!(sketches.count() >= 3);
     // Its feature list was there already.
     let own = format!("/partstudios/d/{}/m/mid/e/gear/features", id(0));
-    assert_eq!(account.count(&own), 1);
+    assert_eq!(account.asked.iter().filter(|path| **path == own).count(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
