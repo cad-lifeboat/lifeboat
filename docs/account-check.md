@@ -60,8 +60,8 @@ names of fields that the code reads, HTTP statuses, and numbers about limits. So
 
 - A refusal ends its kind, also when Onshape did not say how long to wait. After a limit, the same request
   is not sent again in another format or for a version either.
-- A wait that an export with the same state file has planned, or that Onshape gave it, holds here too. The check does not write
-  that file.
+- A wait that an export with the same state file has planned, or that Onshape gave it, holds here too.
+  The check does not write that file.
 - When few requests of a kind are left, it pauses like an export, for up to about 7 minutes.
 - It does not start while an export uses the same folder, or, without `--keep-browser`, the same sign-in.
 
