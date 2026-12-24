@@ -114,8 +114,8 @@ are not sure you may keep copies. If your company or school signs in at its own 
   for the allowance, an item fails after a few tries without a connection, and five identical refusals in a row
   stop the export.
 - After five identical refusals in a row, CAD Lifeboat waits an hour before it tries the next one again.
-- The export ends early only when you press Stop, when
-  the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.
+- The export ends early only when you press Stop, when the browser window cannot be opened for an hour, or when your
+  folders are too many or too deep to list.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume** starts the same export again and skips unchanged items already saved.
 - When the disk is full, or the output folder disappears (a disconnected drive, for example) or cannot be written, the
@@ -124,7 +124,7 @@ are not sure you may keep copies. If your company or school signs in at its own 
   more, and goes on by itself. It goes on only in the same folder with its saved progress, and never makes that folder
   again. An empty folder in its place stays empty.
 - With **Carry on by itself when Onshape allows it again** switched off, a full disk or a folder that is gone stops the
-  export instead. So does a disk that is full, or a folder that is missing, when a new export starts.
+  export instead. A new export does not begin when its folder is missing or takes no file at all.
 - `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, studio, and uploaded file, with a
   short code instead of its name, and with its result. It has no names and no reasons, so you can share it.
 - Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in
