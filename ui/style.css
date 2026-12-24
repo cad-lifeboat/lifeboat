@@ -242,7 +242,8 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .is-sign_in .r-say p { font-size: 18px; }
 .is-sign_in .r-buttons button.calm { min-height: 54px; padding: 12px 24px; font-size: 19px; background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bg); }
 .r-now.is-sign_in :focus-visible { outline-color: var(--warn-bg); }
-.r-plan-dates { margin: 8px 0 0; font-size: 15px; }
+.r-plan-dates { margin: 0 0 8px; font-size: 15px; }
+.r-still { margin: 0 0 6px; font-size: 14px; font-weight: 550; }
 .r-live { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
 .r-live .label { display: block; font-size: 13px; font-weight: 550; }
 .r-right-now { text-wrap: balance; font-size: 18px; font-weight: 650; line-height: 1.35; }
@@ -275,7 +276,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-list .later .what { color: var(--muted); }
 .r-list .shape .mark { color: var(--navy); font-size: 1.35em; line-height: 1; width: .9em; }
 .r-list .failed .mark, .r-list .failed .when { color: var(--accent); }
-.r-tabs { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 0 20px; margin-top: 6px; max-height: 118px; overflow: auto; }
+.r-tabs { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 0 20px; margin-top: 6px; max-height: 118px; overflow: hidden auto; }
 .r-all { display: flex; flex-direction: column; min-height: 0; }
 .r-all-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
 :is(#o-view, #f-view) .r-all-head h3 { margin: 0; }
@@ -320,6 +321,10 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-pop ul { padding-left: 32px !important; }
 .r-pop li { margin: 5px 0; }
 
+/* A column that goes on below its edge shows a scroll bar all the time, also where the system hides them. */
+:is(.r-left, .r-middle, .r-right, .r-tabs, #r-list, #r-history, #fv-failures, #fv-history)::-webkit-scrollbar { width: 9px; height: 9px; }
+:is(.r-left, .r-middle, .r-right, .r-tabs, #r-list, #r-history, #fv-failures, #fv-history)::-webkit-scrollbar-thumb { background: var(--control-border); border-radius: 5px; }
+
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 @media (min-width: 640px) {
@@ -332,7 +337,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 }
 @media (min-width: 960px) {
   :is(#o-view, #f-view) { grid-template-columns: 248px minmax(0, 1fr) 320px; grid-template-areas: "now now now" "left middle right" "foot foot foot"; grid-template-rows: auto minmax(0, 1fr) auto; }
-  .r-now { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 300px; min-height: 138px; }
+  .r-now { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 300px; min-height: 138px; }
   .r-controls { grid-column: auto; }
   /* The mark shows it; the word stays for screen readers. */
   .r-left .when { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

@@ -85,6 +85,21 @@ function limitWords(view) {
   return 'Onshape lets us ' + limitOf(limit.kind)[1](limit.highest) + ', then it needs a break' + longest + '.';
 }
 
+// What Onshape gives out no more for now: the time of the next STEP files, and whether the histories need a break.
+function closedNow(view, now = Date.now()) {
+  const limits = view.limits || [];
+  const steps = limits.find(l => l.kind === 'step' && l.used_up && l.back_at > now);
+  return { steps: view.shapes && !view.shapes.done && steps ? steps.back_at : null, histories: limits.some(l => ['features', 'featurescript', 'body_details', 'sketches'].includes(l.kind) && l.waiting) };
+}
+
+// Beside a limit that is used up: what goes on all the same.
+function stillSaved(view, now = Date.now()) {
+  const closed = closedNow(view, now);
+  if (view.state !== 'running' || view.step !== 'save' || !closed.steps && !closed.histories) return '';
+  const drawings = !(view.limits || []).some(l => l.kind === 'drawing' && l.waiting);
+  return 'Still saved meanwhile: ' + listed([!closed.steps && 'shapes', !closed.histories && 'histories', drawings && 'drawings', 'files'].filter(Boolean)) + '.';
+}
+
 function renderLimits(limits, view, now = Date.now()) {
   const known = limits.filter(l => l.waiting || l.left != null);
   const nextTry = view.state === 'waiting' && view.wait.kind === 'onshape' && !isNaN(new Date(view.wait.until || NaN)) ? view.wait.until : null;
@@ -112,7 +127,10 @@ function renderLimits(limits, view, now = Date.now()) {
   }));
   const rest = known.filter(l => !used.includes(l)).map(l => limitName(l.kind));
   $('r-limits-rest').hidden = !rest.length;
-  setText('r-limits-rest', 'Nothing used yet: ' + (rest.length > 2 ? rest.slice(0, -1).join(', ') + ', and ' + rest[rest.length - 1] : rest.join(' and ')));
+  setText('r-limits-rest', 'Nothing used yet: ' + listed(rest));
+  const still = stillSaved(view, now);
+  $('r-limits-still').hidden = !still;
+  setText('r-limits-still', still);
 }
 
 // The headline with what is happening and the reason.
@@ -151,8 +169,10 @@ function runWords(view) {
       if (view.shapes) {
         const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape may ask you to sign in again about once a day.';
         if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + dayWords(view) + ' CAD Lifeboat goes on by itself.'];
-        const steps = view.limits?.find(l => l.kind === 'step' && l.used_up && l.back_at > Date.now());
-        if (steps) return ['Saving the histories meanwhile', 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(steps.back_at) + ', and until then CAD Lifeboat saves the histories and the rest.' + dayWords(view)];
+        const closed = closedNow(view);
+        const used = 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(closed.steps);
+        if (closed.steps && closed.histories) return ['Saving the rest meanwhile', used + '. The histories need a break, too. Until then, CAD Lifeboat goes through your documents and saves what does not have to wait.' + dayWords(view)];
+        if (closed.steps) return ['Saving the histories meanwhile', used + ', and until then CAD Lifeboat saves the histories and the rest.' + dayWords(view)];
         return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow + dayWords(view)];
       }
       return ['Saving your documents', 'CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
@@ -499,6 +519,9 @@ function renderRun(view) {
 
   const order = ['sign_in', 'count', 'shapes', 'save', 'check', 'done'];
   const now = finished ? order.length : order.indexOf(view.step === 'save' && view.shapes && !view.shapes.done ? 'shapes' : view.step);
+  // While no STEP file comes, the histories are saved, or have begun.
+  const closed = closedNow(view);
+  const meanwhile = view.state === 'running' && view.step === 'save' && closed.steps;
   $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id === 'shapes' ? view.shapes : id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
@@ -509,6 +532,8 @@ function renderRun(view) {
       if (state === 'done') what += ' (' + checkResult(view.check) + ')';
       else if (state === 'now') what += ' (' + view.check.n + ' of ' + view.check.total + ' tabs)';
     }
+    if (meanwhile && id === 'save') state = !closed.histories ? 'now' : saved ? 'begun' : 'later';
+    if (meanwhile && id === 'shapes' && !closed.histories) state = 'begun';
     // Interrupted by a wait or a new sign-in: begun, but not what happens now.
     if (view.state === 'waiting' && place === now) state = 'begun';
     if (view.state === 'sign_in' && id !== 'wait') state = id === 'sign_in' ? 'now' : place < now ? 'done' : place === now ? 'begun' : 'later';

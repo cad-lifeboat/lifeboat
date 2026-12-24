@@ -2273,7 +2273,22 @@ test('shapes and histories have their own counts, times, and places in the plan'
   send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step] });
   assert.equal(text('r-headline'), 'Saving the histories meanwhile');
   assert.match(text('r-why'), /Onshape lets us save about 90 shapes a day, so this will take about 13 days, until around \w+ \d+\. Histories don’t count toward that\.$/);
+  // The headline, the plan, and the limits say the same.
+  assert.ok(planOf(a).includes('◐|Save the shapes, drawings, and files|goes on after'));
+  assert.ok(planOf(a).includes('●|Save the histories|now'));
+  assert.equal(shown('r-limits-still') && text('r-limits-still'), 'Still saved meanwhile: histories, drawings, and files.');
+  send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step, LIMIT] });
+  assert.equal(text('r-headline'), 'Saving the rest meanwhile');
+  assert.match(text('r-why'), /The histories need a break, too\./);
+  assert.ok(planOf(a).includes('●|Save the shapes, drawings, and files|now'));
+  assert.ok(planOf(a).includes('◐|Save the histories|goes on after'));
+  assert.equal(text('r-limits-still'), 'Still saved meanwhile: drawings and files.');
+  send({ ...VIEW, shapes, limits: [LIMIT] });
+  assert.equal(text('r-limits-still'), 'Still saved meanwhile: shapes, drawings, and files.');
+  send({ ...VIEW, shapes });
+  assert.ok(!shown('r-limits-still'));
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
+  assert.ok(!shown('r-limits-still'));
   assert.equal(text('r-why').match(/about 90 shapes a day/g).length, 1);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /about 90 shapes a day, so this will take about 13 days/);
