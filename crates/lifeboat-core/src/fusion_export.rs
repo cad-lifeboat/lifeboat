@@ -5,6 +5,7 @@
 //! restarted app finds its job again. Jobs of other programs are never changed or removed.
 
 use crate::fusion::{agent_at, parse_utc, process_alive, Agent};
+use crate::schedule::Outcome;
 use crate::{jobs, version};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -51,8 +52,70 @@ fn jobs_dir(home: &Path) -> PathBuf {
     jobs::root(home).join("jobs")
 }
 
+/// Whether a new export can start right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Readiness {
+    Ready,
+    /// Fusion is closed, or the add-in is not switched on: its file tells no difference.
+    Off,
+    /// Fusion exports.
+    Busy,
+    /// An export of Lifeboat waits for Fusion or runs.
+    Ours,
+    /// The add-in's file is being rewritten: nothing is known this time.
+    Unclear,
+    /// The add-in takes no jobs that can be stopped.
+    TooOld,
+}
+
+/// The reason code of an export that ran to its end but could not save everything.
+pub const FAILURES: &str = "failures";
+/// The reason code of an export whose Fusion was closed or crashed.
+pub const LOST: &str = "lost";
+
+/// How an export ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ended {
+    pub outcome: Outcome,
+    /// With `Failed`: one of the codes above, or the add-in's own.
+    pub reason: Option<String>,
+    /// Seconds since 1970, if the add-in says when.
+    pub at: Option<u64>,
+}
+
+impl Ended {
+    /// Not stopped by a person or a problem, though some items may have failed.
+    pub fn is_whole(&self) -> bool {
+        self.outcome == Outcome::Done || self.reason.as_deref() == Some(FAILURES)
+    }
+}
+
+/// One job of Lifeboat, whatever became of it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum JobState {
+    /// Fusion has not started it.
+    Waiting,
+    Running,
+    /// Fusion was closed or crashed while it ran.
+    Lost,
+    Ended(Ended),
+    /// Withdrawn before Fusion took it.
+    Gone,
+}
+
+/// The newest export of everything that has ended.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Finished {
+    pub id: String,
+    pub output_dir: PathBuf,
+    pub ended: Ended,
+}
+
 struct Ours {
     id: String,
+    output_dir: PathBuf,
+    /// Not only some of the designs.
+    everything: bool,
     /// None until the add-in takes the job. An unreadable status counts as not yet written.
     status: Option<Value>,
 }
@@ -66,7 +129,50 @@ impl Ours {
     }
 
     fn is_final(&self) -> bool {
-        matches!(self.state(), "done" | "failed" | "canceled" | "cancelled")
+        self.status.as_ref().is_some_and(is_final)
+    }
+
+    fn finished(&self) -> &str {
+        self.status
+            .as_ref()
+            .and_then(|s| s["finished"].as_str())
+            .unwrap_or_default()
+    }
+}
+
+fn is_final(status: &Value) -> bool {
+    matches!(
+        status["state"].as_str(),
+        Some("done" | "failed" | "canceled" | "cancelled")
+    )
+}
+
+/// What a final status says.
+fn ended(status: &Value) -> Ended {
+    let (outcome, reason) = match status["state"].as_str() {
+        Some("done") if status["counts"]["failed"].as_u64().unwrap_or(0) > 0 => {
+            (Outcome::Failed, Some(FAILURES.to_owned()))
+        }
+        Some("done") => (Outcome::Done, None),
+        Some("failed") => {
+            // Only a code is kept, never a text that could hold a name.
+            let code = status["reason"].as_str().filter(|code| {
+                (1..=40).contains(&code.len())
+                    && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            });
+            (Outcome::Failed, Some(code.unwrap_or("error").to_owned()))
+        }
+        _ => (Outcome::Stopped, None),
+    };
+    let at = status["finished"]
+        .as_str()
+        .and_then(parse_utc)
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map(|since| since.as_secs());
+    Ended {
+        outcome,
+        reason,
+        at,
     }
 }
 
@@ -83,11 +189,19 @@ fn ours(home: &Path) -> Vec<Ours> {
                 return None;
             }
             let id = name.strip_suffix(".json")?.to_owned();
-            if !is_ours(&jobs::read_job(&entry.path()).ok()?) {
+            let job = jobs::read_job(&entry.path()).ok()?;
+            if !is_ours(&job) {
                 return None;
             }
             let status = jobs::read_job(&dir.join(format!("{id}.status.json"))).ok();
-            Some(Ours { id, status })
+            Some(Ours {
+                id,
+                output_dir: PathBuf::from(job["output_dir"].as_str().unwrap_or_default()),
+                everything: ["designs", "hubs", "projects", "folders"]
+                    .iter()
+                    .all(|part| job[*part].is_null()),
+                status,
+            })
         })
         .collect()
 }
@@ -98,11 +212,26 @@ pub fn current(home: &Path) -> Option<Current> {
     current_at(home, SystemTime::now(), &process_alive)
 }
 
-pub fn current_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Option<Current> {
-    let in_job = matches!(
+/// The add-in says that it runs a job.
+fn in_job(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> bool {
+    matches!(
         agent_at(home, now, alive),
         Agent::Running { busy: Some(busy), .. } if busy == "job"
-    );
+    )
+}
+
+fn is_fresh(status: &Value, now: SystemTime) -> bool {
+    status["updated"]
+        .as_str()
+        .and_then(parse_utc)
+        .is_some_and(|updated| {
+            let age = now.duration_since(updated).unwrap_or_default();
+            age < Duration::from_secs(60)
+        })
+}
+
+pub fn current_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> Option<Current> {
+    let in_job = in_job(home, now, alive);
     let job = ours(home).into_iter().find(|job| {
         if job.is_final() {
             return false;
@@ -110,14 +239,7 @@ pub fn current_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> 
         let Some(status) = &job.status else {
             return true;
         };
-        let fresh = status["updated"]
-            .as_str()
-            .and_then(parse_utc)
-            .is_some_and(|updated| {
-                let age = now.duration_since(updated).unwrap_or_default();
-                age < Duration::from_secs(60)
-            });
-        fresh || in_job
+        is_fresh(status, now) || in_job
     })?;
     Some(Current {
         waiting: job.state() == "queued",
@@ -125,15 +247,79 @@ pub fn current_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> 
     })
 }
 
-/// Whether the running add-in's agent file says it takes export jobs that can be canceled.
-fn takes_jobs(home: &Path) -> bool {
+/// What became of one job. `id` is one that [`start`] gave.
+pub fn job_at(home: &Path, id: &str, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> JobState {
+    let dir = jobs_dir(home);
+    let file = dir.join(format!("{id}.status.json"));
+    if !file.exists() {
+        return if dir.join(format!("{id}.json")).exists() {
+            JobState::Waiting
+        } else {
+            JobState::Gone
+        };
+    }
+    let status = jobs::read_job(&file).unwrap_or_default();
+    if is_final(&status) {
+        return JobState::Ended(ended(&status));
+    }
+    if status["state"] == "queued" {
+        return JobState::Waiting;
+    }
+    // The add-in names the job it runs: it may be another program's.
+    let runs = in_job(home, now, alive)
+        && agent_file(home)
+            .is_none_or(|agent| agent["job"].as_str().is_none_or(|running| running == id));
+    if runs || is_fresh(&status, now) {
+        JobState::Running
+    } else {
+        JobState::Lost
+    }
+}
+
+/// The export of everything into this folder that Fusion runs for Lifeboat now.
+pub fn running_into(
+    home: &Path,
+    folder: &Path,
+    now: SystemTime,
+    alive: &dyn Fn(u32) -> bool,
+) -> Option<String> {
+    ours(home)
+        .into_iter()
+        .find(|job| {
+            job.everything
+                && job.output_dir == folder
+                && job.state() == "running"
+                && job_at(home, &job.id, now, alive) == JobState::Running
+        })
+        .map(|job| job.id)
+}
+
+/// The newest export of everything that ended.
+pub fn last_finished(home: &Path) -> Option<Finished> {
+    let job = ours(home)
+        .into_iter()
+        .filter(|job| job.everything && job.is_final())
+        .max_by(|a, b| (a.finished(), &a.id).cmp(&(b.finished(), &b.id)))?;
+    let ended = ended(job.status.as_ref()?);
+    Some(Finished {
+        id: job.id,
+        output_dir: job.output_dir,
+        ended,
+    })
+}
+
+/// The add-in's agent file as it stands.
+fn agent_file(home: &Path) -> Option<Value> {
     let file = jobs::root(home)
         .join("agents")
         .join("fusion-bulk-export.json");
-    let Some(agent) = jobs::read_regular(&file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-    else {
+    let bytes = jobs::read_regular(&file).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Whether the running add-in's agent file says it takes export jobs that can be canceled.
+fn takes_jobs(home: &Path) -> bool {
+    let Some(agent) = agent_file(home) else {
         return false;
     };
     let has = |key: &str, wanted: Value| {
@@ -146,9 +332,35 @@ fn takes_jobs(home: &Path) -> bool {
         && has("features", json!("cancel"))
 }
 
-/// Write a job that exports everything into `output`. `installed` is the version of the add-in
-/// in Fusion's folder. An error is one sentence that says what to do.
-pub fn start(home: &Path, installed: Option<&str>, output: &Path) -> Result<(), String> {
+/// Whether [`start_at`] would write a job now. `installed` is the version of the add-in in
+/// Fusion's folder.
+pub fn readiness_at(
+    home: &Path,
+    installed: Option<&str>,
+    now: SystemTime,
+    alive: &dyn Fn(u32) -> bool,
+) -> Readiness {
+    if installed.is_some_and(|v| version::compare(v, FIRST_WITH_JOBS).is_lt()) {
+        return Readiness::TooOld;
+    }
+    match agent_at(home, now, alive) {
+        Agent::NotRunning => return Readiness::Off,
+        Agent::Running { busy: Some(_), .. } => return Readiness::Busy,
+        Agent::Running { version: None, .. } => return Readiness::Unclear,
+        Agent::Running { .. } => {}
+    }
+    if !takes_jobs(home) {
+        Readiness::TooOld
+    } else if current_at(home, now, alive).is_some() {
+        Readiness::Ours
+    } else {
+        Readiness::Ready
+    }
+}
+
+/// Write a job that exports everything into `output`, and give its id. `installed` is the version
+/// of the add-in in Fusion's folder. An error is one sentence that says what to do.
+pub fn start(home: &Path, installed: Option<&str>, output: &Path) -> Result<String, String> {
     start_at(home, installed, output, SystemTime::now(), &process_alive)
 }
 
@@ -158,24 +370,17 @@ pub fn start_at(
     output: &Path,
     now: SystemTime,
     alive: &dyn Fn(u32) -> bool,
-) -> Result<(), String> {
+) -> Result<String, String> {
     if !output.is_absolute() {
         return Err(NO_FOLDER.into());
     }
-    if installed.is_some_and(|v| version::compare(v, FIRST_WITH_JOBS).is_lt()) {
-        return Err(TOO_OLD.into());
-    }
-    match agent_at(home, now, alive) {
-        Agent::NotRunning => return Err(NOT_ON.into()),
-        Agent::Running { busy: Some(_), .. } => return Err(BUSY.into()),
-        Agent::Running { version: None, .. } => return Err(WAKING.into()),
-        Agent::Running { .. } => {}
-    }
-    if !takes_jobs(home) {
-        return Err(TOO_OLD.into());
-    }
-    if current_at(home, now, alive).is_some() {
-        return Err(ALREADY.into());
+    match readiness_at(home, installed, now, alive) {
+        Readiness::Ready => {}
+        Readiness::Off => return Err(NOT_ON.into()),
+        Readiness::Busy => return Err(BUSY.into()),
+        Readiness::Ours => return Err(ALREADY.into()),
+        Readiness::Unclear => return Err(WAKING.into()),
+        Readiness::TooOld => return Err(TOO_OLD.into()),
     }
     let dir = jobs_dir(home);
     fs::create_dir_all(&dir).map_err(|_| NOT_WRITTEN.to_string())?;
@@ -193,7 +398,9 @@ pub fn start_at(
         "action": "export",
         "output_dir": output,
     });
-    jobs::write_atomic(&dir.join(format!("{id}.json")), &job).map_err(|_| NOT_WRITTEN.to_string())
+    jobs::write_atomic(&dir.join(format!("{id}.json")), &job)
+        .map_err(|_| NOT_WRITTEN.to_string())?;
+    Ok(id)
 }
 
 /// The protocol leaves it to the requester to delete its ended jobs. The newest one is kept:
@@ -202,10 +409,7 @@ fn remove_old(home: &Path) {
     let mut ended: Vec<(String, String)> = ours(home)
         .into_iter()
         .filter(Ours::is_final)
-        .map(|job| {
-            let finished = job.status.as_ref().and_then(|s| s["finished"].as_str());
-            (finished.unwrap_or_default().to_owned(), job.id)
-        })
+        .map(|job| (job.finished().to_owned(), job.id))
         .collect();
     ended.sort();
     ended.pop();
@@ -214,6 +418,16 @@ fn remove_old(home: &Path) {
         for end in ["json", "status.json", "cancel"] {
             let _ = fs::remove_file(dir.join(format!("{id}.{end}")));
         }
+    }
+}
+
+/// Take back one job that Fusion has not started, so that it never runs later by surprise.
+pub fn withdraw(home: &Path, id: &str) {
+    let dir = jobs_dir(home);
+    // The cancel file first: it also stops a job Fusion takes this very moment.
+    let _ = fs::write(dir.join(format!("{id}.cancel")), b"");
+    if !dir.join(format!("{id}.status.json")).exists() {
+        let _ = fs::remove_file(dir.join(format!("{id}.json")));
     }
 }
 
