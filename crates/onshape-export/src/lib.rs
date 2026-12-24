@@ -2841,7 +2841,9 @@ fn export_source(
         let page = page.borrow();
         page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
-    disk::finish(free_space);
+    if disk::finish(free_space) {
+        log.borrow_mut().reopen();
+    }
     if disk::unwritten() {
         events(Event::Step {
             text: disk::UNWRITTEN.into(),
