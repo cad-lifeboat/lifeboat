@@ -183,7 +183,7 @@ only what is new or changed.
 date** too: every day, every week, or every month, into the same folder. It has its own dates, its own result, and its
 own **Back up now**. The Onshape and the Fusion backup don't wait for each other.
 
-- You cannot use Fusion while it exports. So when a backup is due, you get a notification and see a message in the window
+- You cannot use Fusion while it exports. So when a backup is due, you get a notification. A message in the window comes
   first, with **Start now**, **In an hour**, and **Skip this time**.
 - Without an answer, the backup waits for **Start now**. If **Start by itself** is checked, it starts
   10 minutes after the message. When the app or the computer was off or asleep in between, the 10 minutes
