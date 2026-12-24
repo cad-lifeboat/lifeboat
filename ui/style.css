@@ -241,8 +241,8 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 :is(#o-view, #f-view) .r-now.is-sign_in h3 { font-size: 36px; }
 .is-sign_in .r-say p { font-size: 18px; }
 .is-sign_in .r-buttons button.calm { min-height: 54px; padding: 12px 24px; font-size: 19px; background: var(--warn-bg); color: var(--warn); border-color: var(--warn-bg); }
-/* The blue of the other rings is nearly as bright as this band. */
-.r-now.is-sign_in :focus-visible { outline: 3px solid var(--warn-bg); outline-offset: 3px; }
+/* The blue of the other rings is nearly as bright as this band. The headline shows no ring here either. */
+.r-now.is-sign_in :focus-visible:not(h3) { outline: 3px solid var(--warn-bg); outline-offset: 3px; }
 .r-plan-dates { margin: 0 0 8px; font-size: 15px; }
 .r-still { margin: 0 0 6px; font-size: 14px; font-weight: 550; }
 .r-live { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }

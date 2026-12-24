@@ -68,9 +68,9 @@ function dayWords(view, now = Date.now()) {
     // Both have a number of their own a day, and the slower one decides. 100 histories were measured.
     // `a_day` is what the app really asks for: it stops before Onshape’s own number.
     const features = limits.find(l => l.kind === 'features');
-    const histories = features?.learned_seconds ? '' : ' and about ' + (features?.a_day || 100) + ' histories';
+    const histories = features?.learned_seconds && !features.per_day ? '' : ' and about ' + (features?.a_day || 100) + ' histories';
     const slower = view.shapes.eta && view.shapes.eta.high_hours >= view.eta.high_hours ? 'shapes' : 'histories';
-    return ' CAD Lifeboat saves about ' + (step.a_day || 90) + ' shapes' + histories + ' a day, because Onshape gives out only so many. The ' + slower + ' take longest, so this will take about ' + plural(Math.ceil(view.eta.high_hours / 24), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.';
+    return ' CAD Lifeboat saves about ' + (step.a_day || 90) + ' shapes' + histories + ' a day, because Onshape gives out only so many. The ' + slower + ' take longest, so this will take about ' + plural(Math.max(1, Math.ceil((ends - now) / 86400000)), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.';
   }
   const known = limits.filter(l => l.per_day && !(l.kind === 'assembly' && limits.some(s => s.kind === 'step' && s.per_day))).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
   const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day, and CAD Lifeboat stops at nine tenths of that.' : '';
