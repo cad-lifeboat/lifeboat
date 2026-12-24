@@ -49,27 +49,43 @@ pub(crate) fn carry_over(
         changed |= if resume::saved_host(state, host, document, eid, seen.mid) {
             learn(state, layout, seen, tab, now)
         } else {
-            carry(state, seen, eid, &now)
+            carry(state, seen.link, seen.workspace, eid, seen.mid, &now)
         };
     }
     changed
 }
 
-/// The workspace that files of this listing are named after.
-fn named_after<'a>(seen: &'a document_info::Seen<'_>) -> Option<&'a str> {
-    seen.workspace
-        .map(|_| seen.link.workspace_or_version_id.as_str())
+/// Looks once more right before a tab is asked for. The same content can have been saved for another
+/// workspace after this one was listed: Feature Studios come after all lists.
+pub(crate) fn saved_meanwhile(
+    state: &mut resume::State,
+    link: &Link,
+    workspace: Option<&str>,
+    tab: &Value,
+    mid: &str,
+) -> bool {
+    let (Some(now), Some(eid)) = (saved_tab(tab, mid), tab["id"].as_str()) else {
+        return false;
+    };
+    !resume::saved_host(state, &link.host, &link.document_id, eid, mid)
+        && carry(state, link, workspace, eid, mid, &now)
+}
+
+/// The id of the workspace that files are named after: none for the default one.
+fn named_after<'a>(link: &'a Link, workspace: Option<&str>) -> Option<&'a str> {
+    workspace.map(|_| link.workspace_or_version_id.as_str())
 }
 
 /// Gives the saved file of an unchanged tab a record at this revision of the document.
 fn carry(
     state: &mut resume::State,
-    seen: &document_info::Seen<'_>,
+    link: &Link,
+    workspace: Option<&str>,
     eid: &str,
+    mid: &str,
     now: &SavedTab,
 ) -> bool {
-    let own = named_after(seen);
-    let link = seen.link;
+    let own = named_after(link, workspace);
     let same = state.of_tab(&link.host, &link.document_id, eid, &now.revision);
     // A file named after another workspace would mislead. One with a plain name is right for all,
     // but that of the workspace itself comes first.
@@ -82,7 +98,7 @@ fn carry(
     let Some((mut record, size)) = found else {
         return false;
     };
-    record.microversion = seen.mid.to_owned();
+    record.microversion = mid.to_owned();
     state.push_written(record, size);
     true
 }
@@ -120,7 +136,7 @@ fn is_called(
 ) -> bool {
     let workspace = match record.workspace.as_deref() {
         None => None,
-        named if named == named_after(seen) => seen.workspace,
+        named if named == named_after(seen.link, seen.workspace) => seen.workspace,
         // Of a workspace whose name is not known here.
         Some(_) => return false,
     };
