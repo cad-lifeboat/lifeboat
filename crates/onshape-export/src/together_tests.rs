@@ -301,7 +301,7 @@ fn everything_goes_into_the_folder_of_its_document_and_is_checked_and_listed() {
 }
 
 #[test]
-fn the_current_state_comes_first_then_the_extras_and_then_the_histories() {
+fn the_current_state_comes_first_then_the_histories_and_then_the_extras() {
     let dir = tmp_dir("together-order");
     let mut account = Everything::default();
     run_everything(&dir, &mut account);
@@ -313,20 +313,21 @@ fn the_current_state_comes_first_then_the_extras_and_then_the_histories() {
                 || path.ends_with(" pdf")
                 || path.starts_with("/blobelements/"))
     };
-    let extra = |path: &String| {
-        (path.starts_with("/assemblies/") && !path.ends_with("/translations"))
-            || path.ends_with(" dwg")
-            || path.ends_with(" dxf")
-            || path.contains("/v/")
+    let extra =
+        |path: &String| path.ends_with(" dwg") || path.ends_with(" dxf") || path.contains("/v/");
+    let list = |path: &String| {
+        current(path) && path.starts_with("/assemblies/") && !path.ends_with("/translations")
     };
     let history = |path: &String| path.ends_with("/features");
     let asked = &account.asked;
     let last_first = asked.iter().rposition(shape_drawing_or_file).unwrap();
     let first_extra = asked.iter().position(extra).unwrap();
-    let last_extra = asked.iter().rposition(extra).unwrap();
+    let last_list = asked.iter().rposition(list).unwrap();
+    let last_history = asked.iter().rposition(history).unwrap();
     let first_history = asked.iter().position(history).unwrap();
-    assert!(last_first < first_extra, "{asked:?}");
-    assert!(last_extra < first_history, "{asked:?}");
+    assert!(last_first < first_history, "{asked:?}");
+    assert!(last_list < first_history, "{asked:?}");
+    assert!(last_history < first_extra, "{asked:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

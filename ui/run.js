@@ -54,10 +54,21 @@ const LIMITS = {
   other: ['Everything else', n => 'read about ' + n + ' other things'],
 };
 const limitOf = kind => LIMITS[kind] || LIMITS.other;
+const limitName = kind => limitOf(kind)[0].replace(/^(?!STEP)./, c => c.toLowerCase());
+
+// How many files Onshape gives out in a day, and when everything is there, for an export of days.
+function dayWords(view, now = Date.now()) {
+  const known = (view.limits || []).filter(l => l.per_day).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
+  const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day.' : '';
+  const ends = view.eta && view.eta.high_hours > 36 ? new Date(now + view.eta.high_hours * 3600000) : null;
+  return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
+}
 
 // Which limit a wait is for, and only what was measured about it.
 function limitWords(view) {
   const limit = (view.limits || []).find(l => l.waiting);
+  // The number that Onshape tells for some kinds is that of a minute.
+  if (limit?.used_up) return limit.per_day ? dayWords(view).trim() : 'Onshape allows only so many ' + limitName(limit.kind) + ' a day, and today’s are used up.';
   if (!limit || !limit.highest) return view.wait.per_round ? 'Onshape allows about ' + view.wait.per_round + ' tabs at a time, then it needs a break.' : 'Onshape needs a break before it gives out more.';
   const hours = limit.learned_seconds / 3600;
   const longest = !limit.learned_seconds ? '' : hours > 1.5 ? ' of up to ' + plural(Math.ceil(hours), 'hour') : ' of up to ' + plural(Math.max(5, Math.ceil(hours * 12) * 5), 'minute');
@@ -89,7 +100,7 @@ function renderLimits(limits, view, now = Date.now()) {
     if (back) row.append(runNode('span', 'back', back));
     return row;
   }));
-  const rest = known.filter(l => !used.includes(l)).map(l => limitOf(l.kind)[0].replace(/^(?!STEP)./, c => c.toLowerCase()));
+  const rest = known.filter(l => !used.includes(l)).map(l => limitName(l.kind));
   $('r-limits-rest').hidden = !rest.length;
   setText('r-limits-rest', 'Nothing used yet: ' + (rest.length > 2 ? rest.slice(0, -1).join(', ') + ', and ' + rest[rest.length - 1] : rest.join(' and ')));
 }
@@ -115,7 +126,7 @@ function runWords(view) {
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
       if (view.wait.kind === 'list') return ['Waiting for your list of documents', 'Onshape did not send the list of your documents. CAD Lifeboat tries again and goes on by itself.'];
       if (view.wait.kind === 'refused') return ['Waiting before the next try', 'Onshape refuses one tab after another the same way. CAD Lifeboat tries again in an hour, and goes on by itself.'];
-      return ['Waiting for Onshape', limitWords(view) + safe + ' The export goes on by itself.'];
+      return ['Waiting for Onshape', limitWords(view) + (view.limits?.some(l => l.waiting && l.used_up && l.per_day) ? '' : dayWords(view)) + safe + ' The export goes on by itself.'];
     case 'stopped':
       return ['Stopped: ' + (view.saved + view.skipped) + ' of ' + plural(total, 'document') + ' saved', (view.message || 'Everything saved so far is in the folder.') + (view.shapes ? ' Shapes: ' + view.shapes.saved + ' of ' + total + ' saved.' : '') + ' Choose Resume to go on where it stopped.'];
     case 'finished':
@@ -129,8 +140,10 @@ function runWords(view) {
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       if (view.shapes) {
         const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape may ask you to sign in again about once a day.';
-        if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + ' CAD Lifeboat goes on by itself.'];
-        return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow];
+        if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + dayWords(view) + ' CAD Lifeboat goes on by itself.'];
+        const steps = view.limits?.find(l => l.kind === 'step' && l.used_up && l.back_at > Date.now());
+        if (steps) return ['Saving the histories meanwhile', 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(steps.back_at) + ', and until then CAD Lifeboat saves the histories and the rest.' + dayWords(view)];
+        return ['Saving the shapes first', 'Shapes, drawings, and files come first, so they are safe soon. The histories follow: ' + slow + dayWords(view)];
       }
       return ['Saving your documents', 'CAD Lifeboat goes on by itself, also when Onshape needs a break.'];
   }

@@ -132,7 +132,7 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn versions_come_before_the_histories_and_never_into_the_progress_file() {
+fn versions_come_after_the_histories_and_never_into_the_progress_file() {
     let dir = tmp_dir("versions");
     let mut plain = account();
     run(&dir.join("plain"), &mut plain, NamedVersions::None);
@@ -150,10 +150,10 @@ fn versions_come_before_the_histories_and_never_into_the_progress_file() {
     assert!(account.asked[..versions]
         .iter()
         .any(|p| p.contains("/blobelements/")));
-    assert!(versions < history, "{:?}", account.asked);
+    assert!(history < versions, "{:?}", account.asked);
     let current_step = format!("/w/{}/e/gear/export/step", id(2));
     assert!(at(&current_step).unwrap() < versions);
-    assert!(at("/v/v1/").unwrap() < history);
+    assert!(at("/v/v1/").unwrap() > history);
     assert!(!account
         .asked
         .iter()

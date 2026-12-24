@@ -8,6 +8,9 @@ use std::{collections::HashMap, time::Duration};
 const ENOUGH: usize = 25;
 /// Shapes to save before their time left is worked out.
 const SHAPES_ENOUGH: usize = 10;
+/// STEP files in a day, while the account's own number is not known: measured on one account. One
+/// that gave out more than this without a refusal has no such limit.
+const STEPS_A_DAY: f64 = 90.0;
 /// Hours a break takes at least, as long as none was measured. The shortest one seen in a real
 /// account was a little under five hours.
 const BREAK_AT_LEAST: f64 = 5.0;
@@ -166,6 +169,12 @@ pub struct Limit {
     /// When it should be back, in milliseconds since 1970. Only from lengths that were measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub back_at: Option<u64>,
+    /// Nothing of this kind is asked for before `back_at`: Onshape's number for a day is used up.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub used_up: bool,
+    /// About how many Onshape gives out in a day, once a day has shown it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub per_day: Option<u64>,
     /// How long it takes to come back, once two waits agree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub learned_seconds: Option<u64>,
@@ -673,6 +682,13 @@ impl<'a> Report<'a> {
         }
         if self.view.eta.is_none() {
             self.view.eta = self.rough();
+            // Both go on side by side: the slower one decides.
+            let shapes = self.view.shapes.as_ref().and_then(|shapes| shapes.eta);
+            if let Some(shapes) = shapes.filter(|shapes| shapes.mostly_waiting) {
+                let all = self.view.eta.get_or_insert(shapes);
+                all.low_hours = all.low_hours.max(shapes.low_hours);
+                all.high_hours = all.high_hours.max(shapes.high_hours);
+            }
             self.view.eta_after_break &= self.view.eta.is_none();
         }
     }
@@ -764,6 +780,36 @@ impl<'a> Report<'a> {
                 rough: false,
             });
         }
+        if let Some(time) = self.steps_by_day(left) {
+            if let Some(shapes) = self.view.shapes.as_mut().filter(|shapes| !shapes.done) {
+                shapes.eta = Some(time);
+            }
+        }
+    }
+
+    /// The time for `left` STEP files, of which Onshape gives out only so many in a day. None when
+    /// they fit into this day.
+    fn steps_by_day(&self, left: f64) -> Option<TimeLeft> {
+        let limit = self.view.limits.iter().find(|limit| limit.kind == "step");
+        let known = limit.and_then(|limit| limit.per_day).filter(|all| *all > 0);
+        let used_up = limit.is_some_and(|limit| limit.used_up);
+        if known.is_none() && !used_up && self.worked_shapes as f64 > STEPS_A_DAY {
+            return None;
+        }
+        // The export itself stops at nine tenths of a number it knows.
+        let each = known.map_or(STEPS_A_DAY, |all| all as f64 * 0.9);
+        let days = (left / each).ceil();
+        let begins = match limit.filter(|l| l.used_up).and_then(|l| l.back_at) {
+            Some(at) => at.saturating_sub(self.at()) as f64 / 3_600_000.0,
+            None if days > 1.0 => 0.0,
+            None => return None,
+        };
+        (left > 0.0).then_some(TimeLeft {
+            low_hours: begins + (days - 1.0) * 24.0,
+            high_hours: begins + days * 24.0,
+            mostly_waiting: true,
+            rough: known.is_none(),
+        })
     }
 
     /// The time for the histories from Onshape's limit, while the length of its breaks is not
@@ -1188,6 +1234,43 @@ mod tests {
     }
 
     #[test]
+    fn step_files_that_need_days_say_so() {
+        let mut r = Report::default();
+        r.shapes_first();
+        let place = r.document("a", Some("Gear"));
+        for part in 0..200 {
+            r.tab_found(place, tab(&part.to_string()));
+        }
+        r.looked(place);
+        let mut step = Limit {
+            kind: "step",
+            left: 0,
+            highest: 10,
+            waiting: true,
+            low_since: Some(0),
+            back_at: Some(6 * 3_600_000),
+            used_up: true,
+            per_day: None,
+            learned_seconds: None,
+            last_wait: None,
+        };
+        let hours = |r: &mut Report, limit: &Limit| {
+            r.limits(vec![limit.clone()]);
+            r.wait("onshape", None, HOUR);
+            r.wait("", None, HOUR);
+            let eta = r.view.shapes.as_ref().unwrap().eta.unwrap();
+            // Everything takes at least as long as the shapes.
+            assert!(r.view.eta.unwrap().high_hours >= eta.high_hours);
+            (eta.low_hours, eta.high_hours, eta.rough)
+        };
+        // It begins in 6 hours. 200 shapes at 90 a day: 3 days.
+        assert_eq!(hours(&mut r, &step), (54.0, 78.0, true));
+        // The account's own number, of which nine tenths are used: 5 days.
+        step.per_day = Some(50);
+        assert_eq!(hours(&mut r, &step), (102.0, 126.0, false));
+    }
+
+    #[test]
     fn a_first_break_gives_a_rough_time_and_its_real_start() {
         let mut r = Report::default();
         for n in 0..10 {
@@ -1204,6 +1287,8 @@ mod tests {
             waiting,
             low_since: waiting.then_some(0),
             back_at: None,
+            used_up: false,
+            per_day: None,
             learned_seconds,
             last_wait,
         };

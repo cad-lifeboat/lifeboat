@@ -7,13 +7,17 @@
 //! kind waits, puts only that aside: its items stay in their queues, which [`Aside`] closes until
 //! the wait is over. The waits themselves are the fetcher's, and as long as for everything else.
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 macro_rules! kinds {
     ($($kind:ident => $name:literal, $message:literal,)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Kind {
             $($kind,)+
+            /// The shapes of Part Studios, in an export that saves them first.
+            Shapes,
+            Assemblies,
+            Drawings,
         }
 
         impl Kind {
@@ -24,6 +28,9 @@ macro_rules! kinds {
             pub(crate) const fn name(self) -> &'static str {
                 match self {
                     $(Self::$kind => $name,)+
+                    Self::Shapes => "the STEP files of Part Studios",
+                    Self::Assemblies => "the STEP files of assemblies",
+                    Self::Drawings => "the drawings",
                 }
             }
 
@@ -31,6 +38,8 @@ macro_rules! kinds {
             pub(crate) const fn message(self) -> &'static str {
                 match self {
                     $(Self::$kind => $message,)+
+                    // These are the export itself: a limit ends the run, or it is waited for.
+                    Self::Shapes | Self::Assemblies | Self::Drawings => "Onshape's request limit is reached. A later run goes on.",
                 }
             }
         }
@@ -51,6 +60,37 @@ kinds! {
     VersionDrawings => "the drawings of named versions", "Onshape's request limit is reached, so the remaining drawings of named versions are left for a later run. The current state is saved.",
     VersionFiles => "the files of named versions", "Onshape's request limit is reached, so the remaining uploaded files of named versions are left for a later run. The current state is saved.",
     Versions => "the named versions", "Onshape's request limit is reached, so the remaining named versions are left for a later run. The current state is saved.",
+}
+
+/// What a tab of the first round waits for by itself. None: nothing that Onshape limits as strictly.
+pub(crate) fn main_lane(tab: &Value) -> Option<Kind> {
+    match tab["elementType"].as_str() {
+        Some("PARTSTUDIO") => Some(Kind::Shapes),
+        Some("ASSEMBLY") => Some(Kind::Assemblies),
+        _ if drawing::is_drawing(tab) => Some(Kind::Drawings),
+        _ => None,
+    }
+}
+
+/// With more than this many left, they take days: every document then gets its first one before any
+/// gets its second.
+pub(crate) const MANY: usize = 90;
+
+/// About how many tabs a document has, while it was not looked at yet.
+pub(crate) const EACH: usize = 6;
+
+/// The place of the next item that `open` lets through. `begun`: the documents that have one.
+pub(crate) fn next_place(
+    queue: &VecDeque<Item>,
+    begun: &HashSet<String>,
+    open: impl Fn(&Item) -> bool,
+) -> Option<usize> {
+    let without = |item: &Item| !begun.contains(&item.document.link.document_id);
+    let mut first = None;
+    if queue.len() > MANY {
+        first = queue.iter().position(|item| without(item) && open(item));
+    }
+    first.or_else(|| queue.iter().position(open))
 }
 
 /// The message to end `kind` with, when this error is a request limit.
@@ -83,6 +123,25 @@ impl Aside {
         !self.0.iter().any(|w| w.lane == lane && w.until > now)
     }
 
+    /// The first tab of the first round whose kind is not waiting, or that asks for nothing because
+    /// it is `saved`. `one_each`: no second shape of a document yet.
+    pub(crate) fn main(
+        &self,
+        queue: &mut VecDeque<Item>,
+        now: SystemTime,
+        begun: &HashSet<String>,
+        one_each: bool,
+        saved: impl Fn(&Item) -> bool,
+    ) -> Option<Item> {
+        let second = |item: &Item| begun.contains(&item.document.link.document_id);
+        let at = next_place(queue, begun, |item| match main_lane(&item.tab) {
+            None => true,
+            Some(Kind::Shapes) if one_each && second(item) => saved(item),
+            Some(kind) => self.open(Some(kind), now) || saved(item),
+        })?;
+        queue.remove(at)
+    }
+
     /// The first studio whose kind is not waiting.
     pub(crate) fn studio(&self, queue: &mut VecDeque<Item>, now: SystemTime) -> Option<Item> {
         let at = queue
@@ -92,8 +151,8 @@ impl Aside {
     }
 
     /// Before one thing of `lane` is asked for. The histories are only put aside while something
-    /// else waits, and only when that is over sooner.
-    pub(crate) fn begin(&mut self, f: &mut Fetcher<'_>, lane: Option<Kind>) {
+    /// else is `left`, or waits and is over sooner.
+    pub(crate) fn begin(&mut self, f: &mut Fetcher<'_>, lane: Option<Kind>, left: bool) {
         let before = self.0.iter().position(|w| w.lane == lane);
         f.waited_before = before.is_some_and(|at| self.0.remove(at).after_limit);
         // What was prepared before a wait may be gone after it.
@@ -101,6 +160,7 @@ impl Aside {
         f.others_from = match lane {
             _ if !f.wait_for_allowance => None,
             Some(_) => Some(f.time()),
+            None if left => Some(f.time()),
             None => {
                 let now = f.time();
                 let ends = self.0.iter().map(|w| w.until);
@@ -149,5 +209,56 @@ impl Aside {
             self.0.retain(|w| w.until > now);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(tabs: &[(&str, &str)]) -> VecDeque<Item> {
+        let item = |&(document, tab): &(&str, &str)| Item {
+            document: Document {
+                link: Link {
+                    host: "cad.onshape.com".into(),
+                    document_id: document.into(),
+                    kind: "w".into(),
+                    workspace_or_version_id: "w".into(),
+                    element_id: None,
+                },
+                mid: "m".into(),
+                name: document.into(),
+                workspace: None,
+            },
+            tab: json!({"id": tab, "elementType": "PARTSTUDIO"}),
+        };
+        tabs.iter().map(item).collect()
+    }
+
+    #[test]
+    fn when_they_take_days_every_document_gets_one_first() {
+        let begun = HashSet::from(["a".to_owned()]);
+        let mut tabs = vec![("a", "2"), ("a", "3"), ("b", "1"), ("c", "1")];
+        // Few are left: one document after another.
+        assert_eq!(next_place(&queue(&tabs), &begun, |_| true), Some(0));
+        tabs.resize(MANY + 1, ("a", "4"));
+        let many = queue(&tabs);
+        assert_eq!(next_place(&many, &begun, |_| true), Some(2));
+        let open = |item: &Item| item.document.link.document_id != "b";
+        assert_eq!(next_place(&many, &begun, open), Some(3));
+        let all = ["a", "b", "c"].map(str::to_owned).into();
+        assert_eq!(next_place(&many, &all, |_| true), Some(0));
+        assert_eq!(next_place(&many, &begun, |_| false), None);
+        // While many documents are still to be looked at, no second shape is taken, however few
+        // tabs are known.
+        let (aside, now) = (Aside::default(), UNIX_EPOCH);
+        let mut few = queue(&[("a", "2"), ("a", "3"), ("b", "1")]);
+        let mut next = |one_each| {
+            let item = aside.main(&mut few, now, &begun, one_each, |_| false);
+            item.map(|item| item.document.link.document_id)
+        };
+        assert_eq!(next(true).as_deref(), Some("b"));
+        assert_eq!(next(true), None);
+        assert_eq!(next(false).as_deref(), Some("a"));
     }
 }

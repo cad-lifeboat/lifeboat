@@ -17,6 +17,12 @@ struct Account<'a> {
     used: u64,
     /// Until then, every STEP export is refused for the whole account, in its answer.
     no_steps_before: Duration,
+    /// So many STEP files in 24 hours from the first one. Then Onshape says when it goes on.
+    steps_a_day: Option<usize>,
+    /// When each STEP file was asked for, and whether it was refused.
+    steps: Vec<(Duration, bool)>,
+    /// The first document is changed once there is a history.
+    edited: bool,
     /// Histories that were given out.
     given: usize,
     /// The app is closed at this history.
@@ -33,6 +39,9 @@ impl<'a> Account<'a> {
             since: None,
             used: 0,
             no_steps_before: Duration::ZERO,
+            steps_a_day: None,
+            steps: Vec::new(),
+            edited: false,
             given: 0,
             closed_at: None,
             cancel: Arc::default(),
@@ -92,6 +101,27 @@ impl Transport for Account<'_> {
             }
             return self.history().unwrap();
         }
+        if let Some(most) = self.steps_a_day.filter(|_| path.ends_with("/export/step")) {
+            let now = self.clock.monotonic();
+            let given = self.steps.iter().filter(|(_, refused)| !refused);
+            // Each day begins with the first one after the last day.
+            let (mut begin, mut used) = (None, 0);
+            for &(at, _) in given {
+                if begin.is_none_or(|begin| at >= begin + 24 * HOUR) {
+                    (begin, used) = (Some(at), 0);
+                }
+                used += 1;
+            }
+            let end = begin
+                .map(|begin| begin + 24 * HOUR)
+                .filter(|end| now < *end);
+            let refused = end.filter(|_| used >= most);
+            self.steps.push((now, refused.is_some()));
+            if let Some(end) = refused {
+                let left = (end - now).as_secs();
+                return answer(429, String::new(), Some(left)).unwrap();
+            }
+        }
         let value = if path == "/users/sessioninfo" {
             json!({"id": "me", "name": "Test"})
         } else if path == "/documents" {
@@ -100,7 +130,8 @@ impl Transport for Account<'_> {
                 .collect();
             json!({"items": items, "next": null})
         } else if path.ends_with("/currentmicroversion") {
-            json!({"microversion": "mid"})
+            let changed = self.edited && self.given > 0 && path.contains(&id(0));
+            json!({"microversion": if changed { "changed" } else { "mid" }})
         } else if path.ends_with("/elements") {
             json!([
                 {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
@@ -200,7 +231,7 @@ fn assert_complete(dir: &Path) {
 }
 
 #[test]
-fn parasolid_follows_every_step_file_and_precedes_the_histories() {
+fn parasolid_uses_the_time_the_histories_have_to_wait() {
     let dir = tmp_dir("shapes-parasolid");
     let clock = TestClock::new();
     let mut account = Account::new(&clock);
@@ -220,7 +251,9 @@ fn parasolid_follows_every_step_file_and_precedes_the_histories() {
     parasolid.retain(|&at| account.asked[at].starts_with("/partstudios/"));
     assert_eq!(parasolid.len(), DOCUMENTS);
     assert!(steps.iter().max() < parasolid.iter().min());
-    assert!(parasolid.iter().max() < at("/features").iter().min());
+    let histories = at("/features");
+    assert!(histories.iter().min() < parasolid.iter().min());
+    assert!(parasolid.iter().max() < histories.iter().max());
     for n in 0..DOCUMENTS {
         assert!(dir.join(format!("out/Doc {n} - Gear.x_t")).is_file());
     }
@@ -290,13 +323,62 @@ fn a_limit_of_the_account_is_waited_for_in_the_first_round() {
     let run = run(&dir, &mut account, true);
     let s = &run.summary;
     assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
-    // Those refused while the limit lasted are tried again before the first history.
+    // Those refused while the limit lasted are tried again, and the histories do not wait for them.
     let history = account.asked.iter().position(|p| p.ends_with("/features"));
-    let before = &account.asked[..history.unwrap()];
-    let steps = before.iter().filter(|p| p.ends_with("/externaldata/step"));
-    assert_eq!(steps.count(), DOCUMENTS);
+    let step = |p: &String| p.ends_with("/externaldata/step");
+    assert!(history < account.asked.iter().rposition(step));
+    assert_eq!(account.count("/externaldata/step"), DOCUMENTS);
     assert!(account.count("/export/step") <= 2 * DOCUMENTS);
     assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn step_files_that_take_days_do_not_hold_up_the_histories() {
+    let dir = tmp_dir("shapes-daily");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.steps_a_day = Some(2);
+    let run = run(&dir, &mut account, true);
+    let s = &run.summary;
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    // Refused once. From then on the number is known, and the export stops by itself before it.
+    let refused = account.steps.iter().filter(|(_, refused)| *refused);
+    assert_eq!(refused.count(), 1, "{:?}", account.steps);
+    assert_eq!(account.steps.len(), DOCUMENTS + 1);
+    // The histories of the shapes that are there are saved while the others wait.
+    let history = account.asked.iter().position(|p| p.ends_with("/features"));
+    let step = |p: &String| p.ends_with("/export/step");
+    assert!(history < account.asked.iter().rposition(step));
+    assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_changed_document_waits_for_its_new_shape_without_the_other_histories() {
+    let dir = tmp_dir("shapes-changed");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    (account.steps_a_day, account.edited) = (Some(2), true);
+    let run = run(&dir, &mut account, true);
+    assert_eq!(run.summary.failed, 0);
+    let refused = account.steps.iter().filter(|(_, refused)| *refused);
+    assert_eq!(refused.count(), 1, "{:?}", account.steps);
+    // The files of the changed document can have a number: the name is taken by its first shape.
+    let text = std::fs::read_to_string(dir.join("out/state.json")).unwrap();
+    let records: Vec<Value> = serde_json::from_str(&text).unwrap();
+    for n in 0..DOCUMENTS {
+        let mid = if n == 0 { "changed" } else { "mid" };
+        for tab in ["gear", "none"] {
+            let saved = records.iter().any(|record| {
+                record["document"] == id(n)
+                    && record["element"] == tab
+                    && record["microversion"] == mid
+                    && Path::new(record["path"].as_str().unwrap()).is_file()
+            });
+            assert!(saved, "{n} {tab} {mid}: {text}");
+        }
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

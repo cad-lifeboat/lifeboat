@@ -382,6 +382,7 @@ impl Everything {
     /// Whether this is a request of `kind`: of the current state, but for the versions.
     fn asks_for(kind: Kind, path: &str, format: &str) -> bool {
         match kind {
+            Kind::Shapes | Kind::Assemblies | Kind::Drawings => unreachable!("not in Kind::ALL"),
             Kind::FeatureStudios => {
                 path.starts_with("/featurestudios/") && path.contains("/m/now/")
             }
@@ -646,13 +647,14 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
             let studio = p.starts_with("/featurestudios/") || p.ends_with("/variables");
             studio && (p.contains("/m/now/e/code") || p.contains("/m/now/e/vars/"))
         }),
-        at(&|p| p.ends_with(" DWG")),
-        at(&|p| p.ends_with(" parasolid")),
         at(&|p| p.starts_with("/assemblies/") && p.ends_with("/e/box")),
         at(&|p| p.starts_with("/metadata/") || p.ends_with("/bom")),
+        at(&|p| p.ends_with("/features")),
+        // What every design needs once is there: now the second formats, and the rest.
+        at(&|p| p.ends_with(" DWG")),
+        at(&|p| p.ends_with(" parasolid")),
         at(&|p| p.ends_with(" configured")),
         at(&|p| p.contains("/v/v1/")),
-        at(&|p| p.ends_with("/features")),
     ];
     for pair in order.windows(2) {
         assert!(pair[0].1 < pair[1].0, "{order:?} {asked:?}");
@@ -769,6 +771,7 @@ fn has(files: &[String], end: &str) -> bool {
 /// The files that a limit on `kind` keeps from an export that does not wait.
 fn lost_with(kind: Kind) -> &'static [&'static str] {
     match kind {
+        Kind::Shapes | Kind::Assemblies | Kind::Drawings => unreachable!("not in Kind::ALL"),
         Kind::FeatureStudios => &["Helpers.fs", "V1 - Helpers.fs"],
         Kind::VariableStudios => &["Sizes.variables.json", "V1 - Sizes.variables.json"],
         Kind::DrawingFormats => &["Sheet.dwg"],

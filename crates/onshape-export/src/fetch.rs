@@ -335,16 +335,26 @@ impl<'a> Fetcher<'a> {
         self.clock.now()
     }
     /// Whether a wait until then is handed back instead of sat out here. Never when Onshape also
-    /// refuses to say who is signed in: then the whole account waits.
+    /// refuses to say who is signed in: then the whole account waits. No answer, or nobody signed in,
+    /// is no such refusal: what comes next deals with that.
     fn put_aside(&mut self, until: SystemTime) -> Result<bool, String> {
         let Some(others) = self.others_from else {
             return Ok(false);
         };
-        if until <= others.max(self.clock.now() + SHORT) || !self.session_works()? {
+        if until <= others.max(self.clock.now() + SHORT) {
+            return Ok(false);
+        }
+        let limited = |r: &Response| {
+            r.status == 429 || r.remaining == Some(0) || r.status >= 400 && limit_message(&r.text)
+        };
+        if self.ask_session()?.is_ok_and(|r| limited(&r)) {
             return Ok(false);
         }
         self.aside_until = Some(until);
         Ok(true)
+    }
+    pub(crate) fn is_aside(&self) -> bool {
+        self.aside_until.is_some()
     }
     /// Until when the last thing was put aside, and whether for a translation's limit. Given once.
     pub(crate) fn take_aside(&mut self) -> Option<(SystemTime, bool)> {
@@ -1015,6 +1025,15 @@ impl<'a> Fetcher<'a> {
                 self.allowance_day = day.clone();
             }
             self.restore(&group);
+            if self.wait_for_allowance {
+                if let Some(until) = self.limits.rest(&group, self.clock.now()) {
+                    self.tell_limits();
+                    let waited = self.wait_allowance(until);
+                    waited.inspect_err(|_| self.keep_off(&group))?;
+                    self.refill(&group);
+                    continue;
+                }
+            }
             // Onshape counts each kind of request by itself. In a real export some numbers were
             // full again within a minute (10 STEP exports) and others only fell for 17 minutes
             // (100 feature lists). The answer does not say which, so below the reserve first pause
@@ -1093,6 +1112,7 @@ impl<'a> Fetcher<'a> {
                 count: self.requests,
             });
             self.asking(doing(path, self.now.doing), network.max(server) + 1);
+            let sent = self.clock.now();
             let result = if let Some(file) = output.as_deref_mut() {
                 let mut file = Watched {
                     file,
@@ -1167,8 +1187,10 @@ impl<'a> Fetcher<'a> {
                         .checked_add(delay)
                         .unwrap_or(self.clock.now());
                     self.limits.told(&group, self.clock.now(), delay);
+                    self.tell_limits();
                     if self.wait_for_allowance {
-                        let waited = self.wait_allowance(reset);
+                        let waited =
+                            self.wait_allowance(reset + Duration::from_secs(limits::MARGIN));
                         waited.inspect_err(|_| self.keep_off(&group))?;
                         continue;
                     }
@@ -1177,6 +1199,11 @@ impl<'a> Fetcher<'a> {
             }
             if (1..500).contains(&r.status) {
                 self.outage_since = None;
+            }
+            let refused =
+                r.status == 429 || (400..500).contains(&r.status) && limit_message(&r.text);
+            if (1..500).contains(&r.status) && !refused {
+                self.limits.given(&group, sent);
             }
             // Recorded here, checked before the next request to this endpoint group: the answer
             // just received is still used.
@@ -1646,6 +1673,8 @@ pub(crate) fn raw_retry_after(value: Option<&str>, now: SystemTime) -> Option<Du
         .map(Duration::from_secs)
         .or_else(|| http_date(s).map(|t| t.duration_since(now).unwrap_or_default()))
 }
+/// The kind of request: its path without ids. That of a version is the same kind as that of a
+/// workspace, so a limit on one is taken to be one on both.
 pub(crate) fn endpoint_group(path: &str) -> String {
     let mut previous = "";
     path.split('/')
@@ -1657,6 +1686,8 @@ pub(crate) fn endpoint_group(path: &str) -> String {
             previous = part;
             if id {
                 "*"
+            } else if part == "v" {
+                "w"
             } else {
                 part
             }

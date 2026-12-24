@@ -1,5 +1,5 @@
 //! Named versions: the STEP files, drawings, studios, and uploaded files of the versions a person
-//! named, saved after the current state of every document and before the histories. No histories of
+//! named, saved after the current state of every document. No histories of
 //! versions: those requests have the slowest limits.
 //!
 //! Version files are never in the progress file, so renames and the check at the end of an export
@@ -363,6 +363,10 @@ impl Saver {
 
     /// The first thing to do whose kind of request is not waiting: where it is, and the lane
     /// that a limit on it puts aside.
+    pub(crate) fn left(&self) -> bool {
+        !self.jobs.is_empty()
+    }
+
     pub(crate) fn next_open(&self, aside: &Aside, now: SystemTime) -> Option<(usize, Kind)> {
         self.jobs.iter().enumerate().find_map(|(at, job)| {
             let lane = match self.kind_of(job) {
@@ -862,7 +866,7 @@ fn shown_version(document: &str, version: &str) -> String {
 
 /// Runs one piece of work with the waits for Onshape's limits. The outer error ends the run; the
 /// inner one is this piece's own. Unlike the current state, a refused piece is not waited for:
-/// the histories come after the versions, and must not be held up by them.
+/// the histories must not be held up by the versions.
 fn attempt<T>(
     run: &mut Run<'_, '_, '_>,
     mut work: impl FnMut(&mut Run<'_, '_, '_>) -> Result<T, String>,

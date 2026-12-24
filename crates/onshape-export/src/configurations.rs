@@ -1,6 +1,6 @@
 //! The other configurations of a Part Studio or an assembly, each as one more STEP file beside the
 //! default one. Each is one more translation, so they come after all current shapes, drawings, and
-//! files, and before the histories.
+//! files. With waiting on, they use the time that the histories have to wait.
 //!
 //! Which choices a tab has, and what became of each, is kept beside the progress file, with
 //! `.configurations` added to its name, so that older versions can still read the progress file.
@@ -358,6 +358,11 @@ impl Configurations {
 
     pub(crate) fn pop(&mut self) -> Option<Item> {
         self.waiting.pop_front()
+    }
+
+    /// Whether something is still to be asked for.
+    pub(crate) fn left(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     /// One that was put aside, to be taken first again.
