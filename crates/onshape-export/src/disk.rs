@@ -367,6 +367,7 @@ pub(crate) fn reach(
             })
             .filter(|there| *there || !was_silent)
     })
+    .map(|_| ())
     .ok_or_else(|| "Export stopped.".into())
 }
 
