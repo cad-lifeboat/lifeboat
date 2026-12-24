@@ -129,6 +129,7 @@ fn resume_and_atomic() {
             step_path: None,
             uploaded: false,
             workspace: None,
+            tab: None,
         }],
     )
     .unwrap();

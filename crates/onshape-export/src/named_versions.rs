@@ -277,7 +277,7 @@ pub(crate) struct Saver {
     places: HashMap<[String; 3], usize>,
     /// Version files by host, document, tab, and revision of the document.
     at_revision: HashMap<[String; 4], (PathBuf, u64)>,
-    /// Uploaded files of versions by host, document, tab, and revision of the tab.
+    /// Uploaded files and Feature Studios of versions by host, document, tab, and revision of the tab.
     uploads: HashMap<[String; 4], (PathBuf, u64)>,
     wanted: Vec<Wanted>,
     wanted_places: HashMap<(String, String), usize>,
@@ -707,6 +707,13 @@ impl Saver {
                     step.or_else(|| file(&record.path))
                 });
         }
+        // The content of an uploaded file or a Feature Studio depends on no other tab, so its own
+        // revision is enough.
+        let own = unchanged::own_content(&tab.kind) && !tab.revision.is_empty();
+        if own && current.is_none() {
+            let same = run.state.of_tab(host, document, eid, &tab.revision);
+            current = same.last().map(|(r, size)| (r.path.clone(), *size));
+        }
         let mut empty = run.empties.contains(host, document, eid, mid);
         let shape = run.shapes.get(host, document, eid, mid);
         if let Some(shape) = shape.filter(|_| current.is_none()) {
@@ -718,10 +725,7 @@ impl Saver {
         let other = || {
             let key = |at: &str| [host, document, eid, at].map(str::to_owned);
             let same_document = self.at_revision.get(&key(mid));
-            // The content of an uploaded file depends on no other tab.
-            let same_file = (tab.kind == "BLOB" && !tab.revision.is_empty())
-                .then(|| self.uploads.get(&key(&tab.revision)))
-                .flatten();
+            let same_file = own.then(|| self.uploads.get(&key(&tab.revision))).flatten();
             same_document
                 .or(same_file)
                 .filter(|(path, size)| has_size(path, *size))
@@ -759,7 +763,7 @@ impl Saver {
             .map(str::to_owned)
         };
         let saved = (file.clone(), tab.size);
-        if tab.kind == "BLOB" && !tab.revision.is_empty() {
+        if unchanged::own_content(&tab.kind) && !tab.revision.is_empty() {
             self.uploads.insert(key(&tab.revision), saved.clone());
         }
         // Files of the current state are found in the progress file.

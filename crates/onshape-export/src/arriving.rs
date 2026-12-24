@@ -16,6 +16,8 @@ pub(crate) enum Note {
         microversion: String,
         uploaded: bool,
         workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<resume::SavedTab>,
     },
     /// The list of parts and mates of an assembly.
     Definition { tab: [String; 4] },
@@ -233,6 +235,7 @@ fn note(
             microversion,
             uploaded,
             workspace,
+            tab,
         } => {
             let mut state = resume::load(Some(state_file))?;
             if !resume::saved_host(&state, &host, &document, &element, &microversion) {
@@ -247,6 +250,7 @@ fn note(
                             step_path: None,
                             uploaded,
                             workspace,
+                            tab,
                         },
                     },
                     size,

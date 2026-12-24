@@ -35,6 +35,7 @@ fn saved(state: &mut resume::State, element: &str, mid: &str, path: &Path) {
             step_path: None,
             uploaded: false,
             workspace: None,
+            tab: None,
         },
     });
 }

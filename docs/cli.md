@@ -99,8 +99,10 @@ exports them. It cannot be combined with links or `--links-file`.
   parts lists, configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are
   still asked for. Without `--wait-for-allowance`, a request limit on one of them ends only that one, with a message,
   and the export goes on. A later run gets the rest.
-- When a document changed, the next run saves all its tabs again, uploaded files too, also when only one tab was edited.
-  The earlier files are kept, and the new ones get a number. Each edit of a document that holds large files costs their size again.
+- When a document changed, the next run saves its Part Studios, assemblies, drawings, and Variable Studios again, also when only
+  one tab was edited: they can change through other tabs. An uploaded file or a Feature Studio whose own revision and name are
+  what they were counts as `skipped`, as long as its file is there with its size. The earlier files are kept, and the new ones
+  get a number. A state file of an older version does not hold the revisions of tabs, so those files may be saved once more.
 
 ### Only some documents
 
@@ -140,7 +142,8 @@ still name all your documents.
   follow, and the drawings of the other workspaces come last.
 - It costs one more request for each document, two for each other workspace, and what its tabs need. A workspace at a revision
   that is already saved is not downloaded again and costs only those two. A workspace with changes of its own is at another
-  revision, so all its tabs are saved, also when only one was edited.
+  revision, so its tabs are saved, also when only one was edited. Its uploaded files and Feature Studios are saved only when they
+  differ from those of the default workspace. Otherwise the file of the default workspace stands for both.
 - The file names say which workspace they are from (in a document's own folder without `<document> - `): `<document> - workspace <workspace> - <tab>`, and
   `<file> - workspace <workspace>.<type>` for an uploaded file. In a name that is too long, the longest parts are
   shortened. Files with the same name get a number. The files of default workspaces keep the names they have without the option.
