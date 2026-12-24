@@ -1,1 +1,0 @@
-- **Files uploaded to Onshape are saved too.** PDFs, images, spreadsheets, and CAD files kept in an Onshape document are saved unchanged under their own names. Tabs of other types (a bill of materials tab, for example) are not saved; they are counted per type at the end and in the log.

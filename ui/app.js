@@ -899,7 +899,7 @@ function beginRun(job) {
   layoutPage();
   listFilter = null;
   listFollows = true;
-  $('r-stop').disabled = false;
+  resetStop();
   runPanelShown = true;
   renderUnfinished();
   countedProgress = false;

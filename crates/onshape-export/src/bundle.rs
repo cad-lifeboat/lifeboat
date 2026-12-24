@@ -304,6 +304,14 @@ pub(crate) fn step_request() -> Value {
     })
 }
 
+/// Where the STEP file of a Part Studio is asked for.
+fn step_path(link: &Link, eid: &str) -> String {
+    format!(
+        "/partstudios/d/{}/{}/{}/e/{eid}/export/step",
+        link.document_id, link.kind, link.workspace_or_version_id
+    )
+}
+
 /// Has Onshape make the STEP file of a Part Studio, and loads it into a new file beside `out`.
 fn export_step(
     f: &mut Fetcher<'_>,
@@ -312,14 +320,7 @@ fn export_step(
     out: &Path,
 ) -> Result<PendingFile, String> {
     let did = &link.document_id;
-    let wid = &link.workspace_or_version_id;
-    let kind = &link.kind;
-    let job = f.json(
-        "POST",
-        &format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"),
-        "",
-        Some(step_request()),
-    )?;
+    let job = f.json("POST", &step_path(link, eid), "", Some(step_request()))?;
     let job = f.translated(job).map_err(|e| {
         // The messages of the wait itself begin with a space, to follow this sentence.
         if e.starts_with(' ') {
@@ -434,6 +435,8 @@ pub(crate) fn save_shape(
 /// A copy of the shape saved before, or None when the file is not what was saved.
 fn reuse(f: &Fetcher<'_>, step: &resume::StepFile) -> Result<Option<PendingFile>, String> {
     let Ok(mut saved) = std::fs::File::open(&step.path) else {
+        // Without the disk, the file only seems to be missing.
+        disk::guard(&step.path).map_err(save_error)?;
         return Ok(None);
     };
     let mut copy = PendingFile::new(&step.path).map_err(save_error)?;
@@ -493,6 +496,10 @@ pub(crate) fn save_with(
     let mut paths = serde_json::Map::new();
     let mut omitted = Vec::new();
 
+    // Without waiting, a STEP file that cannot come yet ends the run: nothing is asked for before.
+    if shape.is_none() {
+        f.may_ask(&step_path(link, eid))?;
+    }
     let revision = history_savings::tab_revision(tab_row, mid);
     let old =
         revision.and_then(|revision| history_savings::earlier(old_bundles, link, eid, revision));
@@ -688,7 +695,7 @@ pub(crate) fn save_with(
         step = match reused {
             Some(pending) => Some(pending),
             None => {
-                let mut pending = export_step(f, link, eid, &out)?;
+                let mut pending = f.for_step(|f| export_step(f, link, eid, &out))?;
                 // Only when Onshape did not list any part: a file without a shape is left out.
                 shapeless = !some_parts && assembly::empty_file(pending.file());
                 (!shapeless).then_some(pending)
@@ -844,15 +851,18 @@ pub(crate) fn save_with(
     .map_err(save_error)?;
     f.check()?;
     archive.commit_new(&out).map_err(save_error)?;
-    let file_size = std::fs::metadata(&out)
-        .map_err(|_| "Could not check the saved bundle file.")?
-        .len();
+    let file_size = disk::size_of(&out, "Could not check the saved bundle file.")?;
     let step_path = if opts.save_step {
         if let Some(step) = step {
             let path = out.with_extension("step");
             f.check()?;
             if !in_place {
-                step.commit_new(&path).map_err(save_error)?;
+                step.commit_new(&path).map_err(|e| {
+                    let e = save_error(e);
+                    // Both are saved once more when the disk is back.
+                    disk::undo(&out, &e);
+                    e
+                })?;
             }
             Some(path)
         } else {

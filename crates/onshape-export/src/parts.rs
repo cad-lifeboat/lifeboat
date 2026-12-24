@@ -116,6 +116,8 @@ pub(crate) struct Lists {
     changed: BTreeSet<(String, String)>,
     /// The side file ends in the middle of a line.
     torn: bool,
+    /// Lines that wait for a disk that is away.
+    kept: Vec<u8>,
     failures_in_a_row: usize,
 }
 
@@ -160,19 +162,38 @@ impl Lists {
     }
 
     fn append(&mut self, line: &Line) -> Result<(), String> {
-        let Some(path) = &self.path else {
+        if self.path.is_none() {
+            return Ok(());
+        }
+        serde_json::to_writer(&mut self.kept, line).map_err(bundle::save_error)?;
+        self.kept.push(b'\n');
+        self.write_lines()
+    }
+
+    /// Writes the lines that are not in the side file yet. While an export waits for its disk, they
+    /// are kept, and that is no error here.
+    fn write_lines(&mut self) -> Result<(), String> {
+        let lines = std::mem::take(&mut self.kept);
+        let Some(path) = self.path.as_ref().filter(|_| !lines.is_empty()) else {
             return Ok(());
         };
-        let mut data = if self.torn { vec![b'\n'] } else { Vec::new() };
-        serde_json::to_writer(&mut data, line).map_err(bundle::save_error)?;
-        data.push(b'\n');
-        let written = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .and_then(|mut file| file.write_all(&data));
+        let start: &[u8] = if self.torn { b"\n" } else { b"" };
+        let written = disk::guard(path)
+            .and_then(|()| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+            })
+            .and_then(|mut file| file.write_all(&[start, lines.as_slice()].concat()));
         self.torn = written.is_err();
-        written.map_err(bundle::save_error)
+        match written {
+            Err(e) if disk::report(&e) => {
+                self.kept = lines;
+                Ok(())
+            }
+            written => written.map_err(bundle::save_error),
+        }
     }
 
     fn put_studio(&mut self, key: Key, studio: Studio) -> Result<(), String> {
@@ -438,9 +459,14 @@ impl Lists {
     /// Writes the files of documents that changed. No requests. A failure costs the export
     /// nothing: a later run writes the file.
     pub(crate) fn flush(&mut self, f: &mut Fetcher<'_>, layout: &mut folders::Layout) {
+        let _ = self.write_lines();
         for (host, document) in std::mem::take(&mut self.changed) {
             self.write_parts(f, layout, &host, &document);
             self.write_boms(f, &host, &document);
+            // Written once more when the disk is back.
+            if disk::settled().is_err() || disk::guard(&self.out_dir).is_err() {
+                self.changed.insert((host, document));
+            }
         }
     }
 
@@ -624,13 +650,20 @@ fn write_new(f: &mut Fetcher<'_>, key: &Key, sha256: &str, path: &Path, bytes: &
             pending.file().write_all(bytes)?;
             f.publish(vec![(pending, path.to_path_buf())])
         })
+        .inspect_err(|e| {
+            disk::report(e);
+        })
         .is_ok()
 }
 
 /// The same for a file of ours that is written again where it is.
 fn write_new_over(f: &mut Fetcher<'_>, key: &Key, sha256: &str, path: &Path, bytes: &[u8]) -> bool {
     f.expect(note_as(key, sha256));
-    f.publish_over(path, bytes).is_ok()
+    f.publish_over(path, bytes)
+        .inspect_err(|e| {
+            disk::report(e);
+        })
+        .is_ok()
 }
 
 fn digest(bytes: &[u8]) -> String {

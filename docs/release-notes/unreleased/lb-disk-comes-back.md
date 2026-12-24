@@ -1,0 +1,1 @@
+- **A full or disconnected backup disk no longer ends an export that carries on by itself.** The export waits and sends you a notification. Connect the disk again, or free some space, and the export saves the interrupted file again and goes on. It never saves into an empty folder that is in the place of your disk, and neither does a backup that is due.

@@ -76,8 +76,14 @@ pub struct View {
     some_left_out: bool,
 }
 
+/// Whether the folder of the backup is there, with something in it. One that does not answer is not.
+async fn folder_there(backup: &Backup) -> bool {
+    let backup = backup.clone();
+    crate::in_folder(backup.output_dir.clone(), move || backup.folder_there()).await == Some(true)
+}
+
 #[tauri::command]
-pub fn backup_status(app: AppHandle) -> Result<View, String> {
+pub async fn backup_status(app: AppHandle) -> Result<View, String> {
     let dir = data_dir(&app)?;
     let backup = update(&dir, |backup| backup.correct(now()));
     let state = match &backup {
@@ -88,6 +94,10 @@ pub fn backup_status(app: AppHandle) -> Result<View, String> {
     let covers_finished = onshape::finished_export(&app)
         .zip(backup.as_ref())
         .is_some_and(|((request, _), backup)| backup.covers(&request));
+    let folder_missing = match &backup {
+        Some(backup) => !folder_there(backup).await,
+        None => false,
+    };
     Ok(View {
         covers_finished,
         some_left_out: backup
@@ -97,24 +107,26 @@ pub fn backup_status(app: AppHandle) -> Result<View, String> {
         every: backup.as_ref().map(|b| b.every),
         next: backup.as_ref().map(|b| b.next),
         last: backup.as_ref().and_then(|b| b.last),
-        folder_missing: backup.as_ref().is_some_and(|b| !b.output_dir.is_dir()),
+        folder_missing,
         output_dir: backup.map(|b| b.output_dir.display().to_string()),
     })
 }
 
 /// Keep the export that just finished up to date.
 #[tauri::command]
-pub fn backup_on(app: AppHandle, every: Every) -> Result<(), String> {
+pub async fn backup_on(app: AppHandle, every: Every) -> Result<(), String> {
+    const FIRST: &str = "Finish an export of all documents you own first.";
     let dir = data_dir(&app)?;
-    let backup = onshape::finished_export(&app)
-        .and_then(|(mut request, outcome)| {
-            // Without a choice, the backup keeps what the folder got.
-            request
-                .folders
-                .get_or_insert_with(|| onshape_export::sorts_into_folders(&request.output_dir));
-            Backup::after(&request, every, outcome, now())
-        })
-        .ok_or("Finish an export of all documents you own first.")?;
+    let (mut request, outcome) = onshape::finished_export(&app).ok_or(FIRST)?;
+    // Without a choice, the backup keeps what the folder got.
+    if request.folders.is_none() {
+        let folder = request.output_dir.clone();
+        let sorts = crate::in_folder(request.output_dir.clone(), move || {
+            onshape_export::sorts_into_folders(&folder)
+        });
+        request.folders = Some(sorts.await.ok_or(crate::NO_ANSWER)?);
+    }
+    let backup = Backup::after(&request, every, outcome, now()).ok_or(FIRST)?;
     {
         let _settings = SETTINGS.lock().unwrap();
         schedule::save(&dir, &backup)
@@ -138,12 +150,15 @@ pub fn backup_off(app: AppHandle) -> Result<(), String> {
 
 /// The person is there: the browser window is shown, so they can sign in.
 #[tauri::command]
-pub fn backup_now(app: AppHandle) -> Result<(), String> {
+pub async fn backup_now(app: AppHandle) -> Result<(), String> {
     let dir = data_dir(&app)?;
     let Stored::On(backup) = schedule::load(&dir) else {
         return Err("The backup is switched off.".into());
     };
-    onshape::start_export(&app, backup.request(), false, true)
+    if !folder_there(&backup).await {
+        return Err("The folder of this backup is not there, or it is empty. Connect your backup disk again. If you emptied the folder yourself, start a new export of all documents into it.".into());
+    }
+    onshape::start_aside(app, backup.request(), false, true).await
 }
 
 /// Looks every 30 seconds whether the backup is due. The wall clock is read each time, so a date
@@ -178,7 +193,16 @@ fn start_when_due(app: &AppHandle) {
     if !backup.due(now()) || waiting_job || unattended::unfinished(&dir).is_some() {
         return;
     }
-    // Refused while another export runs, or while the folder's drive is not there. The date stays
-    // due, so the next look tries again.
+    // Without its drive, the place of the folder can be an empty folder on another disk.
+    let there = {
+        let backup = backup.clone();
+        onshape_export::look_into(&backup.output_dir.clone(), &|| false, move || {
+            backup.folder_there()
+        })
+    };
+    if there != Some(true) {
+        return;
+    }
+    // Refused while another export runs. The date stays due, so the next look tries again.
     let _ = onshape::start_export(app, backup.request(), true, true);
 }

@@ -163,6 +163,9 @@ impl Definitions {
         });
         if let Err(e) = written {
             let e = bundle::save_error(e);
+            if let Some(reason) = disk::trouble(&e) {
+                return Err(reason.into());
+            }
             if disk::halt_reason(&e).is_some() {
                 return Err(e);
             }
