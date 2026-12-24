@@ -277,7 +277,7 @@ pub fn switch_off(place: &Place, asking: &mut Option<Ask>) -> Result<(), String>
     Ok(())
 }
 
-/// Change "Start by itself". A message on the screen begins again, with or without its ten minutes.
+/// Change "Start by itself". A message on the screen begins again. Its ten minutes depend on the new choice.
 /// The person is at the window, so no notification comes.
 pub fn set_start_by_itself(
     place: &Place,
