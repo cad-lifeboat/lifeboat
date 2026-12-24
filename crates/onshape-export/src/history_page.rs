@@ -1261,7 +1261,7 @@ fn html(history: &Path) -> Result<String, Trouble> {
     page.room(MOST_SECTION);
     page.more("Other fields of the feature list", &about);
 
-    let parts: [(&str, &str, fn(&mut Page, &Value)); 2] = [
+    let parts: [(&str, &str, Show); 2] = [
         ("variables", "Variables", Page::variables),
         (
             "configuration",
@@ -1283,6 +1283,9 @@ fn html(history: &Path) -> Result<String, Trouble> {
     let first = format!("{START}{MARKER}{FORMAT} {} {crc:08x} -->\n", rest.len());
     Ok(first + &rest)
 }
+
+/// Writes one part of the archive into the page.
+type Show = fn(&mut Page, &Value);
 
 /// Everything above the features.
 fn front(page: &mut Page, manifest: &Value, features: &[Value], history: &Path) {

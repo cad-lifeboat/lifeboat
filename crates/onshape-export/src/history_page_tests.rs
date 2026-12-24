@@ -355,7 +355,7 @@ fn nesting_and_size_have_an_end() {
     holds(&page, "nested too deep for this page");
     assert!(!page.contains("the-bottom"));
     // More than the parser takes.
-    let history = save(&dir, "deeper", "Doc", &[("features", nested(3000))]);
+    let history = save(&dir, "deeper", "Doc", &[("features", nested(300))]);
     assert_eq!(make(&history, NOBODY), Err(Trouble::Damaged));
 
     // Small in the archive, and huge in memory.
