@@ -1297,6 +1297,11 @@ mod unit_tests {
         assert_eq!(read_member(&path, "four").unwrap(), None);
         // Names match whole, not by prefix.
         assert_eq!(read_member(&path, "thre").unwrap(), None);
+        // A member that is larger than wanted is not read. The others do not matter.
+        let within = |name: &str, most: u64| read_member_within(&path, name, most);
+        assert_eq!(within("one", 4).unwrap().unwrap(), b"1111");
+        assert_eq!(within("one", 3), Err(TOO_LARGE.to_owned()));
+        assert_eq!(within("three", 3).unwrap().unwrap(), b"333");
         let err = read_member(&dir.join("missing"), "one").unwrap_err();
         assert_eq!(err, "The saved bundle cannot be read.");
         std::fs::write(&path, b"").unwrap();
