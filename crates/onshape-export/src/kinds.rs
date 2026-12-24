@@ -7,7 +7,7 @@
 //! kind waits, puts only that aside: its items stay in their queues, which [`Aside`] closes until
 //! the wait is over. The waits themselves are the fetcher's, and as long as for everything else.
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 macro_rules! kinds {
     ($($kind:ident => $name:literal, $message:literal,)+) => {
@@ -72,6 +72,24 @@ pub(crate) fn main_lane(tab: &Value) -> Option<Kind> {
     }
 }
 
+/// With more than this many left, they take days: every document then gets its first one before any
+/// gets its second.
+pub(crate) const MANY: usize = 90;
+
+/// The place of the next item that `open` lets through. `begun`: the documents that have one.
+pub(crate) fn next_place(
+    queue: &VecDeque<Item>,
+    begun: &HashSet<String>,
+    open: impl Fn(&Item) -> bool,
+) -> Option<usize> {
+    let without = |item: &Item| !begun.contains(&item.document.link.document_id);
+    let mut first = None;
+    if queue.len() > MANY {
+        first = queue.iter().position(|item| without(item) && open(item));
+    }
+    first.or_else(|| queue.iter().position(open))
+}
+
 /// The message to end `kind` with, when this error is a request limit.
 pub(crate) fn limit(kind: Kind, error: &str) -> Option<&'static str> {
     error
@@ -108,12 +126,10 @@ impl Aside {
         &self,
         queue: &mut VecDeque<Item>,
         now: SystemTime,
+        begun: &HashSet<String>,
         saved: impl Fn(&Item) -> bool,
     ) -> Option<Item> {
-        if self.0.is_empty() {
-            return queue.pop_front();
-        }
-        let at = queue.iter().position(|item| {
+        let at = next_place(queue, begun, |item| {
             main_lane(&item.tab).is_none_or(|kind| self.open(Some(kind), now)) || saved(item)
         })?;
         queue.remove(at)
@@ -186,5 +202,45 @@ impl Aside {
             self.0.retain(|w| w.until > now);
         }
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queue(tabs: &[(&str, &str)]) -> VecDeque<Item> {
+        let item = |&(document, tab): &(&str, &str)| Item {
+            document: Document {
+                link: Link {
+                    host: "cad.onshape.com".into(),
+                    document_id: document.into(),
+                    kind: "w".into(),
+                    workspace_or_version_id: "w".into(),
+                    element_id: None,
+                },
+                mid: "m".into(),
+                name: document.into(),
+                workspace: None,
+            },
+            tab: json!({"id": tab, "elementType": "PARTSTUDIO"}),
+        };
+        tabs.iter().map(item).collect()
+    }
+
+    #[test]
+    fn when_they_take_days_every_document_gets_one_first() {
+        let begun = HashSet::from(["a".to_owned()]);
+        let mut tabs = vec![("a", "2"), ("a", "3"), ("b", "1"), ("c", "1")];
+        // Few are left: one document after another.
+        assert_eq!(next_place(&queue(&tabs), &begun, |_| true), Some(0));
+        tabs.resize(MANY + 1, ("a", "4"));
+        let many = queue(&tabs);
+        assert_eq!(next_place(&many, &begun, |_| true), Some(2));
+        let open = |item: &Item| item.document.link.document_id != "b";
+        assert_eq!(next_place(&many, &begun, open), Some(3));
+        let all = ["a", "b", "c"].map(str::to_owned).into();
+        assert_eq!(next_place(&many, &all, |_| true), Some(0));
+        assert_eq!(next_place(&many, &begun, |_| false), None);
     }
 }

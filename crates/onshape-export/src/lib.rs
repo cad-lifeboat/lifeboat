@@ -1143,7 +1143,7 @@ fn export_source(
                 };
                 let main = |queue: &mut VecDeque<Item>| {
                     if lanes {
-                        aside.main(queue, now, saved)
+                        aside.main(queue, now, &found.with_shape, saved)
                     } else {
                         queue.pop_front()
                     }
@@ -1991,6 +1991,7 @@ fn export_source(
                         found.queue(from).push_front(Item { document, tab });
                         continue;
                     }
+                    found.begun(&link, &tab, false);
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
@@ -2052,6 +2053,7 @@ fn export_source(
                 // How this tab was counted, when it has files.
                 let mut counted = None;
                 if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                    found.begun(&link, &tab, true);
                     found.settle(&link, eid, &listed_mid, Some(&mid));
                     // The name follows the place the file is in, not the choice of this run.
                     let in_folder = state
@@ -2319,6 +2321,7 @@ fn export_source(
                         queue.push_front(Item { document, tab });
                         continue;
                     }
+                    found.begun(&link, &tab, true);
                     match result {
                         Ok(None) => {
                             empties.add(&link.host, &link.document_id, eid, &mid)?;
@@ -2768,6 +2771,9 @@ struct Found {
     parts: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
+    /// The documents of which one Part Studio has its shape, and its history.
+    with_shape: HashSet<String>,
+    with_history: HashSet<String>,
     /// Tabs to export, finished ones included.
     count: usize,
     /// Host, document, state in the link (such as a workspace), and tab.
@@ -2798,7 +2804,7 @@ impl Found {
     /// STEP files, and a limit on those would then hold up every history.
     fn next_history(&mut self, shaped: Option<&resume::Shapes>) -> Option<Item> {
         let at = shaped.and_then(|shapes| {
-            self.histories.iter().position(|item| {
+            kinds::next_place(&self.histories, &self.with_history, |item| {
                 let Document { link, mid, .. } = &item.document;
                 let eid = item.tab["id"].as_str().unwrap_or("");
                 let shape = shapes.get(&link.host, &link.document_id, eid, mid);
@@ -2806,6 +2812,17 @@ impl Found {
             })
         });
         self.histories.remove(at.unwrap_or(0))
+    }
+
+    /// This document has the shape of one of its Part Studios, or also its history. One that
+    /// failed counts too: the others come before its next one.
+    fn begun(&mut self, link: &Link, tab: &Value, history: bool) {
+        if tab["elementType"] == "PARTSTUDIO" {
+            if history {
+                self.with_history.insert(link.document_id.clone());
+            }
+            self.with_shape.insert(link.document_id.clone());
+        }
     }
 
     /// Adds the tabs of a document that are not known yet: those to save, and those of other types.
