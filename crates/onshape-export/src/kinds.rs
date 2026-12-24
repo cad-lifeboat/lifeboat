@@ -183,9 +183,13 @@ impl Aside {
                 ends.filter(|until| *until > now).min()
             }
         };
+        // Only the histories pass None. Their STEP files are another kind, so that a history which
+        // still needs one waits by itself.
+        f.others_from_step = (f.wait_for_allowance && lane.is_none()).then(|| f.time());
     }
 
-    /// After it. True: it was put aside, and its item goes back to the front of its queue.
+    /// After it. True: it was put aside, and its item goes back to the front of its queue. When
+    /// [`Fetcher::aside_for_step`] said so before, only this history waits, with the shapes.
     pub(crate) fn end(
         &mut self,
         f: &mut Fetcher<'_>,
@@ -193,10 +197,24 @@ impl Aside {
         events: &dyn Fn(Event),
     ) -> bool {
         f.others_from = None;
+        f.others_from_step = None;
         f.waited_before = false;
+        let for_step = f.aside_for_step().is_some();
         let Some((until, after_limit)) = f.take_aside() else {
             return false;
         };
+        let lane = if for_step { Some(Kind::Shapes) } else { lane };
+        if for_step {
+            // One after another can wait for the same thing. Which of them was refused is kept with
+            // the history.
+            if let Some(known) = self.0.iter_mut().find(|w| w.lane == lane) {
+                if known.until > f.time() {
+                    known.until = known.until.max(until);
+                    return true;
+                }
+            }
+            self.0.retain(|w| w.lane != lane);
+        }
         events(Event::Step {
             text: format!(
                 "Onshape's limit for {} is reached until {}. The rest goes on, and CAD Lifeboat comes back to them then.",
@@ -207,7 +225,7 @@ impl Aside {
         self.0.push(Waiting {
             lane,
             until,
-            after_limit,
+            after_limit: after_limit && !for_step,
         });
         true
     }

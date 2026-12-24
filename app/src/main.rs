@@ -26,6 +26,23 @@ fn failed(e: impl std::fmt::Display) -> String {
     format!("CAD Lifeboat could not complete this action. Try again; if it keeps happening, restart CAD Lifeboat. ({e})")
 }
 
+/// A network folder can stop answering, and a call into it then never comes back.
+const NO_ANSWER: &str = "The folder does not answer. Check the disk, or the connection to the network folder, then try again.";
+
+/// What `look` finds in this folder, or None when the folder does not answer. The window stays
+/// usable meanwhile.
+async fn in_folder<T: Send + 'static>(
+    folder: PathBuf,
+    look: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    tauri::async_runtime::spawn_blocking(move || {
+        onshape_export::look_into(&folder, &|| false, look)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 #[derive(Serialize)]
 struct AppInfo {
     version: &'static str,
@@ -229,14 +246,19 @@ fn default_folder(name: String) -> Result<String, String> {
 
 /// Open an available folder in Finder / Explorer / the file manager.
 #[tauri::command]
-fn open_folder(path: String) -> Result<(), String> {
+async fn open_folder(path: String) -> Result<(), String> {
     let path = PathBuf::from(path);
     if !path.is_absolute() {
         return Err(
             "The folder address is incomplete. Choose a folder using the folder picker.".into(),
         );
     }
-    lifeboat_core::require_output_folder(&path)?;
+    let folder = path.clone();
+    in_folder(path.clone(), move || {
+        lifeboat_core::require_output_folder(&folder)
+    })
+    .await
+    .ok_or(NO_ANSWER)??;
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
@@ -250,13 +272,16 @@ fn overview_page(path: &str) -> Option<PathBuf> {
 }
 
 #[tauri::command]
-fn has_overview(path: String) -> bool {
-    overview_page(&path).is_some()
+async fn has_overview(path: String) -> bool {
+    in_folder(PathBuf::from(&path), move || overview_page(&path).is_some()).await == Some(true)
 }
 
 #[tauri::command]
-fn open_overview(path: String) -> Result<(), String> {
-    let page = overview_page(&path).ok_or("The overview is not in the folder.")?;
+async fn open_overview(path: String) -> Result<(), String> {
+    let page = in_folder(PathBuf::from(&path), move || overview_page(&path))
+        .await
+        .ok_or(NO_ANSWER)?
+        .ok_or("The overview is not in the folder.")?;
     tauri_plugin_opener::open_path(page, None::<&str>).map_err(failed)
 }
 

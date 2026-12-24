@@ -30,6 +30,7 @@ pub use empty::empty_tabs_text;
 mod fetch;
 mod files;
 mod folders;
+mod helper;
 mod history_savings;
 mod kinds;
 mod limits;
@@ -59,11 +60,13 @@ pub use browser::{find_browser, show_browser, BrowserCleanup, WindowGeometry, Wi
 pub use choose::{
     list_documents, list_documents_with_transport, Choice, DocumentChoices, ListedDocument,
 };
+pub use disk::NOT_ANSWERING;
 pub use documents::not_opened_text;
 pub use drawing_formats::DrawingFormats;
 pub use fetch::{Clock, Fetcher, Response, Sink, SystemClock, Transport, LIMIT_REACHED};
 pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
+pub use helper::look_into;
 use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, Link};
 pub use named_versions::NamedVersions;
@@ -103,7 +106,8 @@ pub enum Event {
     },
     SignInNeeded,
     /// Internal, never sent to the caller of an export; it ends up in the overview.
-    /// What the export waits for: `onshape`, `network`, `sign_in`, or empty when the wait is over.
+    /// What the export waits for: `onshape`, `network`, `sign_in`, a kind of [`overview::Wait`], or
+    /// empty when the wait is over.
     Waiting {
         cause: &'static str,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -457,7 +461,7 @@ static PROFILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 pub fn delete_profile(p: &Path) -> std::io::Result<()> {
     let profiles = PROFILES.lock().unwrap();
     let p = std::fs::canonicalize(p)?;
-    if profiles.contains(&p) || browser_running(&p) {
+    if profiles.contains(&p) || profile_in_use(&p) || browser_running(&p) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,
             "The browser is still open.",
@@ -551,8 +555,9 @@ fn export_in_browser(
     }
     result
 }
-/// Holds the sign-in folder for one use of the browser in this program.
-struct ProfileClaim(PathBuf);
+/// Holds the sign-in folder for one use of the browser: in this program by its path, against another
+/// copy of the app or the command by a lock on a file in it, which ends with the program.
+struct ProfileClaim(PathBuf, #[allow(dead_code)] Option<std::fs::File>);
 impl Drop for ProfileClaim {
     fn drop(&mut self) {
         PROFILES.lock().unwrap().retain(|p| p != &self.0);
@@ -567,8 +572,37 @@ fn claim_profile(opts: &Options) -> Result<ProfileClaim, String> {
     if ps.contains(&p) || !opts.keep_browser_open && browser_running(&p) {
         return Err("Close the browser using this sign-in folder and try again.".into());
     }
+    // Two programs in one browser would share its Onshape page and could get each other's answers.
+    let lock = open_profile_lock(&p);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while lock.as_ref().is_some_and(is_locked) {
+        // A program that another thread starts just now can hold a copy of the lock for a moment.
+        if std::time::Instant::now() >= deadline {
+            return Err(PROFILE_IN_USE.into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     ps.push(p.clone());
-    Ok(ProfileClaim(p))
+    Ok(ProfileClaim(p, lock))
+}
+pub const PROFILE_IN_USE: &str = "Another CAD Lifeboat window or command is using Onshape now. Wait for it to finish, or stop it there.";
+fn open_profile_lock(profile: &Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(profile.join("lifeboat.lock"))
+        .ok()
+}
+/// Takes the lock, unless another holds it. Some drives cannot lock: go on there as before.
+fn is_locked(file: &std::fs::File) -> bool {
+    matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+}
+/// Whether an export, a list of documents, or a check uses this sign-in folder now, also in another
+/// copy of the app or the command.
+pub fn profile_in_use(profile: &Path) -> bool {
+    open_profile_lock(profile).as_ref().is_some_and(is_locked)
 }
 /// The browser window for a run. With waiting on, a window that does not open is tried again for
 /// an hour, unless there is no browser to open.
@@ -707,9 +741,12 @@ fn export_source(
     {
         return Err("The Onshape address must look like name.onshape.com.".into());
     }
+    disk::reach(opts, events, &cancel)?;
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
-    let _state_lock = resume::lock(opts.state_file.as_deref())?;
+    // Held to the end, like the lock.
+    let lock = resume::lock(opts.state_file.as_deref())?;
+    let _watching = disk::watch(opts, lock, events, &cancel)?;
     // The page in the output folder that lists what was exported hears of every failed item.
     let page = std::cell::RefCell::new(summary_page::Summaries::load(opts.state_file.as_deref()));
     let outer = events;
@@ -718,26 +755,55 @@ fn export_source(
         outer(event);
     };
     let events: &dyn Fn(Event) = &noted;
-    disk::check(&opts.out_dir, free_space, events, true)?;
-    // A backup folder that was moved or copied goes on with its own files.
-    if let Some(state_file) = opts.state_file.as_deref() {
-        if moved::follow(&opts.out_dir, state_file)? {
-            events(Event::Step {
-                text: "This folder was moved or copied. The export goes on with the files in it."
-                    .into(),
-            });
+    if let Err(e) = disk::check(&opts.out_dir, free_space, events, true) {
+        // A full disk is waited for before the first request.
+        if !disk::watched() {
+            return Err(e);
         }
     }
-    // Before the run writes anything: a folder with saved files stays as it is.
-    let sorted = folders::sorted(opts.folders, &opts.out_dir, opts.state_file.as_deref());
-    let mut layout = folders::Layout::open(
-        opts.folders,
-        sorted,
-        &opts.out_dir,
-        opts.state_file.as_deref(),
-    )?;
-    let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
     let report = std::cell::RefCell::new(overview::Report::new(clock));
+    let opened = {
+        let told = |event: Event| {
+            if let Event::Waiting { cause, until } = &event {
+                // Nothing is open yet that would have to be opened again.
+                if *cause != fetch::DISK_BACK {
+                    let now = clock.monotonic();
+                    report.borrow_mut().wait(cause, until.clone(), now);
+                    let view = report.borrow_mut().event(now, false);
+                    if let Some(view) = view {
+                        events(view);
+                    }
+                }
+                return;
+            }
+            events(event);
+        };
+        let mut early = Fetcher::new(
+            &mut *transport,
+            clock,
+            &told,
+            cancel.clone(),
+            opts.min_interval,
+        );
+        early.wait_for_allowance = opts.wait_for_allowance;
+        early.free_space = Some(free_space);
+        open_when_ready(&mut early, opts, events)
+    };
+    let mut layout = match opened {
+        Ok(layout) => layout,
+        // Stopped while it waited for the disk: nothing was begun.
+        Err(_) if disk::watched() && cancel.load(Ordering::Relaxed) => {
+            let summary = Summary {
+                stopped: true,
+                ..Summary::default()
+            };
+            events(finished(&summary, HaltCode::Other));
+            return Ok(summary);
+        }
+        Err(e) => return Err(e),
+    };
+    disk::started();
+    let log = std::cell::RefCell::new(run_log::RunLog::open(&opts.out_dir, events));
     if opts.shapes_first {
         report.borrow_mut().shapes_first();
     }
@@ -765,6 +831,10 @@ fn export_source(
     let break_length = std::cell::Cell::new(None);
     let forward = |event: Event| {
         match &event {
+            Event::Waiting { cause, .. } if *cause == fetch::DISK_BACK => {
+                log.borrow_mut().reopen();
+                return;
+            }
             Event::Waiting { cause, until } => {
                 report
                     .borrow_mut()
@@ -793,6 +863,8 @@ fn export_source(
                 show(false);
                 return;
             }
+            // The window hears it, too.
+            Event::SignInNeeded => report.borrow_mut().asked_to_sign_in(),
             Event::Now(now) if now.retry_at.is_some() => {
                 report.borrow_mut().tried_again();
                 show(true);
@@ -818,6 +890,7 @@ fn export_source(
         opts.min_interval,
     );
     f.wait_for_allowance = opts.wait_for_allowance;
+    f.free_space = Some(free_space);
     f.limits = limits::Limits::load(opts.state_file.as_deref());
     f.break_length = Some(&break_length);
     f.live_interval = opts.live_interval.clone();
@@ -828,8 +901,6 @@ fn export_source(
     f.company_documents = opts.company_documents;
     f.listing = f.own_list;
     if let Some(state_file) = opts.state_file.as_deref() {
-        // Before any list is loaded, and before temporary files are cleaned up.
-        arriving::take_over(&opts.out_dir, state_file)?;
         f.arriving = Some(arriving::List::new(&opts.out_dir, state_file));
     }
     let mut about = document_info::Documents::new(opts);
@@ -840,46 +911,48 @@ fn export_source(
     let mut shapes = resume::Shapes::default();
     let mut loaded = false;
     let run = (|| -> Result<(), String> {
-        std::fs::create_dir_all(&opts.out_dir)
-            .map_err(|_| "Could not open the chosen output folder.")?;
-        cleanup_temps(&opts.out_dir).map_err(|_| "Could not clean up unfinished export files.")?;
-        if let Some(parent) = opts.state_file.as_deref().and_then(Path::parent) {
-            cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
+        // Not once more when a disk can come back: it was made above, and may be away by now.
+        if !disk::watched() {
+            std::fs::create_dir_all(&opts.out_dir)
+                .map_err(|_| "Could not open the chosen output folder.")?;
         }
-        let mut saved_in = layout.document_folders();
-        for folder in &saved_in {
-            cleanup_temps(folder).map_err(|_| "Could not clean up unfinished export files.")?;
+        // Without the disk, every list looks empty, and an empty one would replace the saved one.
+        if f.disk_ready()? {
+            about = document_info::Documents::new(opts);
+            lists = parts::Lists::new(opts);
+            f.limits = limits::Limits::load(opts.state_file.as_deref());
+            *page.borrow_mut() = summary_page::Summaries::load(opts.state_file.as_deref());
         }
-        saved_in.insert(0, opts.out_dir.clone());
-        state = resume::load(opts.state_file.as_deref())?;
+        (state, empties, shapes) = loop {
+            let saved = f.with_disk(|| read_saved(opts, &layout))?;
+            if !disk_again(&mut f, &saved)? {
+                break saved?;
+            }
+        };
         if let Some(text) = state.notice {
             events(Event::Step { text: text.into() });
         }
-        if let Some(state_file) = opts.state_file.as_deref() {
-            moved::leave_outside(&mut state, &opts.out_dir, state_file);
-        }
-        resume::recover_all(&saved_in, &mut state);
-        empties = resume::Empties::load(opts.state_file.as_deref());
-        shapes = resume::Shapes::load(opts.state_file.as_deref());
         loaded = true;
-        let mut definitions = definitions::Definitions::load(opts.state_file.as_deref());
+        let mut definitions =
+            f.with_disk(|| definitions::Definitions::load(opts.state_file.as_deref()))?;
         let mut told_histories = false;
         let mut told_meanwhile = false;
         let mut refused_studios = studios::Refused::default();
-        let mut formats =
-            drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats);
+        let mut formats = f.with_disk(|| {
+            drawing_formats::Formats::load(opts.state_file.as_deref(), opts.drawing_formats)
+        })?;
         // Without STEP files there is nothing to put them beside.
-        let mut shapes_as = shape_formats::Formats::load(
-            opts.state_file.as_deref(),
-            if opts.save_step {
-                opts.shape_formats
-            } else {
-                ShapeFormats::default()
-            },
-        );
-        let mut versions = named_versions::Saver::new(opts);
-        let mut configured =
-            configurations::Configurations::load(opts.state_file.as_deref(), opts.configurations);
+        let beside_step = if opts.save_step {
+            opts.shape_formats
+        } else {
+            ShapeFormats::default()
+        };
+        let mut shapes_as =
+            f.with_disk(|| shape_formats::Formats::load(opts.state_file.as_deref(), beside_step))?;
+        let mut versions = f.with_disk(|| named_versions::Saver::new(opts))?;
+        let mut configured = f.with_disk(|| {
+            configurations::Configurations::load(opts.state_file.as_deref(), opts.configurations)
+        })?;
         let mut groups: Vec<(String, VecDeque<Look>)> = Vec::new();
         let links = match source {
             Source::Links(links) => {
@@ -1058,8 +1131,6 @@ fn export_source(
             let mut refused_documents = InARow::default();
             let mut refused_items = InARow::default();
             let mut refused_workspaces = InARow::default();
-            // Items in a row that failed with a limit although Onshape answered other requests.
-            let mut own_limits = 0;
             // Why no more workspaces beside the default ones are looked at.
             let mut skip_workspaces: Option<String> = None;
             let mut edited: Option<Document> = None;
@@ -1123,6 +1194,12 @@ fn export_source(
                 if page.borrow_mut().due(clock.monotonic()) {
                     let page = page.borrow();
                     page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
+                }
+                // The wait of these is over. Their documents can have changed meanwhile.
+                if !found.without_step.is_empty() && aside.open(Some(Kind::Shapes), clock.now()) {
+                    let mut back = std::mem::take(&mut found.without_step);
+                    found.histories.append(&mut back);
+                    f.waits += 1;
                 }
                 // Each document's models and files are saved before the next document is looked
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
@@ -1415,12 +1492,13 @@ fn export_source(
                         clock,
                         free_space,
                         summary: &mut summary,
-                        own_limits: &mut own_limits,
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
                     let saved = formats.save(&mut lent, job.clone());
-                    if aside.end(&mut f, Some(Kind::DrawingFormats), events) {
+                    if aside.end(&mut f, Some(Kind::DrawingFormats), events)
+                        || disk_again(&mut f, &saved)?
+                    {
                         formats.put_back(job);
                         continue;
                     }
@@ -1439,12 +1517,13 @@ fn export_source(
                         clock,
                         free_space,
                         summary: &mut summary,
-                        own_limits: &mut own_limits,
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
                     let saved = shapes_as.save(&mut lent, job.clone());
-                    if aside.end(&mut f, Some(Kind::ShapeFormats), events) {
+                    if aside.end(&mut f, Some(Kind::ShapeFormats), events)
+                        || disk_again(&mut f, &saved)?
+                    {
                         shapes_as.put_back(job);
                         continue;
                     }
@@ -1456,7 +1535,8 @@ fn export_source(
                     .then(|| found.definitions.pop_front())
                     .flatten()
                 {
-                    let Some(step) = definitions.wanted(&item, &state) else {
+                    let wanted = f.with_disk(|| definitions.wanted(&item, &state))?;
+                    let Some(step) = wanted else {
                         continue;
                     };
                     let link = &item.document.link;
@@ -1474,7 +1554,9 @@ fn export_source(
                     let started = clock.now();
                     aside.begin(&mut f, Some(Kind::Definitions), false);
                     let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts);
-                    if aside.end(&mut f, Some(Kind::Definitions), events) {
+                    if aside.end(&mut f, Some(Kind::Definitions), events)
+                        || disk_again(&mut f, &done)?
+                    {
                         found.definitions.push_front(item);
                         continue;
                     }
@@ -1500,7 +1582,7 @@ fn export_source(
                     .then(|| found.parts.pop_front())
                     .flatten()
                 {
-                    if lists.wanted(&item, &state, &shapes)? {
+                    if f.with_disk(|| lists.wanted(&item, &state, &shapes))?? {
                         let link = &item.document.link;
                         f.check()?;
                         disk::check(&opts.out_dir, free_space, events, false)?;
@@ -1516,7 +1598,9 @@ fn export_source(
                         let started = clock.now();
                         aside.begin(&mut f, Some(Kind::Parts), false);
                         let done = lists.ask(&mut f, &item, &state, &shapes);
-                        if aside.end(&mut f, Some(Kind::Parts), events) {
+                        if aside.end(&mut f, Some(Kind::Parts), events)
+                            || disk_again(&mut f, &done)?
+                        {
                             found.parts.push_front(item);
                             continue;
                         }
@@ -1543,6 +1627,7 @@ fn export_source(
                     .then(|| configured.pop())
                     .flatten()
                 {
+                    f.disk_ready()?;
                     aside.begin(&mut f, Some(Kind::Configurations), false);
                     let mut lent = configurations::Run {
                         f: &mut f,
@@ -1551,14 +1636,15 @@ fn export_source(
                         log: &log,
                         clock,
                         free_space,
-                        own_limits: &mut own_limits,
                         same_shape_tabs: &mut summary.same_shape_tabs,
                         host: &mut current_host,
                         state: &state,
                         shapes: &shapes,
                     };
                     let saved = configured.save(&mut lent, item.clone());
-                    if aside.end(&mut f, Some(Kind::Configurations), events) {
+                    if aside.end(&mut f, Some(Kind::Configurations), events)
+                        || disk_again(&mut f, &saved)?
+                    {
                         configured.put_back(item);
                         continue;
                     }
@@ -1569,6 +1655,7 @@ fn export_source(
                     .then(|| versions.next_open(&aside, clock.now()))
                     .flatten()
                 {
+                    f.disk_ready()?;
                     disk::check(&opts.out_dir, free_space, events, false)?;
                     aside.begin(&mut f, Some(lane), false);
                     let stepped = versions.step(
@@ -1586,7 +1673,8 @@ fn export_source(
                             layout: &mut layout,
                         },
                     );
-                    if !aside.end(&mut f, Some(lane), events) {
+                    // What failed keeps its place there.
+                    if !aside.end(&mut f, Some(lane), events) && !disk_again(&mut f, &stepped)? {
                         stepped?;
                     }
                     show(true);
@@ -1677,16 +1765,24 @@ fn export_source(
                         if !looked_at.insert(key.map(str::to_owned)) {
                             continue;
                         }
-                        let tab = verify::check_tab(&mut state, key, opts.save_step)?;
+                        let mut restored = Vec::new();
+                        let tab = f.with_disk(|| {
+                            let tab = verify::check_tab(&mut state, key, opts.save_step);
+                            // A look that is done once more finds these files again.
+                            if let Ok(tab) = &tab {
+                                restored.extend(tab.restored.iter().cloned());
+                            }
+                            tab
+                        })??;
                         // A folder that is gone says nothing about the files in it.
-                        if tab.not_right > 0 && !opts.out_dir.is_dir() {
+                        if tab.not_right > 0 && !disk::watched() && !opts.out_dir.is_dir() {
                             return Err(disk::UNAVAILABLE.into());
                         }
                         if first_look {
                             summary.checked += tab.files;
                             summary.not_right += tab.not_right;
                         }
-                        for path in &tab.restored {
+                        for path in &restored {
                             events(Event::Saved {
                                 path: bundle::display_path(path),
                             });
@@ -1778,7 +1874,6 @@ fn export_source(
                         clock,
                         free_space,
                         summary: &mut summary,
-                        own_limits: &mut own_limits,
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
@@ -1822,6 +1917,7 @@ fn export_source(
                 // Files of named versions are saved ones too, beside the tabs found.
                 f.total_items =
                     total.map(|total| total.saturating_sub(without_file) + versions.saved);
+                f.disk_ready()?;
                 f.check()?;
                 disk::check(&opts.out_dir, free_space, events, false)?;
                 // Only a tab saved again after the check can be of another host.
@@ -1872,13 +1968,19 @@ fn export_source(
                     mid.clone_from(current);
                 }
                 page.borrow_mut().trying(&link, eid, &mid);
+                let saved_before = f.with_disk(|| {
+                    resume::saved_host(&state, &link.host, &link.document_id, eid, &mid)
+                })?;
                 let shape_only = opts.shapes_first
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
-                    && !resume::saved_host(&state, &link.host, &link.document_id, eid, &mid);
+                    && !saved_before;
                 // The document changed since its shape was saved. The new shape is asked for with the
                 // others: a limit on those would hold up every history.
-                if history && lanes && found.needs_shape(&shapes, &state, &link, eid, &mid) {
+                let needs_shape = history
+                    && lanes
+                    && f.with_disk(|| found.needs_shape(&shapes, &state, &link, eid, &mid))?;
+                if needs_shape {
                     done -= 1;
                     let workspace = workspace.map(str::to_owned);
                     let document = Document {
@@ -1891,9 +1993,10 @@ fn export_source(
                     continue;
                 }
                 if shape_only {
-                    let known = shapes
-                        .get(&link.host, &link.document_id, eid, &mid)
-                        .is_some();
+                    let known = f.with_disk(|| {
+                        let shape = shapes.get(&link.host, &link.document_id, eid, &mid);
+                        shape.is_some()
+                    })?;
                     if !known && lanes {
                         aside.begin(&mut f, Some(Kind::Shapes), false);
                     }
@@ -1901,6 +2004,10 @@ fn export_source(
                     // The list of parts that comes with the shape.
                     let mut listed = None;
                     let result = loop {
+                        let known = f.with_disk(|| {
+                            let shape = shapes.get(&link.host, &link.document_id, eid, &mid);
+                            shape.is_some()
+                        })?;
                         if known {
                             break Ok(false);
                         }
@@ -1941,10 +2048,6 @@ fn export_source(
                                     }),
                                     None => shapes.add(row(None))?,
                                 }
-                                // One without parts says nothing about translations.
-                                if step.is_some() {
-                                    own_limits = 0;
-                                }
                                 item_log(
                                     &mut log.borrow_mut(),
                                     clock,
@@ -1958,20 +2061,21 @@ fn export_source(
                             }
                             Err(e) => e,
                         };
+                        if f.disk_again(&e)? {
+                            continue;
+                        }
                         f.check()?;
-                        let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
-                        let broken = disk::halt_reason(&e).or(gone).or_else(|| {
-                            (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
-                        });
+                        let gone = disk::gone(&opts.out_dir);
+                        let broken = disk::halt_reason(&e)
+                            .or(gone)
+                            .or_else(|| disk::unwritable(&opts.out_dir));
                         if let Some(reason) = broken {
                             name_failure(&mut log.borrow_mut(), events, names, reason);
                             return Err(if gone.is_some() { e } else { reason.to_owned() });
                         }
-                        // The same rules as for a whole tab below: one limit can be that of the
-                        // item, a second one in a row is the account's.
+                        // The same rules as for a whole tab below.
                         if fetch::translation_limit(&e) {
-                            if f.session_works()? && (waited_for_limit || own_limits == 0) {
-                                own_limits += 1;
+                            if f.only_this_limit(&e, waited_for_limit)? {
                                 break Err(e);
                             }
                             waited_for_limit = true;
@@ -2074,7 +2178,7 @@ fn export_source(
                 }
                 // How this tab was counted, when it has files.
                 let mut counted = None;
-                if resume::saved_host(&state, &link.host, &link.document_id, eid, &mid) {
+                if saved_before {
                     found.begun(&link, &tab, true);
                     found.settle(&link, eid, &listed_mid, Some(&mid));
                     // The name follows the place the file is in, not the choice of this run.
@@ -2097,18 +2201,31 @@ fn export_source(
                                 workspace.map(|_| link.workspace_or_version_id.as_str());
                             record.workspace.as_deref() == named_after
                         });
-                    let renamed = if own_name {
-                        resume::rename_saved(
+                    let mut finished = false;
+                    let renamed = loop {
+                        if !own_name {
+                            break Ok(false);
+                        }
+                        let progress = opts.state_file.as_deref();
+                        let renamed = resume::rename_saved(
                             &mut state,
-                            opts.state_file.as_deref(),
+                            progress,
                             &link.host,
                             &link.document_id,
                             eid,
                             &mid,
                             &stem,
-                        )
-                    } else {
-                        Ok(false)
+                        );
+                        match renamed {
+                            Err(e) if f.disk_again(&e)? => {
+                                // One that was begun is finished from its plan.
+                                if progress.is_some_and(|path| resume::journal(path).exists()) {
+                                    state = resume::load(progress)?;
+                                    finished = true;
+                                }
+                            }
+                            renamed => break renamed.map(|renamed| renamed || finished),
+                        }
                     };
                     let renamed = match renamed {
                         Ok(renamed) => renamed,
@@ -2132,10 +2249,19 @@ fn export_source(
                         }
                     };
                     if opts.save_step {
-                        let record = state
-                            .saved_record_mut(&link.host, &link.document_id, eid, &mid)
-                            .unwrap();
-                        if let Some(path) = resume::restore_step(record)? {
+                        let restored = loop {
+                            // None: the file was removed in this moment. The check at the end finds
+                            // that.
+                            let record =
+                                state.saved_record_mut(&link.host, &link.document_id, eid, &mid);
+                            let missing = record.is_none();
+                            let restored = record.map_or(Ok(None), resume::restore_step);
+                            if missing && f.disk_ready()? || disk_again(&mut f, &restored)? {
+                                continue;
+                            }
+                            break restored?;
+                        };
+                        if let Some(path) = restored {
                             events(Event::Saved {
                                 path: bundle::display_path(&path),
                             });
@@ -2195,6 +2321,8 @@ fn export_source(
                         aside.begin(&mut f, lane, extras_left);
                     }
                     let mut waited_for_limit = std::mem::take(&mut f.waited_before);
+                    waited_for_limit |=
+                        history && found.refused_step.remove(&shown_tab(&link, eid));
                     let mut holds_nothing = false;
                     let mut new_shape = false;
                     let result = loop {
@@ -2237,9 +2365,7 @@ fn export_source(
                                 let Some(path) = path else {
                                     return Ok(None);
                                 };
-                                let size = std::fs::metadata(&path)
-                                    .map_err(|_| "Could not check the saved file.")?
-                                    .len();
+                                let size = disk::size_of(&path, "Could not check the saved file.")?;
                                 Ok(Some((path, None, false, size)))
                             })
                         } else if uploaded {
@@ -2269,18 +2395,15 @@ fn export_source(
                             )
                             .map(Some)
                         };
+                        if disk_again(&mut f, &result)? {
+                            continue;
+                        }
                         if let Err(e) = &result {
                             // A translation reports a limit in its answer, not as a refusal. It can
-                            // be the account's, or one of this item only, such as its size. When
-                            // Onshape answers other requests, the first item is taken to be at
-                            // fault; a second one in a row, and each after a wait, are not. Onshape
-                            // counts each kind of request by itself, so it is waited for once.
+                            // be the account's, or one of this item only, such as its size: see
+                            // `Fetcher::only_this_limit`.
                             let limited = fetch::translation_limit(e);
-                            if limited
-                                && f.session_works()?
-                                && (waited_for_limit || own_limits == 0 || !opts.wait_for_allowance)
-                            {
-                                own_limits += 1;
+                            if limited && f.only_this_limit(e, waited_for_limit)? {
                                 break Err(fetch::item_limit(e, waited_for_limit));
                             }
                             let limited = limited && opts.wait_for_allowance;
@@ -2291,7 +2414,7 @@ fn export_source(
                                 && disk::halt_reason(e).is_none();
                             if limited {
                                 waited_for_limit = true;
-                                if let Err(e) = f.wait_for_limit() {
+                                if let Err(e) = f.for_step(|f| f.wait_for_limit()) {
                                     break Err(e);
                                 }
                             }
@@ -2327,7 +2450,7 @@ fn export_source(
                                 && !studios::is_studio(&tab)
                                 && !fetch::ends_run(e)
                                 && disk::halt_reason(e).is_none()
-                                && disk::writable(&opts.out_dir)
+                                && (disk::watched() || disk::writable(&opts.out_dir))
                                 && refused_items.another_try(e, &refusal_reason(&tab, e))
                             {
                                 if let Err(e) = f.wait_after_refusals(e) {
@@ -2338,7 +2461,12 @@ fn export_source(
                         }
                         break result;
                     };
+                    // Only the STEP file of this history has to wait: the others go on.
+                    let for_step = f.aside_for_step();
                     if lane.is_some_and(|lane| aside.end(&mut f, lane, events)) || new_shape {
+                        if for_step == Some(true) {
+                            found.refused_step.insert(shown_tab(&link, eid));
+                        }
                         done -= 1;
                         let workspace = workspace.map(str::to_owned);
                         let document = Document {
@@ -2349,6 +2477,8 @@ fn export_source(
                         };
                         if new_shape {
                             found.models.push_back(Item { document, tab });
+                        } else if for_step.is_some() {
+                            found.without_step.push_back(Item { document, tab });
                         } else {
                             found.queue_of(from).push_front(Item { document, tab });
                         }
@@ -2360,7 +2490,6 @@ fn export_source(
                             empties.add(&link.host, &link.document_id, eid, &mid)?;
                             about.mark(&link, &listed_mid, eid, document_info::Mark::Empty);
                             found.settle(&link, eid, &listed_mid, Some(&mid));
-                            own_limits = 0;
                             // Done, with nothing to write.
                             summary.empty_tabs += 1;
                             report.borrow_mut().item_empty(clock.monotonic());
@@ -2398,10 +2527,6 @@ fn export_source(
                                 file_size,
                             );
                             found.settle(&link, eid, &listed_mid, Some(&mid));
-                            // An uploaded file says nothing about translations.
-                            if !uploaded {
-                                own_limits = 0;
-                            }
                             if holds_nothing {
                                 summary.empty_tabs += 1;
                                 counted = Some(Counted::Empty);
@@ -2459,10 +2584,10 @@ fn export_source(
                         }
                         Err(e) => {
                             f.check()?;
-                            let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
-                            let broken = disk::halt_reason(&e).or(gone).or_else(|| {
-                                (!disk::writable(&opts.out_dir)).then_some(disk::UNWRITABLE)
-                            });
+                            let gone = disk::gone(&opts.out_dir);
+                            let broken = disk::halt_reason(&e)
+                                .or(gone)
+                                .or_else(|| disk::unwritable(&opts.out_dir));
                             if let Some(reason) = broken {
                                 name_failure(&mut log.borrow_mut(), events, names, reason);
                                 // The end of the run finds a folder that is gone by itself.
@@ -2598,12 +2723,27 @@ fn export_source(
                 show(true);
             }
         }
+        // The files that say what was saved, and every list that is still kept, while a disk that
+        // fails is still waited for. After this they are written only when something changed.
+        while disk::watched() {
+            about.flush(&mut f);
+            lists.flush(&mut f, &mut layout);
+            if !f.disk_ready()? {
+                break;
+            }
+        }
         Ok(())
     })();
-    // Also after a run that ended early: what it saved is in the files. No requests.
-    about.flush(&mut f);
-    lists.flush(&mut f, &mut layout);
-    layout.tidy();
+    if disk::finish(free_space) {
+        log.borrow_mut().reopen();
+    }
+    // Also after a run that ended early: what it saved is in the files. No requests. A folder that
+    // does not answer would hold up the end: the next export writes them.
+    if disk::answers() {
+        about.flush(&mut f);
+        lists.flush(&mut f, &mut layout);
+        layout.tidy();
+    }
     summary.stopped = cancel.load(Ordering::Relaxed);
     if run.is_ok() && summary.halted.is_none() && !summary.stopped {
         report.borrow_mut().finish();
@@ -2611,7 +2751,7 @@ fn export_source(
     show(false);
     if let Err(e) = run {
         if !summary.stopped {
-            let gone = (!opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+            let gone = disk::missing(&opts.out_dir).then_some(disk::UNAVAILABLE);
             if let Some(reason) = disk::halt_reason(&e).or(gone) {
                 summary.failed += 1;
                 summary.record_failure(reason);
@@ -2697,11 +2837,21 @@ fn export_source(
         }
     }
     // Without the saved progress, an older page is better than a new one.
-    if loaded {
+    if loaded && disk::answers() {
         let page = page.borrow();
         page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
-    events(Event::Finished {
+    disk::finish(free_space);
+    if disk::unwritten() {
+        events(Event::Step {
+            text: disk::UNWRITTEN.into(),
+        });
+    }
+    events(finished(&summary, halt_code));
+    Ok(summary)
+}
+fn finished(summary: &Summary, halt_code: HaltCode) -> Event {
+    Event::Finished {
         renamed: summary.renamed,
         skipped: summary.skipped,
         saved: summary.saved,
@@ -2712,8 +2862,72 @@ fn export_source(
         not_saved: summary.not_saved.clone(),
         empty_tabs: summary.empty_tabs,
         same_shape_tabs: summary.same_shape_tabs,
-    });
-    Ok(summary)
+    }
+}
+/// Makes the folder ready for the lists to be read. A disk that is full now, or that goes away
+/// meanwhile, is waited for, and then all of this is done once more: each part of it can be.
+fn open_when_ready(
+    f: &mut Fetcher<'_>,
+    opts: &Options,
+    events: &dyn Fn(Event),
+) -> Result<folders::Layout, String> {
+    loop {
+        f.disk_ready()?;
+        let opened = open_folder(opts, events);
+        if !disk_again(f, &opened)? && !f.disk_ready()? {
+            return opened;
+        }
+    }
+}
+fn open_folder(opts: &Options, events: &dyn Fn(Event)) -> Result<folders::Layout, String> {
+    let state_file = opts.state_file.as_deref();
+    // A backup folder that was moved or copied goes on with its own files.
+    if let Some(state_file) = state_file {
+        if moved::follow(&opts.out_dir, state_file)? {
+            events(Event::Step {
+                text: "This folder was moved or copied. The export goes on with the files in it."
+                    .into(),
+            });
+        }
+    }
+    // Before the run writes anything: a folder with saved files stays as it is.
+    let sorted = folders::sorted(opts.folders, &opts.out_dir, state_file);
+    let layout = folders::Layout::open(opts.folders, sorted, &opts.out_dir, state_file)?;
+    // Before any list is loaded, and before temporary files are cleaned up.
+    if let Some(state_file) = state_file {
+        arriving::take_over(&opts.out_dir, state_file)?;
+    }
+    Ok(layout)
+}
+/// What is saved already. It can be read once more when the disk went away meanwhile.
+fn read_saved(
+    opts: &Options,
+    layout: &folders::Layout,
+) -> Result<(resume::State, resume::Empties, resume::Shapes), String> {
+    let state_file = opts.state_file.as_deref();
+    cleanup_temps(&opts.out_dir).map_err(|_| "Could not clean up unfinished export files.")?;
+    if let Some(parent) = state_file.and_then(Path::parent) {
+        cleanup_temps(parent).map_err(|_| "Could not clean up unfinished progress files.")?;
+    }
+    let mut saved_in = layout.document_folders();
+    for folder in &saved_in {
+        cleanup_temps(folder).map_err(|_| "Could not clean up unfinished export files.")?;
+    }
+    saved_in.insert(0, opts.out_dir.clone());
+    let mut state = resume::load(state_file)?;
+    if let Some(state_file) = state_file {
+        moved::leave_outside(&mut state, &opts.out_dir, state_file);
+    }
+    resume::recover_all(&saved_in, &mut state);
+    let empties = resume::Empties::load(state_file);
+    Ok((state, empties, resume::Shapes::load(state_file)))
+}
+/// Whether something failed because of the disk. Then the disk is back now, and it is done again.
+fn disk_again<T>(f: &mut Fetcher<'_>, result: &Result<T, String>) -> Result<bool, String> {
+    match result {
+        Err(e) => f.disk_again(e),
+        Ok(_) => Ok(false),
+    }
 }
 /// How the overview tells the tabs of a document and its workspaces apart.
 fn shown_tab(link: &Link, tab: &str) -> String {
@@ -2804,6 +3018,10 @@ struct Found {
     parts: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
+    /// Histories that wait only for a STEP file of their own.
+    without_step: VecDeque<Item>,
+    /// Those of them whose STEP file Onshape refused: it has been waited for once.
+    refused_step: HashSet<String>,
     /// The documents of which one Part Studio has its shape, and its history.
     with_shape: HashSet<String>,
     /// Part Studios whose shape failed twice: it is asked for once more with the history.
@@ -3339,15 +3557,19 @@ impl PendingFile {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         let path = PathBuf::from(name);
+        disk::guard(&path)?;
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .open(&path)?;
-        Ok(Self {
+        let pending = Self {
             path,
             file: Some(file),
-        })
+        };
+        // The disk may have gone in this moment. Then the file goes too.
+        disk::guard(&pending.path)?;
+        Ok(pending)
     }
     fn file(&mut self) -> &mut std::fs::File {
         self.file.as_mut().unwrap()
@@ -3361,6 +3583,9 @@ impl PendingFile {
     fn publish(mut self, destination: &Path, no_replace: bool) -> std::io::Result<()> {
         #[cfg(test)]
         fault::point();
+        if no_replace {
+            disk::settled()?;
+        }
         self.file().sync_all()?;
         drop(self.file.take());
         if no_replace {
@@ -3394,24 +3619,49 @@ impl PendingFile {
                 .parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            std::fs::File::open(parent)?.sync_all()?;
+            let kept = std::fs::File::open(parent).and_then(|folder| folder.sync_all());
+            if let Err(error) = kept {
+                if no_replace {
+                    disk::undo(destination, &bundle::save_error(&error));
+                }
+                return Err(error);
+            }
+        }
+        if no_replace {
+            disk::saved(destination);
         }
         Ok(())
     }
 }
 impl Drop for PendingFile {
     fn drop(&mut self) {
-        drop(self.file.take());
         // A killed app cleans up nothing.
         #[cfg(test)]
         if fault::dead() {
             return;
         }
-        let _ = std::fs::remove_file(&self.path);
+        // Both would hang too, and with them the export.
+        if disk::silent() {
+            disk::put_off(self.file.take(), &self.path);
+            return;
+        }
+        drop(self.file.take());
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            disk::left(&self.path, &error);
+        }
     }
 }
+/// Writes a file of our own. While an export waits for its disk, the content is kept and written
+/// when the disk is back, and that is no error here.
 fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    match write_now(path, data) {
+        Err(error) if disk::keep(path, data, &error) => Ok(()),
+        result => result,
+    }
+}
+fn write_now(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    disk::writing(path, data);
     let mut pending = PendingFile::new(path)?;
     #[cfg(test)]
     let mut output = fault::Writer(pending.file());
@@ -3420,7 +3670,9 @@ fn atomic_write(path: &Path, data: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     let output = &mut output;
     output.write_all(data)?;
-    pending.commit(path)
+    pending.commit(path)?;
+    disk::wrote(path);
+    Ok(())
 }
 // Thread-local so unrelated tests cannot consume an interruption point.
 #[cfg(test)]
@@ -3435,6 +3687,8 @@ mod fault {
         /// The app dies, hard, at this many steps from now: before or after a file gets its name.
         pub static DIE: Cell<Option<usize>> = const { Cell::new(None) };
         static DEAD: Cell<bool> = const { Cell::new(false) };
+        /// The disk has no room: nothing more is written into bundles and lists.
+        pub static FULL: Cell<bool> = const { Cell::new(false) };
     }
     /// What a test catches. Nothing is written after it.
     pub struct Died;
@@ -3484,6 +3738,9 @@ mod fault {
     impl<T: std::io::Write> std::io::Write for Writer<T> {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
             point();
+            if FULL.with(Cell::get) {
+                return Err(std::io::Error::from_raw_os_error(28));
+            }
             // Interrupt with a genuinely partial pending file as well.
             let n = self.0.write(&bytes[..bytes.len().div_ceil(2)])?;
             point();
@@ -3529,6 +3786,8 @@ mod arriving_tests;
 #[cfg(test)]
 mod unattended_review_tests;
 
+#[cfg(all(test, unix))]
+mod disk_wait_tests;
 #[cfg(test)]
 mod drawing_formats_tests;
 #[cfg(test)]
@@ -3738,6 +3997,27 @@ mod profile_probe_regressions {
         let error = result.unwrap_err();
         assert_eq!(error.lines().count(), 1);
         assert!(error.contains("Close the browser"));
+    }
+
+    #[test]
+    fn another_program_in_the_same_browser_is_refused() {
+        let dir = test_support::tmp_dir("two-programs");
+        let mut options = Options::new(dir.clone(), dir.join("output"));
+        options.keep_browser_open = true; // As the window does.
+        assert!(!profile_in_use(&dir));
+        // A lock on a file of its own counts like one of another program.
+        let other = open_profile_lock(&dir).unwrap();
+        other.try_lock().unwrap();
+        assert!(profile_in_use(&dir));
+        let result = export(&[], &options, &|_| {}, Arc::new(AtomicBool::new(false)));
+        assert_eq!(result.unwrap_err(), PROFILE_IN_USE);
+        assert!(delete_profile(&dir).is_err());
+        drop(other);
+        let claim = claim_profile(&options).unwrap();
+        assert!(profile_in_use(&dir));
+        drop(claim);
+        assert!(!profile_in_use(&dir));
+        delete_profile(&dir).unwrap();
     }
 
     #[test]

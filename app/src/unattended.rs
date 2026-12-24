@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 const FILE: &str = "running-export.json";
+/// Noted once the progress file is there.
+const BEGUN: &str = "begun";
 const NAME: &str = "io.github.cad-lifeboat.lifeboat.resume";
 
 /// Every choice of a started export, under the names the window starts one with.
@@ -101,6 +103,31 @@ pub fn unfinished(dir: &Path) -> Option<Value> {
 /// The folder that export saves into.
 pub fn output_dir(dir: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(unfinished(dir)?["outputDir"].as_str()?))
+}
+
+/// The export into this folder has saved something, so its progress file is in it.
+pub fn begun(dir: &Path) {
+    change(dir, BEGUN, true);
+}
+
+/// The same export for the window, which starts it. `away` is set when its progress is not in the
+/// folder: then this is an empty place where the disk belongs, and nothing may be saved there.
+pub fn to_go_on(dir: &Path, progress: &str) -> Option<Value> {
+    let mut value = unfinished(dir)?;
+    let begun = value.as_object_mut()?.remove(BEGUN) == Some(json!(true));
+    let folder = PathBuf::from(value["outputDir"].as_str()?);
+    if begun && !folder.join(progress).is_file() {
+        value["away"] = json!(true);
+    }
+    Some(value)
+}
+
+/// The same while the folder does not answer: nobody can say what is in it.
+pub fn away(dir: &Path) -> Option<Value> {
+    let mut value = unfinished(dir)?;
+    value.as_object_mut()?.remove(BEGUN);
+    value["away"] = json!(true);
+    Some(value)
 }
 
 /// Written beside the old file first: a power cut leaves one or the other.
@@ -321,6 +348,28 @@ mod tests {
         assert_eq!(output_dir(&dir), Some(PathBuf::from("/exports")));
         std::fs::write(dir.join(FILE), "{\"links\":").unwrap();
         assert!(unfinished(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_export_does_not_go_on_in_an_empty_place_where_its_disk_belongs() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-away-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("disk");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(to_go_on(&dir, "progress").is_none());
+        write(&dir, &json!({"links": ["a"], "outputDir": folder}));
+        // Nothing was saved yet, so an empty folder is right.
+        let expected = json!({"links": ["a"], "outputDir": folder});
+        assert_eq!(to_go_on(&dir, "progress"), Some(expected.clone()));
+        begun(&dir);
+        let away = to_go_on(&dir, "progress").unwrap();
+        assert_eq!(away["away"], json!(true));
+        assert!(away.get("begun").is_none());
+        // A folder that does not answer is waited for in the same way.
+        assert_eq!(super::away(&dir), Some(away));
+        std::fs::write(folder.join("progress"), "[]").unwrap();
+        assert_eq!(to_go_on(&dir, "progress"), Some(expected));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

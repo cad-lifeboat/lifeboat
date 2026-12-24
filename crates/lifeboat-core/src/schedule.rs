@@ -183,6 +183,12 @@ fn month_length(year: i64, month: u32) -> u32 {
 }
 
 impl Backup {
+    /// Whether the folder is there with something in it. The export before the first backup saved
+    /// into it, so an empty one is only the place where the disk belongs.
+    pub fn folder_there(&self) -> bool {
+        std::fs::read_dir(&self.output_dir).is_ok_and(|mut entries| entries.next().is_some())
+    }
+
     /// Switched on after a finished export, which counts as the first backup. None when the export
     /// was not one of all documents.
     pub fn after(request: &Request, every: Every, outcome: Outcome, now: u64) -> Option<Backup> {
@@ -383,6 +389,19 @@ mod tests {
         backup.note(Outcome::Done, MONDAY + 4 * DAY);
         assert!(!backup.due(MONDAY + 4 * DAY + 2 * HOUR));
         assert_eq!(backup.next, MONDAY + 5 * DAY);
+    }
+
+    #[test]
+    fn an_empty_folder_is_not_the_folder_of_the_backup() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-there-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let backup = Backup::after(&request(&dir), Every::Day, Outcome::Done, MONDAY).unwrap();
+        assert!(!backup.folder_there());
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!backup.folder_there());
+        std::fs::write(dir.join("saved.step"), "x").unwrap();
+        assert!(backup.folder_there());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

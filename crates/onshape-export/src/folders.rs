@@ -356,11 +356,38 @@ impl Layout {
                 path
             }
         };
+        // Before the look: without the disk, every folder seems to be missing.
+        disk::guard(&path).map_err(bundle::save_error)?;
         if !path.is_dir() {
-            std::fs::create_dir_all(&path).map_err(bundle::save_error)?;
+            self.make(&path).map_err(bundle::save_error)?;
             self.made.push(path.clone());
         }
         Ok(path)
+    }
+
+    /// Makes a folder below the output folder. While the export waits for a disk that is away, the
+    /// output folder itself is never made again: that would be a folder on another disk.
+    fn make(&self, path: &Path) -> std::io::Result<()> {
+        let below = path.strip_prefix(&self.root).ok();
+        let Some(below) = below.filter(|_| disk::watched()) else {
+            return std::fs::create_dir_all(path);
+        };
+        let mut at = self.root.clone();
+        let mut made = Vec::new();
+        for part in below.components() {
+            at.push(part);
+            match std::fs::create_dir(&at) {
+                Ok(()) => made.push(at.clone()),
+                Err(_) if at.is_dir() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        // The disk may have gone in this moment.
+        disk::guard(path).inspect_err(|_| {
+            for folder in made.iter().rev() {
+                let _ = std::fs::remove_dir(folder);
+            }
+        })
     }
 
     /// The folder for the Onshape folder a document is in, or empty.

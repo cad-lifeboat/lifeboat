@@ -1,1 +1,0 @@
-- **A whole account in one unattended export**: an export of **All documents I own** also runs for days by itself. After a restart it goes on with the same choices and folder, the page of a running export counts your documents, and no limit, outage, fault in the list of your documents, or row of refusals ends the export.

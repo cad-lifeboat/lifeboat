@@ -251,8 +251,6 @@ pub(crate) struct Run<'a, 'f, 'l> {
     pub log: &'a std::cell::RefCell<run_log::RunLog<'l>>,
     pub clock: &'a dyn Clock,
     pub free_space: &'a dyn Fn(&Path) -> std::io::Result<u64>,
-    /// Items in a row that failed with a limit although Onshape answered other requests.
-    pub own_limits: &'a mut usize,
     /// Tabs of this run whose configurations all came back with the default shape.
     pub same_shape_tabs: &'a mut usize,
     /// The website the browser is on.
@@ -782,22 +780,23 @@ impl Configurations {
                 Err(e) => e,
             };
             run.f.check()?;
-            let gone = (!run.opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+            // The export waits for the disk, and then saves this once more.
+            if let Some(reason) = disk::trouble(&e).filter(|_| !fetch::ends_run(&e)) {
+                return Err(reason.into());
+            }
+            let gone = disk::gone(&run.opts.out_dir);
             let broken = disk::halt_reason(&e)
                 .or(gone)
-                .or_else(|| (!disk::writable(&run.opts.out_dir)).then_some(disk::UNWRITABLE));
+                .or_else(|| disk::unwritable(&run.opts.out_dir));
             if let Some(reason) = broken {
                 return Err(if gone.is_some() { e } else { reason.to_owned() });
             }
-            // The same rules as for a whole tab: one limit can be that of the item, a second one
-            // in a row is the account's.
+            // The same rules as for a whole tab: see `Fetcher::only_this_limit`.
             if fetch::translation_limit(&e) {
-                let wait = run.opts.wait_for_allowance;
-                if run.f.session_works()? && (waited || *run.own_limits == 0 || !wait) {
-                    *run.own_limits += 1;
+                if run.f.only_this_limit(&e, waited)? {
                     return Ok(Err(fetch::item_limit(&e, waited)));
                 }
-                if wait {
+                if run.opts.wait_for_allowance {
                     waited = true;
                     run.f.wait_for_limit()?;
                     continue;

@@ -1,1 +1,0 @@
-- **Resume after a restart.** When an Onshape export that you stopped, or that failed, was not finished, CAD Lifeboat says so when you open it, with the time it last ran. **Resume** carries on with the same links, folder, and options; **Dismiss** forgets it. You no longer paste the links again.
