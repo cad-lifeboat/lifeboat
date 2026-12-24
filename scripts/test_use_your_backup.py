@@ -2,12 +2,21 @@
 import pathlib
 import re
 import unittest
+import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 def read(path):
     return (ROOT / path).read_text(encoding='utf-8')
+
+
+def addin(name):
+    """A source file of the add-in that CAD Lifeboat installs into Fusion."""
+    archive, = (ROOT / 'crates/lifeboat-core/assets').glob('FusionBulkExport-*.zip')
+    with zipfile.ZipFile(archive) as opened:
+        path, = (n for n in opened.namelist() if n.endswith('/fusion_bulk_export/' + name))
+        return opened.read(path).decode('utf-8')
 
 
 class UseYourBackup(unittest.TestCase):
@@ -39,6 +48,41 @@ class UseYourBackup(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertIn('**' + words + '**', self.guide)
                 self.assertIn(words, window)
+
+    def test_what_the_fusion_addin_writes_is_explained(self):
+        fusion = self.guide.split('\n### Fusion\n', 1)[1].split('\n## ', 1)[0]
+        core = addin('core.py')
+        formats = core.split('EXTRA_SUFFIX_ROLE = {', 1)[1].split('}', 1)[0]
+        endings = set(re.findall(r"'(\.[a-z0-9]+)'", formats))
+        self.assertIn('.mtl', endings)
+        electronics = core.split('ELECTRONICS_FORMATS = {', 1)[1].split('}', 1)[0]
+        written = re.findall(r'\(([^)]*)\)', electronics)
+        endings |= {'.' + name for group in written for name in re.findall(r"'([a-z]+)'", group)}
+        self.assertIn('.brd', endings)
+        for ending in sorted(endings | {'.f3d', '.f3z', '.dxf', '.dwg', '.png', '.json'}):
+            with self.subTest(ending=ending):
+                self.assertIn('`' + ending + '`', fusion)
+
+    def test_words_of_the_fusion_addin_are_its_own(self):
+        names, report = addin('names.py'), addin('report.py')
+        for words, source in (('Older versions', names), ('Tool libraries', names),
+                              ('Fusion Bulk Export report', report), ('Pictures', report),
+                              ('Skipped', report), ('Not supported', report)):
+            with self.subTest(words=words):
+                self.assertIn('**' + words + '**', self.guide)
+                self.assertIn(words, source)
+        for name in ('manifest.json', 'manifest.journal'):
+            with self.subTest(name=name):
+                self.assertIn('`' + name + '`', self.guide)
+                self.assertIn("'" + name + "'", names)
+
+    def test_the_most_configurations_and_the_unit_are_those_of_the_code(self):
+        configurations = read('crates/onshape-export/src/configurations.rs')
+        most = re.search(r'const MOST: u64 = (\d+);', configurations).group(1)
+        self.assertIn('more than ' + most + ' for each tab', self.guide)
+        self.assertIn('use meters', self.guide)
+        for source in ('bundle.rs', 'assembly.rs'):
+            self.assertIn('"stepUnit": "METER"', read('crates/onshape-export/src/' + source))
 
     def test_it_is_short_and_linked(self):
         self.assertLessEqual(len(self.guide.splitlines()), 150)
