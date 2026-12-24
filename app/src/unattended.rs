@@ -1,7 +1,7 @@
 //! What an export needs to run for days without anybody: it is remembered until it has ended, so
 //! that it goes on after a restart of the app or the computer, and the computer stays awake.
 use lifeboat_core::jobs::Request;
-use lifeboat_core::schedule;
+use lifeboat_core::{fusion_backup, schedule};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -73,12 +73,19 @@ pub fn forget(dir: &Path) {
     update_login(dir);
 }
 
-/// The app opens at login while an export is not done, or a backup is switched on.
+/// Whether an export is not done, or the Onshape or Fusion backup is switched on.
+fn needed(dir: &Path) -> bool {
+    unfinished(dir).is_some()
+        || matches!(schedule::load(dir), schedule::Stored::On(_))
+        || matches!(fusion_backup::load(dir), schedule::Stored::On(_))
+}
+
+/// The app opens at login while one of them needs it.
 pub fn update_login(dir: &Path) {
     let Some(entry) = login_entry() else {
         return;
     };
-    if unfinished(dir).is_some() || matches!(schedule::load(dir), schedule::Stored::On(_)) {
+    if needed(dir) {
         entry.add();
     } else {
         entry.remove();
@@ -350,6 +357,26 @@ mod tests {
                 "skipDocuments": ["0123456789abcdef01234567"], "newestFirst": true,
                 "folders": false, "versions": "3", "paused": false})
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn any_backup_keeps_the_app_opening_at_login() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-needed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!needed(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        let folder = std::env::temp_dir();
+        let onshape = json!({"version": 1, "every": "week", "output_dir": folder, "step": true,
+            "drawings": true, "slow": false, "wait_for_allowance": true, "all_workspaces": false,
+            "next": 1, "last": null});
+        let fusion = json!({"version": 1, "every": "week", "output_dir": folder, "next": 1});
+        for (file, value) in [(schedule::FILE, onshape), (fusion_backup::FILE, fusion)] {
+            std::fs::write(dir.join(file), value.to_string()).unwrap();
+            assert!(needed(&dir), "{file}");
+            std::fs::remove_file(dir.join(file)).unwrap();
+            assert!(!needed(&dir), "{file}");
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

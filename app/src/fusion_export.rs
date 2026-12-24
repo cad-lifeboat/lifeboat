@@ -5,14 +5,17 @@ use std::path::PathBuf;
 
 #[tauri::command]
 pub fn fusion_export_start(output_dir: String) -> Result<(), String> {
-    let installed = fusion::addins_dir()
-        .and_then(|addins| fusion::installed(&addins))
-        .and_then(|installed| installed.version);
     fusion_export::start(
         &super::home()?,
-        installed.as_deref(),
+        installed_version().as_deref(),
         &PathBuf::from(output_dir),
-    )
+    )?;
+    Ok(())
+}
+
+/// The version of the add-in in Fusion's folder.
+pub fn installed_version() -> Option<String> {
+    fusion::installed(&fusion::addins_dir()?)?.version
 }
 
 #[tauri::command]
