@@ -1,0 +1,1 @@
+- **A guide for the day you need your backup**: [Use your backup](https://github.com/cad-lifeboat/lifeboat/blob/main/docs/use-your-backup.md) says what each saved file is, which kind of program opens it, how to use it, how to copy a backup to a second place, and what a backup does not have.

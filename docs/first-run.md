@@ -47,6 +47,8 @@ For Onshape, install Google Chrome or Microsoft Edge (on Linux also Chromium, in
 
 To make the window's text bigger or smaller, press Ctrl+= or Ctrl+- (Cmd+= or Cmd+- on a Mac); Ctrl+0 or Cmd+0 resets it.
 
+To open and use what an export saved, see [Use your backup](use-your-backup.md).
+
 ## During a Fusion export
 
 Start it on the Fusion page (**Start export**), or in Fusion with **Fusion Bulk Export**. You cannot

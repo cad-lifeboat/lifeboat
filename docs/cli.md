@@ -243,7 +243,7 @@ again from the bundle, without asking Onshape.
 `.onshape-export-state.json` inside `DIR`) and the lists beside it, and checks every file they name, without
 changing anything or opening a browser. It is the same check as the app's **Check a saved backup**, so both say the
 same about the same folder:
-- each `.onshape-bundle` has an intact end record and zip directory;
+- each `.onshape-bundle` has an intact end record and zip directory, and its contents match their checksums;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
 - each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
 - no listed file is missing;
