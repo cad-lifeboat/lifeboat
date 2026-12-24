@@ -842,29 +842,69 @@ fn a_slow_folder_is_not_taken_for_a_lost_one() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Hangs in the output folder until the sender goes, as an earlier export can.
+fn hang(opts: &Options) -> std::sync::mpsc::Sender<()> {
+    let helper = helper::Helper::of(&opts.out_dir);
+    let never = || false;
+    // Its thread runs before a look has only a short time.
+    assert_eq!(helper.ask(MINUTE, &never, || ()), Some(()));
+    let (go, hangs) = std::sync::mpsc::channel::<()>();
+    let look = move || {
+        let _ = hangs.recv();
+    };
+    assert_eq!(helper.ask(SHORT, &never, look), None);
+    go
+}
+
 #[test]
-fn an_export_does_not_begin_in_a_folder_that_never_answers() {
+fn stop_ends_the_wait_for_a_folder_that_never_answers() {
     let dir = tmp_dir("disk-silent-begin");
     let opts = shapes_first(&dir);
     let world = World::new(&dir, MINUTE);
     // Only for the short time that it has for an answer.
     Folder::begin(SHORT);
-    let helper = helper::Helper::of(&opts.out_dir);
-    // An earlier export hangs there.
-    let (go, hangs) = std::sync::mpsc::channel::<()>();
-    let look = move || {
-        let _ = hangs.recv();
-    };
-    assert_eq!(helper.ask(SHORT, &|| false, look), None);
+    let go = hang(&opts);
     let mut account = Account::new(&world.clock);
     let free = |_: &Path| Ok(PLENTY);
     let source = Source::Links(&[]);
-    let cancel = Arc::default();
-    let begun = export_source(source, &opts, &|_| {}, cancel, &mut account, &world, &free);
-    assert_eq!(begun.unwrap_err(), disk::UNAVAILABLE);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let told = Cell::new(0);
+    let events = |event: Event| {
+        if matches!(event, Event::Step { text } if text.contains("does not answer")) {
+            told.set(told.get() + 1);
+            cancel.store(true, Ordering::SeqCst);
+        }
+    };
+    let stop = cancel.clone();
+    let begun = export_source(source, &opts, &events, stop, &mut account, &world, &free);
+    assert_eq!(begun.unwrap_err(), "Export stopped.");
+    assert_eq!(told.get(), 1);
     assert!(account.asked.is_empty() && !opts.out_dir.exists());
     drop(go);
     slow::end();
     answered(&opts.out_dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_export_begins_when_a_slow_folder_answers() {
+    let dir = tmp_dir("disk-slow-begin");
+    let opts = shapes_first(&dir);
+    let world = World::new(&dir, MINUTE);
+    let go = hang(&opts);
+    let began = Instant::now();
+    // It has two seconds for an answer, and takes three.
+    Folder::begin(Duration::from_secs(2));
+    let late = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        drop(go);
+    });
+    let mut account = Account::new(&world.clock);
+    let s = run(&opts, &world, &mut account).summary;
+    assert!(began.elapsed() >= Duration::from_secs(3));
+    late.join().unwrap();
+    slow::end();
+    assert_eq!((s.saved, s.failed), (4 * DOCUMENTS, 0));
+    assert_complete(&dir);
     std::fs::remove_dir_all(dir).unwrap();
 }

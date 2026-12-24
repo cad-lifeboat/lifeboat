@@ -343,35 +343,56 @@ impl Drop for Watching {
     }
 }
 
-/// Before anything else is done in the output folder of an export that waits: an error when the
-/// folder does not answer. Whether it is there is looked at later.
-pub(crate) fn reach(opts: &Options, cancel: &AtomicBool) -> Result<(), String> {
+/// Before anything else is done in the output folder of an export that waits: it begins when the
+/// folder answers. Whether the folder is there is looked at later. An error only after Stop.
+pub(crate) fn reach(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     if !opts.wait_for_allowance {
         return Ok(());
     }
-    let folder = opts.out_dir.clone();
-    // The export before this one may still hang there.
-    Helper::of(&opts.out_dir)
-        .ask_again(limit(), &|| cancel.load(Ordering::Relaxed), move || {
+    let helper = Helper::of(&opts.out_dir);
+    until_answered(events, cancel, || {
+        let folder = opts.out_dir.clone();
+        // The export before this one may still hang there.
+        helper.ask_again(limit(), &|| cancel.load(Ordering::Relaxed), move || {
             let _ = folder.metadata();
         })
-        .ok_or_else(|| not_reached(cancel))
+    })
+    .ok_or_else(|| "Export stopped.".into())
 }
 
-fn not_reached(cancel: &AtomicBool) -> String {
-    if cancel.load(Ordering::Relaxed) {
-        "Export stopped.".into()
-    } else {
-        UNAVAILABLE.into()
+/// Asks until the folder answers, and says once that it waits. None after Stop. A disk that needs
+/// long to wake up must not end an export that goes on by itself after a restart.
+fn until_answered<T>(
+    events: &dyn Fn(Event),
+    cancel: &AtomicBool,
+    ask: impl Fn() -> Option<T>,
+) -> Option<T> {
+    let mut told = false;
+    loop {
+        if let Some(answer) = ask() {
+            return Some(answer);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if !told {
+            events(Event::Step { text: "The output folder does not answer. Check the disk, or the connection to the network folder. The export begins when the folder answers.".into() });
+            told = true;
+        }
     }
 }
 
 /// Begins to watch the output folder, unless waiting is off. A new export into a folder that takes
-/// no file runs without a watch, so it ends at its first file: the person is still there. An error
-/// when the folder does not answer.
+/// no file runs without a watch, so it ends at its first file: the person is still there. A folder
+/// that does not answer is waited for, with an error only after Stop.
 pub(crate) fn watch(
     opts: &Options,
     lock: Option<std::fs::File>,
+    events: &dyn Fn(Event),
     cancel: &Arc<AtomicBool>,
 ) -> Result<Watching, String> {
     if !opts.wait_for_allowance {
@@ -399,12 +420,16 @@ pub(crate) fn watch(
         just_back: false,
         starting: true,
     };
-    let begun = watch.ask(|place| {
-        if let Some(bytes) = place.progress_inside().and_then(|p| std::fs::read(p).ok()) {
-            place.know(&bytes);
-            place.landed.store(true, Ordering::SeqCst);
-        }
-        place.mark().is_ok() || place.progress() == Progress::Own
+    let begun = until_answered(events, cancel, || {
+        let look = watch.at(|place| {
+            if let Some(bytes) = place.progress_inside().and_then(|p| std::fs::read(p).ok()) {
+                place.know(&bytes);
+                place.landed.store(true, Ordering::SeqCst);
+            }
+            place.mark().is_ok() || place.progress() == Progress::Own
+        });
+        // The marker says the same each time, so a look that came too late does no harm.
+        watch.helper.ask_again(limit(), &|| watch.stopped(), look)
     });
     match begun {
         Some(true) => {}
@@ -416,7 +441,7 @@ pub(crate) fn watch(
                 drop(lock);
             });
             watch.helper.later(end);
-            return Err(not_reached(cancel));
+            return Err("Export stopped.".into());
         }
     }
     watch.lock = lock;

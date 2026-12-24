@@ -245,6 +245,8 @@ mod tests {
     #[test]
     fn while_one_look_hangs_no_other_begins_and_its_answer_is_dropped() {
         let helper = Helper::new();
+        // The thread runs before a look has only a short time.
+        assert_eq!(helper.ask(LONG, &never, || 0), Some(0));
         let (go, work) = mpsc::channel();
         assert_eq!(helper.ask(SHORT, &never, hangs(work)), None);
         assert!(helper.stuck());
@@ -282,6 +284,8 @@ mod tests {
     #[test]
     fn work_that_has_to_be_done_is_done_when_the_folder_answers_again() {
         let helper = Helper::new();
+        // The thread runs before a look has only a short time.
+        assert_eq!(helper.ask(LONG, &never, || 0), Some(0));
         let (go, work) = mpsc::channel();
         assert_eq!(helper.ask(SHORT, &never, hangs(work)), None);
         let done = Arc::new(AtomicUsize::new(0));
@@ -313,6 +317,8 @@ mod tests {
         let folder = Path::new("a folder of this test only");
         let (go, work) = mpsc::channel();
         let first = Helper::of(folder);
+        // The thread runs before a look has only a short time.
+        assert_eq!(first.ask(LONG, &never, || 0), Some(0));
         assert_eq!(first.ask(SHORT, &never, hangs(work)), None);
         drop(first);
         Helper::of(Path::new("another folder of this test"));

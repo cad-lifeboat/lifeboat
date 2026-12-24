@@ -740,11 +740,12 @@ fn export_source(
     {
         return Err("The Onshape address must look like name.onshape.com.".into());
     }
-    disk::reach(opts, &cancel)?;
+    disk::reach(opts, events, &cancel)?;
     std::fs::create_dir_all(&opts.out_dir)
         .map_err(|_| "Could not open the chosen output folder.")?;
     // Held to the end, like the lock.
-    let _watching = disk::watch(opts, resume::lock(opts.state_file.as_deref())?, &cancel)?;
+    let lock = resume::lock(opts.state_file.as_deref())?;
+    let _watching = disk::watch(opts, lock, events, &cancel)?;
     // The page in the output folder that lists what was exported hears of every failed item.
     let page = std::cell::RefCell::new(summary_page::Summaries::load(opts.state_file.as_deref()));
     let outer = events;
