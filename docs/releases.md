@@ -15,6 +15,12 @@ placeholders before tagging; with no fragments, fill in the Changes placeholder 
 When a release changes what is asked of Onshape, run `onshape-export --check-account DIR` once on a
 real account before tagging. [Checking a real account](account-check.md) describes it.
 
+# Compiler version
+
+The workflows build and check with one Rust version, 1.100.1, so that a new compiler does not fail
+unchanged code. To raise it, change `dtolnay/rust-toolchain@…` in `ci.yml`, `installers.yml`, and
+`shots.yml` in a pull request of its own.
+
 # Release review in one command
 
 After tagging, run `python3 scripts/release.py review --tag vX.Y.Z` from the
