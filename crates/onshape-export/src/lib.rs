@@ -2867,10 +2867,8 @@ impl Found {
     /// This document has the shape of one of its Part Studios or an assembly, or also a history.
     /// One that failed counts too: the others come before its next one.
     fn begun(&mut self, link: &Link, tab: &Value, history: bool) {
-        if tab["elementType"] == "PARTSTUDIO" {
-            if history {
-                self.with_history.insert(link.document_id.clone());
-            }
+        if history && tab["elementType"] == "PARTSTUDIO" {
+            self.with_history.insert(link.document_id.clone());
         }
         if matches!(kinds::main_lane(tab), Some(Kind::Shapes | Kind::Assemblies)) {
             self.with_shape.insert(link.document_id.clone());
