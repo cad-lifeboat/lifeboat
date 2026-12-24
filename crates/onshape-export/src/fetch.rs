@@ -1609,18 +1609,8 @@ impl<'a> Fetcher<'a> {
         let began = self.clock.now();
         loop {
             looks += 1;
-            let disk_waits = self.disk_waits;
             let body = match self.text("GET", "/users/sessioninfo", "", None) {
-                Ok(body) => {
-                    // That wait is over, and this one is not: the window shows it again.
-                    if self.disk_waits > disk_waits {
-                        other = false;
-                        if announced && body.trim().is_empty() {
-                            self.waiting("sign_in", None);
-                        }
-                    }
-                    body
-                }
+                Ok(body) => body,
                 Err(e) if self.wait_for_allowance && !ends_run(&e) => {
                     self.try_later(&mut tries, &e)?;
                     continue;
@@ -1647,8 +1637,8 @@ impl<'a> Fetcher<'a> {
                 self.announce_sign_in();
                 announced = true;
             }
-            // Another account came or went, or an outage in between is over and the sign-in is still
-            // missing.
+            // Another account came or went, or an outage or a wait for the disk in between is over and
+            // the sign-in is still missing.
             let cause = if other { "other_account" } else { "sign_in" };
             if self.waits_for.get() != cause {
                 self.waiting(cause, None);

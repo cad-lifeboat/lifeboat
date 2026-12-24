@@ -7,7 +7,6 @@ use super::waiting_tests::TestClock;
 use super::*;
 use crate::test_support::tmp_dir;
 use std::cell::{Cell, RefCell};
-use std::io::Write;
 
 const PLENTY: u64 = 1 << 40;
 const MINUTE: Duration = Duration::from_secs(60);
