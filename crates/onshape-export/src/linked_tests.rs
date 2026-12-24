@@ -1,0 +1,536 @@
+//! Parts from other documents: what is said about them, and saving them too. Documents 0 and up are
+//! the person's own; the others belong to somebody else.
+use super::*;
+use crate::test_support::tmp_dir;
+use crate::waiting_tests::{answer, id, write_download, TestClock};
+
+const STEP: &str = "ISO-10303-21;\nEND-ISO-10303-21;\n";
+/// The current revision of every document.
+const NOW: &str = "now";
+
+/// A tab of another document at a revision: document, tab, and revision.
+type Use = (usize, &'static str, &'static str);
+
+/// Every document has an assembly `asm`, "Box", and a Part Studio `gear`, "Gear".
+#[derive(Default)]
+struct Account {
+    asked: Vec<String>,
+    /// How many documents the person owns.
+    own: usize,
+    /// What the assembly of a document uses. Without an entry, the Part Studio beside it.
+    uses: HashMap<usize, Vec<Use>>,
+    /// The namespace in the feature list of a document's Part Studio.
+    derived: HashMap<usize, String>,
+    names: HashMap<usize, String>,
+    /// Documents that this account may not open.
+    refused: HashSet<usize>,
+    /// Documents whose shapes this account may not export.
+    view_only: HashSet<usize>,
+    /// The person stops the export when this is asked for.
+    stop_at: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+fn number(path: &str) -> Option<usize> {
+    path.split('/')
+        .find(|part| part.len() == 24)
+        .and_then(|part| usize::from_str_radix(part, 16).ok())
+}
+
+impl Account {
+    fn new(own: usize, uses: &[(usize, &[Use])]) -> Self {
+        Self {
+            own,
+            uses: uses
+                .iter()
+                .map(|(document, uses)| (*document, uses.to_vec()))
+                .collect(),
+            ..Self::default()
+        }
+    }
+    fn name(&self, n: usize) -> String {
+        let name = self.names.get(&n).cloned();
+        name.unwrap_or_else(|| format!("Doc {n}"))
+    }
+    /// Requests about a document whose path ends like this.
+    fn count(&self, document: usize, end: &str) -> usize {
+        let asked = self.asked.iter();
+        asked
+            .filter(|path| number(path) == Some(document) && path.ends_with(end))
+            .count()
+    }
+    fn position(&self, document: usize, end: &str) -> usize {
+        let mut asked = self.asked.iter();
+        asked
+            .position(|path| number(path) == Some(document) && path.ends_with(end))
+            .unwrap()
+    }
+}
+
+impl Transport for Account {
+    fn download_origin(
+        &mut self,
+        _: &str,
+        path: &str,
+        output: &mut dyn Sink,
+    ) -> Result<Response, String> {
+        let result = self.call("GET", path, "", None, true);
+        write_download(&result, output);
+        result
+    }
+    fn call(
+        &mut self,
+        _: &str,
+        path: &str,
+        _: &str,
+        _: Option<Value>,
+        _: bool,
+    ) -> Result<Response, String> {
+        self.asked.push(path.to_owned());
+        if self.stop_at.as_deref().is_some_and(|at| path.contains(at)) {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
+        let document = number(path);
+        let shape = path.ends_with("/export/step") || path.ends_with("/translations");
+        if document
+            .is_some_and(|n| self.refused.contains(&n) || shape && self.view_only.contains(&n))
+        {
+            return answer(404, String::new(), None).unwrap();
+        }
+        let n = document.unwrap_or(0);
+        let value = if path == "/users/sessioninfo" {
+            json!({"id": "me", "name": "Test"})
+        } else if path == "/documents" {
+            let items: Vec<Value> = (0..self.own)
+                .map(|n| json!({"id": id(n), "name": self.name(n), "defaultWorkspace": {"id": id(1000 + n)}}))
+                .collect();
+            json!({"items": items, "next": null})
+        } else if path.ends_with("/currentmicroversion") {
+            json!({"microversion": NOW})
+        } else if path.ends_with("/elements") {
+            json!([
+                {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
+                {"id": "asm", "name": "Box", "elementType": "ASSEMBLY"},
+            ])
+        } else if shape {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
+        } else if path.starts_with("/assemblies/") {
+            let own = [(n, "gear", NOW)];
+            let uses = self.uses.get(&n).map_or(&own[..], Vec::as_slice);
+            let instances: Vec<Value> = uses
+                .iter()
+                .map(|(document, tab, at)| json!({"documentId": id(*document), "elementId": tab, "documentMicroversion": at}))
+                .collect();
+            json!({"rootAssembly": {"instances": instances}, "subAssemblies": []})
+        } else if path.starts_with("/parts/") {
+            json!([{"partId": "a", "name": "Part", "bodyType": "solid"}])
+        } else if path.ends_with("/features") {
+            match self.derived.get(&n) {
+                Some(namespace) => json!({"features": [{
+                    "featureType": "derived", "featureId": "d",
+                    "parameters": [{"btType": "BTMParameterDerived-864", "namespace": namespace}],
+                }]}),
+                None => json!({"features": [{"featureType": "extrude", "featureId": "e"}]}),
+            }
+        } else if document.is_some_and(|n| path == format!("/documents/{}", id(n))) {
+            json!({"name": self.name(n)})
+        } else {
+            json!({})
+        };
+        let text = if path.ends_with("/externaldata/step") {
+            STEP.to_owned()
+        } else {
+            value.to_string()
+        };
+        answer(200, text, None).unwrap()
+    }
+}
+
+fn run(dir: &Path, account: &mut Account, on: bool) -> (Summary, Vec<Event>) {
+    account.asked.clear();
+    account.cancel = Arc::default();
+    let mut opts = Options::new(dir.join("profile"), dir.join("out"));
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(dir.join("out/state.json"));
+    opts.wait_for_allowance = true;
+    opts.shapes_first = true;
+    opts.assembly_definitions = true;
+    opts.linked_documents = on;
+    let events = RefCell::new(Vec::new());
+    let cancel = account.cancel.clone();
+    let summary = export_all_with_transport(
+        &opts,
+        &|event| events.borrow_mut().push(event),
+        cancel,
+        account,
+        &TestClock::new(),
+        &|_| true,
+    )
+    .unwrap();
+    (summary, events.into_inner())
+}
+
+fn linked(designs: usize, documents: usize, other_revision: usize) -> Option<LinkedDocuments> {
+    Some(LinkedDocuments {
+        designs,
+        documents,
+        other_revision,
+    })
+}
+
+fn there(dir: &Path, name: &str) -> bool {
+    dir.join("out").join(name).is_file()
+}
+
+/// What the overview page says about other documents, read back from it.
+fn others_on_page(dir: &Path) -> Vec<Value> {
+    let html = std::fs::read_to_string(dir.join("out/index.html")).unwrap();
+    let data = html.split("type=\"application/json\">").nth(1).unwrap();
+    let data: Value = serde_json::from_str(data.split("</script>").next().unwrap()).unwrap();
+    data["others"].as_array().cloned().unwrap_or_default()
+}
+
+fn steps(events: &[Event], part: &str) -> usize {
+    let said = |event: &&Event| matches!(event, Event::Step { text } if text.contains(part));
+    events.iter().filter(said).count()
+}
+
+const MIXED: &[(usize, &[Use])] = &[(
+    0,
+    &[(1, "gear", NOW), (5, "gear", "rev5"), (1, "gear", "old")],
+)];
+
+#[test]
+fn an_assembly_with_own_foreign_and_older_parts_names_what_is_missing() {
+    let dir = tmp_dir("linked-off");
+    let mut account = Account::new(2, MIXED);
+    let (summary, events) = run(&dir, &mut account, false);
+    assert_eq!((summary.failed, summary.saved), (0, 4));
+    assert_eq!(summary.linked_documents, linked(1, 1, 1));
+    assert!(
+        matches!(events.last(), Some(Event::Finished { linked_documents, .. })
+        if *linked_documents == summary.linked_documents)
+    );
+    // Nothing is asked of Onshape for it, and nothing is kept.
+    assert!(!account.asked.iter().any(|path| number(path) == Some(5)));
+    assert_eq!(account.count(1, "/m/old/elements"), 0);
+    assert!(!there(&dir, "state.json.linked"));
+
+    let others = others_on_page(&dir);
+    assert_eq!(others.len(), 2);
+    // The one with a name comes first.
+    assert_eq!(
+        (&others[0]["n"], &others[0]["o"]),
+        (&json!("Doc 1"), &json!(true))
+    );
+    assert_eq!(
+        (&others[1]["n"], &others[1]["o"]),
+        (&json!(""), &json!(false))
+    );
+    let address = format!("https://cad.onshape.com/documents/{}/m/rev5/e/gear", id(5));
+    assert_eq!(others[1]["u"], json!([address]));
+    let design = &others[1]["d"][0];
+    assert_eq!(
+        (&design["d"], &design["t"]),
+        (&json!("Doc 0"), &json!("Box"))
+    );
+    assert_eq!(design["f"][0]["h"], "./Doc%200%20-%20Box.step");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_choice_saves_exactly_the_tabs_that_are_used_shapes_first() {
+    let dir = tmp_dir("linked-on");
+    let mut account = Account::new(2, MIXED);
+    let (summary, _) = run(&dir, &mut account, true);
+    // Two tabs of each own document, and the two that are used.
+    assert_eq!((summary.failed, summary.saved), (0, 6));
+    assert_eq!(summary.linked_documents, None);
+    assert!(others_on_page(&dir).is_empty());
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle") && there(&dir, "Doc 5 - Gear.step"));
+    assert!(!there(&dir, "Doc 5 - Box.step"));
+    assert_eq!(account.count(5, "/m/rev5/elements"), 1);
+    assert_eq!(account.count(1, "/m/old/elements"), 1);
+    let first_history = account
+        .asked
+        .iter()
+        .position(|path| path.ends_with("/features"));
+    assert!(account.position(5, "/export/step") < first_history.unwrap());
+    // The name of the own document is known, and that of the other one is asked for.
+    assert_eq!(account.count(1, &format!("/documents/{}", id(1))), 0);
+    assert_eq!(account.count(5, &format!("/documents/{}", id(5))), 1);
+
+    // Without the choice, the next run still has them.
+    let (summary, _) = run(&dir, &mut account, false);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_derived_part_in_a_part_studio_counts_and_is_followed_after_its_history() {
+    let dir = tmp_dir("linked-derived");
+    let mut account = Account::new(1, &[]);
+    let namespace = format!("d{}::vrelease::egear::mtab", id(5));
+    account.derived.insert(0, namespace);
+    let (summary, _) = run(&dir, &mut account, false);
+    assert_eq!(
+        (summary.failed, summary.linked_documents),
+        (0, linked(1, 1, 0))
+    );
+    let address = format!(
+        "https://cad.onshape.com/documents/{}/v/release/e/gear",
+        id(5)
+    );
+    assert_eq!(others_on_page(&dir)[0]["u"], json!([address]));
+
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    assert_eq!(account.count(5, "/v/release/currentmicroversion"), 1);
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn two_assemblies_with_the_same_document_save_it_once() {
+    let dir = tmp_dir("linked-same");
+    let uses: &[Use] = &[(5, "gear", "rev5")];
+    let mut account = Account::new(2, &[(0, uses), (1, uses)]);
+    let (summary, _) = run(&dir, &mut account, false);
+    assert_eq!(summary.linked_documents, linked(2, 1, 0));
+    assert_eq!(others_on_page(&dir)[0]["d"].as_array().unwrap().len(), 2);
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    assert_eq!(account.count(5, "/elements"), 1);
+    assert_eq!(account.count(5, "/export/step"), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 0 uses 5, 5 uses 6, 6 uses 7, and 7 uses 5 again.
+const CIRCLE: &[(usize, &[Use])] = &[
+    (0, &[(5, "asm", "r")]),
+    (5, &[(6, "asm", "r")]),
+    (6, &[(7, "asm", "r")]),
+    (7, &[(5, "asm", "r")]),
+];
+
+#[test]
+fn a_chain_is_followed_and_a_circle_ends() {
+    let dir = tmp_dir("linked-circle");
+    let mut account = Account::new(1, CIRCLE);
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    for n in 5..8 {
+        assert_eq!(account.count(n, "/elements"), 1, "{n}");
+        assert!(there(&dir, &format!("Doc {n} - Box.step")), "{n}");
+    }
+
+    // A second run asks for nothing about them, and still knows the whole chain.
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.saved), (0, 0));
+    assert_eq!(summary.linked_documents, None);
+    let again = |path: &&String| number(path).is_some_and(|n| (5..8).contains(&n));
+    let again: Vec<_> = account.asked.iter().filter(again).collect();
+    assert!(again.is_empty(), "{again:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_run_stopped_in_the_middle_goes_on_where_it_was() {
+    let dir = tmp_dir("linked-restart");
+    let mut account = Account::new(1, CIRCLE);
+    account.stop_at = Some(id(6));
+    let (summary, _) = run(&dir, &mut account, true);
+    assert!(summary.stopped);
+    assert!(there(&dir, "Doc 5 - Box.step"));
+    assert!(!there(&dir, "Doc 7 - Box.step"));
+
+    account.stop_at = None;
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    assert!(there(&dir, "Doc 7 - Box.step"));
+    // The tabs of the first one were listed, and its shape was saved.
+    assert_eq!(account.count(5, "/elements"), 0);
+    assert_eq!(account.count(5, "/translations"), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn documents_without_access_are_a_note_and_end_nothing() {
+    let dir = tmp_dir("linked-no-access");
+    let uses: Vec<Use> = (10..17).map(|n| (n, "gear", "r")).collect();
+    let mut account = Account::new(3, &[(0, &uses), (1, &[(20, "gear", "r")])]);
+    account.refused = (10..17).collect();
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    // All of the person's own tabs, and the document that can be opened.
+    assert_eq!(summary.saved, 7);
+    assert!(there(&dir, "Doc 20 - Gear.onshape-bundle"));
+    assert_eq!(summary.linked_documents, linked(1, 7, 0));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, Event::FailedItem { .. })));
+    for n in 10..17 {
+        let about = account.asked.iter().filter(|path| number(path) == Some(n));
+        assert_eq!(about.count(), 1, "{n}");
+    }
+    let others = others_on_page(&dir);
+    assert_eq!(others.len(), 7);
+    assert!(others.iter().all(|other| other["a"] == true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn tabs_that_may_only_be_viewed_are_a_note_and_end_nothing() {
+    let dir = tmp_dir("linked-view-only");
+    let uses: Vec<Use> = (10..17).map(|n| (n, "gear", "r")).collect();
+    let mut account = Account::new(2, &[(0, &uses)]);
+    account.view_only = (10..17).collect();
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    assert_eq!(summary.saved, 4);
+    assert_eq!(summary.linked_documents, linked(1, 7, 0));
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, Event::FailedItem { .. })));
+    assert!(others_on_page(&dir).iter().all(|other| other["a"] == true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_long_chain_ends_at_the_limit_and_says_so_once() {
+    let dir = tmp_dir("linked-depth");
+    let chain: Vec<(usize, Vec<Use>)> = (0..9)
+        .map(|n| (if n == 0 { 0 } else { 9 + n }, vec![(10 + n, "asm", "r")]))
+        .collect();
+    let mut account = Account::new(1, &[]);
+    account.uses = chain.into_iter().collect();
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!(summary.failed, 0);
+    assert!(there(&dir, &format!("Doc {} - Box.step", 9 + MAX_DEPTH)));
+    assert!(!there(&dir, &format!("Doc {} - Box.step", 10 + MAX_DEPTH)));
+    assert_eq!(steps(&events, "further away are not saved"), 1);
+    assert_eq!(summary.linked_documents, linked(1, 1, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_number_of_documents_has_a_limit_that_is_said_once() {
+    let dir = tmp_dir("linked-number");
+    let instances: Vec<Value> = (0..MAX_DOCUMENTS + 3)
+        .map(|n| json!({"documentId": id(n), "elementId": "gear", "documentMicroversion": "r"}))
+        .collect();
+    let list = dir.join("Box.assembly.json");
+    let file = json!({"document": {"id": "own"}, "definition": {"rootAssembly": {"instances": instances}}});
+    std::fs::write(&list, file.to_string()).unwrap();
+    let mut opts = Options::new(dir.join("profile"), dir.clone());
+    opts.linked_documents = true;
+    let mut follow = Follow::new(&opts);
+    let link = parse_link(&format!(
+        "https://cad.onshape.com/documents/{0}/w/{0}",
+        id(900)
+    ))
+    .unwrap();
+    follow.source(&link, "asm", Some(list));
+    let page = RefCell::new(summary_page::Summaries::default());
+    let events = RefCell::new(Vec::new());
+    let mut documents = 0;
+    while follow
+        .next(&Found::default(), &page, &|event| {
+            events.borrow_mut().push(event)
+        })
+        .is_some()
+    {
+        documents += 1;
+    }
+    assert_eq!(documents, MAX_DOCUMENTS);
+    assert_eq!(steps(&events.borrow(), "more than 200 other documents"), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn names_with_html_stay_inside_the_data_of_the_page() {
+    let dir = tmp_dir("linked-html");
+    let mut account = Account::new(2, MIXED);
+    let hostile = "</script><img src=x onerror=alert(1)>";
+    for n in 0..2 {
+        account.names.insert(n, format!("{hostile} {n}"));
+    }
+    run(&dir, &mut account, false);
+    let html = std::fs::read_to_string(dir.join("out/index.html")).unwrap();
+    // The two script elements of the page itself, and nothing from a name.
+    assert_eq!(html.matches("</script>").count(), 2);
+    assert!(!html.contains("<img"));
+    let others = others_on_page(&dir);
+    assert_eq!(others[0]["n"], format!("{hostile} 1"));
+    assert_eq!(others[0]["d"][0]["d"], format!("{hostile} 0"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_ids_and_other_documents_are_taken_from_saved_files() {
+    let part = |document: &str, element: &str, at: Value| json!({"documentId": document, "elementId": element, "documentMicroversion": at});
+    let file = json!({"document": {"id": "own"}, "definition": {
+        "rootAssembly": {"instances": [part("own", "a", json!("r")), part("d1", "a", json!("r"))]},
+        "subAssemblies": [{"instances": [
+            part("d1", "a", json!("r")),
+            part("d2", "b", Value::Null),
+            part("../x", "b", json!("r")),
+            part("d3", "\"><b>", json!("r")),
+        ]}],
+    }});
+    let reference = |document: &str, element: &str, at: At| Reference {
+        document: document.into(),
+        element: element.into(),
+        at,
+    };
+    let expected = [
+        reference("d1", "a", At::Revision("r".into())),
+        reference("d2", "b", At::Unknown),
+    ];
+    assert_eq!(of_assembly(&file), expected.into_iter().collect());
+
+    let (document, version, element) = (id(1), id(2), id(3));
+    let history = |namespace: &str, path: String| {
+        json!({
+            "imports": [{"path": "onshape/std/geometry.fs"}, {"path": path}],
+            "features": [{"featureType": "derived", "parameters": [{"namespace": namespace}]}],
+        })
+    };
+    let path = format!("{document}/{version}/{element}");
+    let code = reference(&document, &element, At::Version(version));
+    // A tab of the same document names no document.
+    let found = of_history(&history("e123::m456", path.clone()), "own");
+    assert_eq!(found, [code.clone()].into_iter().collect());
+    let found = of_history(&history("dd9::vv8::ee7::mm6", path), "own");
+    let derived = reference("d9", "e7", At::Version("v8".into()));
+    assert_eq!(found, [code, derived].into_iter().collect());
+    assert!(of_history(&history("down::ee7", String::new()), "own").is_empty());
+}
+
+#[test]
+fn the_sentence_fits_every_count() {
+    let text = |designs, documents, other_revision| {
+        linked_documents_text(&LinkedDocuments {
+            designs,
+            documents,
+            other_revision,
+        })
+    };
+    assert_eq!(
+        text(3, 2, 0),
+        "3 designs use parts from 2 documents that aren't in this backup"
+    );
+    assert_eq!(
+        text(1, 1, 0),
+        "1 design uses parts from 1 document that isn't in this backup"
+    );
+    assert_eq!(
+        text(2, 0, 1),
+        "2 designs use parts from 1 document that is in this backup only at another revision"
+    );
+    assert_eq!(
+        text(4, 1, 2),
+        "4 designs use parts from 1 document that isn't in this backup, and from 2 that are in it only at another revision"
+    );
+}
