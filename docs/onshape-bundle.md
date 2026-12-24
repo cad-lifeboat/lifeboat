@@ -6,6 +6,9 @@ fields in a supported schema. Additive optional fields may keep this identifier;
 removing fields, changing types or meanings, or changing required layout needs a
 new schema identifier. This is the compatibility policy for future changes.
 
+An export writes a page for people beside each bundle, `<same name>.history.html`. It is made from the bundle alone and is
+no part of the format: see [Pages to read a history](cli.md#pages-to-read-a-history).
+
 An export also saves one file about each document, beside the bundles: see [the file about each document](document-file.md).
 
 ## Archive layout

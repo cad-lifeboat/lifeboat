@@ -95,7 +95,7 @@ The steps:
 
 1. Pick the new name without clobbering anything, and check that no destination exists.
 2. Write `<state>.rename`. It holds the list of old and new paths and the complete state file as it will look afterwards.
-3. Move each file. The exporter links the file to its new name and then removes the old name. On drives without hard links (FAT, exFAT, some network shares) it renames instead.
+3. Move each file. The exporter links the file to its new name and then removes the old name. On drives without hard links (FAT, exFAT, some network shares) it renames instead. The page to read the history (`<name>.history.html`) moves along without being on the list. If that fails, the next export makes a new page.
 4. Write the new state file, then delete the journal.
 
 After a crash, the next run reads the journal before the state file (`load`) and finishes the job:
@@ -120,6 +120,7 @@ Only while no export is running.
 | --- | --- | --- |
 | `<state>.lock` | Yes | It is created again. |
 | `<state>.names` and `index.html` | Yes | The next export writes them again. |
+| `<name>.history.html` | Yes | The page to read a history. No list names it. The next export makes it again from the `.onshape-bundle` beside it. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
 | The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, studios, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `lifeboat-onshape.log` | Yes | See the [Onshape export README](../crates/onshape-export/README.md). |

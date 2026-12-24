@@ -942,7 +942,7 @@ fn make_history_pages(
         .to_string()
     } else {
         format!(
-            "History pages: {} made, {} already there, {} changed by you and kept, {} not made",
+            "History pages: {} made, {} already there, {} of your own kept, {} not made",
             report.made,
             report.already_there,
             report.kept,

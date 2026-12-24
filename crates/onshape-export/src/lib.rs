@@ -841,6 +841,8 @@ fn export_source(
     let mut empties = resume::Empties::default();
     let mut shapes = resume::Shapes::default();
     let mut loaded = false;
+    // Histories whose missing page has its line in the log.
+    let mut no_page: HashSet<PathBuf> = HashSet::new();
     let run = (|| -> Result<(), String> {
         std::fs::create_dir_all(&opts.out_dir)
             .map_err(|_| "Could not open the chosen output folder.")?;
@@ -2333,6 +2335,7 @@ fn export_source(
                                     let outcome = trouble.outcome();
                                     let mut log = log.borrow_mut();
                                     item_log(&mut log, clock, identity, outcome, None, started)?;
+                                    no_page.insert(path.clone());
                                 }
                             }
                             refused_items.clear();
@@ -2574,6 +2577,9 @@ fn export_source(
     let writable = opts.out_dir.is_dir() && !matches!(halt_code, HaltCode::DiskFull);
     if loaded && !summary.stopped && writable {
         let mut failed = |record: &resume::HostedRecord, trouble: &history_page::Trouble| {
+            if no_page.contains(&record.path) {
+                return;
+            }
             let identity = (
                 record.host.as_str(),
                 record.document.as_str(),
