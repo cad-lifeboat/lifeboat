@@ -233,8 +233,10 @@ pub(super) fn assert_complete(dir: &Path) {
     let mut wanted = vec!["index.html".to_owned()];
     for n in 0..DOCUMENTS {
         for name in [
+            "Gear.history.html",
             "Gear.onshape-bundle",
             "Gear.step",
+            "Layout.history.html",
             "Layout.onshape-bundle",
             "Sheet.pdf",
         ] {

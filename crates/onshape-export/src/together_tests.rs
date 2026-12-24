@@ -244,9 +244,11 @@ fn everything_goes_into_the_folder_of_its_document_and_is_checked_and_listed() {
     for file in EVERY_FILE {
         assert!(inside.join(file).is_file(), "{file}");
     }
+    // And the page to read the history, which is no saved item.
+    assert!(inside.join("Gear.history.html").is_file());
     assert_eq!(
         std::fs::read_dir(&inside).unwrap().count(),
-        EVERY_FILE.len()
+        EVERY_FILE.len() + 1
     );
     let read = |name: &str| -> Value {
         serde_json::from_slice(&std::fs::read(inside.join(name)).unwrap()).unwrap()
@@ -281,6 +283,7 @@ fn everything_goes_into_the_folder_of_its_document_and_is_checked_and_listed() {
         let link = format!("./Doc/{}", file.replace(' ', "%20"));
         assert!(page.contains(&link), "{link}");
     }
+    assert!(page.contains("\"p\":\"./Doc/Gear.history.html\""));
 
     let gone = ["Box.assembly.json", "Sheet.dwg", "V1 - Box.step"];
     for file in gone {

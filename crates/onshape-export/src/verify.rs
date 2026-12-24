@@ -365,9 +365,11 @@ pub struct FolderCheck {
     pub not_checked: usize,
     /// Without a progress file: folders inside that could not be opened.
     pub folders_not_opened: usize,
+    /// Histories that are right and have no page to read yet: see [`crate::make_history_pages`].
+    pub without_page: usize,
 }
 
-const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
+pub(crate) const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
 const FOLDER_IN_USE: &str =
     "An export is using this folder. Wait for it to finish, or stop it, then check again.";
 
@@ -609,7 +611,8 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
                     .any(|wanted| has_extension(&path, wanted))
                 {
                     paths.push(path);
-                } else {
+                } else if !(name.ends_with(".history.html") && history_page::readable(&path)) {
+                    // The page beside a history is made from it, so it is no saved item.
                     check.not_checked += 1;
                 }
             }
@@ -695,6 +698,10 @@ pub fn check_folder(
             break;
         };
         check.checked += 1;
+        let history = !target.uploaded && history_page::is_history(&target.path);
+        if history && found.is_none() && history_page::lacks_page(&target.path) {
+            check.without_page += 1;
+        }
         if let Some((found, replaced)) = found {
             let fault = match found {
                 Problem::Missing => Fault::Missing,

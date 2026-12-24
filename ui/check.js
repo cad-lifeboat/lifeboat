@@ -1,12 +1,17 @@
 'use strict';
 // "Check a saved backup" on the Onshape page: reads a folder and says which files are right, and
-// what to do about the others. It needs no sign-in and changes nothing.
+// what to do about the others. It needs no sign-in and changes nothing. Afterward it offers to make
+// the missing pages to read the histories, which adds files beside them.
 const CHECK_LIST_MAX = 200;
 const CHECK_FAULTS = { missing: 'missing', size: 'not the size it was saved with', damaged: 'damaged' };
 let checkRunning = false;
 let checkListening = null;
+// Says how far the running work is.
+let checkProgress = null;
 // What "Export again into this folder" asks for.
 let checkAgain = null;
+// The folder that "Make pages to read the histories" is for.
+let checkPages = null;
 
 // The document and tab are only told apart when the file name can be read in one way.
 function checkName(bad) {
@@ -72,10 +77,28 @@ function checkWords(result, known) {
   return { found: found.join(' '), notes: notes.join('\n'), advice: advice.join(' '), again };
 }
 
+// What became of the pages to read the histories.
+function pagesWords(result) {
+  const { histories, made, already_there: there, kept, not_made: failed, stopped } = result;
+  const words = [];
+  if (stopped) words.push('Stopped.');
+  if (made) words.push(plural(made, 'page') + (made === 1 ? ' was' : ' were') + ' made. Each is beside its history, with a name that ends in .history.html. Open it in a web browser.');
+  else if (!histories && !stopped) words.push('No saved histories were found.');
+  else if (!failed.length && !stopped) words.push('Every history has its page already.');
+  if (made && there) words.push(there + (there === 1 ? ' was' : ' were') + ' there already.');
+  if (kept) words.push(plural(kept, 'page') + ' of your own ' + (kept === 1 ? 'was' : 'were') + ' left as ' + (kept === 1 ? 'it is.' : 'they are.'));
+  if (failed.length) words.push(plural(failed.length, 'page') + ' could not be made.');
+  if (result.folders_not_opened) words.push(plural(result.folders_not_opened, 'folder') + ' inside could not be opened.');
+  if (result.overview_waits) words.push('The overview gets its links to the new pages with the next export into this folder.');
+  return words.join(' ');
+}
+
 function clearCheck() {
   checkAgain = null;
+  checkPages = null;
+  message($('c-pages-text'), '');
   $('c-list').textContent = '';
-  for (const id of ['c-list', 'c-again', 'c-notes', 'c-advice']) $(id).hidden = true;
+  for (const id of ['c-list', 'c-again', 'c-notes', 'c-advice', 'c-pages', 'c-pages-hint']) $(id).hidden = true;
   message($('c-text'), '');
 }
 
@@ -95,34 +118,77 @@ function showCheck(folder, result) {
   $('c-list').hidden = !result.bad.length;
   checkAgain = words.again ? request : null;
   $('c-again').hidden = !checkAgain;
+  // An interrupted rename still moves the files, so the pages wait for the next export.
+  const lacking = result.rename_pending ? 0 : result.without_page || 0;
+  checkPages = lacking ? folder : null;
+  $('c-pages-hint').textContent = lacking
+    ? lacking + (lacking === 1 ? ' saved history has' : ' saved histories have')
+      + ' no page to read yet. A page lists every feature with its values and opens in a web browser. Making it needs no sign-in and adds one file beside each history.'
+    : '';
+  $('c-pages-hint').hidden = !lacking;
+  $('c-pages').hidden = !lacking;
 }
 
-async function runCheck(folder) {
+// One piece of work on a saved folder, with its progress and a way to stop it.
+async function workOnFolder(command, folder, first, progress, done, failed) {
   checkRunning = true;
-  clearCheck();
-  $('c-folder').textContent = folder;
-  $('c-folder').hidden = false;
-  $('c-progress').textContent = 'Looking for the files…';
+  $('c-progress').textContent = first;
   $('c-progress').hidden = false;
   $('c-choose').disabled = true;
   $('c-stop').hidden = false;
   $('c-stop').disabled = false;
+  checkProgress = progress;
   try {
     // Subscribed at the first check, so that opening the page asks for nothing new.
     checkListening ||= listen('onshape-check', ({ checked, total }) => {
-      if (checkRunning) $('c-progress').textContent = 'Checked ' + checked + ' of ' + plural(total, 'file') + '.';
+      if (checkRunning) $('c-progress').textContent = checkProgress(checked, total);
     });
     await checkListening;
-    // Not through invoke(): a long check shows its own progress.
-    showCheck(folder, await tauri.core.invoke('onshape_check', { folder }));
+    // Not through invoke(): long work shows its own progress.
+    done(await tauri.core.invoke(command, { folder }));
   } catch (e) {
-    message($('c-text'), e?.message || String(e), true);
+    failed(e?.message || String(e));
   } finally {
     checkRunning = false;
     $('c-progress').hidden = true;
     $('c-choose').disabled = false;
     $('c-stop').hidden = true;
   }
+}
+
+async function runCheck(folder) {
+  clearCheck();
+  $('c-folder').textContent = folder;
+  $('c-folder').hidden = false;
+  await workOnFolder('onshape_check', folder, 'Looking for the files…',
+    (checked, total) => 'Checked ' + checked + ' of ' + plural(total, 'file') + '.',
+    result => showCheck(folder, result),
+    reason => message($('c-text'), reason, true));
+}
+
+async function makePages(folder) {
+  $('c-pages').hidden = true;
+  $('c-pages-hint').hidden = true;
+  message($('c-pages-text'), '');
+  // The button comes back when there is something left to try.
+  const offer = () => {
+    $('c-pages').hidden = false;
+    $('c-pages-hint').hidden = false;
+  };
+  await workOnFolder('onshape_history_pages', folder, 'Looking for the histories…',
+    (checked, total) => 'Looked at ' + checked + ' of ' + total + (total === 1 ? ' history.' : ' histories.'),
+    result => {
+      const failed = result.not_made;
+      message($('c-pages-text'), pagesWords(result), failed.length ? 'error' : result.stopped ? undefined : 'ok');
+      for (const page of failed.slice(0, CHECK_LIST_MAX)) $('c-list').appendChild(resultRow(page.file + ': ' + page.reason));
+      if (failed.length > CHECK_LIST_MAX) $('c-list').appendChild(resultRow('And ' + (failed.length - CHECK_LIST_MAX) + ' more pages.'));
+      if (failed.length) $('c-list').hidden = false;
+      if (result.stopped) offer();
+    },
+    reason => {
+      message($('c-pages-text'), reason, true);
+      offer();
+    });
 }
 
 $('c-choose').addEventListener('click', async () => {
@@ -133,6 +199,9 @@ $('c-choose').addEventListener('click', async () => {
 $('c-stop').addEventListener('click', async () => {
   $('c-stop').disabled = true;
   await invoke('onshape_check_stop');
+});
+$('c-pages').addEventListener('click', async () => {
+  if (checkPages && !checkRunning) await makePages(checkPages);
 });
 $('c-again').addEventListener('click', () => {
   const request = checkAgain;

@@ -168,6 +168,18 @@ reads the folder on your computer only: no sign-in, no browser, and nothing is c
   longer match their checksums is kept by an export: move it out of the folder first.
 - A folder that an export is using is not checked.
 
+**Read a saved history.** Beside each `.onshape-bundle` there is a page with the same name that ends in `.history.html`. Open
+it in a web browser: it lists every feature with its values and units as you typed them, the sketches, the variables, and the
+configuration options. You can print it. The overview, `index.html`, links to it with **Read the history**.
+
+- It is no CAD file, so it cannot be opened as a model. The STEP file beside it has the shape.
+- It works without a network and without Onshape.
+- It has names and values from your design, so keep it on your computer.
+- You can delete it. The next export makes it again. A page that you changed is never replaced.
+- For a backup from an earlier version, the next export into its folder makes the pages. Without an export: choose the
+  folder under **Check a saved backup**, then click **Make pages to read the histories**. It needs no sign-in. The command
+  `onshape-export --history-pages DIR` does the same.
+
 ### Keep a backup up to date
 
 After an export of **All documents I own**, CAD Lifeboat offers **Keep this backup up to date**: every day, every week,
@@ -222,7 +234,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. Add `--versions 3` or `--versions all` to save the versions you named too. `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. Add `--versions 3` or `--versions all` to save the versions you named too. `onshape-export --history-pages DIR` makes the pages to read the histories of a backup you already have. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building

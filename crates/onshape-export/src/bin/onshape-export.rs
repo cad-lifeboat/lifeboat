@@ -69,8 +69,13 @@ fn profile() -> Result<PathBuf, String> {
 
 const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
+       onshape-export --history-pages DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
+--history-pages makes the page to read each history already saved in DIR, NAME.history.html
+beside NAME.onshape-bundle, without a browser or a sign-in. An export makes them by itself.
+Pages that are there and up to date stay, and so do pages you changed. Exit 0 all good, 1 some
+pages were not made.
 FILE contains one Onshape document link per line; blank lines are ignored.
 --all exports every document you own on cad.onshape.com, instead of links. It prints
 their number first. The workspace Onshape opens by default is saved of each document.
@@ -118,6 +123,11 @@ enum Command {
     Help,
     Version,
     Verify {
+        out: PathBuf,
+        state: Option<PathBuf>,
+        json: bool,
+    },
+    HistoryPages {
         out: PathBuf,
         state: Option<PathBuf>,
         json: bool,
@@ -189,7 +199,7 @@ fn full_path(value: String, option: &str) -> Result<PathBuf, String> {
 }
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
-    let mut verify = None;
+    let (mut verify, mut history_pages) = (None, None);
     let mut only_file = None;
     let mut wait_for_allowance = false;
     let mut keep_browser = false;
@@ -219,7 +229,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" | "--verify"
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify" | "--history-pages"
             | "--only-documents" => {
                 let value = args
                     .next()
@@ -230,6 +240,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--profile" => &mut profile,
                     "--state" => &mut state,
                     "--verify" => &mut verify,
+                    "--history-pages" => &mut history_pages,
                     "--only-documents" => &mut only_file,
                     _ => &mut file,
                 };
@@ -308,8 +319,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             _ => links.push(a),
         }
     }
-    if let Some(dir) = verify {
-        if out.is_some()
+    if verify.is_some() || history_pages.is_some() {
+        let more = out.is_some()
             || profile.is_some()
             || file.is_some()
             || !links.is_empty()
@@ -326,15 +337,13 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || folders.is_some()
             || company_documents
             || host.is_some()
-            || named_versions != NamedVersions::None
-        {
-            return Err("Use --verify DIR only with --state FILE and --json.".into());
-        }
-        return Ok(Command::Verify {
-            out: dir,
-            state,
-            json,
-        });
+            || named_versions != NamedVersions::None;
+        return match (verify, history_pages) {
+            (Some(out), None) if !more => Ok(Command::Verify { out, state, json }),
+            (None, Some(out)) if !more => Ok(Command::HistoryPages { out, state, json }),
+            (Some(_), _) => Err("Use --verify DIR only with --state FILE and --json.".into()),
+            _ => Err("Use --history-pages DIR only with --state FILE and --json.".into()),
+        };
     }
     if drawing_formats.is_some() && !save_drawings {
         return Err("Use either --no-drawings or --drawing-formats.".into());
@@ -708,6 +717,9 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
     let command = match command {
         Command::Verify { out, state, json } => return verify_folder(&out, state, json),
+        Command::HistoryPages { out, state, json } => {
+            return make_history_pages(&out, state, json);
+        }
         other => other,
     };
     let Command::Export {
@@ -852,7 +864,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         result.is_err(),
     ))
 }
-/// Set once `--verify` has printed its own summary, so `main` adds no second one.
+/// Set once `--verify` or `--history-pages` has printed its own summary, so `main` adds no second
+/// one.
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 
 const RENAME_PENDING: &str = "A rename was interrupted. Run the export again to finish it.";
@@ -890,21 +903,79 @@ fn verify_folder(
     if report.rename_pending && !json {
         let _ = write_line(&mut io::stderr().lock(), RENAME_PENDING);
     }
-    if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
-        let (reason, message) = output_failure(error.kind());
-        let line = if json {
-            error_line(reason, message)
-        } else {
-            message.into()
-        };
-        let _ = write_line(&mut io::stderr().lock(), &line);
-        return Ok(if error.kind() == io::ErrorKind::BrokenPipe {
-            130
-        } else {
-            5
-        });
+    Ok(print_summary(&line, json, code))
+}
+/// Prints the only line of a command that does not export. The exit code is `code`, unless the
+/// line cannot be written.
+fn print_summary(line: &str, json: bool, code: i32) -> i32 {
+    let Err(error) = write_line(&mut io::stdout().lock(), line) else {
+        return code;
+    };
+    let (reason, message) = output_failure(error.kind());
+    let line = if json {
+        error_line(reason, message)
+    } else {
+        message.into()
+    };
+    let _ = write_line(&mut io::stderr().lock(), &line);
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        130
+    } else {
+        5
     }
-    Ok(code)
+}
+const OVERVIEW_WAITS: &str =
+    "The overview page does not link to the new pages yet. The next export into this folder adds the links.";
+fn make_history_pages(
+    out: &std::path::Path,
+    state: Option<PathBuf>,
+    json: bool,
+) -> Result<i32, CliError> {
+    let state = state.unwrap_or_else(|| out.join(STATE_FILE));
+    // Ctrl+C ends the command at once: a page appears whole or not at all.
+    let never = AtomicBool::new(false);
+    let report = onshape_export::make_history_pages(out, &state, &never, &mut |_, _| {})
+        .map_err(|e| CliError::new("folder_unreadable", e))?;
+    let code = i32::from(!report.not_made.is_empty() || report.folders_not_opened > 0);
+    let line = if json {
+        serde_json::json!({
+            "type": "finished", "histories": report.histories, "made": report.made,
+            "already_there": report.already_there, "kept": report.kept,
+            "not_made": report.not_made, "folders_not_opened": report.folders_not_opened,
+            "overview_waits": report.overview_waits, "exit_code": code,
+        })
+        .to_string()
+    } else {
+        format!(
+            "History pages: {} made, {} already there, {} of your own kept, {} not made",
+            report.made,
+            report.already_there,
+            report.kept,
+            report.not_made.len()
+        )
+    };
+    VERIFIED.store(true, Ordering::Relaxed);
+    if !json {
+        let mut error = io::stderr().lock();
+        for history in &report.not_made {
+            // A file name can hold characters that steer a terminal.
+            let file: String = history
+                .file
+                .chars()
+                .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+                .collect();
+            let _ = write_line(&mut error, &format!("{file}: {}", history.reason));
+        }
+        if report.folders_not_opened > 0 {
+            let folders = report.folders_not_opened;
+            let text = format!("Folders that could not be opened: {folders}");
+            let _ = write_line(&mut error, &text);
+        }
+        if report.overview_waits {
+            let _ = write_line(&mut error, OVERVIEW_WAITS);
+        }
+    }
+    Ok(print_summary(&line, json, code))
 }
 fn output_failure(kind: io::ErrorKind) -> (&'static str, &'static str) {
     if kind == io::ErrorKind::BrokenPipe {
@@ -943,6 +1014,7 @@ fn main() {
                     "invalid_arguments" => "Check the options and links with --help.",
                     "output_unwritable" => "Choose a writable output folder with --out DIR.",
                     "state_unreadable" => "Check the saved progress file with --state FILE.",
+                    "folder_unreadable" => "Check the backup folder with --history-pages DIR.",
                     _ => "Choose a writable browser profile folder with --profile DIR.",
                 };
                 error_line(error.reason, &format!("{action} {}", error.message))
@@ -1218,6 +1290,40 @@ mod tests {
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn history_pages_take_a_folder_and_only_state_and_json() {
+        assert!(matches!(
+            args(&["--history-pages", "out", "--state", "s", "--json"]).unwrap(),
+            Command::HistoryPages {
+                json: true,
+                state: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            args(&["--history-pages", "out"]).unwrap(),
+            Command::HistoryPages {
+                json: false,
+                state: None,
+                ..
+            }
+        ));
+        for bad in [
+            vec!["--history-pages"],
+            vec!["--history-pages", ""],
+            vec!["--history-pages", "a", "--history-pages", "b"],
+            vec!["--history-pages", "a", "--verify", "b"],
+            vec!["--history-pages", "a", "--out", "b"],
+            vec!["--history-pages", "a", "--all"],
+            vec!["--history-pages", "a", "--no-step"],
+            vec!["--history-pages", "a", "--keep-browser"],
+            vec!["--history-pages", "a", "--versions", "all"],
+            vec!["--history-pages", "a", LINK],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--history-pages"));
     }
     #[test]
     fn configurations_are_opt_in_and_need_step_files() {

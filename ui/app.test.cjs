@@ -1629,7 +1629,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
   const expected = {
     home: ['go-fusion', 'go-onshape'],
     fusion: ['back', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'f-choose', 'f-start', 'fv-report', 'fv-folder', 'fv-back', 'fv-stop', 'fv-copy'],
-    onshape: ['back', 'o-start', 'o-choose', 'o-pick', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'o-forget'],
+    onshape: ['back', 'o-start', 'o-choose', 'o-pick', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'c-choose', 'c-stop', 'c-again', 'c-pages', 'o-forget'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -3277,12 +3277,13 @@ const found = (over = {}) => ({ list: 'read', total: 3, checked: 3, bad: [], mov
 const gone = { file: 'Bracket - Part Studio 1.step', fault: 'missing', uploaded: false, replaced: true };
 const flipped = { file: 'a - b - c.onshape-bundle', fault: 'damaged', uploaded: false, replaced: false };
 
-async function checked(result, storage = new Map()) {
+async function checked(result, storage = new Map(), pages = {}) {
   const calls = [];
   const a = app(async (cmd, args) => {
     calls.push([cmd, plain(args || {})]);
     if (cmd === 'choose_folder') return '/backup';
     if (cmd === 'onshape_check') { if (result instanceof Error) throw result; return result; }
+    if (cmd === 'onshape_history_pages') { if (pages instanceof Error) throw pages; return pages; }
     return {};
   }, async () => () => {}, undefined, storage);
   await a.run('eventsReady');
@@ -3329,6 +3330,50 @@ test('a moved folder, a folder without a list, and files an export keeps get no 
   }
   const without = await checked(found({ list: 'missing', not_checked: 2 }));
   assert.match(without.a.el('c-notes').textContent, /no list of saved files.*cannot tell whether a file is missing[\s\S]*2 other files were not checked/);
+});
+
+const PAGES = { histories: 3, made: 2, already_there: 1, kept: 0, not_made: [], folders_not_opened: 0, overview_waits: false, stopped: false };
+
+test('pages to read the histories are offered only where one is missing, and made with one click', async () => {
+  const none = await checked(found({ without_page: 0 }));
+  assert.equal(none.a.el('c-pages').hidden, true);
+  assert.equal(none.a.el('c-pages-hint').hidden, true);
+  const renaming = await checked(found({ without_page: 2, rename_pending: true }));
+  assert.equal(renaming.a.el('c-pages').hidden, true);
+
+  const { a, calls } = await checked(found({ without_page: 2 }), undefined, PAGES);
+  assert.equal(a.el('c-pages').hidden, false);
+  assert.match(a.el('c-pages-hint').textContent, /^2 saved histories have no page to read yet\./);
+  assert.ok(!calls.some(([cmd]) => cmd === 'onshape_history_pages'));
+  await a.el('c-pages').click();
+  assert.deepEqual(calls.find(([cmd]) => cmd === 'onshape_history_pages')[1], { folder: '/backup' });
+  assert.match(a.el('c-pages-text').textContent, /^2 pages were made\. .*\.history\.html.* 1 was there already\.$/);
+  // The result of the check stays.
+  assert.equal(a.el('c-text').textContent, 'All 3 files are right.');
+  assert.equal(a.el('c-pages').hidden, true);
+  assert.equal(a.el('c-stop').hidden, true);
+  assert.equal(a.el('c-choose').disabled, false);
+});
+
+test('pages that could not be made are named, and work that ended early is offered again', async () => {
+  const bad = { ...PAGES, made: 0, already_there: 0, kept: 1, overview_waits: true,
+    not_made: [{ file: 'Bad.onshape-bundle', reason: 'The saved history is damaged, so it cannot be read.' }] };
+  const { a } = await checked(found({ without_page: 1 }), undefined, bad);
+  const rows = [];
+  a.el('c-list').appendChild = row => rows.push(row.textContent);
+  await a.el('c-pages').click();
+  assert.match(a.el('c-pages-text').textContent, /^Error: 1 page of your own was left as it is\. 1 page could not be made\. The overview gets its links/);
+  assert.deepEqual(rows, ['Bad.onshape-bundle: The saved history is damaged, so it cannot be read.']);
+  assert.equal(a.el('c-list').hidden, false);
+  assert.equal(a.el('c-pages').hidden, true);
+
+  for (const pages of [{ ...PAGES, stopped: true }, new Error('An export is using this folder.')]) {
+    const again = await checked(found({ without_page: 1 }), undefined, pages);
+    await again.a.el('c-pages').click();
+    assert.match(again.a.el('c-pages-text').textContent, /^(Stopped\. 2 pages were made|Error: An export is using this folder)/);
+    assert.equal(again.a.el('c-pages').hidden, false);
+    assert.equal(again.a.el('c-choose').disabled, false);
+  }
 });
 
 test('a file is named by document and tab only when the name can be read one way', () => {
