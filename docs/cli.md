@@ -191,6 +191,9 @@ document list, and refusals do not end the export:
   the export goes on. The folder must be the same one, with the progress of this run in it: an empty folder at that place,
   such as a mount point without its disk, stays empty, and the folder is never made again. When the disk fails again
   before one more file is saved, the next wait is longer: at least 1, 10, and then 30 minutes.
+- A network folder that does not answer a look within 20 seconds counts as gone, and the export waits for it in the same
+  way. Stopping works meanwhile. When the folder stops answering in the middle of a file, the export notices it only when
+  the system gives that call back, and a stop waits for that too.
 - Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
   refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,
   each further one gets one more try after an hour.

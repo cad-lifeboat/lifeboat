@@ -159,4 +159,5 @@ When `--out` is on another disk than the state file:
 - The disk check (low-space warning, and a stop when no space is left) looks at the output folder's disk, not the state file's.
 - If the output disk is not mounted, the run creates the empty folder at that path and finds no saved files. The old records are dropped when the state file is read, and the next write of the state file leaves them out. Mount the disk first. The app refuses a missing folder for this reason.
 - If the disk goes away while an export with `--wait-for-allowance` (or the app's) runs, the export waits. It goes on when the folder has its `.lifeboat-running` file and a state file that this run read or wrote, takes the lock again, and then writes the lists that it could not write.
+- The small looks at the output folder run on one thread of their own (`helper.rs`), with 20 seconds for an answer. A folder that does not answer counts as gone. While a look hangs, no other one begins, and an answer that comes too late is dropped.
 - Keep the state file with the folder it describes. A state file for one folder used with another `--out` drops its records the same way.

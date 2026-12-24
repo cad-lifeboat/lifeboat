@@ -802,7 +802,8 @@ impl<'a> Fetcher<'a> {
         Ok(())
     }
     /// Before a request, and before a look at saved files: waits while the output folder is away,
-    /// full, or cannot be written. True: it waited, so what was seen before may be wrong.
+    /// does not answer, is full, or cannot be written. True: it waited, so what was seen before may
+    /// be wrong.
     pub(crate) fn disk_ready(&mut self) -> Result<bool, String> {
         match self.free_space.and_then(disk::blocked) {
             Some(reason) => self.wait_for_disk(reason).map(|()| true),
@@ -840,6 +841,8 @@ impl<'a> Fetcher<'a> {
         let Some(free) = self.free_space else {
             return Err(reason.into());
         };
+        // Stop also ends a look at a folder that does not answer. That is no wait of its own.
+        self.check()?;
         // A file that was open before the last wait fails once more: nothing new has happened.
         if disk::just_back() && disk::look(free).is_ok() {
             self.waiting(DISK_BACK, None);
@@ -1675,6 +1678,11 @@ fn disk_words(reason: &str) -> (&'static str, String) {
             "Nothing can be written into the output folder. Check that the disk is not locked and that you may write into the folder. {on}"
         );
         ("disk_unwritable", text)
+    } else if disk::silent() {
+        let text = format!(
+            "The output folder does not answer. Check the disk, or the connection to the network folder, to go on. {on}"
+        );
+        ("disk_gone", text)
     } else {
         let text = format!(
             "The output folder is not there. Connect the disk or network folder again to go on. {on}"

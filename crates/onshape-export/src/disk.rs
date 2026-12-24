@@ -1,4 +1,5 @@
 use super::*;
+use helper::Helper;
 
 /// Warn below 1 GiB; this is a cushion, not an estimate of the export size.
 pub const LOW_SPACE: u64 = 1024 * 1024 * 1024;
@@ -7,6 +8,28 @@ pub(crate) const FULL: &str = "The output disk is full. The export stopped; fini
 pub(crate) const UNAVAILABLE: &str = "The output folder is no longer available. The export stopped; finished files are kept. Reconnect the disk or network folder, then run the export again.";
 
 pub(crate) const UNWRITABLE: &str = "Nothing can be written into the output folder. The export stopped; finished files are kept. Check the folder's permissions or choose another folder, then run the export again.";
+
+/// What an export says that cannot begin yet.
+pub const NOT_ANSWERING: &str = "The output folder does not answer. Check the disk, or the connection to the network folder. The export begins when the folder answers.";
+
+/// The error of a folder that does not answer in time.
+fn no_answer() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::TimedOut, UNAVAILABLE)
+}
+
+/// Whether the folder was silent. A network drive can also say so by itself.
+fn silence(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::TimedOut
+}
+
+/// How long the folder has for an answer.
+fn limit() -> Duration {
+    #[cfg(test)]
+    if let Some(folder) = slow::folder() {
+        return folder.limit;
+    }
+    helper::ANSWERS_WITHIN
+}
 
 /// Whether a new file can still be made in the folder.
 pub(crate) fn writable(folder: &Path) -> bool {
@@ -66,7 +89,8 @@ pub(crate) fn check(
             events(Event::Step { text: "Warning: the output folder has less than 1 GiB of free space. The export may fill the disk. Free some space or choose another folder if you expect a large export.".into() });
             Ok(())
         }
-        Err(e) if warn => {
+        // The export waits for the folder before its first request, and says so then.
+        Err(e) if warn && !(watched() && silence(&e)) => {
             events(Event::Step { text: format!("Warning: could not check free space in the output folder ({e}). Check that the disk has room for the export.") });
             Ok(())
         }
@@ -92,19 +116,29 @@ thread_local! {
     static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
 }
 
-struct Watch {
+/// The folder that this run saves into, and what tells it from another one at the same place. The
+/// thread that looks has it too.
+struct Place {
     out_dir: PathBuf,
     state_file: Option<PathBuf>,
     /// What the marker of this run says.
     token: String,
+    /// Checksums of every version of the progress file that this run read or wrote.
+    written: Mutex<HashSet<[u8; 32]>>,
+    /// There was a progress file, or this run has written one.
+    landed: AtomicBool,
+}
+
+struct Watch {
+    place: Arc<Place>,
+    /// Does the small looks at the folder, because each of them can hang.
+    helper: Arc<Helper>,
+    /// Stop was pressed.
+    cancel: Arc<AtomicBool>,
     /// The lock on the progress file, which has to be taken again on a disk that was away.
     lock: Option<std::fs::File>,
     locks: bool,
     lock_again: bool,
-    /// Checksums of every version of the progress file that this run read or wrote.
-    written: HashSet<[u8; 32]>,
-    /// There was a progress file, or this run has written one.
-    landed: bool,
     /// Our own lists that could not be written: the latest content of each, in their order.
     kept: Vec<(PathBuf, Vec<u8>)>,
     /// Files without a note, to be removed when the disk is back.
@@ -156,7 +190,7 @@ fn token() -> String {
     )
 }
 
-impl Watch {
+impl Place {
     fn marker(&self) -> PathBuf {
         self.out_dir.join(MARKER)
     }
@@ -185,12 +219,29 @@ impl Watch {
             return Progress::Outside;
         };
         match std::fs::read(path) {
-            Ok(bytes) if !self.written.contains(&checksum(&bytes)) => Progress::Other,
+            Ok(bytes) if !self.knows(&bytes) => Progress::Other,
             Ok(bytes) if bytes.trim_ascii().len() <= 2 => Progress::Empty,
             Ok(_) => Progress::Own,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !self.landed => Progress::NotYet,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !self.landed() => {
+                Progress::NotYet
+            }
             Err(_) => Progress::Other,
         }
+    }
+
+    /// Whether the progress file had this content in this run.
+    fn knows(&self, content: &[u8]) -> bool {
+        let sum = checksum(content);
+        self.written.lock().unwrap().contains(&sum)
+    }
+
+    fn know(&self, content: &[u8]) {
+        let sum = checksum(content);
+        self.written.lock().unwrap().insert(sum);
+    }
+
+    fn landed(&self) -> bool {
+        self.landed.load(Ordering::SeqCst)
     }
 
     /// Whether the folder at this place is the one this run saves into.
@@ -210,6 +261,14 @@ impl Watch {
         own
     }
 
+    /// Removes the marker, unless it is the one of another run.
+    fn unmark(&self) {
+        let path = self.marker();
+        if std::fs::read(&path).is_ok_and(|found| found == self.token.as_bytes()) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     /// Whether this path belongs to the output folder. The progress file, and the lists beside it,
     /// can be in another folder.
     fn covers(&self, path: &Path) -> bool {
@@ -218,6 +277,40 @@ impl Watch {
             .as_deref()
             .is_some_and(|state| state.parent() == path.parent());
         path.starts_with(&self.out_dir) || !beside_progress
+    }
+}
+
+impl Watch {
+    /// What `look` finds in the folder, or None when the folder does not answer.
+    fn ask<T: Send + 'static>(&self, look: impl FnOnce(&Place) -> T + Send + 'static) -> Option<T> {
+        self.helper.ask(limit(), &|| self.stopped(), self.at(look))
+    }
+
+    /// `look` at this folder, ready for the other thread.
+    fn at<T: 'static>(
+        &self,
+        look: impl FnOnce(&Place) -> T + Send + 'static,
+    ) -> impl FnOnce() -> T + Send + 'static {
+        let place = self.place.clone();
+        #[cfg(test)]
+        let folder = slow::folder();
+        move || {
+            #[cfg(test)]
+            if let Some(folder) = folder {
+                folder.wait();
+            }
+            look(&place)
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::Relaxed)
+    }
+
+    /// Whether the folder at this place is the one this run saves into. One that does not answer
+    /// counts as another.
+    fn in_place(&self) -> bool {
+        self.ask(Place::in_place).unwrap_or(false)
     }
 }
 
@@ -234,7 +327,7 @@ pub(crate) struct Watching {
 
 impl Drop for Watching {
     fn drop(&mut self) {
-        let Some(watch) = WATCH.with(|slot| slot.borrow_mut().take()) else {
+        let Some(mut watch) = WATCH.with(|slot| slot.borrow_mut().take()) else {
             return;
         };
         // A killed app cleans up nothing.
@@ -242,28 +335,93 @@ impl Drop for Watching {
         if fault::dead() {
             return;
         }
-        let path = watch.marker();
-        if std::fs::read(&path).is_ok_and(|found| found == watch.token.as_bytes()) {
-            let _ = std::fs::remove_file(path);
+        let lock = watch.lock.take();
+        // Closing a file can hang too. In a folder that does not answer, all of this is done when
+        // it does, if the app still runs then.
+        let end = watch.at(move |place| {
+            place.unmark();
+            drop(lock);
+        });
+        watch.helper.last(limit(), &|| watch.stopped(), end);
+    }
+}
+
+/// Before anything else is done in the output folder of an export that waits: it begins when the
+/// folder answers. One that was silent and is then not there is still away: it must not be made anew
+/// on another disk. An error only after Stop.
+pub(crate) fn reach(
+    opts: &Options,
+    events: &dyn Fn(Event),
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if !opts.wait_for_allowance {
+        return Ok(());
+    }
+    let helper = Helper::of(&opts.out_dir);
+    until_answered(events, cancel, |was_silent| {
+        let folder = opts.out_dir.clone();
+        // The export before this one may still hang there.
+        helper
+            .ask_again(limit(), &|| cancel.load(Ordering::Relaxed), move || {
+                folder.is_dir()
+            })
+            .filter(|there| *there || !was_silent)
+    })
+    .map(|_| ())
+    .ok_or_else(|| "Export stopped.".into())
+}
+
+/// Asks until the folder answers, and says once that it waits. None after Stop. A disk that needs
+/// long to wake up must not end an export that goes on by itself after a restart. `ask` hears whether
+/// the folder was silent before.
+fn until_answered<T>(
+    events: &dyn Fn(Event),
+    cancel: &AtomicBool,
+    ask: impl Fn(bool) -> Option<T>,
+) -> Option<T> {
+    let mut told = false;
+    loop {
+        if let Some(answer) = ask(told) {
+            return Some(answer);
         }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if !told {
+            events(Event::Step {
+                text: NOT_ANSWERING.into(),
+            });
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(500));
     }
 }
 
 /// Begins to watch the output folder, unless waiting is off. A new export into a folder that takes
-/// no file runs without a watch, so it ends at its first file: the person is still there.
-pub(crate) fn watch(opts: &Options, lock: Option<std::fs::File>) -> Watching {
+/// no file runs without a watch, so it ends at its first file: the person is still there. A folder
+/// that does not answer is waited for, with an error only after Stop.
+pub(crate) fn watch(
+    opts: &Options,
+    lock: Option<std::fs::File>,
+    events: &dyn Fn(Event),
+    cancel: &Arc<AtomicBool>,
+) -> Result<Watching, String> {
     if !opts.wait_for_allowance {
-        return Watching { _lock: lock };
+        return Ok(Watching { _lock: lock });
     }
     let mut watch = Watch {
-        out_dir: opts.out_dir.clone(),
-        state_file: opts.state_file.clone(),
-        token: token(),
+        place: Arc::new(Place {
+            out_dir: opts.out_dir.clone(),
+            state_file: opts.state_file.clone(),
+            token: token(),
+            written: Mutex::default(),
+            landed: AtomicBool::new(false),
+        }),
+        helper: Helper::of(&opts.out_dir),
+        cancel: cancel.clone(),
         lock: None,
         locks: lock.is_some(),
         lock_again: false,
-        written: HashSet::new(),
-        landed: false,
         kept: Vec::new(),
         leftovers: Vec::new(),
         trouble: None,
@@ -273,16 +431,33 @@ pub(crate) fn watch(opts: &Options, lock: Option<std::fs::File>) -> Watching {
         just_back: false,
         starting: true,
     };
-    if let Some(bytes) = watch.progress_inside().and_then(|p| std::fs::read(p).ok()) {
-        watch.written.insert(checksum(&bytes));
-        watch.landed = true;
-    }
-    if watch.mark().is_err() && watch.progress() != Progress::Own {
-        return Watching { _lock: lock };
+    let begun = until_answered(events, cancel, |_| {
+        let look = watch.at(|place| {
+            if let Some(bytes) = place.progress_inside().and_then(|p| std::fs::read(p).ok()) {
+                place.know(&bytes);
+                place.landed.store(true, Ordering::SeqCst);
+            }
+            place.mark().is_ok() || place.progress() == Progress::Own
+        });
+        // The marker says the same each time, so a look that came too late does no harm.
+        watch.helper.ask_again(limit(), &|| watch.stopped(), look)
+    });
+    match begun {
+        Some(true) => {}
+        Some(false) => return Ok(Watching { _lock: lock }),
+        None => {
+            // The marker may still be written, after the folder has come back.
+            let end = watch.at(move |place| {
+                place.unmark();
+                drop(lock);
+            });
+            watch.helper.later(end);
+            return Err("Export stopped.".into());
+        }
     }
     watch.lock = lock;
     WATCH.with(|slot| *slot.borrow_mut() = Some(watch));
-    Watching { _lock: None }
+    Ok(Watching { _lock: None })
 }
 
 pub(crate) fn watched() -> bool {
@@ -297,11 +472,64 @@ pub(crate) fn started() {
 /// Before anything is written at `path`: an error when the output folder is not there, or when
 /// something else is in its place. With waiting off, always fine.
 pub(crate) fn guard(path: &Path) -> std::io::Result<()> {
-    if with(|watch| !watch.covers(path) || watch.in_place()).unwrap_or(true) {
+    if with(|watch| !watch.place.covers(path) || watch.in_place()).unwrap_or(true) {
         Ok(())
     } else {
         Err(std::io::Error::other(UNAVAILABLE))
     }
+}
+
+/// Whether a look at the folder hangs at this moment. Nothing is asked for this.
+pub(crate) fn silent() -> bool {
+    with(|watch| watch.helper.stuck()).unwrap_or(false)
+}
+
+/// Before a file that is open already is written: an error while the folder is known to be silent.
+pub(crate) fn heard() -> std::io::Result<()> {
+    if silent() {
+        Err(std::io::Error::other(UNAVAILABLE))
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether the folder answers at all, also when it is not there. With waiting off, always true.
+pub(crate) fn answers() -> bool {
+    let look = |place: &Place| {
+        let _ = place.out_dir.metadata();
+    };
+    with(|watch| watch.ask(look).is_some()).unwrap_or(true)
+}
+
+/// Whether there is no folder at this place. One that does not answer is not there.
+pub(crate) fn missing(folder: &Path) -> bool {
+    let there = with(|watch| watch.ask(|place| place.out_dir.is_dir()).unwrap_or(false));
+    !there.unwrap_or_else(|| folder.is_dir())
+}
+
+/// Closes and removes files at the end of the export. In a folder that does not answer, that is
+/// done when it does, and the export ends without it.
+pub(crate) fn close(work: impl FnOnce() + Send + 'static) {
+    if !watched() {
+        return work();
+    }
+    with(|watch| {
+        let end = watch.at(move |_| work());
+        watch.helper.last(limit(), &|| watch.stopped(), end);
+    });
+}
+
+/// A temporary file that is not needed any more, in a folder that hangs: it is closed and removed
+/// when the folder answers again.
+pub(crate) fn put_off(file: Option<std::fs::File>, path: &Path) {
+    with(|watch| {
+        watch.leftovers.push(path.to_path_buf());
+        let path = path.to_path_buf();
+        watch.helper.later(move || {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+        });
+    });
 }
 
 /// Before a finished file gets its name: an error while one of our lists still has to be written,
@@ -328,7 +556,9 @@ fn over_quota(error: &str) -> bool {
 /// What is wrong with the disk, unless this error is only about one file. None with
 /// waiting off.
 pub(crate) fn trouble(error: &str) -> Option<&'static str> {
-    let out_dir = with(|watch| watch.out_dir.clone())?;
+    if !watched() {
+        return None;
+    }
     // Also inside a longer message, such as one about a drawing.
     let said = [FULL, UNAVAILABLE, UNWRITABLE]
         .into_iter()
@@ -344,10 +574,15 @@ pub(crate) fn trouble(error: &str) -> Option<&'static str> {
         .or_else(|| over_quota(error).then_some(FULL));
     named.or_else(|| {
         // First whether it is the right folder: the next look writes into it.
-        if !out_dir.is_dir() || !with(|watch| watch.in_place()).unwrap_or(true) {
-            Some(UNAVAILABLE)
-        } else {
-            (!writable(&out_dir)).then_some(UNWRITABLE)
+        let takes_files = with(|watch| {
+            watch.ask(|place| {
+                (place.out_dir.is_dir() && place.in_place()).then(|| writable(&place.out_dir))
+            })
+        });
+        match takes_files.flatten().flatten() {
+            Some(true) => None,
+            Some(false) => Some(UNWRITABLE),
+            None => Some(UNAVAILABLE),
         }
     })
 }
@@ -382,8 +617,8 @@ pub(crate) fn keep(path: &Path, data: &[u8], error: &std::io::Error) -> bool {
 /// Called before a file of our own gets its new content.
 pub(crate) fn writing(path: &Path, data: &[u8]) {
     with(|watch| {
-        if watch.state_file.as_deref() == Some(path) {
-            watch.written.insert(checksum(data));
+        if watch.place.state_file.as_deref() == Some(path) {
+            watch.place.know(data);
         }
     });
 }
@@ -391,7 +626,9 @@ pub(crate) fn writing(path: &Path, data: &[u8]) {
 /// It has that content now, so an older one that was kept is out of date.
 pub(crate) fn wrote(path: &Path) {
     with(|watch| {
-        watch.landed |= watch.state_file.as_deref() == Some(path);
+        if watch.place.state_file.as_deref() == Some(path) {
+            watch.place.landed.store(true, Ordering::SeqCst);
+        }
         watch.kept.retain(|(kept, _)| kept != path);
     });
 }
@@ -427,20 +664,31 @@ pub(crate) fn saved(path: &Path) {
 
 /// The size of a file that was just saved.
 pub(crate) fn size_of(path: &Path, message: &str) -> Result<u64, String> {
-    std::fs::metadata(path).map(|meta| meta.len()).map_err(|_| {
+    let file = path.to_path_buf();
+    let size = |path: &Path| std::fs::metadata(path).map(|meta| meta.len());
+    let found = match with(|watch| watch.ask(move |_| size(&file))) {
+        Some(answer) => answer.unwrap_or_else(|| Err(no_answer())),
+        None => size(path),
+    };
+    found.map_err(|_| {
         undo(path, message);
         message.to_owned()
     })
 }
 
-/// Why the export has to wait now, or None. Cheap: called before each request.
+/// Why the export has to wait now, or None. Cheap: called before each request. A folder that does
+/// not answer is not there.
 pub(crate) fn blocked(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> Option<&'static str> {
     let (out_dir, trouble, in_place) =
-        with(|watch| (watch.out_dir.clone(), watch.trouble, watch.in_place()))?;
+        with(|watch| (watch.place.out_dir.clone(), watch.trouble, watch.in_place()))?;
     if !in_place {
         return Some(UNAVAILABLE);
     }
-    trouble.or_else(|| matches!(free(&out_dir), Ok(0)).then_some(FULL))
+    trouble.or_else(|| match free(&out_dir) {
+        Ok(0) => Some(FULL),
+        Err(e) if silence(&e) => Some(UNAVAILABLE),
+        _ => None,
+    })
 }
 
 /// A wait begins. Gives how long it takes at least.
@@ -483,14 +731,14 @@ pub(crate) fn just_back() -> bool {
 
 /// Looks whether the export can go on: the same folder is there, with the progress of this run and
 /// with room, and it takes files. Then what could not be written before is written. An error says
-/// what is wrong now.
+/// what is wrong now. Each step has its own time, so a slow folder is not taken for a lost one.
 pub(crate) fn look(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> Result<(), &'static str> {
     let same = with(|watch| {
-        let same = watch.out_dir.is_dir()
-            && watch.in_place()
-            && !matches!(watch.progress(), Progress::Other);
+        let there = watch.ask(|place| place.out_dir.is_dir() && place.in_place());
+        let same = there == Some(true)
+            && !matches!(watch.ask(Place::progress), None | Some(Progress::Other));
         watch.lock_again |= !same;
-        (watch.out_dir.clone(), same)
+        (watch.place.out_dir.clone(), same)
     });
     let Some((out_dir, same)) = same else {
         return Ok(());
@@ -498,7 +746,12 @@ pub(crate) fn look(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> Result<(), &
     if !same {
         return Err(UNAVAILABLE);
     }
-    if let Ok(bytes) = free(&out_dir) {
+    let bytes = free(&out_dir);
+    if bytes.as_ref().is_err_and(silence) {
+        with(|watch| watch.lock_again = true);
+        return Err(UNAVAILABLE);
+    }
+    if let Ok(bytes) = bytes {
         let full = with(|watch| {
             let full = bytes < watch.needed.max(1);
             if full {
@@ -510,17 +763,30 @@ pub(crate) fn look(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> Result<(), &
             return Err(FULL);
         }
     }
-    if !writable(&out_dir) {
-        with(|watch| watch.lock_again = true);
-        return Err(UNWRITABLE);
+    // It may come late: then never into a folder that has taken the place of this one.
+    let takes_files = with(|watch| {
+        let look = |place: &Place| place.in_place().then(|| writable(&place.out_dir));
+        let takes_files = watch.ask(look).flatten();
+        watch.lock_again |= takes_files != Some(true);
+        takes_files
+    });
+    match takes_files.flatten() {
+        Some(true) => {}
+        Some(false) => return Err(UNWRITABLE),
+        None => return Err(UNAVAILABLE),
     }
     // The lock was on the disk as it was before. Another export may have begun meanwhile.
     let locked = with(|watch| {
-        if !watch.lock_again || !watch.locks || watch.progress_inside().is_none() {
+        if !watch.lock_again || !watch.locks || watch.place.progress_inside().is_none() {
             return true;
         }
-        watch.lock = None;
-        watch.lock = watch.state_file.as_deref().and_then(resume::lock_now);
+        let before = watch.lock.take();
+        // One that comes late is let go again at once.
+        let lock = watch.ask(move |place| {
+            drop(before);
+            place.state_file.as_deref().and_then(resume::lock_now)
+        });
+        watch.lock = lock.flatten();
         watch.lock_again = watch.lock.is_none();
         !watch.lock_again
     });
@@ -528,11 +794,21 @@ pub(crate) fn look(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> Result<(), &
         return Err(UNAVAILABLE);
     }
     while let Some(path) = with(|watch| watch.leftovers.last().cloned()).flatten() {
-        match std::fs::remove_file(&path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+        let removed = with(|watch| {
+            watch.ask(move |place| {
+                if place.covers(&path) && !place.in_place() {
+                    return Err(no_answer());
+                }
+                std::fs::remove_file(&path)
+            })
+        });
+        match removed.flatten() {
+            None => return Err(UNAVAILABLE),
+            Some(Err(e)) if silence(&e) => return Err(UNAVAILABLE),
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
                 return Err(trouble(&bundle::save_error(e)).unwrap_or(UNWRITABLE));
             }
-            _ => with(|watch| watch.leftovers.pop()),
+            Some(_) => with(|watch| watch.leftovers.pop()),
         };
     }
     while let Some((path, data)) = with(|watch| watch.kept.first().cloned()).flatten() {
@@ -558,17 +834,28 @@ pub(crate) fn finish(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> bool {
     open == Some(true) && look(free).is_ok()
 }
 
-/// Whether something of ours is still not written. Asked at the very end.
+/// Whether something of ours is still not written. Asked at the very end. In a folder that does not
+/// answer, the last lists, the log, and the overview are not even tried.
 pub(crate) fn unwritten() -> bool {
-    with(|watch| !watch.kept.is_empty()).unwrap_or(false)
+    with(|watch| !watch.kept.is_empty() || watch.helper.stuck()).unwrap_or(false)
 }
 
 /// What a person hears then.
 pub(crate) const UNWRITTEN: &str = "The output folder could not be written at the end. Your saved files are kept, but the lists of them may be older. Connect the disk again or free some space, then run the export again: it puts the lists right.";
 
+/// Says how many bytes are free. While an export watches its folder, it does not wait for longer
+/// than the folder has for an answer.
+pub(crate) fn available(path: &Path) -> std::io::Result<u64> {
+    let folder = path.to_path_buf();
+    match with(|watch| watch.ask(move |_| free_bytes(&folder))) {
+        Some(answer) => answer.unwrap_or_else(|| Err(no_answer())),
+        None => free_bytes(path),
+    }
+}
+
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)] // statvfs field widths vary between Unix platforms.
-pub(crate) fn available(path: &Path) -> std::io::Result<u64> {
+fn free_bytes(path: &Path) -> std::io::Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
@@ -582,7 +869,7 @@ pub(crate) fn available(path: &Path) -> std::io::Result<u64> {
 }
 
 #[cfg(windows)]
-pub(crate) fn available(path: &Path) -> std::io::Result<u64> {
+fn free_bytes(path: &Path) -> std::io::Result<u64> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     extern "system" {
@@ -611,9 +898,102 @@ pub(crate) fn available(path: &Path) -> std::io::Result<u64> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn available(_: &Path) -> std::io::Result<u64> {
+fn free_bytes(_: &Path) -> std::io::Result<u64> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "Free-space checks are unavailable on this system",
     ))
+}
+
+/// A folder that is slow, or silent, for the tests: every look of this thread at its output folder
+/// waits here first, on the thread that looks.
+#[cfg(test)]
+pub(crate) mod slow {
+    use std::{
+        cell::RefCell,
+        sync::{Arc, Condvar, Mutex},
+        time::Duration,
+    };
+
+    thread_local! {
+        static FOLDER: RefCell<Option<Arc<Folder>>> = const { RefCell::new(None) };
+    }
+
+    #[derive(Default)]
+    struct State {
+        silent: bool,
+        /// How long the next look takes. Given once.
+        delay: Option<Duration>,
+        looks: usize,
+        hanging: usize,
+        most: usize,
+    }
+
+    pub struct Folder {
+        /// How long the export waits for an answer.
+        pub limit: Duration,
+        state: Mutex<State>,
+        changed: Condvar,
+    }
+
+    impl Folder {
+        /// The output folder of the exports that this test runs from now on.
+        pub fn begin(limit: Duration) -> Arc<Self> {
+            let folder = Arc::new(Self {
+                limit,
+                state: Mutex::default(),
+                changed: Condvar::new(),
+            });
+            FOLDER.with(|slot| *slot.borrow_mut() = Some(folder.clone()));
+            folder
+        }
+        /// From now on no look comes back.
+        pub fn hang(&self) {
+            self.state.lock().unwrap().silent = true;
+        }
+        /// It answers again, also those who asked before.
+        pub fn answer(&self) {
+            self.state.lock().unwrap().silent = false;
+            self.changed.notify_all();
+        }
+        /// The next look takes so long.
+        pub fn delay(&self, delay: Duration) {
+            self.state.lock().unwrap().delay = Some(delay);
+        }
+        /// Looks so far, and how many of them hung at the same time.
+        pub fn seen(&self) -> (usize, usize) {
+            let state = self.state.lock().unwrap();
+            (state.looks, state.most)
+        }
+        pub(super) fn wait(&self) {
+            let mut state = self.state.lock().unwrap();
+            state.looks += 1;
+            if let Some(delay) = state.delay.take() {
+                drop(state);
+                std::thread::sleep(delay);
+                state = self.state.lock().unwrap();
+            }
+            if !state.silent {
+                return;
+            }
+            state.hanging += 1;
+            state.most = state.most.max(state.hanging);
+            while state.silent {
+                state = self.changed.wait(state).unwrap();
+            }
+            state.hanging -= 1;
+        }
+    }
+
+    pub fn folder() -> Option<Arc<Folder>> {
+        FOLDER.with(|slot| slot.borrow().clone())
+    }
+
+    /// The folder answers as usual again, and has the usual time.
+    pub fn end() {
+        let folder = FOLDER.with(|slot| slot.borrow_mut().take());
+        if let Some(folder) = folder {
+            folder.answer();
+        }
+    }
 }

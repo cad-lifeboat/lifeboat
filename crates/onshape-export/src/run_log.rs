@@ -199,6 +199,7 @@ impl<'a> RunLog<'a> {
             return;
         };
         let result = (|| -> std::io::Result<()> {
+            disk::heard()?;
             // Bound even a single unusually long name; preserve UTF-8 and the final newline.
             let mut end = line.len().min(LIMIT / 2 - 1);
             while !line.is_char_boundary(end) {
@@ -228,10 +229,13 @@ impl<'a> RunLog<'a> {
 
 impl Drop for RunLog<'_> {
     fn drop(&mut self) {
+        let log = self.file.take();
         // Close (and unlock) before removing: Windows cannot delete an open file.
         if let Some((file, path)) = self.lock.take() {
-            drop(file);
-            let _ = std::fs::remove_file(path);
+            disk::close(move || {
+                drop((log, file));
+                let _ = std::fs::remove_file(path);
+            });
         }
     }
 }
