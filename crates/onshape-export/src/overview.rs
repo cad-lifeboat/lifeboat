@@ -692,13 +692,30 @@ impl<'a> Report<'a> {
             // Both go on side by side: the slower one decides.
             let shapes = self.view.shapes.as_ref().and_then(|shapes| shapes.eta);
             if let Some(shapes) = shapes.filter(|shapes| shapes.mostly_waiting) {
+                let histories = self.histories_by_day();
                 let all = self.view.eta.get_or_insert(shapes);
-                all.low_hours = all.low_hours.max(shapes.low_hours);
-                all.high_hours = all.high_hours.max(shapes.high_hours);
+                for time in [Some(shapes), histories].into_iter().flatten() {
+                    all.low_hours = all.low_hours.max(time.low_hours);
+                    all.high_hours = all.high_hours.max(time.high_hours);
+                    all.rough |= time.rough && time.high_hours >= all.high_hours;
+                }
             }
             self.view.eta_after_break &= self.view.eta.is_none();
         }
         self.view.each_document = self.each_document();
+    }
+
+    /// The time for the histories in an export of days, when Onshape gives out only so many in a day.
+    /// None when they fit into a day, or when the breaks between them are known.
+    fn histories_by_day(&self) -> Option<TimeLeft> {
+        let mut limits = self.view.limits.iter();
+        let limit = limits.find(|limit| limit.kind == "features");
+        if limit.is_some_and(|limit| limit.learned_seconds.is_some()) {
+            return None;
+        }
+        let left = self.histories_ahead();
+        let time = self.by_day("features", HISTORIES_A_DAY, left)?;
+        (time.high_hours > 24.0).then_some(time)
     }
 
     /// Until every document has one shape and one history: those come before any second one.
@@ -861,6 +878,16 @@ impl<'a> Report<'a> {
         (waits || time.high_hours > 24.0).then_some(time)
     }
 
+    /// How many histories are ahead. One that is reused costs less.
+    fn histories_ahead(&self) -> f64 {
+        let open = |tab: &Tab| !matches!(tab.state, "saved" | "skipped" | "failed");
+        let tabs = self.items.iter().flat_map(|t| &t.tabs);
+        let reused = tabs
+            .filter(|tab| open(tab) && self.reused.contains(&tab.id))
+            .count();
+        self.part_studios(open) - (1.0 - REUSED_COSTS) * reused as f64
+    }
+
     /// The time for the histories from Onshape's limit, while the length of its breaks is not
     /// learned: as long as the only one so far, or, in the first one, between [`BREAK_AT_LEAST`],
     /// or as long as it takes already, and a day.
@@ -874,12 +901,7 @@ impl<'a> Report<'a> {
         if limit.highest < 20 || !limit.waiting && measured.is_none() {
             return None;
         }
-        let open = |tab: &Tab| !matches!(tab.state, "saved" | "skipped" | "failed");
-        let tabs = self.items.iter().flat_map(|t| &t.tabs);
-        let reused = tabs
-            .filter(|tab| open(tab) && self.reused.contains(&tab.id))
-            .count();
-        let left = self.part_studios(open) - (1.0 - REUSED_COSTS) * reused as f64;
+        let left = self.histories_ahead();
         let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
         let low_since = limit.low_since.unwrap_or(u64::MAX);
         let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
@@ -1324,6 +1346,49 @@ mod tests {
             r.tab_found(place, assembly);
         }
         assert_eq!(hours(&mut r, &step), (126.0, 150.0, false));
+    }
+
+    #[test]
+    fn the_slower_of_shapes_and_histories_sets_the_end() {
+        let mut r = Report::default();
+        r.shapes_first();
+        let place = r.document("a", Some("Gear"));
+        for part in 0..300 {
+            r.tab_found(place, tab(&part.to_string()));
+        }
+        r.looked(place);
+        for part in 0..250 {
+            r.shape_done(place, &part.to_string(), Ok(true), HOUR);
+        }
+        let limit = |kind, per_day, learned_seconds| Limit {
+            kind,
+            left: 0,
+            highest: 10,
+            waiting: false,
+            low_since: None,
+            back_at: (kind == "step").then_some(6 * 3_600_000),
+            used_up: kind == "step",
+            per_day,
+            learned_seconds,
+            last_wait: None,
+        };
+        let ends = |r: &mut Report, features: Option<Limit>| {
+            let mut limits = vec![limit("step", None, None)];
+            limits.extend(features);
+            r.limits(limits);
+            r.wait("network", None, HOUR);
+            r.wait("", None, HOUR);
+            let shapes = r.view.shapes.as_ref().unwrap().eta.unwrap();
+            (shapes.high_hours, r.view.eta.unwrap().high_hours)
+        };
+        // 50 shapes come in the day that begins in 6 hours. 300 histories take 3 days.
+        assert_eq!(ends(&mut r, None), (30.0, 72.0));
+        // Nine tenths of the account's own number, 60: 54 a day.
+        let own = limit("features", Some(60), None);
+        assert_eq!(ends(&mut r, Some(own)), (30.0, 144.0));
+        // The breaks are known: Onshape does not count these by the day.
+        let breaks = limit("features", None, Some(5 * 3600));
+        assert_eq!(ends(&mut r, Some(breaks)), (30.0, 30.0));
     }
 
     #[test]
