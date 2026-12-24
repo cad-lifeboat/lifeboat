@@ -900,7 +900,12 @@ impl<'a> Account<'a> {
                     });
                 }
                 // Failed at once: the limit would also refuse the question about it.
-                (0, Some("Daily limit reached"))
+                let reason = if for_all {
+                    "Daily limit reached"
+                } else {
+                    "Size limit reached"
+                };
+                (0, Some(reason))
             }
         };
         self.jobs.push(Job {
@@ -1251,7 +1256,8 @@ fn check_account(seed: u64) {
         let wait = account.begin(true);
         let result = run_all(&dir, &mut account, &clock, wait, choice);
         folder = account.check_run(&dir, &result.summary, &folder);
-        clock.sleep(Duration::from_secs(24 * 3600));
+        // Longer than the 24 hours and 10 minutes after a limit of a day.
+        clock.sleep(Duration::from_secs(25 * 3600));
     }
 
     account.all_workspaces = all_workspaces;

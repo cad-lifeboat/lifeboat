@@ -98,7 +98,8 @@ Exit codes: 0 done, 1 not everything was exported (a failed item, a folder that 
 5 other export error, 130 stopped (Ctrl-C, or the program reading the output closed it).
 Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 --wait-for-allowance waits for the request allowance or a lost connection, opens a closed
-browser window again, and continues automatically.
+browser window again, and continues automatically. It also waits while the output disk is full or
+not connected, and goes on by itself when the same folder can be used again.
 --keep-browser leaves the browser window open at the end, and uses one that is already open.
 Closing it can end the sign-in, so the next export would ask for it again.
 --versions N|all also saves the named versions of each document, the newest N or all: their

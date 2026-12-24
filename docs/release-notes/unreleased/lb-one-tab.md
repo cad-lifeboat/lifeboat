@@ -1,1 +1,0 @@
-- **One Onshape page instead of many:** in a browser window that stays open, each new export left one more page behind. Now it uses the page that is there.

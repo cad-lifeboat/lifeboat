@@ -178,6 +178,9 @@ impl Clock for SystemClock {
         thread::sleep(d)
     }
 }
+/// Says how many bytes are free where a path is.
+pub(crate) type FreeSpace<'a> = &'a dyn Fn(&Path) -> std::io::Result<u64>;
+
 pub struct Fetcher<'a> {
     pub(crate) wait_for_allowance: bool,
     pub(crate) saved_items: usize,
@@ -232,6 +235,10 @@ pub struct Fetcher<'a> {
     pub(crate) arriving: Option<arriving::List>,
     /// What the next published file is to be noted as.
     pub(crate) expected: Option<arriving::Note>,
+    /// Looks how much is free in a folder, while the export waits for its disk. None: it does not.
+    pub(crate) free_space: Option<FreeSpace<'a>>,
+    /// How often this run has waited for its disk.
+    disk_waits: usize,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -246,6 +253,16 @@ pub struct Fetcher<'a> {
     aside_until: Option<SystemTime>,
     /// It was put aside for a limit that a translation answered with.
     aside_after_limit: bool,
+    /// While a history is made: from then on something else can go on when only its STEP file has
+    /// to wait. See [`Fetcher::for_step`].
+    pub(crate) others_from_step: Option<SystemTime>,
+    /// What was put aside waits for its STEP file only.
+    aside_for_step: bool,
+    /// The last request for a file that Onshape has to make: its kind and its path.
+    made: Option<(String, String)>,
+    /// The last item of each kind whose limit was taken for its own, until a file of that kind is
+    /// made.
+    own_limit: HashMap<String, String>,
     /// What is done now was put aside for such a limit, so it has been waited for once.
     pub(crate) waited_before: bool,
     /// Kinds of request whose wait was not sat out: their numbers are unknown after it.
@@ -304,6 +321,8 @@ impl<'a> Fetcher<'a> {
             no_access: Default::default(),
             arriving: None,
             expected: None,
+            free_space: None,
+            disk_waits: 0,
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -313,6 +332,10 @@ impl<'a> Fetcher<'a> {
             waits_for: Default::default(),
             aside_until: None,
             aside_after_limit: false,
+            others_from_step: None,
+            aside_for_step: false,
+            made: None,
+            own_limit: HashMap::new(),
             waited_before: false,
             put_off: Default::default(),
             short_waits: Default::default(),
@@ -321,9 +344,44 @@ impl<'a> Fetcher<'a> {
             first_user: None,
         }
     }
-    /// Waits after a translation that failed because of a limit. Onshape does not say until when,
-    /// so this looks again like at the reserve, and never stops waiting.
+    /// Whether the limit that a translation failed with is one of this item only. If not, it is
+    /// noted as a refusal of its kind.
+    ///
+    /// The text decides where it can. A size is the item's. A day or a number of requests is the
+    /// account's. Otherwise the others decide. It is the account's when Onshape also refuses to say
+    /// who is signed in, or when another item of the same kind failed like this and none was made
+    /// since. After a wait it is the item's.
+    pub(crate) fn only_this_limit(&mut self, error: &str, waited: bool) -> Result<bool, String> {
+        let text = LimitText::of(error);
+        let (group, path) = self.made.clone().unwrap_or_default();
+        let only_this = match text {
+            LimitText::Item => true,
+            LimitText::Day => false,
+            LimitText::Shorter | LimitText::Unclear => {
+                let another = self.own_limit.get(&group).is_some_and(|last| *last != path);
+                self.session_works()? && (waited || !another)
+            }
+        };
+        if !only_this {
+            let for_a_day = text != LimitText::Shorter;
+            self.limits
+                .refused_later(&group, self.clock.now(), for_a_day);
+            self.tell_limits();
+        } else if text != LimitText::Item {
+            self.own_limit.insert(group, path);
+        }
+        Ok(only_this)
+    }
+    /// Waits after a translation that failed because of a limit of the account: a day when that was
+    /// noted. Otherwise Onshape does not say until when, so this looks again like at the reserve, and
+    /// never stops waiting.
     pub(crate) fn wait_for_limit(&mut self) -> Result<(), String> {
+        let (group, _) = self.made.clone().unwrap_or_default();
+        if let Some(until) = self.limits.rest(&group, self.clock.now()) {
+            let waited = self.wait_allowance(until);
+            self.aside_after_limit = self.aside_until.is_some();
+            return waited.inspect_err(|_| self.keep_off(&group));
+        }
         let (looks, saved) = self.limit_looks;
         // A saved item since the last look: the limit was over in between.
         let looks = if self.saved_items > saved { 0 } else { looks };
@@ -333,6 +391,41 @@ impl<'a> Fetcher<'a> {
         let waited = self.look_after(next_look(tried), tried);
         self.aside_after_limit = self.aside_until.is_some();
         waited
+    }
+    /// Does `work` for the STEP file of a history. When that has to wait, only this history is put
+    /// aside: Onshape counts the others by themselves.
+    pub(crate) fn for_step<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(from) = self.others_from_step else {
+            return work(self);
+        };
+        let others = self.others_from.replace(from);
+        let result = work(self);
+        self.others_from = others;
+        self.aside_for_step = self.is_aside();
+        result
+    }
+    /// Whether what was put aside waits for its STEP file only, and then whether that was refused.
+    pub(crate) fn aside_for_step(&self) -> Option<bool> {
+        self.aside_for_step.then_some(self.aside_after_limit)
+    }
+    /// With waiting off: the usual message while a wait for this kind of request goes on that is
+    /// known already. Nothing is sent then.
+    pub(crate) fn may_ask(&mut self, path: &str) -> Result<(), String> {
+        if self.wait_for_allowance {
+            return Ok(());
+        }
+        let group = format!("{}{}", self.host, endpoint_group(path));
+        let Some(until) = self.limits.held(&group, self.clock.now()) else {
+            return Ok(());
+        };
+        self.tell_limits();
+        Err(format!(
+            "{LIMIT_REACHED}Onshape's request allowance for this account is used up until {}.",
+            time::iso(until)
+        ))
     }
     pub(crate) fn time(&self) -> SystemTime {
         self.clock.now()
@@ -362,6 +455,7 @@ impl<'a> Fetcher<'a> {
     /// Until when the last thing was put aside, and whether for a translation's limit. Given once.
     pub(crate) fn take_aside(&mut self) -> Option<(SystemTime, bool)> {
         let after_limit = std::mem::take(&mut self.aside_after_limit);
+        self.aside_for_step = false;
         self.aside_until.take().map(|until| (until, after_limit))
     }
     /// After a wait was handed back: this kind of request is not sent before it is over.
@@ -542,8 +636,12 @@ impl<'a> Fetcher<'a> {
                 }
                 if self.watch_sign_in && self.clock.monotonic().saturating_sub(asked) >= 30 * MINUTE
                 {
-                    if self.signed_out()? {
+                    let disk_waits = self.disk_waits;
+                    let signed_out = self.signed_out()?;
+                    if signed_out {
                         self.wait_for_sign_in(false)?;
+                    }
+                    if signed_out || self.disk_waits > disk_waits {
                         (self.events)(Event::Step { text: text.into() });
                         self.waiting("onshape", Some(until));
                     }
@@ -593,7 +691,7 @@ impl<'a> Fetcher<'a> {
     }
     /// Tells the window what is left, when that changed.
     fn tell_limits(&mut self) {
-        let limits = self.limits.view(&self.host);
+        let limits = self.limits.view(&self.host, self.clock.now());
         if limits != self.told_limits {
             self.told_limits.clone_from(&limits);
             (self.events)(Event::Limits(limits));
@@ -703,6 +801,85 @@ impl<'a> Fetcher<'a> {
         self.pauses += usize::from(self.clock.monotonic().saturating_sub(since) >= MINUTE);
         Ok(())
     }
+    /// Before a request, and before a look at saved files: waits while the output folder is away,
+    /// does not answer, is full, or cannot be written. True: it waited, so what was seen before may
+    /// be wrong.
+    pub(crate) fn disk_ready(&mut self) -> Result<bool, String> {
+        match self.free_space.and_then(disk::blocked) {
+            Some(reason) => self.wait_for_disk(reason).map(|()| true),
+            None => Ok(false),
+        }
+    }
+    /// After an error: true when the disk was at fault. It is back now, so what failed is done once
+    /// more. Always false with waiting off.
+    pub(crate) fn disk_again(&mut self, error: &str) -> Result<bool, String> {
+        self.check()?;
+        if ends_run(error) {
+            return Ok(false);
+        }
+        let blocked = || self.free_space.and_then(disk::blocked);
+        match disk::trouble(error).or_else(blocked) {
+            Some(reason) => self.wait_for_disk(reason).map(|()| true),
+            None => Ok(false),
+        }
+    }
+    /// What `look` finds in the saved files. A disk that goes away meanwhile makes every file look
+    /// missing, so it is then looked at once more.
+    pub(crate) fn with_disk<T>(&mut self, mut look: impl FnMut() -> T) -> Result<T, String> {
+        loop {
+            self.disk_ready()?;
+            let found = look();
+            if !self.disk_ready()? {
+                return Ok(found);
+            }
+        }
+    }
+    /// Waits until the same output folder is there again, with room, and takes files. Looks after
+    /// 10 seconds, then less often, and at last once a minute, for as long as it takes. Nothing is
+    /// asked of Onshape meanwhile.
+    fn wait_for_disk(&mut self, mut reason: &'static str) -> Result<(), String> {
+        let Some(free) = self.free_space else {
+            return Err(reason.into());
+        };
+        // Stop also ends a look at a folder that does not answer. That is no wait of its own.
+        self.check()?;
+        // A file that was open before the last wait fails once more: nothing new has happened.
+        if disk::just_back() && disk::look(free).is_ok() {
+            self.waiting(DISK_BACK, None);
+            return Ok(());
+        }
+        let least = disk::begin(reason);
+        let began = self.clock.monotonic();
+        let mut told = None;
+        let mut pause = Duration::from_secs(10);
+        loop {
+            if told != Some(reason) {
+                let (cause, text) = disk_words(reason);
+                (self.events)(Event::Step { text });
+                self.waiting(cause, None);
+                told = Some(reason);
+            }
+            self.sleep(pause)?;
+            pause = (pause * 2).min(MINUTE);
+            match disk::look(free) {
+                Ok(()) if self.clock.monotonic().saturating_sub(began) >= least => break,
+                Ok(()) => {}
+                Err(now) => reason = now,
+            }
+        }
+        disk::back();
+        self.waits += 1;
+        self.disk_waits += 1;
+        // The list of documents may have changed meanwhile.
+        let waited = self.clock.monotonic().saturating_sub(began);
+        self.pauses += usize::from(waited >= MINUTE);
+        self.waiting(DISK_BACK, None);
+        self.waiting("", None);
+        (self.events)(Event::Step {
+            text: "The output folder can be used again. The export goes on.".into(),
+        });
+        Ok(())
+    }
     /// Time between two requests, as it is set now.
     fn interval(&self) -> Duration {
         self.live_interval.as_ref().map_or(self.interval, |live| {
@@ -718,7 +895,12 @@ impl<'a> Fetcher<'a> {
             let elapsed = self.clock.monotonic().saturating_sub(last);
             self.sleep(self.interval().saturating_sub(elapsed))?;
         }
-        self.while_paused()?;
+        loop {
+            self.while_paused()?;
+            if !self.disk_ready()? {
+                break;
+            }
+        }
         let result = self.ask_session_now()?;
         if result.as_ref().is_ok_and(not_loaded) {
             // A failure shows as another page that did not load.
@@ -873,6 +1055,8 @@ impl<'a> Fetcher<'a> {
         Ok(())
     }
     fn names(&mut self, dir: &Path) -> Result<&mut bundle::OutputNames, String> {
+        // In an empty folder that took its place, every name would look free.
+        disk::guard(&dir.join(disk::MARKER)).map_err(bundle::save_error)?;
         if !self.output_names.contains_key(dir) {
             let names = bundle::OutputNames::new(dir)?;
             self.output_names.insert(dir.to_path_buf(), names);
@@ -960,6 +1144,11 @@ impl<'a> Fetcher<'a> {
             let answered = self.clock.now().duration_since(asked).unwrap_or_default();
             worked += answered.min(MINUTE);
         }
+        if job["requestState"] == "DONE" {
+            if let Some((group, _)) = &self.made {
+                self.own_limit.remove(group);
+            }
+        }
         Ok(job)
     }
     /// A pause of up to an hour. When nobody may be there, look at the browser every minute.
@@ -1004,6 +1193,7 @@ impl<'a> Fetcher<'a> {
         let group = format!("{}{}", self.host, endpoint_group(path));
         loop {
             self.check()?;
+            self.may_ask(path)?;
             if let Some(until) = self.holds.get(&group).copied() {
                 if self.put_aside(until)? {
                     return Err(ASIDE.into());
@@ -1102,8 +1292,15 @@ impl<'a> Fetcher<'a> {
                 let elapsed = self.clock.monotonic().saturating_sub(last);
                 self.sleep(self.interval().saturating_sub(elapsed))?;
             }
-            self.while_paused()?;
+            loop {
+                self.while_paused()?;
+                if !self.disk_ready()? {
+                    break;
+                }
+            }
             self.check()?;
+            // A wait of another kind can be over by now.
+            self.tell_limits();
             if let Some(file) = output.as_deref_mut() {
                 file.restart()
                     .map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
@@ -1404,12 +1601,14 @@ impl<'a> Fetcher<'a> {
             if path != SESSION || !r.text.trim().is_empty() {
                 self.restarts = 0;
             }
+            if method == "POST" && limits::makes_files(&group) {
+                self.made = Some((group, path.to_owned()));
+            }
             return Ok(Some(r.text));
         }
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
         let (mut looks, mut tries) = (0, 0);
-        let mut other = false;
         let began = self.clock.now();
         loop {
             looks += 1;
@@ -1422,16 +1621,8 @@ impl<'a> Fetcher<'a> {
                 Err(e) => return Err(e),
             };
             // Every document would look missing to another account.
-            if self.other_account(&account_id(&body)) {
-                if !announced {
-                    self.announce_sign_in();
-                    announced = true;
-                }
-                if !other {
-                    self.waiting("other_account", None);
-                    other = true;
-                }
-            } else if !body.trim().is_empty() {
+            let other = self.other_account(&account_id(&body));
+            if !other && !body.trim().is_empty() {
                 self.account = account_label(&body);
                 self.user_id = account_id(&body);
                 if self.first_user.is_none() {
@@ -1448,9 +1639,12 @@ impl<'a> Fetcher<'a> {
             if !announced {
                 self.announce_sign_in();
                 announced = true;
-            } else if self.waits_for.get().is_empty() {
-                // An outage in between is over, and the sign-in is still missing.
-                self.waiting(if other { "other_account" } else { "sign_in" }, None);
+            }
+            // Another account came or went, or an outage or a wait for the disk in between is over and
+            // the sign-in is still missing.
+            let cause = if other { "other_account" } else { "sign_in" };
+            if self.waits_for.get() != cause {
+                self.waiting(cause, None);
             }
             // Often for the first 10 minutes. Then the person is away.
             self.sleep(Duration::from_secs(if looks < 120 { 5 } else { 30 }))?;
@@ -1468,6 +1662,34 @@ const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 /// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
 pub(crate) const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+/// Not a wait: files that were open before the disk went away have to be opened again.
+pub(crate) const DISK_BACK: &str = "disk_back";
+/// The kind of a wait for the disk, and what the person can do.
+fn disk_words(reason: &str) -> (&'static str, String) {
+    let on = "Nothing is asked of Onshape meanwhile, and the export goes on by itself.";
+    if reason == disk::FULL {
+        let text = format!(
+            "The output disk is full. Free some space, about {} or more, to go on. {on}",
+            disk::room()
+        );
+        ("disk_full", text)
+    } else if reason == disk::UNWRITABLE {
+        let text = format!(
+            "Nothing can be written into the output folder. Check that the disk is not locked and that you may write into the folder. {on}"
+        );
+        ("disk_unwritable", text)
+    } else if disk::silent() {
+        let text = format!(
+            "The output folder does not answer. Check the disk, or the connection to the network folder, to go on. {on}"
+        );
+        ("disk_gone", text)
+    } else {
+        let text = format!(
+            "The output folder is not there. Connect the disk or network folder again to go on. {on}"
+        );
+        ("disk_gone", text)
+    }
+}
 /// After those, with much left, look again every 20 minutes, and after 6 hours every hour: Onshape
 /// does not say when a number is full again. A look costs one request, so see [`limits`] for the
 /// steps when little is left or the length has been learned.
@@ -1729,6 +1951,66 @@ pub(crate) fn translation_limit(error: &str) -> bool {
     error.starts_with(LIMIT_REACHED) && error.contains(WITHIN_A_DAY)
 }
 
+/// What the text of a limit that a translation failed with says about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LimitText {
+    /// This item is too large or takes too long.
+    Item,
+    /// The account's, for a day. Also when it names only a number of requests: Onshape's limits on
+    /// files are those of a day.
+    Day,
+    /// It names a shorter time.
+    Shorter,
+    Unclear,
+}
+impl LimitText {
+    /// `error`: the message of [`translation_failure`]. Which words Onshape uses is not known from
+    /// a real export, so whatever is not plain is [`LimitText::Unclear`].
+    fn of(error: &str) -> Self {
+        let reason = error.split_once(WITHIN_A_DAY).map_or(error, |(_, r)| r);
+        let reason = reason.to_lowercase();
+        let words: Vec<&str> = reason
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let has = |any: &[&str]| words.iter().any(|word| any.contains(word));
+        let pair = |first: &str, second: &str| {
+            words
+                .windows(2)
+                .any(|two| two[0] == first && two[1].starts_with(second))
+        };
+        if has(&["daily", "day", "days", "today", "tomorrow", "24h"]) || pair("24", "hour") {
+            Self::Day
+        } else if pair("time", "limit")
+            || has(&[
+                "size",
+                "large",
+                "big",
+                "complex",
+                "complexity",
+                "memory",
+                "faces",
+                "edges",
+                "bodies",
+                "triangles",
+                "parts",
+                "instances",
+            ])
+        {
+            Self::Item
+        } else if ["second", "minute", "hour"]
+            .iter()
+            .any(|unit| words.iter().any(|word| word.starts_with(unit)))
+        {
+            Self::Shorter
+        } else if has(&["request", "requests", "rate", "quota", "allowance"]) {
+            Self::Day
+        } else {
+            Self::Unclear
+        }
+    }
+}
+
 /// The message of [`translation_failure`] for a limit of this item only.
 pub(crate) fn item_limit(error: &str, waited: bool) -> String {
     let reason = error.split_once(WITHIN_A_DAY).map_or("", |(_, r)| r);
@@ -1918,6 +2200,37 @@ mod carry_on_tests {
         );
         drop(f);
         assert_eq!(transport.times.len(), 1);
+    }
+
+    #[test]
+    fn the_text_of_a_limit_says_whose_it_is() {
+        for (reason, says) in [
+            ("Daily limit reached", LimitText::Day),
+            (
+                "Export limit reached, try again in 24 hours",
+                LimitText::Day,
+            ),
+            ("Limit of 100 a day exceeded", LimitText::Day),
+            ("Too many requests for this part", LimitText::Day),
+            ("Rate limit exceeded", LimitText::Day),
+            ("Size limit reached", LimitText::Item),
+            ("Request size limit exceeded", LimitText::Item),
+            ("Too many faces", LimitText::Item),
+            ("The time limit of 10 minutes was exceeded", LimitText::Item),
+            ("Hourly limit reached", LimitText::Shorter),
+            ("Rate limit exceeded, wait 30 seconds", LimitText::Shorter),
+            ("Limit reached", LimitText::Unclear),
+            // What is said instead of a text with an address in it.
+            (
+                "Limit reached, see https://example.com/daily",
+                LimitText::Unclear,
+            ),
+        ] {
+            let job = json!({"requestState": "FAILED", "failureReason": reason});
+            let error = translation_failure(&job);
+            assert!(translation_limit(&error), "{reason}");
+            assert_eq!(LimitText::of(&error), says, "{reason}");
+        }
     }
 
     #[test]

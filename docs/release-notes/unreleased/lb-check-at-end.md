@@ -1,1 +1,0 @@
-- **The export checks what it saved**: when every document is through, CAD Lifeboat looks at each saved file on your computer. A missing or damaged file is saved once more, no file is deleted, and the end says how many files were checked and how many were not right.

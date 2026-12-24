@@ -44,9 +44,13 @@ pub(super) fn closed_window() -> Answer {
 fn revision(text: &str) -> Answer {
     answer(200, json!({"microversion": text}).to_string(), None)
 }
-fn failed_translation() -> Answer {
-    let job = json!({"requestState": "FAILED", "failureReason": "Daily limit reached"});
+fn failed_with(reason: &str) -> Answer {
+    let job = json!({"requestState": "FAILED", "failureReason": reason});
     answer(200, job.to_string(), None)
+}
+/// It names a time shorter than a day, so it is looked at again.
+fn failed_translation() -> Answer {
+    failed_with("Hourly limit reached")
 }
 
 /// A number of requests for each stretch of time, which starts with the first request in it.
@@ -432,7 +436,7 @@ fn a_limit_reported_for_a_drawing_waits_once_and_then_fails_only_that_drawing() 
         assert_eq!(run.outcome(), outcome);
         assert_eq!((run.looks(), &run.halted), (1, &Value::Null));
         assert_eq!(
-            run.count("still reported a limit for this item after a wait. Daily limit reached"),
+            run.count("still reported a limit for this item after a wait. Hourly limit reached"),
             outcome.2
         );
         assert!(clock.monotonic() < HOUR);
@@ -643,6 +647,134 @@ fn a_translation_limit_beside_other_requests_that_work_is_waited_for_from_the_se
     assert_eq!(run.looks(), 2);
     assert!(clock.monotonic() >= Duration::from_secs(40 * 60) && clock.monotonic() < HOUR);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// 24 hours, and 10 minutes more.
+const DAY: Duration = Duration::from_secs(24 * 3600 + 600);
+
+#[test]
+fn a_daily_limit_in_an_answer_is_a_refusal_and_nothing_of_its_kind_is_asked_for_that_day() {
+    let dir = tmp_dir("waiting-daily");
+    let clock = TestClock::new();
+    let mut asked = Vec::new();
+    let tabs = vec![file(), drawing("one"), drawing("two")];
+    let mut account = Account::new(&clock, tabs, |path, now| {
+        if !path.starts_with("/drawings/") {
+            return None;
+        }
+        asked.push(now);
+        // Everything else is answered, also who is signed in.
+        (now < HOUR)
+            .then(|| failed_with("Daily limit reached"))
+            .flatten()
+    });
+    let run = run(&dir, &mut account, &clock, true, false);
+    assert_eq!((run.outcome(), &run.halted), ((3, 0, 0), &Value::Null));
+    assert_eq!((run.looks(), run.waits()), (0, 1));
+    drop(account);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked[1] >= asked[0] + DAY, "{asked:?}");
+    assert!(asked[1] < asked[0] + DAY + HOUR, "{asked:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_daily_limit_in_an_answer_still_counts_for_the_next_runs() {
+    let dir = tmp_dir("waiting-daily-restart");
+    let clock = TestClock::new();
+    let studio = json!({"id": "studio", "name": "Part", "elementType": "PARTSTUDIO"});
+    let solid = |path: &str| {
+        let list = json!({"features": [{"featureType": "extrude", "featureId": "e"}]});
+        path.ends_with("/features")
+            .then(|| answer(200, list.to_string(), None))
+            .flatten()
+    };
+    let mut refused = Duration::ZERO;
+    let mut account = Account::new(&clock, vec![studio.clone()], |path, now| {
+        if path.ends_with("/export/step") {
+            refused = now;
+            return failed_with("Daily limit reached");
+        }
+        solid(path)
+    });
+    let first = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(
+        (first.outcome(), &first.halted),
+        ((0, 0, 0), &json!("limit"))
+    );
+    drop(account);
+    // Not waiting, soon after: the usual message, and no request for what cannot come.
+    let mut account = Account::new(&clock, vec![studio.clone()], |path, _| solid(path));
+    let second = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(second.halted, "limit");
+    assert!(second.summary.halted.unwrap().contains("used up until"));
+    assert_eq!(account.count("/partstudios/"), 0);
+    // Waiting: it is asked for once, when the day is over.
+    let mut asked = Vec::new();
+    let mut account = Account::new(&clock, vec![studio], |path, now| {
+        if path.ends_with("/export/step") {
+            asked.push(now);
+            let job = json!({"requestState": "DONE", "resultExternalDataIds": ["step"]});
+            return answer(200, job.to_string(), None);
+        }
+        if path.contains("/externaldata/") {
+            return answer(200, "ISO-10303-21;\nEND-ISO-10303-21;\n".into(), None);
+        }
+        solid(path)
+    });
+    let third = run(&dir, &mut account, &clock, true, false);
+    assert_eq!((third.outcome(), &third.halted), ((1, 0, 0), &Value::Null));
+    drop(account);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0] >= refused + DAY, "{asked:?} {refused:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_limit_that_does_not_say_whose_it_is_is_the_accounts_from_the_second_item_on() {
+    // How many drawings are refused, what is saved and failed, and whether a day is waited.
+    for (refused, outcome, waits) in [(1, (2, 0, 1), 0), (2, (2, 0, 1), 1)] {
+        let dir = tmp_dir("waiting-unclear");
+        let clock = TestClock::new();
+        let mut asked = Vec::new();
+        let tabs = vec![drawing("one"), drawing("two"), drawing("three")];
+        let mut account = Account::new(&clock, tabs, |path, now| {
+            if !path.starts_with("/drawings/") {
+                return None;
+            }
+            asked.push(now);
+            (asked.len() <= refused)
+                .then(|| failed_with("Limit reached"))
+                .flatten()
+        });
+        let run = run(&dir, &mut account, &clock, true, false);
+        assert_eq!((run.outcome(), &run.halted), (outcome, &Value::Null));
+        assert_eq!((run.looks(), run.waits()), (0, waits), "{refused}");
+        assert_eq!(run.count("but answers other requests. Limit reached"), 1);
+        assert_eq!(clock.monotonic() >= DAY, waits > 0, "{refused}");
+        drop(account);
+        assert_eq!(asked.len(), 3 + waits, "{refused}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn items_that_are_too_large_never_stop_their_kind() {
+    for wait in [true, false] {
+        let dir = tmp_dir("waiting-too-large");
+        let clock = TestClock::new();
+        let tabs = ["one", "two", "three", "four"].map(drawing).to_vec();
+        let mut account = Account::new(&clock, tabs, |path, _| {
+            (path.contains("/e/one/") || path.contains("/e/two/"))
+                .then(|| failed_with("Size limit reached"))
+                .flatten()
+        });
+        let run = run(&dir, &mut account, &clock, wait, false);
+        assert_eq!((run.outcome(), &run.halted), ((2, 0, 2), &Value::Null));
+        assert_eq!((run.looks(), run.waits()), (0, 0));
+        assert!(clock.monotonic() < HOUR);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 fn files(count: usize) -> Vec<Value> {
@@ -880,6 +1012,7 @@ fn a_run_that_ends_while_documents_are_looked_at_keeps_what_it_saved() {
     assert_eq!(first.outcome(), (2, 0, 0));
     assert_eq!(first.halted, "limit");
     assert_eq!(first.count("carries on where it stopped"), 1);
+    clock.sleep(3 * HOUR);
     let mut account = Account::new(&clock, vec![file()], |_, _| None);
     account.documents = 3;
     let second = run(&dir, &mut account, &clock, false, true);

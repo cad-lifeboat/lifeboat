@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
@@ -99,13 +99,46 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 /// How long nobody signed in before the message comes again.
 const REMIND: Duration = Duration::from_secs(3600);
 
+/// A moment by the running time and by the time of day. Some systems do not count sleep in the first,
+/// and the person can change the second.
+#[derive(Clone, Copy)]
+struct Moment {
+    ran: Instant,
+    wall: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            ran: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// The longer of the two, so that hours of sleep count.
+    fn since(self, earlier: Self) -> Duration {
+        let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
+        self.ran.saturating_duration_since(earlier.ran).max(wall)
+    }
+}
+
+/// Whether the message is due. Then the next one is due after `every` from now, however many were
+/// missed while the computer slept.
+fn due(asked: &mut Moment, now: Moment, every: Duration) -> bool {
+    let due = now.since(*asked) >= every;
+    if due {
+        *asked = now;
+    }
+    due
+}
+
 /// Asks for the sign-in again every hour while the export waits for it. An export of days stands
 /// still until somebody has seen the message.
 struct SignInReminder {
     remind: Arc<dyn Fn() + Send + Sync>,
     every: Duration,
     /// When the person was asked last. An outage in between does not begin the hour again.
-    asked: Arc<Mutex<Instant>>,
+    asked: Arc<Mutex<Moment>>,
     /// The wait that goes on now. None between two of them.
     waiting: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -115,14 +148,14 @@ impl SignInReminder {
         Self {
             remind: Arc::new(remind),
             every,
-            asked: Arc::new(Mutex::new(Instant::now())),
+            asked: Arc::new(Mutex::new(Moment::now())),
             waiting: Mutex::new(None),
         }
     }
 
     /// The person is asked for the sign-in now.
     fn asked(&self) {
-        *self.asked.lock().unwrap() = Instant::now();
+        *self.asked.lock().unwrap() = Moment::now();
     }
 
     /// The export is, or is not, waiting for a sign-in now.
@@ -140,14 +173,7 @@ impl SignInReminder {
         let (remind, asked, every) = (self.remind.clone(), self.asked.clone(), self.every);
         std::thread::spawn(move || {
             while goes_on.load(Ordering::SeqCst) {
-                let due = {
-                    let mut asked = asked.lock().unwrap();
-                    let due = asked.elapsed() >= every;
-                    if due {
-                        *asked = Instant::now();
-                    }
-                    due
-                };
+                let due = due(&mut asked.lock().unwrap(), Moment::now(), every);
                 if due {
                     remind();
                 }
@@ -259,9 +285,38 @@ impl Exporter for Library {
         let started = Instant::now();
         let app = self.app.clone();
         let reminder = SignInReminder::new(REMIND, move || remind_of_sign_in(&app));
+        let disk_told = std::cell::Cell::new(false);
+        let begun = std::cell::Cell::new(false);
         let forward = |event: onshape_export::Event| {
+            // Before the first overview, also when a backup started by itself.
+            let silent = matches!(&event, onshape_export::Event::Step { text } if text == onshape_export::NOT_ANSWERING);
+            if let Some((title, body)) = disk_message("disk_gone").filter(|_| silent) {
+                notify(&self.app, title, body);
+            }
             if let onshape_export::Event::Overview(view) = &event {
                 reminder.set(self.quiet.is_none() && view.state == "sign_in");
+                let kind = view.wait.as_ref().map(|wait| wait.kind.as_str());
+                let message = kind.and_then(disk_message);
+                // Once each time, also when a disk that was away comes back full.
+                if let Some((title, body)) = message.filter(|_| !disk_told.get()) {
+                    notify(&self.app, title, body);
+                }
+                disk_told.set(message.is_some());
+                // Only the window's own export goes on after a restart.
+                let progress = request.output_dir.join(STATE_FILE);
+                let stopped = || cancel.load(Ordering::SeqCst);
+                if self.pace.is_some()
+                    && !begun.get()
+                    && message.is_none()
+                    && onshape_export::look_into(&request.output_dir, &stopped, move || {
+                        progress.is_file()
+                    }) == Some(true)
+                {
+                    begun.set(true);
+                    if let Ok(dir) = self.app.path().app_data_dir() {
+                        unattended::begun(&dir);
+                    }
+                }
             }
             // Nobody is there to sign in: end, and ask the person to come.
             if matches!(event, onshape_export::Event::SignInNeeded) {
@@ -307,6 +362,26 @@ impl Exporter for Library {
             );
         }
         summary_outcome(&summary)
+    }
+}
+
+/// What a person can do when the export waits for its output folder: title and text of a
+/// notification. None for every other wait.
+fn disk_message(kind: &str) -> Option<(&'static str, &'static str)> {
+    match kind {
+        "disk_gone" => Some((
+            "Connect your backup disk again",
+            "CAD Lifeboat cannot find the backup folder, or the folder does not answer. The export waits, and goes on by itself when the disk is back.",
+        )),
+        "disk_full" => Some((
+            "Your backup disk is full",
+            "Free some space on it. The export waits, and then goes on by itself.",
+        )),
+        "disk_unwritable" => Some((
+            "Your backup folder takes no files",
+            "Check that the disk is not locked. The export waits, and then goes on by itself.",
+        )),
+        _ => None,
     }
 }
 
@@ -538,33 +613,54 @@ pub fn onshape_history(state: State<'_, OnshapeState>) -> WindowHistory {
 
 /// The export that was running when the app or the computer went down, for the window to start.
 #[tauri::command]
-pub fn onshape_unfinished(app: AppHandle, state: State<'_, OnshapeState>) -> Option<Value> {
-    if state.running.lock().unwrap().is_some() {
+pub async fn onshape_unfinished(app: AppHandle) -> Option<Value> {
+    if exporting(&app) {
         return None;
     }
-    unattended::unfinished(&app.path().app_data_dir().ok()?)
+    let dir = app.path().app_data_dir().ok()?;
+    let notes = dir.clone();
+    crate::in_folder(unattended::output_dir(&dir)?, move || {
+        unattended::to_go_on(&notes, STATE_FILE)
+    })
+    .await
+    .unwrap_or_else(|| unattended::away(&dir))
+}
+
+fn exporting(app: &AppHandle) -> bool {
+    let state = app.state::<OnshapeState>();
+    let running = state.running.lock().unwrap();
+    running.is_some()
 }
 
 /// The person does not want the unfinished export to go on: not now, and not at the next login.
 #[tauri::command]
-pub fn onshape_forget_unfinished(app: AppHandle, state: State<'_, OnshapeState>) {
-    if state.running.lock().unwrap().is_some() {
+pub async fn onshape_forget_unfinished(app: AppHandle) {
+    if exporting(&app) {
         return;
     }
-    if let Ok(dir) = app.path().app_data_dir() {
-        // Another window of the app can be running it.
-        let in_use = unattended::output_dir(&dir)
-            .is_some_and(|out| onshape_export::progress_in_use(&out.join(STATE_FILE)));
-        if !in_use {
-            unattended::forget(&dir);
+    let Ok(dir) = app.path().app_data_dir() else {
+        return;
+    };
+    if let Some(out) = unattended::output_dir(&dir) {
+        // Another window of the app can be running it. A folder that does not answer keeps nobody
+        // from giving the export up.
+        let progress = out.join(STATE_FILE);
+        let in_use = crate::in_folder(out, move || onshape_export::progress_in_use(&progress));
+        if in_use.await == Some(true) || exporting(&app) {
+            return;
         }
     }
+    unattended::forget(&dir);
 }
 
 /// Whether an export into this folder sorts its files into folders, for the checkbox.
 #[tauri::command]
-pub fn onshape_folders(output_dir: String) -> bool {
-    onshape_export::sorts_into_folders(&PathBuf::from(output_dir))
+pub async fn onshape_folders(output_dir: String) -> bool {
+    let folder = PathBuf::from(output_dir);
+    let sorts = crate::in_folder(folder.clone(), move || {
+        onshape_export::sorts_into_folders(&folder)
+    });
+    sorts.await == Some(true)
 }
 
 /// Start an export from the window. Events arrive as "onshape-event".
@@ -573,7 +669,7 @@ pub fn onshape_folders(output_dir: String) -> bool {
 /// address count only with it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
-pub fn onshape_start(
+pub async fn onshape_start(
     app: AppHandle,
     links: Vec<String>,
     output_dir: String,
@@ -636,11 +732,24 @@ pub fn onshape_start(
         address,
         versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
-    start_export(&app, request, quiet.unwrap_or(false), false)
+    start_aside(app, request, quiet.unwrap_or(false), false).await
+}
+
+/// [`start_export`] for the window, which stays usable while the folder is looked at.
+pub async fn start_aside(
+    app: AppHandle,
+    request: Request,
+    quiet: bool,
+    announce: bool,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || start_export(&app, request, quiet, announce))
+        .await
+        .map_err(crate::failed)?
 }
 
 /// The one way an export of the window starts, also for a backup. `quiet`: it started by itself.
-/// `announce` tells the window what was started, when it did not ask for it itself.
+/// `announce` tells the window what was started, when it did not ask for it itself. It can wait for
+/// the folder, so never call it on the window's own thread.
 pub fn start_export(
     app: &AppHandle,
     request: Request,
@@ -648,10 +757,18 @@ pub fn start_export(
     announce: bool,
 ) -> Result<(), String> {
     let app = app.clone();
-    lifeboat_core::require_output_folder(&request.output_dir)?;
+    let folder = request.output_dir.clone();
+    onshape_export::look_into(&request.output_dir, &|| false, move || {
+        lifeboat_core::require_output_folder(&folder)
+    })
+    .ok_or(crate::NO_ANSWER)??;
     crate::check::refuse_export(&app, &request.output_dir)?;
     // Another app window or the command can be exporting into this folder.
-    if onshape_export::progress_in_use(&request.output_dir.join(STATE_FILE)) {
+    let progress = request.output_dir.join(STATE_FILE);
+    let in_use = onshape_export::look_into(&request.output_dir, &|| false, move || {
+        onshape_export::progress_in_use(&progress)
+    });
+    if in_use.ok_or(crate::NO_ANSWER)? {
         return Err(
             "An export is already running for this folder. Wait for it to finish, or stop it."
                 .into(),
@@ -667,6 +784,10 @@ pub fn start_export(
         let mut running = state.running.lock().unwrap();
         if running.is_some() || state.quitting.load(Ordering::SeqCst) {
             return Err("An export is already running. Wait for it to finish, or stop it.".into());
+        }
+        // Another copy of the app or the command. Before this export is noted as the unfinished one.
+        if onshape_export::profile_in_use(&profile_dir(&app)?) {
+            return Err(onshape_export::PROFILE_IN_USE.into());
         }
         *running = Some(Running {
             cancel: cancel.clone(),
@@ -711,7 +832,6 @@ pub fn start_export(
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
         }
-        let _ = std::fs::create_dir_all(&request.output_dir);
         let result = exporter.export(&request, &emit, &cancel);
         let signed_out = signed_out.is_some_and(|flag| flag.load(Ordering::SeqCst));
         let stopped = cancel.load(Ordering::SeqCst) && !signed_out;
@@ -1041,6 +1161,30 @@ mod tests {
     }
 
     #[test]
+    fn hours_of_sleep_bring_one_message_and_then_one_an_hour() {
+        let start = Moment::now();
+        // Seconds that the computer ran, and seconds on the clock.
+        let at = |ran: u64, wall: u64| Moment {
+            ran: start.ran + Duration::from_secs(ran),
+            wall: start.wall + Duration::from_secs(wall),
+        };
+        let mut asked = start;
+        assert!(!due(&mut asked, at(3599, 3599), REMIND));
+        // Asleep for 5 hours, 18,000 seconds, and awake again: one, not five.
+        let count = |asked: &mut Moment, seconds: std::ops::Range<u64>, sleep: u64| {
+            seconds
+                .filter(|&second| due(asked, at(second, second + sleep), REMIND))
+                .count()
+        };
+        assert_eq!(count(&mut asked, 100..3700, 18_000), 1);
+        // The next one comes 3,600 seconds after that one, at second 3,700.
+        assert_eq!(count(&mut asked, 3700..7300, 18_000), 1);
+        // The clock was set back: the running time still counts.
+        assert!(due(&mut asked, at(7300, 0), REMIND));
+        assert!(!due(&mut asked, at(7301, 1), REMIND));
+    }
+
+    #[test]
     fn a_started_backup_tells_the_window_every_choice() {
         let request = Request {
             documents: Vec::new(),
@@ -1225,6 +1369,17 @@ mod tests {
         ];
         for (app, job, secs) in cases {
             assert_eq!(min_interval(app || job), Duration::from_secs(secs));
+        }
+    }
+
+    #[test]
+    fn a_wait_for_the_disk_has_a_notification_and_no_other_wait_has() {
+        for kind in ["disk_gone", "disk_full", "disk_unwritable"] {
+            let (title, body) = disk_message(kind).unwrap();
+            assert!(!title.is_empty() && body.contains("by itself"), "{kind}");
+        }
+        for kind in ["onshape", "network", "list", "refused", "held", ""] {
+            assert!(disk_message(kind).is_none(), "{kind}");
         }
     }
 

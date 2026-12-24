@@ -115,11 +115,17 @@ are not sure you may keep copies. If your company or school signs in at its own 
   for the allowance, an item fails after a few tries without a connection, and five identical refusals in a row
   stop the export.
 - After five identical refusals in a row, CAD Lifeboat waits an hour before it tries the next one again.
-- The export ends early only when you press Stop, when the disk is full, when the output folder cannot be written, when
-  the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.
+- The export ends early only when you press Stop, when the browser window cannot be opened for an hour, or when your
+  folders are too many or too deep to list.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume** starts the same export again and skips unchanged items already saved.
-- A full disk, or an output folder that disappears (a disconnected drive, for example) or cannot be written, stops the export. Finished files are kept.
+- When the disk is full, or the output folder disappears (a disconnected drive, for example), does not answer for 20
+  seconds, or cannot be written, the export waits and sends a notification. Finished files are kept. Connect the disk again, or free some space: about
+  512 MB, and more for very large files. The export looks again at least once a minute, saves what was interrupted once
+  more, and goes on by itself. It goes on only in the same folder with its saved progress, and never makes that folder
+  again. An empty folder in its place stays empty. A backup that is due waits for its folder in the same way.
+- With **Carry on by itself when Onshape allows it again** switched off, the
+  export stops when the disk is full or the folder is missing. A new export does not begin when its folder is missing or takes no file at all.
 - `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, studio, and uploaded file, with a
   short code instead of its name, and with its result. It has no names and no reasons, so you can share it.
 - Items that failed stay listed in the window with their document, tab, and reason. The same list, with links, is in
@@ -233,7 +239,7 @@ or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exp
 
 ## Building
 
-- Rust (stable) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
+- Rust (CI uses 1.100.1) and Node.js 22 (for the Tauri command-line tool only; the window itself has no
   build step).
 - Linux also needs `libwebkit2gtk-4.1-dev`, `libappindicator3-dev`, `librsvg2-dev`, and `patchelf`.
 - CI checks Rust formatting with rustfmt.

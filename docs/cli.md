@@ -20,7 +20,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, studios, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--keep-browser` | Leaves the browser window open at the end, and uses the one that is already open for this profile. Closing the window can end the sign-in, so without this option the next export may ask you to sign in again. Use it for one export at a time. |
-| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives plus 10 minutes, or 24 hours after the first request when it gives none. From the second day on, it stops asking at nine tenths of what Onshape gave out in a day. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them, or while the shapes wait: Onshape allows only so many STEP files and histories a day, so a large account takes days. Among the histories, the documents that changed since a history of theirs was saved come first, then those that need the fewest requests to be complete; when the app's **Most recently changed first** is chosen, the order stays as it is. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
+| `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives plus 10 minutes, or 24 hours after the first request when it gives none. From the second day on, it stops asking at nine tenths of what Onshape gave out in a day. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. Waits for an output disk that is full or not connected too. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them, or while the shapes wait: Onshape allows only so many STEP files and histories a day, so a large account takes days. Among the histories, the documents that changed since a history of theirs was saved come first, then those that need the fewest requests to be complete; when the app's **Most recently changed first** is chosen, the order stays as it is. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
 | `--configurations` | Also saves one STEP file for each configuration of a Part Studio or assembly, named `<document> - <tab> (<option names>).step`. The choices come from the lists and checkboxes of the configuration. A number or text input has no list, so its default value is used, and the export says so. At most 50 configurations per tab count, the default one included; the rest are counted and named in a message. Each file is one more translation. They come after all current shapes, drawings, and files. The histories go first, and these use the time while the histories wait. Without `--wait-for-allowance`, these go first. They are listed in `<state>.configurations`. A file is kept only when its points, radii, colors, or numbers of faces differ from the default STEP file and from the other configurations saved for that tab; otherwise the export says that Onshape gave the same shape. A configuration Onshape cannot build is named in a message and is not a failed item. Configurations are saved as STEP only, also with `--shape-formats step,parasolid`. When every configuration of a tab comes back with the default shape, Onshape may not have taken the choice: the export says so once, counts the tab in `same_shape_tabs`, and asks again only with a version of the program that asks in another way. After 3 such tabs in a row it asks for no more configurations in that run. Not with `--no-step`. |
@@ -179,16 +179,33 @@ document list, and refusals do not end the export:
   export comes back to it when its wait is over. The histories are put aside the same way while one of these waits for
   less time. When nothing else is left, the export waits. When Onshape also refuses to say who is signed in, everything
   waits.
+- A limit that Onshape reports only in the answer about a file it was to make: this counts as a refusal too. When it is
+  the account's, nothing of that kind is asked for until 24 hours and 10 minutes later, also after a restart. STEP files
+  of Part Studios and assemblies share one day. When the answer names a shorter time, such as an hour, the export looks
+  again every 20 minutes, and after 6 hours every hour. A limit on one item, such as its size, fails only that item.
+  When the answer does not say which it is, the first item fails, and a second one in a row counts as the account's
+  limit. A history that needs a STEP file on such a day waits alone, and the other histories go on.
 - No connection, or Onshape not available: tried again every minute for an hour, then every 20 minutes.
+- The disk is full, the output folder is gone, or nothing can be written into it: the export says so and waits. It asks
+  nothing of Onshape meanwhile, and looks after 10 seconds, then less often, and at last once a minute. Free about 512 MB
+  (more when a very large file did not fit), or connect the disk again. The interrupted item is then saved once more, and
+  the export goes on. The folder must be the same one, with the progress of this run in it: an empty folder at that place,
+  such as a mount point without its disk, stays empty, and the folder is never made again. When the disk fails again
+  before one more file is saved, the next wait is longer: at least 1, 10, and then 30 minutes.
+- A network folder that does not answer a look within 20 seconds counts as gone, and the export waits for it in the same
+  way. Stopping works meanwhile. When the folder stops answering in the middle of a file, the export notices it only when
+  the system gives that call back, and a stop waits for that too.
 - Five identical refusals in a row (not a limit, not a sign-in): those items stay failed. Before the next one that is
   refused the same way is left, the export waits an hour and tries it again, for up to 24 hours in a row. After that,
   each further one gets one more try after an hour.
 
+Without `--wait-for-allowance`, a wait that an earlier run saved still counts: the command ends with the message about the
+limit and sends nothing of that kind.
+
 These still end it:
 
 - You stop it (Ctrl-C, or Stop in the app).
-- The disk is full, the output folder is gone, or nothing can be written into it. Free space, reconnect the disk, fix
-  the folder's permissions, or choose another folder, then run it again.
+- The folder takes no file at all when a new export starts, before anything is saved.
 - The browser window cannot be opened, or opened again, for an hour. Check that Chrome, Edge, or Chromium starts.
 - No Chrome, Edge, or Chromium is found.
 - `--all` finds more than 2000 folders or more than 32 levels of them. Export with links then.
@@ -327,7 +344,7 @@ finished summary (or the requested help or version).
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
 | `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer) |
 
-`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full`, `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
+`halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full` (not with `--wait-for-allowance`, which waits for space), `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `empty_tabs` counts the tabs with nothing in them. They are not failures, and no file is missing for them. A STEP file that comes back without any shape is not kept. An assembly with nothing in it is not counted in `saved` or `skipped`. A Part Studio with no parts and no features is counted here in the run that saves its history, and in `skipped` in later runs. When unsure, the command saves what it got.
 

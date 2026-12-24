@@ -271,7 +271,7 @@ pub(crate) fn make_missing(
             failed(record, &trouble);
             // The next ones would fail in the same way.
             let full = matches!(&trouble, Trouble::NotWritten(reason) if disk::is_full(reason));
-            if full || !out_dir.is_dir() {
+            if full || disk::missing(out_dir) {
                 return;
             }
         }
