@@ -154,7 +154,7 @@ fn modified(path: &Path) -> Option<SystemTime> {
 enum Found {
     Missing,
     Current,
-    /// Ours, and older than its history or of an earlier version of this module.
+    /// Ours. It is older than its history, or an earlier version of this module wrote it.
     Old,
     /// A person put it there or changed it.
     Theirs,
@@ -379,7 +379,7 @@ pub fn make_history_pages(folder: &Path, state_file: &Path) -> Result<HistoryPag
 }
 
 /// Writes the overview page of a finished backup again, so that it links to the pages. Only when
-/// there is one, and its lists are whole and name the files in this folder. Otherwise the next
+/// there is one. Its lists must be whole, and must name the files in this folder. Otherwise the next
 /// export writes it.
 fn refresh_overview(folder: &Path, state_file: &Path) {
     if summary_page::find(folder).is_none()
@@ -849,7 +849,7 @@ impl Page {
                 self.name(text);
             }
             if set.len() >= MOST_ENTRIES {
-                self.raw(", … and maybe more, only in the archive");
+                self.raw(" … There may be more in the archive.");
             }
             self.end_row();
         }

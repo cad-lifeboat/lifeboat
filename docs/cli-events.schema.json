@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/cad-lifeboat/lifeboat/docs/cli-events.schema.json",
   "title": "onshape-export --json event",
-  "description": "One stdout line in --json mode. Unknown types and fields must be ignored, so additional properties are allowed. Keep in step with the table in cli.md. The single finished object of --verify --json has other fields and is not covered here.",
+  "description": "One stdout line in --json mode. Unknown types and fields must be ignored, so additional properties are allowed. Keep in step with the table in cli.md. The single finished object of --verify --json, or of --history-pages --json, has other fields. It is not covered here.",
   "type": "object",
   "oneOf": [
     {
