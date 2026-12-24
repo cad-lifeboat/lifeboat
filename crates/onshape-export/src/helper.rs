@@ -203,7 +203,8 @@ fn in_time<T>(
 }
 
 /// What `look` finds in this folder, or None when the folder does not answer within 20 seconds, or
-/// soon after `stopped` says so. For a window that must not hang with a network folder. At most one look hangs in a folder, also beside an export into it.
+/// soon after `stopped` says so. For a window that must not hang with a network folder. At most one
+/// look hangs in a folder, also beside an export into it.
 pub fn look_into<T: Send + 'static>(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
