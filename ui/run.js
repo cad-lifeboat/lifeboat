@@ -67,6 +67,13 @@ function dayWords(view, now = Date.now()) {
   return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 
+// In an export of days: first when every document has something, then when everything is there.
+function planDates(view, now = Date.now()) {
+  if (!view.each_document || !view.eta || view.state === 'finished' || view.state === 'stopped') return '';
+  const day = eta => new Date(now + eta.high_hours * 3600000).toLocaleDateString([], { month: 'long', day: 'numeric' });
+  return (view.eta.rough || view.each_document.rough ? 'As a rough guess: around ' : 'Around ') + day(view.each_document) + ', every document has at least one shape and one history. Everything is here around ' + day(view.eta) + '.';
+}
+
 // Which limit a wait is for, and only what was measured about it.
 function limitWords(view) {
   const limit = (view.limits || []).find(l => l.waiting);
@@ -121,7 +128,7 @@ function runWords(view) {
     case 'sign_in':
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
       if (view.other_account) return ['Another account is signed in', 'This export began with another Onshape account. Sign out in the browser window that CAD Lifeboat opened, and sign in with the one you used at the start. The export then goes on by itself. Everything saved so far stays.'];
-      return ['Sign in to Onshape again to go on', 'Onshape has ended your sign-in, as it does from time to time. Everything saved so far stays. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
+      return ['Sign in to Onshape again', 'The export waits here and loses nothing. Onshape has ended your sign-in, as it does about once a day. Everything saved so far stays. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
     case 'paused':
       return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
@@ -510,6 +517,10 @@ function renderRun(view) {
     row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', what), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' || view.state === 'stopped' ? view.state : 'goes on after', later: 'later' }[state]));
     return row;
   }));
+
+  const dates = planDates(view);
+  setText('r-plan-dates', dates);
+  $('r-plan-dates').hidden = !dates;
 
   renderList(view);
   setText('r-folder', view.folder || '');

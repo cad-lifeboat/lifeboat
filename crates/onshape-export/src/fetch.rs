@@ -240,6 +240,8 @@ pub struct Fetcher<'a> {
     /// Set while something is done that can be put aside: from then on something else can go on. A
     /// wait that ends later than this, and in more than [`SHORT`], is handed back as [`ASIDE`].
     pub(crate) others_from: Option<SystemTime>,
+    /// What the window was told last that the export waits for.
+    waits_for: std::cell::Cell<&'static str>,
     /// Until when what was being done was put aside.
     aside_until: Option<SystemTime>,
     /// It was put aside for a limit that a translation answered with.
@@ -308,6 +310,7 @@ impl<'a> Fetcher<'a> {
             allowances: Default::default(),
             holds: Default::default(),
             others_from: None,
+            waits_for: Default::default(),
             aside_until: None,
             aside_after_limit: false,
             waited_before: false,
@@ -508,6 +511,7 @@ impl<'a> Fetcher<'a> {
     }
     /// Tells the window what the export waits for. An empty cause: the wait is over.
     fn waiting(&self, cause: &'static str, until: Option<SystemTime>) {
+        self.waits_for.set(cause);
         (self.events)(Event::Waiting {
             cause,
             until: until.map(time::iso),
@@ -1444,6 +1448,9 @@ impl<'a> Fetcher<'a> {
             if !announced {
                 self.announce_sign_in();
                 announced = true;
+            } else if self.waits_for.get().is_empty() {
+                // An outage in between is over, and the sign-in is still missing.
+                self.waiting(if other { "other_account" } else { "sign_in" }, None);
             }
             // Often for the first 10 minutes. Then the person is away.
             self.sleep(Duration::from_secs(if looks < 120 { 5 } else { 30 }))?;

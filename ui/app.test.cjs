@@ -2277,6 +2277,10 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.equal(text('r-why').match(/about 90 shapes a day/g).length, 1);
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /about 90 shapes a day, so this will take about 13 days/);
+  // The plan names the day when every document has something first, then that of everything.
+  const planned = eta => { send({ ...VIEW, shapes: { ...shapes, eta: days }, eta: days, limits: [step], each_document: eta }); return shown('r-plan-dates') && text('r-plan-dates'); };
+  assert.match(planned({ low_hours: 44, high_hours: 68, mostly_waiting: true, rough: true }), /^As a rough guess: around \w+ \d+, every document has at least one shape and one history\. Everything is here around \w+ \d+\.$/);
+  assert.equal(planned(undefined), false);
   // The 10 of a minute are never called the number of a day.
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, limits: [{ ...step, per_day: undefined }] });
   assert.match(text('r-why'), /only so many STEP files a day, and today’s are used up/);
@@ -2547,7 +2551,8 @@ test('a pause that did not work is not shown as one', async () => {
 
 test('a needed sign-in offers the browser window', async () => {
   const { a, calls, shown, text } = await running(async cmd => cmd !== 'onshape_show_browser', { state: 'sign_in' });
-  assert.equal(text('r-headline'), 'Sign in to Onshape again to go on');
+  assert.equal(text('r-headline'), 'Sign in to Onshape again');
+  assert.match(text('r-why'), /^The export waits here and loses nothing\./);
   assert.match(text('r-why'), /Everything saved so far stays\. .* goes on by itself\./);
   assert.ok(shown('r-browser') && !shown('r-pause'));
   await a.el('r-browser').click();

@@ -1,0 +1,1 @@
+- **A sign-in that ends is hard to miss**: when Onshape ends your sign-in during a long export, the page says so in large letters, and the message comes again every hour until you have signed in. The export waits and loses nothing. For an export of days, the plan first names the day when every document has at least one shape and one history, then the day for everything.

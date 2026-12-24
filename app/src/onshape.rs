@@ -96,6 +96,85 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
     }
 }
 
+/// How long nobody signed in before the message comes again.
+const REMIND: Duration = Duration::from_secs(3600);
+
+/// Asks for the sign-in again every hour while the export waits for it. An export of days stands
+/// still until somebody has seen the message.
+struct SignInReminder {
+    remind: Arc<dyn Fn() + Send + Sync>,
+    every: Duration,
+    /// When the person was asked last. An outage in between does not begin the hour again.
+    asked: Arc<Mutex<Instant>>,
+    /// The wait that goes on now. None between two of them.
+    waiting: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl SignInReminder {
+    fn new(every: Duration, remind: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            remind: Arc::new(remind),
+            every,
+            asked: Arc::new(Mutex::new(Instant::now())),
+            waiting: Mutex::new(None),
+        }
+    }
+
+    /// The person is asked for the sign-in now.
+    fn asked(&self) {
+        *self.asked.lock().unwrap() = Instant::now();
+    }
+
+    /// The export is, or is not, waiting for a sign-in now.
+    fn set(&self, needed: bool) {
+        let mut waiting = self.waiting.lock().unwrap();
+        if needed == waiting.is_some() {
+            return;
+        }
+        if let Some(over) = waiting.take() {
+            over.store(false, Ordering::SeqCst);
+            return;
+        }
+        let goes_on = Arc::new(AtomicBool::new(true));
+        *waiting = Some(goes_on.clone());
+        let (remind, asked, every) = (self.remind.clone(), self.asked.clone(), self.every);
+        std::thread::spawn(move || {
+            while goes_on.load(Ordering::SeqCst) {
+                let due = {
+                    let mut asked = asked.lock().unwrap();
+                    let due = asked.elapsed() >= every;
+                    if due {
+                        *asked = Instant::now();
+                    }
+                    due
+                };
+                if due {
+                    remind();
+                }
+                std::thread::sleep(every.min(Duration::from_secs(1)));
+            }
+        });
+    }
+}
+
+fn remind_of_sign_in(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+    }
+    notify(
+        app,
+        "Your export is waiting for you",
+        "Sign in to Onshape again. The export then goes on by itself, and nothing is lost.",
+    );
+}
+
+impl Drop for SignInReminder {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
 fn window_geometry(app: &AppHandle) -> Option<onshape_export::WindowGeometry> {
     let window = app.get_webview_window("main")?;
     let position = window.outer_position().ok()?;
@@ -178,7 +257,12 @@ impl Exporter for Library {
         options.live_interval = self.pace.clone();
         let _awake = unattended::Awake::new();
         let started = Instant::now();
+        let app = self.app.clone();
+        let reminder = SignInReminder::new(REMIND, move || remind_of_sign_in(&app));
         let forward = |event: onshape_export::Event| {
+            if let onshape_export::Event::Overview(view) = &event {
+                reminder.set(self.quiet.is_none() && view.state == "sign_in");
+            }
             // Nobody is there to sign in: end, and ask the person to come.
             if matches!(event, onshape_export::Event::SignInNeeded) {
                 if let Some(signed_out) = &self.quiet {
@@ -188,6 +272,9 @@ impl Exporter for Library {
                     return;
                 }
             }
+            if matches!(event, onshape_export::Event::SignInNeeded) {
+                reminder.asked();
+            }
             // At the start, the person is still there and sees the browser open.
             if matches!(event, onshape_export::Event::SignInNeeded)
                 && started.elapsed() > Duration::from_secs(120)
@@ -195,7 +282,7 @@ impl Exporter for Library {
                 notify(
                     &self.app,
                     "Please sign in to Onshape",
-                    "Onshape has ended your sign-in. The export goes on by itself when you have signed in again.",
+                    "Onshape has ended your sign-in. The export waits and loses nothing. It goes on by itself when you have signed in again.",
                 );
             }
             if let Ok(value) = serde_json::to_value(&event) {
@@ -924,6 +1011,34 @@ pub mod list;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_sign_in_is_asked_for_again_until_it_is_there() {
+        let count = Arc::new(AtomicU64::new(0));
+        let counted = count.clone();
+        let reminder = SignInReminder::new(Duration::from_millis(40), move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        });
+        let reached = |n: u64| {
+            let since = Instant::now();
+            while count.load(Ordering::SeqCst) < n && since.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            count.load(Ordering::SeqCst) >= n
+        };
+        reminder.asked();
+        reminder.set(true);
+        assert!(reached(2));
+        // An outage, and then the same wait goes on.
+        reminder.set(false);
+        reminder.set(true);
+        assert!(reached(4));
+        // Signed in, or the export has ended: at most one that was on its way.
+        drop(reminder);
+        let last = count.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(count.load(Ordering::SeqCst) <= last + 1);
+    }
 
     #[test]
     fn a_started_backup_tells_the_window_every_choice() {
