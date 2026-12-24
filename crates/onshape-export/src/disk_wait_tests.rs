@@ -125,7 +125,11 @@ impl World {
         }
         *self.wait.borrow_mut() = wait;
         for line in view.history.iter().filter(|line| line.what == "waited") {
-            if let Some(kind) = line.detail.as_ref().filter(|kind| kind.starts_with("disk_")) {
+            if let Some(kind) = line
+                .detail
+                .as_ref()
+                .filter(|kind| kind.starts_with("disk_"))
+            {
                 self.told.borrow_mut().insert(line.at, kind.clone());
             }
         }
@@ -141,7 +145,11 @@ impl Clock for World {
             return;
         };
         let now = self.clock.monotonic();
-        if self.stop_after.get().is_some_and(|after| now >= since + after) {
+        if self
+            .stop_after
+            .get()
+            .is_some_and(|after| now >= since + after)
+        {
             if self.stopped_at.get().is_none() {
                 self.stopped_at.set(Some(now));
                 self.cancel.borrow().store(true, Ordering::Relaxed);

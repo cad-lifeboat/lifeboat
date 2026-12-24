@@ -116,6 +116,9 @@ struct Watch {
     needed: u64,
     /// A wait is just over, so a file that was open before it may still fail once.
     just_back: bool,
+    /// The lists are still to be read. Nothing is kept for later meanwhile: what is read next would
+    /// be the old content, and that would then replace the new one.
+    starting: bool,
 }
 
 #[derive(PartialEq)]
@@ -145,7 +148,12 @@ fn token() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{:016x}{:016x}-{}-{now}", part(), part(), std::process::id())
+    format!(
+        "{:016x}{:016x}-{}-{now}",
+        part(),
+        part(),
+        std::process::id()
+    )
 }
 
 impl Watch {
@@ -263,6 +271,7 @@ pub(crate) fn watch(opts: &Options, lock: Option<std::fs::File>) -> Watching {
         full: 0,
         needed: 0,
         just_back: false,
+        starting: true,
     };
     if let Some(bytes) = watch.progress_inside().and_then(|p| std::fs::read(p).ok()) {
         watch.written.insert(checksum(&bytes));
@@ -278,6 +287,11 @@ pub(crate) fn watch(opts: &Options, lock: Option<std::fs::File>) -> Watching {
 
 pub(crate) fn watched() -> bool {
     WATCH.with(|slot| slot.borrow().is_some())
+}
+
+/// The lists are read. From now on, one that cannot be written is kept until the disk is back.
+pub(crate) fn started() {
+    with(|watch| watch.starting = false);
 }
 
 /// Before anything is written at `path`: an error when the output folder is not there, or when
@@ -299,6 +313,18 @@ pub(crate) fn settled() -> std::io::Result<()> {
     }
 }
 
+/// Whether this person may not use more of a disk that has room for others.
+fn over_quota(error: &str) -> bool {
+    let code = if cfg!(windows) {
+        "os error 1295)"
+    } else if cfg!(target_os = "linux") {
+        "os error 122)"
+    } else {
+        "os error 69)"
+    };
+    error.contains(code)
+}
+
 /// What is wrong with the disk, when this error is about it and not about one file. None with
 /// waiting off.
 pub(crate) fn trouble(error: &str) -> Option<&'static str> {
@@ -307,12 +333,15 @@ pub(crate) fn trouble(error: &str) -> Option<&'static str> {
     let said = [FULL, UNAVAILABLE, UNWRITABLE]
         .into_iter()
         .find(|reason| error.contains(reason));
-    let named = said.or_else(|| halt_reason(error)).or_else(|| {
-        error
-            .contains("Could not save")
-            .then(|| halt_reason(&bundle::save_error(error)))
-            .flatten()
-    });
+    let named = said
+        .or_else(|| halt_reason(error))
+        .or_else(|| {
+            error
+                .contains("Could not save")
+                .then(|| halt_reason(&bundle::save_error(error)))
+                .flatten()
+        })
+        .or_else(|| over_quota(error).then_some(FULL));
     named.or_else(|| {
         // First whether it is the right folder: the next look writes into it.
         if !out_dir.is_dir() || !with(|watch| watch.in_place()).unwrap_or(true) {
@@ -324,8 +353,11 @@ pub(crate) fn trouble(error: &str) -> Option<&'static str> {
 }
 
 /// Notes trouble with the disk, so that the export waits before it goes on. False: the error is
-/// about something else.
+/// about something else, or the export only begins, and then what failed is done once more.
 pub(crate) fn report(error: &std::io::Error) -> bool {
+    if with(|watch| watch.starting).unwrap_or(false) {
+        return false;
+    }
     let Some(reason) = trouble(&bundle::save_error(error)) else {
         return false;
     };
@@ -395,12 +427,10 @@ pub(crate) fn saved(path: &Path) {
 
 /// The size of a file that was just saved.
 pub(crate) fn size_of(path: &Path, message: &str) -> Result<u64, String> {
-    std::fs::metadata(path)
-        .map(|meta| meta.len())
-        .map_err(|_| {
-            undo(path, message);
-            message.to_owned()
-        })
+    std::fs::metadata(path).map(|meta| meta.len()).map_err(|_| {
+        undo(path, message);
+        message.to_owned()
+    })
 }
 
 /// Why the export has to wait now, or None. Cheap: called before each request.
@@ -527,6 +557,14 @@ pub(crate) fn finish(free: &dyn Fn(&Path) -> std::io::Result<u64>) -> bool {
     });
     open == Some(true) && look(free).is_ok()
 }
+
+/// Whether something of ours is still not written. Asked at the very end.
+pub(crate) fn unwritten() -> bool {
+    with(|watch| !watch.kept.is_empty()).unwrap_or(false)
+}
+
+/// What a person hears then.
+pub(crate) const UNWRITTEN: &str = "The output folder could not be written at the end. Your saved files are kept, but the lists of them may be older. Connect the disk again or free some space, then run the export again: it puts the lists right.";
 
 #[cfg(unix)]
 #[allow(clippy::unnecessary_cast)] // statvfs field widths vary between Unix platforms.

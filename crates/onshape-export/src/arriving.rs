@@ -118,6 +118,8 @@ impl Fetcher<'_> {
     /// first one has its name.
     pub(crate) fn publish(&mut self, files: Vec<(PendingFile, PathBuf)>) -> std::io::Result<()> {
         let note = self.expected.take();
+        // The entry of the file before is still needed while its list is only kept for later.
+        disk::settled()?;
         let entry = match (&self.arriving, note) {
             // Without an entry the file is still worth saving.
             (Some(list), Some(note)) => match list.write(note, &files) {
