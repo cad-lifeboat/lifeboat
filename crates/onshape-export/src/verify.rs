@@ -365,6 +365,8 @@ pub struct FolderCheck {
     pub not_checked: usize,
     /// Without a progress file: folders inside that could not be opened.
     pub folders_not_opened: usize,
+    /// Histories that are right and have no page to read yet: see [`crate::make_history_pages`].
+    pub without_page: usize,
 }
 
 pub(crate) const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
@@ -696,6 +698,10 @@ pub fn check_folder(
             break;
         };
         check.checked += 1;
+        let history = !target.uploaded && history_page::is_history(&target.path);
+        if history && found.is_none() && history_page::lacks_page(&target.path) {
+            check.without_page += 1;
+        }
         if let Some((found, replaced)) = found {
             let fault = match found {
                 Problem::Missing => Fault::Missing,

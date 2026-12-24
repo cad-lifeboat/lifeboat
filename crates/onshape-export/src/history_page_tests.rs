@@ -6,6 +6,10 @@ use crate::test_support::tmp_dir;
 
 const NOBODY: &dyn Fn(&Path) -> bool = &|_| false;
 
+fn make_all(folder: &Path, state_file: &Path) -> Result<HistoryPages, String> {
+    make_history_pages(folder, state_file, &AtomicBool::new(false), &mut |_, _| {})
+}
+
 /// A history with these parts. A part that is not named is absent.
 fn save(dir: &Path, stem: &str, document: &str, parts: &[(&str, Value)]) -> PathBuf {
     let place = |part: &str| format!("partstudios/gear/{part}.json");
@@ -174,9 +178,110 @@ fn a_page_shows_the_whole_history() {
     holds(&page, "<bdi>libraryVersion</bdi></th><td>42</td>");
 
     holds(&page, "<bdi>wall</bdi></th><td><bdi>#t * 2</bdi></td><td><bdi>3 mm</bdi></td></tr>");
-    holds(&page, "<bdi>Size</bdi></th><td>List</td><td><bdi>Small</bdi></td>");
+    holds(&page, "<bdi>Size</bdi> <span class=\"note\">(<bdi>List_s</bdi>)</span></th><td>List</td><td><bdi>Small</bdi></td>");
     holds(&page, "<li><bdi>Large</bdi> <span class=\"note\">(<bdi>l</bdi>)</span></li>");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The page of a history with these parts.
+fn page_with(name: &str, parts: &[(&str, Value)]) -> String {
+    let dir = tmp_dir(name);
+    let page = page_of(&save(&dir, "a", "Doc", parts));
+    std::fs::remove_dir_all(dir).unwrap();
+    page
+}
+
+#[test]
+fn a_number_without_a_unit_is_marked_and_other_fields_stay_beside_a_bare_number() {
+    let quantity = |id: &str, expression: &str, count: bool| {
+        json!({"btType": "BTMParameterQuantity-147", "parameterId": id,
+            "expression": expression, "isInteger": count})
+    };
+    let features = json!({"features": [{"featureType": "extrude", "parameters": [
+        quantity("plain", "12.5", false),
+        quantity("divided", "3 / 4", false),
+        quantity("unit", "7 mm", false),
+        quantity("zero", "0", false),
+        quantity("count", "4", true),
+        quantity("variable", "#wall", false),
+        {"parameterId": "bare", "value": 31, "oddField": "furlong"},
+    ]}]});
+    let page = page_with("history-page-units", &[("features", features)]);
+    let mark = "<span class=\"note\">(typed without a unit)</span></td>";
+    holds(&page, &format!("<bdi>12.5</bdi> {mark}"));
+    holds(&page, &format!("<bdi>3 / 4</bdi> {mark}"));
+    assert_eq!(page.matches(mark).count(), 2);
+    holds(&page, "Onshape uses the unit set in the document");
+    // Not folded away: the field can be the unit.
+    holds(
+        &page,
+        "<bdi>bare</bdi></th><td>31<ul><li><span class=\"key\"><bdi>oddField</bdi></span>: <bdi>furlong</bdi>",
+    );
+}
+
+#[test]
+fn what_is_not_whole_or_not_known_is_said() {
+    let deep = (0..DEPTH + 2).fold(json!({"expression": "9 mm"}), |value, _| json!([value]));
+    let features = json!({"isComplete": false, "features": [
+        {"featureId": "s", "featureType": "newSketch", "parameters": [],
+            "constraints": [{"constraintType": "LENGTH", "deep": deep}]},
+        {"featureId": "e", "featureType": "extrude"},
+    ]});
+    let page = page_with(
+        "history-page-not-whole",
+        &[
+            ("features", features),
+            ("configuration", json!(["unknown form"])),
+        ],
+    );
+    holds(&page, "Onshape marked this list of features as not complete.");
+    // What lies too deep to be looked at is not passed over.
+    holds(&page, "<bdi>LENGTH</bdi></th><td>1</td><td> … There may be more in the archive.</td>");
+    assert!(!page.contains("9 mm"));
+    // A sketch with lists has values. An extrude without any says so.
+    assert_eq!(page.matches("No values are saved with this feature.").count(), 1);
+    holds(&page, "No configuration options are listed.");
+    assert!(!page.contains("This Part Studio has no configuration options."));
+    holds(&page, "<bdi>unknown form</bdi>");
+
+    let parts = [
+        ("features", json!({"isComplete": true, "features": []})),
+        ("configuration", json!({"configurationParameters": []})),
+    ];
+    let page = page_with("history-page-is-whole", &parts);
+    assert!(!page.contains("not complete"));
+    holds(&page, "This Part Studio has no configuration options.");
+}
+
+#[test]
+fn a_configuration_shows_the_names_people_know_and_the_short_ones() {
+    let answer = json!({
+        "configurationParameters": [
+            {"btType": "BTMConfigurationParameterEnum-105", "parameterId": "List_s",
+                "parameterName": "Size", "defaultValue": "s",
+                "options": [{"option": "s", "optionName": "Small"}]},
+            {"typeName": "BTMConfigurationParameterBoolean", "message":
+                {"parameterId": "holes", "defaultValue": false}},
+        ],
+        "currentConfiguration": [
+            {"parameterId": "List_s", "parameterValue": "s"},
+            {"oddField": 5, "message": {"parameterId": "holes", "parameterValue": "true"}},
+            "odd setting",
+        ],
+    });
+    let parts = [
+        ("features", json!({"features": []})),
+        ("configuration", answer),
+    ];
+    let page = page_with("history-page-options", &parts);
+    let size = "<bdi>Size</bdi> <span class=\"note\">(<bdi>List_s</bdi>)</span></th><td>";
+    holds(&page, &format!("{size}List</td><td><bdi>Small</bdi></td>"));
+    holds(&page, &format!("{size}<bdi>s</bdi></td>"));
+    // Without a name of its own, the short one is there once.
+    holds(&page, "<bdi>holes</bdi></th><td>Checkbox</td><td>no</td>");
+    holds(&page, "<bdi>holes</bdi></th><td><bdi>true</bdi></td>");
+    holds(&page, "<bdi>holes › oddField</bdi></th><td>5</td>");
+    holds(&page, "<bdi>Setting 3</bdi></th><td><bdi>odd setting</bdi></td>");
 }
 
 #[test]
@@ -306,7 +411,7 @@ fn nesting_and_size_have_an_end() {
     holds(&page, "nested too deep for this page");
     assert!(!page.contains("the-bottom"));
     // More than the parser takes.
-    let history = save(&dir, "deeper", "Doc", &[("features", nested(3000))]);
+    let history = save(&dir, "deeper", "Doc", &[("features", nested(200))]);
     assert_eq!(make(&history, NOBODY), Err(Trouble::Damaged));
 
     // Small in the archive, and huge in memory.
@@ -531,7 +636,28 @@ fn pages_for_a_backup_that_is_already_there() {
     std::fs::write(&index, &overview).unwrap();
     let state = std::fs::read(&state_file).unwrap();
 
-    let report = make_history_pages(&out, &state_file).unwrap();
+    // The check of the folder counts them.
+    let without = || {
+        let never = AtomicBool::new(false);
+        let found = check_folder(&out, "state.json", &never, &mut |_, _| {}).unwrap();
+        found.without_page
+    };
+    assert_eq!(without(), 2);
+
+    // Stopped before the first one, and with its progress to the end.
+    let mut told = Vec::new();
+    let mut run = |stopped: bool| {
+        let cancel = AtomicBool::new(stopped);
+        make_history_pages(&out, &state_file, &cancel, &mut |n, total| {
+            told.push((n, total));
+        })
+        .unwrap()
+    };
+    let report = run(true);
+    assert_eq!((report.made, report.stopped), (0, true));
+    let report = run(false);
+    assert_eq!(told, [(0, 2), (1, 2), (2, 2)]);
+    assert_eq!(without(), 0);
     let wanted = HistoryPages {
         histories: 2,
         made: 2,
@@ -545,9 +671,20 @@ fn pages_for_a_backup_that_is_already_there() {
 
     // The second time, nothing is written.
     let date = modified(&index);
-    let report = make_history_pages(&out, &state_file).unwrap();
+    let report = make_all(&out, &state_file).unwrap();
     assert_eq!((report.made, report.already_there), (0, 2));
     assert_eq!(modified(&index), date);
+
+    // The lists name the files in the first folder. So the overview in a copy gets its links later.
+    let copy = dir.join("copy");
+    std::fs::create_dir_all(copy.join("Doc 0")).unwrap();
+    for name in ["index.html", "state.json", "state.json.names", "Doc 0/Gear.onshape-bundle"] {
+        std::fs::copy(out.join(name), copy.join(name)).unwrap();
+    }
+    let before = std::fs::read(copy.join("index.html")).unwrap();
+    let report = make_all(&copy, &copy.join("state.json")).unwrap();
+    assert_eq!((report.made, report.overview_waits), (1, true));
+    assert_eq!(std::fs::read(copy.join("index.html")).unwrap(), before);
 
     // Without a progress file and an overview, with one damaged history and one page of a person.
     let plain = dir.join("plain");
@@ -555,18 +692,19 @@ fn pages_for_a_backup_that_is_already_there() {
     simple(&plain, "good");
     std::fs::write(beside(&simple(&plain, "own")), b"mine").unwrap();
     std::fs::write(plain.join("bad.onshape-bundle"), b"no archive").unwrap();
-    let report = make_history_pages(&plain, &plain.join("state.json")).unwrap();
+    let report = make_all(&plain, &plain.join("state.json")).unwrap();
     assert_eq!((report.histories, report.made, report.kept), (3, 1, 1));
     assert_eq!(report.not_made.len(), 1);
     assert_eq!(report.not_made[0].file, "bad.onshape-bundle");
     assert_eq!(report.not_made[0].reason, Trouble::Damaged.to_string());
+    assert!(!report.overview_waits);
     assert!(!plain.join("index.html").exists());
 
     // A folder in use, and one that is not there.
     let held = resume::lock(Some(&state_file)).unwrap();
-    let refused = make_history_pages(&out, &state_file).unwrap_err();
+    let refused = make_all(&out, &state_file).unwrap_err();
     assert_eq!(refused, FOLDER_IN_USE);
     drop(held);
-    assert!(make_history_pages(&dir.join("absent"), &state_file).is_err());
+    assert!(make_all(&dir.join("absent"), &state_file).is_err());
     std::fs::remove_dir_all(dir).unwrap();
 }

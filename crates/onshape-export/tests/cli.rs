@@ -411,7 +411,7 @@ fn history_pages_are_made_without_a_browser() {
     assert_eq!(
         event,
         serde_json::json!({"type": "finished", "histories": 1, "made": 0, "already_there": 1,
-            "kept": 0, "not_made": [], "folders_not_opened": 0, "exit_code": 0})
+            "kept": 0, "not_made": [], "folders_not_opened": 0, "overview_waits": false, "exit_code": 0})
     );
 
     // One damaged history has its line, and the others are not kept from their pages.
