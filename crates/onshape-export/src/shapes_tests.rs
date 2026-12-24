@@ -443,7 +443,9 @@ fn a_second_history_that_needs_a_step_file_that_day_asks_for_none() {
         let step = steps[1..].iter().filter(|(_, path)| path.contains(&id(n)));
         assert_eq!(step.count(), 1, "{n}: {steps:?}");
         let own = format!("/partstudios/d/{}/m/mid/e/gear/features", id(n));
-        assert_eq!(account.count(&own), 1, "{n}");
+        // Not `count`: the request for the faces begins with the same words.
+        let lists = account.asked.iter().filter(|path| **path == own);
+        assert_eq!(lists.count(), 1, "{n}");
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
