@@ -1090,8 +1090,6 @@ fn export_source(
             let mut refused_documents = InARow::default();
             let mut refused_items = InARow::default();
             let mut refused_workspaces = InARow::default();
-            // Items in a row that failed with a limit although Onshape answered other requests.
-            let mut own_limits = 0;
             // Why no more workspaces beside the default ones are looked at.
             let mut skip_workspaces: Option<String> = None;
             let mut edited: Option<Document> = None;
@@ -1155,6 +1153,12 @@ fn export_source(
                 if page.borrow_mut().due(clock.monotonic()) {
                     let page = page.borrow();
                     page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
+                }
+                // The wait of these is over. Their documents can have changed meanwhile.
+                if !found.without_step.is_empty() && aside.open(Some(Kind::Shapes), clock.now()) {
+                    let mut back = std::mem::take(&mut found.without_step);
+                    found.histories.append(&mut back);
+                    f.waits += 1;
                 }
                 // Each document's models and files are saved before the next document is looked
                 // at, so a run that ends early keeps its progress. Drawings come last: if the
@@ -1447,7 +1451,6 @@ fn export_source(
                         clock,
                         free_space,
                         summary: &mut summary,
-                        own_limits: &mut own_limits,
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
@@ -1471,7 +1474,6 @@ fn export_source(
                         clock,
                         free_space,
                         summary: &mut summary,
-                        own_limits: &mut own_limits,
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
@@ -1583,7 +1585,6 @@ fn export_source(
                         log: &log,
                         clock,
                         free_space,
-                        own_limits: &mut own_limits,
                         same_shape_tabs: &mut summary.same_shape_tabs,
                         host: &mut current_host,
                         state: &state,
@@ -1810,7 +1811,6 @@ fn export_source(
                         clock,
                         free_space,
                         summary: &mut summary,
-                        own_limits: &mut own_limits,
                         not_repaired: &mut not_repaired,
                         host: &mut current_host,
                     };
@@ -1973,10 +1973,6 @@ fn export_source(
                                     }),
                                     None => shapes.add(row(None))?,
                                 }
-                                // One without parts says nothing about translations.
-                                if step.is_some() {
-                                    own_limits = 0;
-                                }
                                 item_log(
                                     &mut log.borrow_mut(),
                                     clock,
@@ -1999,11 +1995,9 @@ fn export_source(
                             name_failure(&mut log.borrow_mut(), events, names, reason);
                             return Err(if gone.is_some() { e } else { reason.to_owned() });
                         }
-                        // The same rules as for a whole tab below: one limit can be that of the
-                        // item, a second one in a row is the account's.
+                        // The same rules as for a whole tab below.
                         if fetch::translation_limit(&e) {
-                            if f.session_works()? && (waited_for_limit || own_limits == 0) {
-                                own_limits += 1;
+                            if f.only_this_limit(&e, waited_for_limit)? {
                                 break Err(e);
                             }
                             waited_for_limit = true;
@@ -2227,6 +2221,8 @@ fn export_source(
                         aside.begin(&mut f, lane, extras_left);
                     }
                     let mut waited_for_limit = std::mem::take(&mut f.waited_before);
+                    waited_for_limit |=
+                        history && found.refused_step.remove(&shown_tab(&link, eid));
                     let mut holds_nothing = false;
                     let mut new_shape = false;
                     let result = loop {
@@ -2303,16 +2299,10 @@ fn export_source(
                         };
                         if let Err(e) = &result {
                             // A translation reports a limit in its answer, not as a refusal. It can
-                            // be the account's, or one of this item only, such as its size. When
-                            // Onshape answers other requests, the first item is taken to be at
-                            // fault; a second one in a row, and each after a wait, are not. Onshape
-                            // counts each kind of request by itself, so it is waited for once.
+                            // be the account's, or one of this item only, such as its size: see
+                            // `Fetcher::only_this_limit`.
                             let limited = fetch::translation_limit(e);
-                            if limited
-                                && f.session_works()?
-                                && (waited_for_limit || own_limits == 0 || !opts.wait_for_allowance)
-                            {
-                                own_limits += 1;
+                            if limited && f.only_this_limit(e, waited_for_limit)? {
                                 break Err(fetch::item_limit(e, waited_for_limit));
                             }
                             let limited = limited && opts.wait_for_allowance;
@@ -2323,7 +2313,7 @@ fn export_source(
                                 && disk::halt_reason(e).is_none();
                             if limited {
                                 waited_for_limit = true;
-                                if let Err(e) = f.wait_for_limit() {
+                                if let Err(e) = f.for_step(|f| f.wait_for_limit()) {
                                     break Err(e);
                                 }
                             }
@@ -2370,7 +2360,12 @@ fn export_source(
                         }
                         break result;
                     };
+                    // Only the STEP file of this history has to wait: the others go on.
+                    let for_step = f.aside_for_step();
                     if lane.is_some_and(|lane| aside.end(&mut f, lane, events)) || new_shape {
+                        if for_step == Some(true) {
+                            found.refused_step.insert(shown_tab(&link, eid));
+                        }
                         done -= 1;
                         let workspace = workspace.map(str::to_owned);
                         let document = Document {
@@ -2381,6 +2376,8 @@ fn export_source(
                         };
                         if new_shape {
                             found.models.push_back(Item { document, tab });
+                        } else if for_step.is_some() {
+                            found.without_step.push_back(Item { document, tab });
                         } else {
                             found.queue_of(from).push_front(Item { document, tab });
                         }
@@ -2392,7 +2389,6 @@ fn export_source(
                             empties.add(&link.host, &link.document_id, eid, &mid)?;
                             about.mark(&link, &listed_mid, eid, document_info::Mark::Empty);
                             found.settle(&link, eid, &listed_mid, Some(&mid));
-                            own_limits = 0;
                             // Done, with nothing to write.
                             summary.empty_tabs += 1;
                             report.borrow_mut().item_empty(clock.monotonic());
@@ -2430,10 +2426,6 @@ fn export_source(
                                 file_size,
                             );
                             found.settle(&link, eid, &listed_mid, Some(&mid));
-                            // An uploaded file says nothing about translations.
-                            if !uploaded {
-                                own_limits = 0;
-                            }
                             if holds_nothing {
                                 summary.empty_tabs += 1;
                                 counted = Some(Counted::Empty);
@@ -2836,6 +2828,10 @@ struct Found {
     parts: VecDeque<Item>,
     /// Part Studios of which only the shape is saved: after everything else.
     histories: VecDeque<Item>,
+    /// Histories that wait only for a STEP file of their own.
+    without_step: VecDeque<Item>,
+    /// Those of them whose STEP file Onshape refused: it has been waited for once.
+    refused_step: HashSet<String>,
     /// The documents of which one Part Studio has its shape, and its history.
     with_shape: HashSet<String>,
     /// Part Studios whose shape failed twice: it is asked for once more with the history.
