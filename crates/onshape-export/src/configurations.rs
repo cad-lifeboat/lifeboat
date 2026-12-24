@@ -782,10 +782,14 @@ impl Configurations {
                 Err(e) => e,
             };
             run.f.check()?;
-            let gone = (!run.opts.out_dir.is_dir()).then_some(disk::UNAVAILABLE);
+            // The export waits for the disk, and then saves this once more.
+            if let Some(reason) = disk::trouble(&e).filter(|_| !fetch::ends_run(&e)) {
+                return Err(reason.into());
+            }
+            let gone = disk::gone(&run.opts.out_dir);
             let broken = disk::halt_reason(&e)
                 .or(gone)
-                .or_else(|| (!disk::writable(&run.opts.out_dir)).then_some(disk::UNWRITABLE));
+                .or_else(|| disk::unwritable(&run.opts.out_dir));
             if let Some(reason) = broken {
                 return Err(if gone.is_some() { e } else { reason.to_owned() });
             }

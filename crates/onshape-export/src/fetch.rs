@@ -178,6 +178,9 @@ impl Clock for SystemClock {
         thread::sleep(d)
     }
 }
+/// Says how many bytes are free where a path is.
+pub(crate) type FreeSpace<'a> = &'a dyn Fn(&Path) -> std::io::Result<u64>;
+
 pub struct Fetcher<'a> {
     pub(crate) wait_for_allowance: bool,
     pub(crate) saved_items: usize,
@@ -232,6 +235,10 @@ pub struct Fetcher<'a> {
     pub(crate) arriving: Option<arriving::List>,
     /// What the next published file is to be noted as.
     pub(crate) expected: Option<arriving::Note>,
+    /// Looks how much is free in a folder, while the export waits for its disk. None: it does not.
+    pub(crate) free_space: Option<FreeSpace<'a>>,
+    /// How often this run has waited for its disk.
+    disk_waits: usize,
     last: Option<Duration>,
     pub(crate) requests: u32,
     allowance_day: String,
@@ -304,6 +311,8 @@ impl<'a> Fetcher<'a> {
             no_access: Default::default(),
             arriving: None,
             expected: None,
+            free_space: None,
+            disk_waits: 0,
             last: None,
             requests: 0,
             allowance_day: String::new(),
@@ -542,8 +551,12 @@ impl<'a> Fetcher<'a> {
                 }
                 if self.watch_sign_in && self.clock.monotonic().saturating_sub(asked) >= 30 * MINUTE
                 {
-                    if self.signed_out()? {
+                    let disk_waits = self.disk_waits;
+                    let signed_out = self.signed_out()?;
+                    if signed_out {
                         self.wait_for_sign_in(false)?;
+                    }
+                    if signed_out || self.disk_waits > disk_waits {
                         (self.events)(Event::Step { text: text.into() });
                         self.waiting("onshape", Some(until));
                     }
@@ -703,6 +716,82 @@ impl<'a> Fetcher<'a> {
         self.pauses += usize::from(self.clock.monotonic().saturating_sub(since) >= MINUTE);
         Ok(())
     }
+    /// Before a request, and before a look at saved files: waits while the output folder is away,
+    /// full, or cannot be written. True: it waited, so what was seen before may be wrong.
+    pub(crate) fn disk_ready(&mut self) -> Result<bool, String> {
+        match self.free_space.and_then(disk::blocked) {
+            Some(reason) => self.wait_for_disk(reason).map(|()| true),
+            None => Ok(false),
+        }
+    }
+    /// After an error: true when the disk was at fault. It is back now, so what failed is done once
+    /// more. Always false with waiting off.
+    pub(crate) fn disk_again(&mut self, error: &str) -> Result<bool, String> {
+        self.check()?;
+        if ends_run(error) {
+            return Ok(false);
+        }
+        let blocked = || self.free_space.and_then(disk::blocked);
+        match disk::trouble(error).or_else(blocked) {
+            Some(reason) => self.wait_for_disk(reason).map(|()| true),
+            None => Ok(false),
+        }
+    }
+    /// What `look` finds in the saved files. A disk that goes away meanwhile makes every file look
+    /// missing, so it is then looked at once more.
+    pub(crate) fn with_disk<T>(&mut self, mut look: impl FnMut() -> T) -> Result<T, String> {
+        loop {
+            self.disk_ready()?;
+            let found = look();
+            if !self.disk_ready()? {
+                return Ok(found);
+            }
+        }
+    }
+    /// Waits until the same output folder is there again, with room, and takes files. Looks after
+    /// 10 seconds, then less often, and at last once a minute, for as long as it takes. Nothing is
+    /// asked of Onshape meanwhile.
+    fn wait_for_disk(&mut self, mut reason: &'static str) -> Result<(), String> {
+        let Some(free) = self.free_space else {
+            return Err(reason.into());
+        };
+        // A file that was open before the last wait fails once more: nothing new has happened.
+        if disk::just_back() && disk::look(free).is_ok() {
+            self.waiting(DISK_BACK, None);
+            return Ok(());
+        }
+        let least = disk::begin(reason);
+        let began = self.clock.monotonic();
+        let mut told = None;
+        let mut pause = Duration::from_secs(10);
+        loop {
+            if told != Some(reason) {
+                let (cause, text) = disk_words(reason);
+                (self.events)(Event::Step { text });
+                self.waiting(cause, None);
+                told = Some(reason);
+            }
+            self.sleep(pause)?;
+            pause = (pause * 2).min(MINUTE);
+            match disk::look(free) {
+                Ok(()) if self.clock.monotonic().saturating_sub(began) >= least => break,
+                Ok(()) => {}
+                Err(now) => reason = now,
+            }
+        }
+        disk::back();
+        self.waits += 1;
+        self.disk_waits += 1;
+        // The list of documents may have changed meanwhile.
+        let waited = self.clock.monotonic().saturating_sub(began);
+        self.pauses += usize::from(waited >= MINUTE);
+        self.waiting(DISK_BACK, None);
+        self.waiting("", None);
+        (self.events)(Event::Step {
+            text: "The output folder can be used again. The export goes on.".into(),
+        });
+        Ok(())
+    }
     /// Time between two requests, as it is set now.
     fn interval(&self) -> Duration {
         self.live_interval.as_ref().map_or(self.interval, |live| {
@@ -718,7 +807,12 @@ impl<'a> Fetcher<'a> {
             let elapsed = self.clock.monotonic().saturating_sub(last);
             self.sleep(self.interval().saturating_sub(elapsed))?;
         }
-        self.while_paused()?;
+        loop {
+            self.while_paused()?;
+            if !self.disk_ready()? {
+                break;
+            }
+        }
         let result = self.ask_session_now()?;
         if result.as_ref().is_ok_and(not_loaded) {
             // A failure shows as another page that did not load.
@@ -873,6 +967,8 @@ impl<'a> Fetcher<'a> {
         Ok(())
     }
     fn names(&mut self, dir: &Path) -> Result<&mut bundle::OutputNames, String> {
+        // In an empty folder that took its place, every name would look free.
+        disk::guard(&dir.join(disk::MARKER)).map_err(bundle::save_error)?;
         if !self.output_names.contains_key(dir) {
             let names = bundle::OutputNames::new(dir)?;
             self.output_names.insert(dir.to_path_buf(), names);
@@ -1102,7 +1198,12 @@ impl<'a> Fetcher<'a> {
                 let elapsed = self.clock.monotonic().saturating_sub(last);
                 self.sleep(self.interval().saturating_sub(elapsed))?;
             }
-            self.while_paused()?;
+            loop {
+                self.while_paused()?;
+                if !self.disk_ready()? {
+                    break;
+                }
+            }
             self.check()?;
             if let Some(file) = output.as_deref_mut() {
                 file.restart()
@@ -1413,8 +1514,18 @@ impl<'a> Fetcher<'a> {
         let began = self.clock.now();
         loop {
             looks += 1;
+            let disk_waits = self.disk_waits;
             let body = match self.text("GET", "/users/sessioninfo", "", None) {
-                Ok(body) => body,
+                Ok(body) => {
+                    // That wait is over, and this one is not: the window shows it again.
+                    if self.disk_waits > disk_waits {
+                        other = false;
+                        if announced && body.trim().is_empty() {
+                            self.waiting("sign_in", None);
+                        }
+                    }
+                    body
+                }
                 Err(e) if self.wait_for_allowance && !ends_run(&e) => {
                     self.try_later(&mut tries, &e)?;
                     continue;
@@ -1468,6 +1579,29 @@ const MINUTE: Duration = Duration::from_secs(60);
 const HOUR: Duration = Duration::from_secs(3600);
 /// Pauses in seconds, one after the other, while the number Onshape sends stays below the reserve.
 pub(crate) const SHORT_WAITS: [u64; 3] = [65, 65, 300];
+/// Not a wait: files that were open before the disk went away have to be opened again.
+pub(crate) const DISK_BACK: &str = "disk_back";
+/// The kind of a wait for the disk, and what the person can do.
+fn disk_words(reason: &str) -> (&'static str, String) {
+    let on = "Nothing is asked of Onshape meanwhile, and the export goes on by itself.";
+    if reason == disk::FULL {
+        let text = format!(
+            "The output disk is full. Free some space, about {} or more, to go on. {on}",
+            disk::room()
+        );
+        ("disk_full", text)
+    } else if reason == disk::UNWRITABLE {
+        let text = format!(
+            "Nothing can be written into the output folder. Check that the disk is not locked and that you may write into the folder. {on}"
+        );
+        ("disk_unwritable", text)
+    } else {
+        let text = format!(
+            "The output folder is not there. Connect the disk or network folder again to go on. {on}"
+        );
+        ("disk_gone", text)
+    }
+}
 /// After those, with much left, look again every 20 minutes, and after 6 hours every hour: Onshape
 /// does not say when a number is full again. A look costs one request, so see [`limits`] for the
 /// steps when little is left or the length has been learned.

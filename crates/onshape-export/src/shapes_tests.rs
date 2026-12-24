@@ -4,15 +4,15 @@ use super::*;
 use crate::test_support::tmp_dir;
 use std::cell::RefCell;
 
-const DOCUMENTS: usize = 6;
+pub(super) const DOCUMENTS: usize = 6;
 const HOUR: Duration = Duration::from_secs(3600);
 /// Histories that the account gives out before it needs 12 hours.
 const HISTORIES: u64 = 5;
 
 /// Documents with two Part Studios, one without parts, a text file, and a drawing.
-struct Account<'a> {
+pub(super) struct Account<'a> {
     clock: &'a TestClock,
-    asked: Vec<String>,
+    pub(super) asked: Vec<String>,
     since: Option<Duration>,
     used: u64,
     /// Until then, every STEP export is refused for the whole account, in its answer.
@@ -32,7 +32,7 @@ struct Account<'a> {
     parasolid: bool,
 }
 impl<'a> Account<'a> {
-    fn new(clock: &'a TestClock) -> Self {
+    pub(super) fn new(clock: &'a TestClock) -> Self {
         Self {
             clock,
             asked: Vec::new(),
@@ -200,7 +200,7 @@ fn run(dir: &Path, account: &mut Account<'_>, shapes_first: bool) -> Run {
 
 /// Every file is there once: the overview page, and a bundle for each Part Studio, with the STEP
 /// file that lies beside it.
-fn assert_complete(dir: &Path) {
+pub(super) fn assert_complete(dir: &Path) {
     let mut names: Vec<_> = std::fs::read_dir(dir.join("out"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
