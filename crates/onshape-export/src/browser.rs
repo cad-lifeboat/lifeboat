@@ -1078,12 +1078,7 @@ impl Tab {
             .as_array()
             .into_iter()
             .flatten()
-            .find(|t| {
-                t["type"] == "page"
-                    && t["url"]
-                        .as_str()
-                        .is_some_and(|u| u == "about:blank" || super::parse_link(u).is_some())
-            })
+            .find(|t| t["type"] == "page" && t["url"].as_str().is_some_and(usable_page))
             .cloned();
         if target.is_none() {
             let made = http(port, "PUT", "/json/new?about:blank")?;
@@ -1422,6 +1417,21 @@ impl Transport for Session<'_> {
         Transport::call(&mut self.tab, method, path, query, body, binary)
     }
 }
+/// Whether an export can use a page that is open: an empty one, a document, or where an earlier
+/// export left its own page, which is Onshape's list of documents or its sign-in. Without the last
+/// two, every export in a browser that stays open would leave one more page behind.
+fn usable_page(url: &str) -> bool {
+    if url == "about:blank" || super::parse_link(url).is_some() {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let address = rest.split(['?', '#']).next().unwrap_or_default();
+    let (host, path) = address.split_once('/').unwrap_or((address, ""));
+    super::valid_host(host).is_some() && matches!(path, "" | "documents" | "signin")
+}
+
 impl Tab {
     /// A browser that goes on where it was also opens its old pages, and each would load Onshape
     /// again. Only this export's own page is needed.
@@ -1779,6 +1789,32 @@ mod launch_tests {
         drop(third);
         cleanup.stop();
         assert!(existing_port(&opts.profile_dir).is_none());
+    }
+
+    #[test]
+    fn a_page_that_an_earlier_export_left_is_used_again() {
+        for url in [
+            "about:blank",
+            "https://cad.onshape.com",
+            "https://cad.onshape.com/",
+            "https://cad.onshape.com/signin",
+            "https://cad.onshape.com/signin?redirect=x",
+            "https://cad.onshape.com/documents",
+            "https://acme.onshape.com/documents?resourceType=resourceuserowner&nodeId=0",
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/w/0123456789abcdef01234567",
+        ] {
+            assert!(usable_page(url), "{url}");
+        }
+        for url in [
+            "chrome://newtab/",
+            "https://example.com/documents",
+            "https://cad.onshape.com.example.com/documents",
+            "http://cad.onshape.com/documents",
+            "https://cad.onshape.com/help/documents",
+            "https://cad.onshape.com/user/settings",
+        ] {
+            assert!(!usable_page(url), "{url}");
+        }
     }
 
     #[test]
