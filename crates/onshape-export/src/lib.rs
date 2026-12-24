@@ -286,7 +286,7 @@ pub struct Options {
     /// cad.onshape.com.
     pub host: Option<String>,
     /// Also save the STEP files, drawings, and uploaded files of named versions, after the current
-    /// state of all documents and before the histories. No histories of versions. Costs one request
+    /// state of all documents. No histories of versions. Costs one request
     /// for each document, one for each version that is new, and what its tabs need.
     pub named_versions: NamedVersions,
     pub browser_cleanup: Option<Arc<BrowserCleanup>>,

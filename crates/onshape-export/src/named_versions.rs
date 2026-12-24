@@ -1,5 +1,5 @@
 //! Named versions: the STEP files, drawings, studios, and uploaded files of the versions a person
-//! named, saved after the current state of every document and before the histories. No histories of
+//! named, saved after the current state of every document. No histories of
 //! versions: those requests have the slowest limits.
 //!
 //! Version files are never in the progress file, so renames and the check at the end of an export
@@ -866,7 +866,7 @@ fn shown_version(document: &str, version: &str) -> String {
 
 /// Runs one piece of work with the waits for Onshape's limits. The outer error ends the run; the
 /// inner one is this piece's own. Unlike the current state, a refused piece is not waited for:
-/// the histories come after the versions, and must not be held up by them.
+/// the histories must not be held up by the versions.
 fn attempt<T>(
     run: &mut Run<'_, '_, '_>,
     mut work: impl FnMut(&mut Run<'_, '_, '_>) -> Result<T, String>,
