@@ -630,13 +630,14 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
     };
     let current = |path: &str| path.contains("/w/") && !path.ends_with(" configured");
     let order = [
-        // What is known to cost little: shapes, the drawing, and the file.
+        // What is known to cost little: shapes, the drawing, the file, and the versions' names.
         (
             at(&|p| current(p) && p.ends_with("/export/step")).0,
             [
                 at(&|p| current(p) && p.ends_with("/translations")).1,
                 at(&|p| p.ends_with(" PDF") && p.contains("/w/")).1,
                 at(&|p| p.starts_with("/blobelements/") && p.contains("/w/")).1,
+                at(&|p| p.ends_with("/versions")).0,
             ]
             .into_iter()
             .max()
@@ -653,7 +654,6 @@ fn every_kind_of_tab_with_every_option_is_saved_once_in_order_and_moves_whole() 
         at(&|p| p.ends_with(" DWG")),
         at(&|p| p.ends_with(" parasolid")),
         at(&|p| p.ends_with(" configured")),
-        at(&|p| p.ends_with("/versions")),
         at(&|p| p.contains("/v/v1/")),
     ];
     for pair in order.windows(2) {
