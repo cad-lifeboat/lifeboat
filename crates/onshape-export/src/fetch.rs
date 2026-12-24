@@ -1965,7 +1965,7 @@ enum LimitText {
     /// This item is too large or takes too long.
     Item,
     /// The account's, for a day. Also when it names only a number of requests: Onshape's limits on
-    /// files are those of a day.
+    /// files are those of a day. One of a month or a year is looked at again once a day.
     Day,
     /// It names a shorter time.
     Shorter,
@@ -1987,7 +1987,11 @@ impl LimitText {
                 .windows(2)
                 .any(|two| two[0] == first && two[1].starts_with(second))
         };
-        if has(&["daily", "day", "days", "today", "tomorrow", "24h"]) || pair("24", "hour") {
+        let day = ["daily", "day", "days", "today", "tomorrow", "24h"];
+        let longer = [
+            "weekly", "week", "monthly", "month", "yearly", "year", "annual",
+        ];
+        if has(&day) || has(&longer) || pair("24", "hour") {
             Self::Day
         } else if pair("time", "limit")
             || has(&[
@@ -2220,6 +2224,8 @@ mod carry_on_tests {
             ),
             ("Limit of 100 a day exceeded", LimitText::Day),
             ("Too many requests for this part", LimitText::Day),
+            ("Annual limit reached", LimitText::Day),
+            ("The limit of this month is reached", LimitText::Day),
             ("Rate limit exceeded", LimitText::Day),
             ("Size limit reached", LimitText::Item),
             ("Request size limit exceeded", LimitText::Item),
