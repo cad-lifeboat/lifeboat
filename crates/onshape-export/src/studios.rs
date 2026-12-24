@@ -69,6 +69,12 @@ impl Refused {
         }
         Err(error)
     }
+
+    /// The last refusal was about a document of somebody else, which says nothing about others.
+    pub(crate) fn uncount(&mut self, tab: &Value) {
+        let kind = usize::from(tab["elementType"] == "VARIABLESTUDIO");
+        self.0[kind] = self.0[kind].saturating_sub(1);
+    }
 }
 
 /// Asks for one studio and saves it as a new file with this name, without its extension.

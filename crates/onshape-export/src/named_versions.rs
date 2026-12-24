@@ -167,6 +167,8 @@ pub(crate) struct SavedVersion {
     /// The name of each tab and its file. The file can be named after another version, or be one
     /// of the current state.
     pub files: Vec<(String, PathBuf)>,
+    /// The tabs that have their file, or have nothing in them.
+    pub elements: Vec<String>,
     /// Every tab with something in it has its file.
     pub complete: bool,
 }
@@ -181,6 +183,12 @@ pub(crate) fn saved_versions(state_file: &Path) -> Vec<SavedVersion> {
                 .tabs
                 .iter()
                 .all(|tab| tab.empty || tab.file.as_deref().is_some_and(Path::is_file));
+            let elements = row
+                .tabs
+                .iter()
+                .filter(|tab| tab.empty || tab.file.as_deref().is_some_and(Path::is_file))
+                .map(|tab| tab.element.clone())
+                .collect();
             let files: Vec<_> = row
                 .tabs
                 .into_iter()
@@ -197,6 +205,7 @@ pub(crate) fn saved_versions(state_file: &Path) -> Vec<SavedVersion> {
                 created: row.version.created,
                 microversion: row.version.microversion,
                 files,
+                elements,
                 complete,
             })
         })

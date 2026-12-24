@@ -33,6 +33,8 @@ mod folders;
 mod history_savings;
 mod kinds;
 mod limits;
+mod linked;
+pub use linked::{linked_documents_text, LinkedDocuments};
 mod links;
 mod moved;
 #[cfg(test)]
@@ -196,6 +198,10 @@ pub enum Event {
         /// Absent when none.
         #[serde(skip_serializing_if = "is_zero")]
         same_shape_tabs: usize,
+        /// Saved designs that use documents which are not in the backup, or not at the revision
+        /// that is used. A note, never a failure. Absent when none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        linked_documents: Option<LinkedDocuments>,
     },
 }
 fn is_zero(n: &usize) -> bool {
@@ -282,6 +288,11 @@ pub struct Options {
     /// Also the documents that a company or school owns and the account can open. Only for
     /// [`export_all`].
     pub company_documents: bool,
+    /// Also save the tabs of other documents that saved assemblies and Part Studios use, at the
+    /// revision they use, and what those use in turn. They come after the documents themselves,
+    /// and their histories last. Costs up to three requests for each such document, and what the
+    /// tabs need.
+    pub linked_documents: bool,
     /// The Onshape address whose list [`export_all`] reads: `<name>.onshape.com`. None is
     /// cad.onshape.com.
     pub host: Option<String>,
@@ -319,6 +330,7 @@ impl Options {
             folders: Folders::Unused,
             own_folder: false,
             company_documents: false,
+            linked_documents: false,
             host: None,
             named_versions: NamedVersions::None,
             browser_cleanup: None,
@@ -346,6 +358,8 @@ pub struct Summary {
     pub empty_tabs: usize,
     /// Tabs whose configurations all came back with the default shape, so none was saved.
     pub same_shape_tabs: usize,
+    /// Saved designs that use documents which the backup lacks. None when there are none.
+    pub linked_documents: Option<LinkedDocuments>,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -547,6 +561,7 @@ fn export_in_browser(
             not_saved: BTreeMap::new(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
         });
     }
     result
@@ -681,7 +696,8 @@ fn export_source(
         hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
         save_step: opts.save_step,
-        assembly_definitions: opts.assembly_definitions,
+        // The list of parts says which documents an assembly uses.
+        assembly_definitions: opts.assembly_definitions || opts.linked_documents,
         part_properties: opts.part_properties,
         shapes_first: opts.shapes_first && opts.save_step && opts.wait_for_allowance,
         configurations: opts.configurations && opts.save_step,
@@ -694,6 +710,7 @@ fn export_source(
         folders: opts.folders,
         own_folder: false,
         company_documents: opts.company_documents,
+        linked_documents: opts.linked_documents,
         host: opts.host.clone(),
         named_versions: opts.named_versions,
         browser_cleanup: opts.browser_cleanup.clone(),
@@ -1037,6 +1054,7 @@ fn export_source(
         let mut redone: HashSet<[String; 4]> = HashSet::new();
         let mut not_repaired = 0;
         let mut aside = Aside::default();
+        let mut linked = linked::Follow::new(opts);
         let hosts = groups.len();
         for (n, (host, mut to_look)) in groups.into_iter().enumerate() {
             let last_host = n + 1 == hosts;
@@ -1057,6 +1075,7 @@ fn export_source(
             let mut refused_documents = InARow::default();
             let mut refused_items = InARow::default();
             let mut refused_workspaces = InARow::default();
+            let mut refused_linked = InARow::default();
             // Items in a row that failed with a limit although Onshape answered other requests.
             let mut own_limits = 0;
             // Why no more workspaces beside the default ones are looked at.
@@ -1427,10 +1446,12 @@ fn export_source(
                     .then(|| found.definitions.pop_front())
                     .flatten()
                 {
+                    let link = &item.document.link;
+                    let eid = item.tab["id"].as_str().unwrap_or("");
                     let Some(step) = definitions.wanted(&item, &state) else {
+                        linked.source(link, eid, definitions.file(&item));
                         continue;
                     };
-                    let link = &item.document.link;
                     f.check()?;
                     disk::check(&opts.out_dir, free_space, events, false)?;
                     if link.host != current_host {
@@ -1454,7 +1475,9 @@ fn export_source(
                         if let Some(text) = done.note {
                             events(Event::Step { text });
                         }
-                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        if done.result == "no definition" && linked.holds(link) {
+                            definitions.uncount();
+                        }
                         item_log(
                             &mut log.borrow_mut(),
                             clock,
@@ -1464,6 +1487,7 @@ fn export_source(
                             started,
                         )?;
                     }
+                    linked.source(link, eid, definitions.file(&item));
                     show(true);
                     continue;
                 } else if let Some(item) = aside
@@ -1557,6 +1581,69 @@ fn export_source(
                     );
                     if !aside.end(&mut f, Some(lane), events) {
                         stepped?;
+                    }
+                    show(true);
+                    continue;
+                } else if let Some(wanted) = linked.next(&found, &page, events) {
+                    if wanted.host != current_host {
+                        f.use_host(&wanted.host)?;
+                        f.wait_for_sign_in(false)?;
+                        current_host.clone_from(&wanted.host);
+                    }
+                    let started = clock.now();
+                    events(Event::Step {
+                        text: "Looking at another document that your designs use…".into(),
+                    });
+                    let name = page.borrow().name(&wanted.host, &wanted.document);
+                    let e = match linked.look(&mut f, &wanted, name) {
+                        Ok((document, tabs)) => {
+                            refused_linked.clear();
+                            let tabs = (tabs, Vec::new());
+                            page.borrow_mut().listed_use(&document, &tabs, opts);
+                            found.add(&document, tabs, opts, events, &mut summary.not_saved);
+                            let mut report = report.borrow_mut();
+                            let place =
+                                report.document(&document.link.document_id, Some(&document.name));
+                            report.looked(place);
+                            continue;
+                        }
+                        Err(e) => e,
+                    };
+                    f.check()?;
+                    if fetch::ends_run(&e) {
+                        return Err(e);
+                    }
+                    if definitions::would_not_give(&e) {
+                        linked.no_access(&wanted);
+                        page.borrow_mut().no_access(&wanted.host, &wanted.document);
+                        events(Event::Step {
+                            text: "Onshape did not let your account open a document that your designs use. The overview page names those designs.".into(),
+                        });
+                        continue;
+                    }
+                    item_log(
+                        &mut log.borrow_mut(),
+                        clock,
+                        (&wanted.host, &wanted.document, ""),
+                        "failed",
+                        None,
+                        started,
+                    )?;
+                    summary.failed += 1;
+                    summary.record_failure(&e);
+                    document_failed(&report, &wanted.document, &e);
+                    let address = linked::address(&wanted);
+                    let names = [address.as_str(), "", address.as_str()];
+                    name_failure(&mut log.borrow_mut(), events, names, &e);
+                    // Trouble with these must not cost the histories of the person's own ones.
+                    let stop = refused_linked.stops_run(&mut f, &e, &e)?
+                        || matches!(&refused_linked.last, Some((_, count)) if *count >= 5);
+                    events(Event::Error { plain: e });
+                    if stop {
+                        linked.give_up();
+                        events(Event::Step {
+                            text: "5 documents in a row that your designs use could not be opened, so this export looks at no more of them. A later one tries again.".into(),
+                        });
                     }
                     show(true);
                     continue;
@@ -1796,6 +1883,24 @@ fn export_source(
                     tab["name"].as_str().unwrap_or(""),
                     &address,
                 ];
+                // Here only because a design uses it: then a refusal is a note, and no failure.
+                let used = linked.holds(&link);
+                let refused = |e: &str| used && definitions::would_not_give(e);
+                let not_given = || {
+                    page.borrow_mut().not_given(&link, eid);
+                    report.borrow_mut().item_done(Ok(false), clock.monotonic());
+                    events(Event::Step {
+                        text: format!(
+                            "{}: Onshape does not let your account save this tab, which another design uses. It is a note on the overview page.",
+                            tab["name"].as_str().unwrap_or("Part Studio")
+                        ),
+                    });
+                    show(true);
+                };
+                // The parts list of a document is about its current state.
+                let old_parts = used
+                    && tab["elementType"] == "PARTSTUDIO"
+                    && revisions.keys().any(|(id, _)| *id == link.document_id);
                 let place = report.borrow_mut().document(&link.document_id, None);
                 report.borrow_mut().item(
                     place,
@@ -1919,6 +2024,9 @@ fn export_source(
                         if fetch::ends_run(&e) {
                             return Err(e);
                         }
+                        if refused(&e) {
+                            break Err(e);
+                        }
                         let reason = refusal_reason(&tab, &e);
                         if refused_items.another_try(&e, &reason) {
                             f.wait_after_refusals(&e)?;
@@ -1927,10 +2035,14 @@ fn export_source(
                         refused_items.stops_run(&mut f, &e, &reason)?;
                         break Err(e);
                     };
+                    if matches!(&result, Err(e) if refused(e)) {
+                        not_given();
+                        continue;
+                    }
                     // One that failed is tried again after all others, and then with its history,
                     // which gives the reason.
                     let again = result.is_err() && !second_try;
-                    if opts.part_properties && result.is_ok() {
+                    if opts.part_properties && result.is_ok() && !old_parts {
                         let document = Document {
                             link: link.clone(),
                             mid: mid.clone(),
@@ -2228,6 +2340,7 @@ fn export_source(
                             if opts.wait_for_allowance
                                 && !studios::is_studio(&tab)
                                 && !fetch::ends_run(e)
+                                && !refused(e)
                                 && disk::halt_reason(e).is_none()
                                 && disk::writable(&opts.out_dir)
                                 && refused_items.another_try(e, &refusal_reason(&tab, e))
@@ -2370,6 +2483,13 @@ fn export_source(
                                 // The end of the run finds a folder that is gone by itself.
                                 return Err(if gone.is_some() { e } else { reason.to_owned() });
                             }
+                            if refused(&e) {
+                                if studios::is_studio(&tab) {
+                                    refused_studios.uncount(&tab);
+                                }
+                                not_given();
+                                continue;
+                            }
                             item_log(
                                 &mut log.borrow_mut(),
                                 clock,
@@ -2422,6 +2542,7 @@ fn export_source(
                 }
                 if opts.part_properties
                     && counted.is_some()
+                    && !old_parts
                     && (tab["elementType"] == "PARTSTUDIO" || tab["elementType"] == "ASSEMBLY")
                 {
                     let document = Document {
@@ -2478,6 +2599,12 @@ fn export_source(
                             step,
                         });
                     }
+                }
+                if counted.is_some() && tab["elementType"] == "PARTSTUDIO" {
+                    let bundle = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .map(|record| record.path.clone());
+                    linked.source(&link, eid, bundle);
                 }
                 if let Some(counted) = counted {
                     about.mark(&link, &listed_mid, eid, document_info::Mark::Saved);
@@ -2602,6 +2729,12 @@ fn export_source(
     if loaded {
         let page = page.borrow();
         page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
+        let local = document_info::Local {
+            state: &state,
+            shapes: &shapes,
+            empties: &empties,
+        };
+        summary.linked_documents = page.linked(&opts.out_dir, &local);
     }
     events(Event::Finished {
         renamed: summary.renamed,
@@ -2614,6 +2747,7 @@ fn export_source(
         not_saved: summary.not_saved.clone(),
         empty_tabs: summary.empty_tabs,
         same_shape_tabs: summary.same_shape_tabs,
+        linked_documents: summary.linked_documents,
     });
     Ok(summary)
 }

@@ -100,6 +100,17 @@ impl Definitions {
             .find(|path| path.extension().is_some_and(|e| e == "step") && path.is_file())
     }
 
+    /// The saved list of parts of this assembly.
+    pub(crate) fn file(&self, item: &Item) -> Option<PathBuf> {
+        let (path, _) = self.rows.get(&key(item))?.as_ref()?;
+        Some(path.clone())
+    }
+
+    /// The last refusal was about a document of somebody else, which says nothing about others.
+    pub(crate) fn uncount(&mut self) {
+        self.failures_in_a_row = self.failures_in_a_row.saturating_sub(1);
+    }
+
     /// Asks for one list of parts and saves it beside `step`. An error ends the run.
     pub(crate) fn save(
         &mut self,
