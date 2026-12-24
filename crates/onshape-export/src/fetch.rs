@@ -593,7 +593,7 @@ impl<'a> Fetcher<'a> {
     }
     /// Tells the window what is left, when that changed.
     fn tell_limits(&mut self) {
-        let limits = self.limits.view(&self.host);
+        let limits = self.limits.view(&self.host, self.clock.now());
         if limits != self.told_limits {
             self.told_limits.clone_from(&limits);
             (self.events)(Event::Limits(limits));
@@ -1104,6 +1104,8 @@ impl<'a> Fetcher<'a> {
             }
             self.while_paused()?;
             self.check()?;
+            // A wait of another kind can be over by now.
+            self.tell_limits();
             if let Some(file) = output.as_deref_mut() {
                 file.restart()
                     .map_err(|e| format!("Could not save the download. Check free disk space and output folder permissions, then try again. ({e})"))?;
@@ -1409,7 +1411,6 @@ impl<'a> Fetcher<'a> {
     }
     pub(crate) fn wait_for_sign_in(&mut self, mut announced: bool) -> Result<(), String> {
         let (mut looks, mut tries) = (0, 0);
-        let mut other = false;
         let began = self.clock.now();
         loop {
             looks += 1;
@@ -1422,16 +1423,8 @@ impl<'a> Fetcher<'a> {
                 Err(e) => return Err(e),
             };
             // Every document would look missing to another account.
-            if self.other_account(&account_id(&body)) {
-                if !announced {
-                    self.announce_sign_in();
-                    announced = true;
-                }
-                if !other {
-                    self.waiting("other_account", None);
-                    other = true;
-                }
-            } else if !body.trim().is_empty() {
+            let other = self.other_account(&account_id(&body));
+            if !other && !body.trim().is_empty() {
                 self.account = account_label(&body);
                 self.user_id = account_id(&body);
                 if self.first_user.is_none() {
@@ -1448,9 +1441,12 @@ impl<'a> Fetcher<'a> {
             if !announced {
                 self.announce_sign_in();
                 announced = true;
-            } else if self.waits_for.get().is_empty() {
-                // An outage in between is over, and the sign-in is still missing.
-                self.waiting(if other { "other_account" } else { "sign_in" }, None);
+            }
+            // Another account came or went, or an outage in between is over and the sign-in is still
+            // missing.
+            let cause = if other { "other_account" } else { "sign_in" };
+            if self.waits_for.get() != cause {
+                self.waiting(cause, None);
             }
             // Often for the first 10 minutes. Then the person is away.
             self.sleep(Duration::from_secs(if looks < 120 { 5 } else { 30 }))?;

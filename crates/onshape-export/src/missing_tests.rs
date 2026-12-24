@@ -358,7 +358,8 @@ fn another_account_is_not_an_account_whose_designs_are_all_missing() {
     ]);
     assert_eq!(result.unwrap(), "{}");
     assert_eq!(asked.iter().filter(|path| *path == TAB).count(), 2);
-    assert_eq!(said, ["asked", "sign_in", "other_account", ""]);
+    // Signed out of the wrong account: then nobody is signed in. The person is asked only once.
+    assert_eq!(said, ["asked", "sign_in", "other_account", "sign_in", ""]);
 }
 
 #[test]

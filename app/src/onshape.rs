@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_notification::NotificationExt;
 
@@ -99,13 +99,46 @@ fn notify(app: &AppHandle, title: &str, body: &str) {
 /// How long nobody signed in before the message comes again.
 const REMIND: Duration = Duration::from_secs(3600);
 
+/// A moment by the running time and by the time of day. Some systems do not count sleep in the first,
+/// and the person can change the second.
+#[derive(Clone, Copy)]
+struct Moment {
+    ran: Instant,
+    wall: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            ran: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// The longer of the two, so that hours of sleep count.
+    fn since(self, earlier: Self) -> Duration {
+        let wall = self.wall.duration_since(earlier.wall).unwrap_or_default();
+        self.ran.saturating_duration_since(earlier.ran).max(wall)
+    }
+}
+
+/// Whether the message is due. Then the next one is due after `every` from now, however many were
+/// missed while the computer slept.
+fn due(asked: &mut Moment, now: Moment, every: Duration) -> bool {
+    let due = now.since(*asked) >= every;
+    if due {
+        *asked = now;
+    }
+    due
+}
+
 /// Asks for the sign-in again every hour while the export waits for it. An export of days stands
 /// still until somebody has seen the message.
 struct SignInReminder {
     remind: Arc<dyn Fn() + Send + Sync>,
     every: Duration,
     /// When the person was asked last. An outage in between does not begin the hour again.
-    asked: Arc<Mutex<Instant>>,
+    asked: Arc<Mutex<Moment>>,
     /// The wait that goes on now. None between two of them.
     waiting: Mutex<Option<Arc<AtomicBool>>>,
 }
@@ -115,14 +148,14 @@ impl SignInReminder {
         Self {
             remind: Arc::new(remind),
             every,
-            asked: Arc::new(Mutex::new(Instant::now())),
+            asked: Arc::new(Mutex::new(Moment::now())),
             waiting: Mutex::new(None),
         }
     }
 
     /// The person is asked for the sign-in now.
     fn asked(&self) {
-        *self.asked.lock().unwrap() = Instant::now();
+        *self.asked.lock().unwrap() = Moment::now();
     }
 
     /// The export is, or is not, waiting for a sign-in now.
@@ -140,14 +173,7 @@ impl SignInReminder {
         let (remind, asked, every) = (self.remind.clone(), self.asked.clone(), self.every);
         std::thread::spawn(move || {
             while goes_on.load(Ordering::SeqCst) {
-                let due = {
-                    let mut asked = asked.lock().unwrap();
-                    let due = asked.elapsed() >= every;
-                    if due {
-                        *asked = Instant::now();
-                    }
-                    due
-                };
+                let due = due(&mut asked.lock().unwrap(), Moment::now(), every);
                 if due {
                     remind();
                 }
@@ -1042,6 +1068,30 @@ mod tests {
         let last = count.load(Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(400));
         assert!(count.load(Ordering::SeqCst) <= last + 1);
+    }
+
+    #[test]
+    fn hours_of_sleep_bring_one_message_and_then_one_an_hour() {
+        let start = Moment::now();
+        // Seconds that the computer ran, and seconds on the clock.
+        let at = |ran: u64, wall: u64| Moment {
+            ran: start.ran + Duration::from_secs(ran),
+            wall: start.wall + Duration::from_secs(wall),
+        };
+        let mut asked = start;
+        assert!(!due(&mut asked, at(3599, 3599), REMIND));
+        // Asleep for 5 hours, 18,000 seconds, and awake again: one, not five.
+        let count = |asked: &mut Moment, seconds: std::ops::Range<u64>, sleep: u64| {
+            seconds
+                .filter(|&second| due(asked, at(second, second + sleep), REMIND))
+                .count()
+        };
+        assert_eq!(count(&mut asked, 100..3700, 18_000), 1);
+        // The next one comes 3,600 seconds after that one, at second 3,700.
+        assert_eq!(count(&mut asked, 3700..7300, 18_000), 1);
+        // The clock was set back: the running time still counts.
+        assert!(due(&mut asked, at(7300, 0), REMIND));
+        assert!(!due(&mut asked, at(7301, 1), REMIND));
     }
 
     #[test]

@@ -56,28 +56,37 @@ const LIMITS = {
 const limitOf = kind => LIMITS[kind] || LIMITS.other;
 const limitName = kind => limitOf(kind)[0].replace(/^(?!STEP)./, c => c.toLowerCase());
 
-// How many files Onshape gives out in a day, and when everything is there, for an export of days.
+// The time when these hours are over. They count from when they were worked out, so a page that is drawn again names the same day.
+function whenOver(view, eta, now) { return new Date(Math.max(now, (view.eta_at || now) + eta.high_hours * 3600000)); }
+
+// How many files come in a day, and when everything is there, for an export of days.
 function dayWords(view, now = Date.now()) {
-  const limits = view.limits || [], ends = view.eta && view.eta.high_hours > 36 ? new Date(now + view.eta.high_hours * 3600000) : null;
+  const limits = view.limits || [], ends = view.eta && view.eta.high_hours > 36 ? whenOver(view, view.eta, now) : null;
   // Shapes and assemblies have one number together. 90 were measured, while the account's own is not known.
   const step = view.shapes && !view.shapes.done && limits.find(l => l.kind === 'step' && (l.used_up || l.per_day));
   if (step && ends) {
     // Both have a number of their own a day, and the slower one decides. 100 histories were measured.
+    // `a_day` is what the app really asks for: it stops before Onshape’s own number.
     const features = limits.find(l => l.kind === 'features');
-    const histories = features?.learned_seconds ? '' : ' and about ' + (features?.per_day || 100) + ' histories';
-    const slower = view.shapes.eta && view.shapes.eta.high_hours < view.eta.high_hours ? 'histories' : 'shapes';
-    return ' Onshape lets us save about ' + (step.per_day || 90) + ' shapes' + histories + ' a day. The ' + slower + ' take longest, so this will take about ' + plural(Math.ceil(view.eta.high_hours / 24), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.';
+    const histories = features?.learned_seconds ? '' : ' and about ' + (features?.a_day || 100) + ' histories';
+    const slower = view.shapes.eta && view.shapes.eta.high_hours >= view.eta.high_hours ? 'shapes' : 'histories';
+    return ' CAD Lifeboat saves about ' + (step.a_day || 90) + ' shapes' + histories + ' a day, because Onshape gives out only so many. The ' + slower + ' take longest, so this will take about ' + plural(Math.ceil(view.eta.high_hours / 24), 'day') + ', until around ' + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.';
   }
   const known = limits.filter(l => l.per_day && !(l.kind === 'assembly' && limits.some(s => s.kind === 'step' && s.per_day))).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
-  const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day.' : '';
+  const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day, and CAD Lifeboat stops at nine tenths of that.' : '';
   return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 
 // In an export of days: first when every document has something, then when everything is there.
 function planDates(view, now = Date.now()) {
-  if (!view.each_document || !view.eta || view.state === 'finished' || view.state === 'stopped') return '';
-  const day = eta => new Date(now + eta.high_hours * 3600000).toLocaleDateString([], { month: 'long', day: 'numeric' });
-  return (view.eta.rough || view.each_document.rough ? 'As a rough guess: around ' : 'Around ') + day(view.each_document) + ', every document has at least one shape and one history. Everything is here around ' + day(view.eta) + '.';
+  const { each_document: each, eta } = view;
+  if (!each || view.state === 'finished' || view.state === 'stopped') return '';
+  const day = time => whenOver(view, time, now).toLocaleDateString([], { month: 'long', day: 'numeric' });
+  // On the last day, the end of these hours is a time by which it is done, not a day around which.
+  const today = whenOver(view, each, now).toDateString() === new Date(now).toDateString();
+  const first = each.high_hours > 24 ? 'around ' + day(each) : today ? 'by the end of today' : 'by ' + day(each);
+  const text = each.rough || eta?.rough ? 'As a rough guess: ' + first : first[0].toUpperCase() + first.slice(1);
+  return text + ', every document has at least one shape and one history.' + (eta ? ' Everything is here around ' + day(eta) + '.' : '');
 }
 
 // Which limit a wait is for, and only what was measured about it.
