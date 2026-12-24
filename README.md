@@ -170,8 +170,9 @@ configuration options. You can print it. The overview, `index.html`, links to it
 - It works without a network and without Onshape.
 - It has names and values from your design, so keep it on your computer.
 - You can delete it. The next export makes it again. A page that you changed is never replaced.
-- For a backup from an earlier version, the next export into its folder makes the pages. So does the command
-  `onshape-export --history-pages DIR`, without a browser or a sign-in.
+- For a backup from an earlier version, the next export into its folder makes the pages. Without an export: choose the
+  folder under **Check a saved backup**, then click **Make pages to read the histories**. It needs no sign-in. The command
+  `onshape-export --history-pages DIR` does the same.
 
 ### Keep a backup up to date
 

@@ -95,7 +95,7 @@ const UNITS: [&str; 24] = [
 ];
 
 /// False for a quantity that is not a count and whose expression leaves the unit to the workspace.
-fn has_units(map: &serde_json::Map<String, Value>) -> bool {
+pub(crate) fn has_units(map: &serde_json::Map<String, Value>) -> bool {
     let kind = map.get("btType").and_then(Value::as_str).unwrap_or("");
     let count = map.get("isInteger").and_then(Value::as_bool) == Some(true);
     if !kind.contains("Quantity") || count {

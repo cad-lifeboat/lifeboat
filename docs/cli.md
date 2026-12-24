@@ -220,17 +220,22 @@ can be printed.
   yourself is never replaced.
 - A page that cannot be made does not fail the export. `lifeboat-onshape.log` then has one line for it.
 - Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them.
+- A length or an angle that was typed without a unit is marked. Onshape uses the unit set in the document for it, which the
+  page cannot tell.
+- A list of features that Onshape marked as not complete is named as such at its top.
 - A very large history gives a page that says how much is left out. All of it stays in the `.onshape-bundle`.
 
 `onshape-export --history-pages DIR [--state FILE] [--json]` makes the missing and old pages of a backup that is already
 there, also one from an earlier version. It opens no browser, needs no sign-in, and works without the state file too.
-If the folder has an overview page with its state file, new pages are linked there at once. Nothing else is changed.
+If the folder has an overview page with its state file, new pages are linked there at once. In a folder that was moved or
+copied, or whose state file names a file that is gone, the next export adds the links, and a line on stderr says so.
+Nothing else is changed.
 A folder that an export is using is refused.
 
 It prints counts: `History pages: N made, A already there, K of your own kept, F not made`. Each history without a
 page is one line on stderr, with its file name and the reason. With `--json` it prints one `finished` object with
 `histories`, `made`, `already_there`, `kept`, `not_made` (a list of objects with `file` and `reason`), `folders_not_opened`,
-and `exit_code`. Exit 0 means that every history has its page; 1 means that some pages were not made, or a folder inside
+`overview_waits` (true when only the next export links the new pages in the overview), and `exit_code`. Exit 0 means that every history has its page; 1 means that some pages were not made, or a folder inside
 `DIR` could not be opened; 2 means that `DIR` could not be read or is in use (reason `folder_unreadable`), or the options were wrong.
 
 **The pages contain names and values from your designs**: keep them on the computer.

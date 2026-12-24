@@ -18,6 +18,7 @@ nav a { margin-right: 1rem; }
 .features > li::marker { font-weight: bold; }
 .features > li.off h3 { text-decoration: line-through; }
 .kind { margin: .1rem 0 .4rem; }
+td bdi { white-space: pre-wrap; }
 .note, .key { color: GrayText; }
 table { width: 100%; border-collapse: collapse; margin: .25rem 0 .5rem; }
 th, td { text-align: left; vertical-align: top; padding: .25rem .5rem; border-bottom: 1px solid GrayText; }
@@ -37,4 +38,6 @@ summary { cursor: pointer; }
   nav, .screen { display: none; }
   h2, h3, h4, .kind { break-after: avoid; }
   tr { break-inside: avoid; }
+  /* Newer browsers print what is folded too. Others skip this rule. */
+  details:not([open])::details-content { content-visibility: visible; block-size: auto; }
 }

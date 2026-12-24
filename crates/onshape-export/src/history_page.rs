@@ -182,6 +182,11 @@ fn look(history: &Path, page: &Path) -> Found {
     }
 }
 
+/// Whether a history has no page, or an old one that can be made again.
+pub(crate) fn lacks_page(history: &Path) -> bool {
+    matches!(look(history, &beside(history)), Found::Missing | Found::Old)
+}
+
 /// Makes the page of one history when it is missing or old. `uploaded` tells whether a file is one
 /// of the person's own from Onshape: such a file stays, even when it is a copy of a page of ours.
 pub(crate) fn make(history: &Path, uploaded: &dyn Fn(&Path) -> bool) -> Result<Made, Trouble> {
@@ -245,10 +250,7 @@ pub(crate) fn make_missing(
         .filter(|record| !record.uploaded && is_history(&record.path))
         // A progress file can also name files of another output folder.
         .filter(|record| below_folder(&record.path, out_dir).is_some())
-        .filter(|record| {
-            let found = look(&record.path, &beside(&record.path));
-            matches!(found, Found::Missing | Found::Old)
-        })
+        .filter(|record| lacks_page(&record.path))
         .filter(|record| !moved::leads_outside(&record.path, out_dir))
         .collect();
     if wanted.is_empty() {
@@ -289,6 +291,10 @@ pub struct HistoryPages {
     pub not_made: Vec<NotMade>,
     /// Folders inside that could not be opened.
     pub folders_not_opened: usize,
+    /// There is an overview page, and only the next export links the new pages in it.
+    pub overview_waits: bool,
+    /// Stopped before the last history. The counts are of those before.
+    pub stopped: bool,
 }
 
 /// A history without a page, and why.
@@ -321,8 +327,14 @@ fn uploads_in(folder: &Path, state_file: &Path) -> HashSet<PathBuf> {
 
 /// Makes the missing and old pages of a backup folder, without a browser or a sign-in. Works
 /// without the progress file too. Nothing else in the folder changes but the overview page, which
-/// gets the links.
-pub fn make_history_pages(folder: &Path, state_file: &Path) -> Result<HistoryPages, String> {
+/// gets the links. `progress` gets the number of histories looked at and the total. `cancel` ends
+/// it after the page that is being made.
+pub fn make_history_pages(
+    folder: &Path,
+    state_file: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<HistoryPages, String> {
     let full = |path: &Path| {
         let path = std::path::absolute(path).map_err(|_| verify::NO_FOLDER.to_owned())?;
         output_folder(&path)
@@ -339,6 +351,10 @@ pub fn make_history_pages(folder: &Path, state_file: &Path) -> Result<HistoryPag
     let mut histories = Vec::new();
     let mut to_open = vec![folder.clone()];
     while let Some(next) = to_open.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            report.stopped = true;
+            return Ok(report);
+        }
         let Ok(entries) = std::fs::read_dir(&next) else {
             report.folders_not_opened += 1;
             continue;
@@ -361,7 +377,12 @@ pub fn make_history_pages(folder: &Path, state_file: &Path) -> Result<HistoryPag
     }
     histories.sort();
     report.histories = histories.len();
-    for history in histories {
+    progress(0, report.histories);
+    for (n, history) in histories.into_iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            report.stopped = true;
+            break;
+        }
         match make(&history, &|page| uploads.contains(page)) {
             Ok(Made::Written) => report.made += 1,
             Ok(Made::Current) => report.already_there += 1,
@@ -371,35 +392,39 @@ pub fn make_history_pages(folder: &Path, state_file: &Path) -> Result<HistoryPag
                 reason: trouble.to_string(),
             }),
         }
+        progress(n + 1, report.histories);
     }
-    if report.made > 0 {
-        refresh_overview(&folder, &state_file);
+    if report.made > 0 && summary_page::find(&folder).is_some() {
+        report.overview_waits = !refresh_overview(&folder, &state_file);
     }
     Ok(report)
 }
 
-/// Writes the overview page of a finished backup again, so that it links to the pages. Only when
-/// there is one. Its lists must be whole, and must name the files in this folder. Otherwise the next
-/// export writes it.
-fn refresh_overview(folder: &Path, state_file: &Path) {
-    if summary_page::find(folder).is_none()
-        || !state_file.is_file()
-        // Loading the progress file would finish the rename.
-        || resume::journal(state_file).exists()
-    {
-        return;
+/// Writes the overview page of a finished backup again, so that it links to the pages. Its lists
+/// must be whole, and must name the files in this folder. Otherwise the answer is false, and the
+/// next export writes it.
+fn refresh_overview(folder: &Path, state_file: &Path) -> bool {
+    // Loading the progress file would finish an interrupted rename.
+    if !state_file.is_file() || resume::journal(state_file).exists() {
+        return false;
     }
     let summaries = summary_page::Summaries::load(Some(state_file));
     let Ok(state) = resume::load(Some(state_file)) else {
-        return;
+        return false;
     };
     let elsewhere = |record: &resume::HostedRecord| below_folder(&record.path, folder).is_none();
     if summaries.is_empty() || state.notice.is_some() || state.iter().any(elsewhere) {
-        return;
+        return false;
     }
     let shapes = resume::Shapes::load(Some(state_file));
     let empties = resume::Empties::load(Some(state_file));
+    let Some(page) = summary_page::find(folder) else {
+        return false;
+    };
+    let before = std::fs::read(&page).ok();
     summaries.write(folder, &state, &shapes, &empties, SystemTime::now());
+    // Nothing says that writing failed, but a page with new links differs from the one before.
+    std::fs::read(&page).ok() != before
 }
 
 /// About how many bytes the parsed JSON takes. A small object costs the most, far more than its
@@ -480,26 +505,40 @@ fn typed(fields: &Fields) -> Option<(&'static str, &Value)> {
     })
 }
 
-/// Every text that was typed in this value or in the lists inside it.
-fn collect<'v>(value: &'v Value, depth: usize, found: &mut Vec<&'v str>) {
-    if depth == 0 || found.len() >= MOST_ENTRIES {
-        return;
+/// Every text that was typed in this value or in the lists inside it. False when it did not look
+/// at all of them.
+fn collect<'v>(value: &'v Value, depth: usize, found: &mut Vec<&'v str>) -> bool {
+    let list = value.is_array() || value.is_object();
+    if !list || nothing(value) {
+        return true;
     }
+    if depth == 0 || found.len() >= MOST_ENTRIES {
+        return false;
+    }
+    let mut whole = true;
     match value {
         Value::Array(items) => {
             for item in items {
-                collect(item, depth - 1, found);
+                whole &= collect(item, depth - 1, found);
             }
         }
         Value::Object(fields) => {
             let expression = fields.get("expression").and_then(Value::as_str);
             found.extend(expression.filter(|text| !text.trim().is_empty()));
             for value in fields.values() {
-                collect(value, depth - 1, found);
+                whole &= collect(value, depth - 1, found);
             }
         }
         _ => {}
     }
+    whole
+}
+
+/// Whether what was typed is a plain number (`12`, `3 / 4`) for a value that is not a
+/// count. A length or an angle then has the unit that is set in the document.
+fn without_unit(fields: &Fields, set: &str, value: &Value) -> bool {
+    let plain = |text: &str| !text.contains(|c: char| c.is_alphabetic() || "#°\"'".contains(c));
+    set == "expression" && value.as_str().is_some_and(plain) && !history_savings::has_units(fields)
 }
 
 /// The entries of a list of objects. None for anything else.
@@ -524,6 +563,9 @@ fn kind_of(entry: &Value) -> (&str, &str) {
         .find_map(|key| Some((key, text(key)?)))
         .unwrap_or(("", "no kind given"))
 }
+
+/// Follows a typed number without a unit. The end of the page says what it means.
+const NO_UNIT: &str = " <span class=\"note\">(typed without a unit)</span>";
 
 /// Fields with the names they are shown under.
 type Rows<'v> = Vec<(String, &'v Value)>;
@@ -616,6 +658,8 @@ impl Page {
                 '"' => self.raw("&quot;"),
                 '\'' => self.raw("&#39;"),
                 '\n' | '\t' => self.html.push(c),
+                // Half of the line end that some systems write.
+                '\r' => {}
                 c if c.is_control() => self.html.push('\u{fffd}'),
                 c => self.html.push(c),
             }
@@ -665,8 +709,18 @@ impl Page {
 
     /// Starts a row and its first cell, and ends with the start of the second.
     fn row(&mut self, name: &str) {
+        self.row_with_id(name, None);
+    }
+
+    /// The same, with the short name that typed values use for it, when that is another one.
+    fn row_with_id(&mut self, name: &str, id: Option<&str>) {
         self.raw("<tr><th scope=\"row\">");
         self.name(name);
+        if let Some(id) = id.filter(|id| *id != name) {
+            self.raw(" <span class=\"note\">(");
+            self.name(id);
+            self.raw(")</span>");
+        }
         self.raw("</th><td>");
     }
 
@@ -709,6 +763,9 @@ impl Page {
                 if let Some((_, value)) = set {
                     self.raw(": ");
                     self.value(value, 0);
+                }
+                if set.is_some_and(|(set, value)| without_unit(fields, set, value)) {
+                    self.raw(NO_UNIT);
                 }
                 let others: Vec<_> = fields
                     .iter()
@@ -793,6 +850,11 @@ impl Page {
         if let Some((_, value)) = set {
             self.value(value, 0);
         }
+        if set.is_some_and(|(set, value)| without_unit(fields, set, value)) {
+            self.raw(NO_UNIT);
+        }
+        // Without a typed text, a number needs the fields beside it: one of them can be its unit.
+        let bare = set.is_none_or(|(set, value)| set == "value" && value.is_number());
         let mut inside = Vec::new();
         for (key, value) in fields {
             let named = key == "parameterId" && value.is_string();
@@ -800,7 +862,7 @@ impl Page {
                 continue;
             }
             let list = value.is_array() || value.is_object();
-            if list || set.is_none() && key != "btType" {
+            if list || bare && key != "btType" {
                 inside.push((key.as_str(), value));
             } else {
                 more.push((format!("{name} › {key}"), value));
@@ -815,13 +877,14 @@ impl Page {
 
     /// The entries of one list of a sketch by their kind, with the values that were typed.
     fn kinds(&mut self, list: &str, items: &[Value]) {
-        let mut groups: BTreeMap<&str, (usize, Vec<&str>)> = BTreeMap::new();
-        let mut others = BTreeSet::new();
+        // By kind: how many, what was typed, and whether that is all of it.
+        let mut groups: BTreeMap<&str, (usize, Vec<&str>, bool)> = BTreeMap::new();
+        let mut others: BTreeSet<&str> = BTreeSet::new();
         for item in items {
             let (field, kind) = kind_of(item);
-            let group = groups.entry(kind).or_default();
+            let group = groups.entry(kind).or_insert((0, Vec::new(), true));
             group.0 += 1;
-            collect(item, DEPTH, &mut group.1);
+            group.2 &= collect(item, DEPTH, &mut group.1);
             let keys = item.as_object().into_iter().flatten();
             others.extend(
                 keys.map(|(key, value)| (key.as_str(), value))
@@ -835,9 +898,9 @@ impl Page {
         self.table(&["Kind", "How many", "Typed values"]);
         // Dimensions first: they are what a person typed.
         let mut groups: Vec<_> = groups.into_iter().collect();
-        groups.sort_by_key(|(_, (_, set))| set.is_empty());
+        groups.sort_by_key(|(_, (_, set, _))| set.is_empty());
         let all = groups.len();
-        for (n, (kind, (entries, set))) in groups.into_iter().enumerate() {
+        for (n, (kind, (entries, set, whole))) in groups.into_iter().enumerate() {
             if self.full() {
                 self.rest_row(3, all - n);
                 break;
@@ -851,7 +914,7 @@ impl Page {
                 }
                 self.name(text);
             }
-            if set.len() >= MOST_ENTRIES {
+            if !whole {
                 self.raw(" … There may be more in the archive.");
             }
             self.end_row();
@@ -961,7 +1024,7 @@ impl Page {
                 self.end_row();
             }
             self.end_table();
-        } else {
+        } else if lists.is_empty() {
             self.note("No values are saved with this feature.");
         }
         for (n, (name, items)) in lists.iter().enumerate() {
@@ -991,7 +1054,7 @@ impl Page {
         let one = std::slice::from_ref(answer);
         let groups = answer.as_array().map_or(one, Vec::as_slice);
         let mut more = Vec::new();
-        let mut rows = Vec::new();
+        let mut rows: Vec<&Value> = Vec::new();
         for (n, group) in groups.iter().enumerate() {
             let Some(variables) = group["variables"].as_array() else {
                 if !nothing(group) {
@@ -1054,6 +1117,18 @@ impl Page {
             list("currentConfiguration"),
         );
         let mut more = Vec::new();
+        if !answer.is_object() && !nothing(answer) {
+            more.push(("Entry".to_owned(), answer));
+        }
+        // The names people know the options by.
+        let names: HashMap<&str, &str> = parameters
+            .iter()
+            .map(|parameter| parameter.get("message").unwrap_or(parameter))
+            .filter_map(|body| {
+                let name = body["parameterName"].as_str()?;
+                Some((body["parameterId"].as_str()?, name)).filter(|_| !name.trim().is_empty())
+            })
+            .collect();
         for (key, value) in answer.as_object().into_iter().flatten() {
             let shown = matches!(
                 key.as_str(),
@@ -1064,7 +1139,12 @@ impl Page {
             }
         }
         if parameters.is_empty() {
-            self.note("This Part Studio has no configuration options.");
+            // Anything else than an empty list is an answer in a form that is not known here.
+            self.note(if answer["configurationParameters"].is_array() {
+                "This Part Studio has no configuration options."
+            } else {
+                "No configuration options are listed."
+            });
         } else {
             self.table(&["Option", "Kind", "Default", "Choices"]);
         }
@@ -1086,11 +1166,25 @@ impl Page {
                     self.rest_row(2, current.len() - n);
                     break;
                 }
-                let name = set["parameterId"].as_str().unwrap_or("(no name)");
-                self.row(name);
+                // Read as tolerantly as the options: the setting can be in a record around it.
+                let around = set;
+                let set = set.get("message").unwrap_or(set);
+                let id = set["parameterId"].as_str().unwrap_or("(no name)");
+                let name = names.get(id).copied().unwrap_or(id);
+                self.row_with_id(name, Some(id));
                 self.value(&set["parameterValue"], DEPTH);
                 self.end_row();
-                for (key, value) in set.as_object().into_iter().flatten() {
+                if !set.is_object() && !nothing(set) {
+                    more.push((format!("Setting {}", n + 1), set));
+                }
+                let outer = around
+                    .as_object()
+                    .filter(|_| around.get("message").is_some());
+                let outer = outer
+                    .into_iter()
+                    .flatten()
+                    .filter(|(key, _)| *key != "message");
+                for (key, value) in set.as_object().into_iter().flatten().chain(outer) {
                     let shown = matches!(key.as_str(), "parameterId" | "parameterValue");
                     if !shown && !nothing(value) {
                         more.push((format!("{name} › {key}"), value));
@@ -1121,7 +1215,7 @@ impl Page {
                 }
             }
         };
-        self.row(&name);
+        self.row_with_id(&name, text(body, "parameterId"));
         let kind = text(parameter, "btType").or_else(|| text(parameter, "typeName"));
         match kind {
             Some(kind) if kind.contains("Enum") => self.raw("List"),
@@ -1220,6 +1314,9 @@ fn html(history: &Path) -> Result<String, Trouble> {
         _ => Default::default(),
     };
     page.raw("<h2 id=\"features\">Features</h2>\n");
+    if answer["isComplete"] == false {
+        page.raw("<p><b>Onshape marked this list of features as not complete.</b> Some features or values can be missing here and in the archive.</p>\n");
+    }
     if features.is_empty() {
         page.note("This Part Studio has no features.");
     } else {
@@ -1355,8 +1452,8 @@ const HEAD: &str = r#"<html lang="en">
 "#;
 
 const FOOT: &str = r#"<h2>About this page</h2>
-<p class="note">Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them. Fields with nothing in them are left out. This page has names and values from your design, so keep it on your computer.</p>
-<p class="note screen">Folded parts are printed only when they are open.</p>
+<p class="note">Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them. Fields with nothing in them are left out. For a length or an angle that was typed without a unit, Onshape uses the unit set in the document, and this page cannot tell which one that is. This page has names and values from your design, so keep it on your computer.</p>
+<p class="note screen">Some browsers print folded parts only when they are open.</p>
 </main>
 </body>
 </html>

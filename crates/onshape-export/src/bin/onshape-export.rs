@@ -923,13 +923,17 @@ fn print_summary(line: &str, json: bool, code: i32) -> i32 {
         5
     }
 }
+const OVERVIEW_WAITS: &str =
+    "The overview page does not link to the new pages yet. The next export into this folder adds the links.";
 fn make_history_pages(
     out: &std::path::Path,
     state: Option<PathBuf>,
     json: bool,
 ) -> Result<i32, CliError> {
     let state = state.unwrap_or_else(|| out.join(STATE_FILE));
-    let report = onshape_export::make_history_pages(out, &state)
+    // Ctrl+C ends the command at once: a page appears whole or not at all.
+    let never = AtomicBool::new(false);
+    let report = onshape_export::make_history_pages(out, &state, &never, &mut |_, _| {})
         .map_err(|e| CliError::new("folder_unreadable", e))?;
     let code = i32::from(!report.not_made.is_empty() || report.folders_not_opened > 0);
     let line = if json {
@@ -937,7 +941,7 @@ fn make_history_pages(
             "type": "finished", "histories": report.histories, "made": report.made,
             "already_there": report.already_there, "kept": report.kept,
             "not_made": report.not_made, "folders_not_opened": report.folders_not_opened,
-            "exit_code": code,
+            "overview_waits": report.overview_waits, "exit_code": code,
         })
         .to_string()
     } else {
@@ -965,6 +969,9 @@ fn make_history_pages(
             let folders = report.folders_not_opened;
             let text = format!("Folders that could not be opened: {folders}");
             let _ = write_line(&mut error, &text);
+        }
+        if report.overview_waits {
+            let _ = write_line(&mut error, OVERVIEW_WAITS);
         }
     }
     Ok(print_summary(&line, json, code))
