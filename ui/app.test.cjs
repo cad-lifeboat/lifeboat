@@ -2332,6 +2332,11 @@ test('the dates of an export of days count from one moment, and the first one fi
   assert.equal(dates(view, start + 30 * HOURS), words);
   a.context.view = { ...view, limits: [{ kind: 'features', left: 0, highest: 100, per_day: 100, a_day: 90 }] };
   assert.equal(a.run('dayWords(view, at)'), ` Onshape allows about 100 features a day, and CAD Lifeboat stops at nine tenths of that. Everything should be here around ${day(27)}.`);
+  // 120 hours are 5 days. 30 hours later, 90 are left: 4 days, until the same date.
+  a.context.view = { ...view, shapes: { done: false, eta: time(120) }, limits: [{ kind: 'step', per_day: 90, a_day: 81 }, { kind: 'features', per_day: 60, a_day: 54, learned_seconds: 86400 }] };
+  assert.match(a.run('dayWords(view, at)'), new RegExp(`about 81 shapes and about 54 histories a day, .* about 4 days, until around ${day(27)}\\.$`));
+  a.context.at = start;
+  assert.match(a.run('dayWords(view, at)'), new RegExp(`about 5 days, until around ${day(27)}\\.$`));
   // The last day: 24 hours end on December 23, and 5 hours end today.
   assert.match(dates({ ...view, each_document: time(24) }, start), new RegExp(`^By ${day(23)}, every document has`));
   assert.match(dates({ ...view, each_document: time(5) }, start), /^By the end of today, every document has/);
@@ -2346,7 +2351,7 @@ test('the focus ring on the sign-in band has a contrast of at least 3 to 1', () 
   const light = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
     .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
     .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
-  const ring = css.match(/\.r-now\.is-sign_in :focus-visible \{ outline: 3px solid var\(--([\w-]+)\)/)[1];
+  const ring = css.match(/\.r-now\.is-sign_in :focus-visible:not\(h3\) \{ outline: 3px solid var\(--([\w-]+)\)/)[1];
   const band = css.match(/\.r-now\.is-sign_in \{ background: var\(--([\w-]+)\); \}/)[1];
   const themes = css.split('prefers-color-scheme: dark');
   for (const theme of [themes[0], themes[1]]) {
