@@ -208,6 +208,14 @@ impl Limits {
         }
     }
 
+    /// The same, but nothing is ever written to the file.
+    pub(crate) fn only_read(state: Option<&Path>) -> Self {
+        Self {
+            path: None,
+            ..Self::load(state)
+        }
+    }
+
     /// Written at changes only. A failure costs what was learned, never the export.
     fn save(&self) {
         let Some(path) = &self.path else {
