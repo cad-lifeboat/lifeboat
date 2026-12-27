@@ -18,6 +18,12 @@ function checkName(bad) {
   return 'Document “' + parts[0] + '”, tab “' + parts[1] + '”, file ' + bad.file;
 }
 
+// A partial check can say what was checked, but cannot give the whole backup a clean result.
+function checkComplete(result) {
+  return result.list === 'read' && !result.lists_unreadable && !result.stopped
+    && result.checked === result.total && !result.not_checked && !result.folders_not_opened;
+}
+
 // The result of a check in plain words: what was found, what that means, and whether an export
 // into this folder helps.
 function checkWords(result, known) {
@@ -26,12 +32,17 @@ function checkWords(result, known) {
   const right = checked - bad.length;
   const missing = bad.filter(file => file.fault === 'missing').length;
   const found = [];
+  const unreadable = list === 'unreadable' || result.lists_unreadable;
+  if (unreadable) found.push('A list of saved files could not be read. Not everything could be checked.');
   if (stopped) found.push('Stopped after ' + checked + ' of ' + plural(total, 'file') + '.');
   if (!total && !stopped) {
-    found.push(listed ? 'The list of saved files in this folder is empty.'
+    if (unreadable) found.push('Checked 0 files.');
+    else found.push(listed ? 'The list of saved files in this folder is empty.'
       : 'No saved files that can be checked were found. Choose the folder that the export saved into.');
   } else if (checked && !bad.length) {
-    found.push(checked === 1 ? 'The file is right.' : 'All ' + checked + ' files are right.');
+    found.push(checkComplete(result)
+      ? (checked === 1 ? 'The file is right.' : 'All ' + checked + ' files are right.')
+      : 'Checked ' + plural(checked, 'file') + '; ' + right + (right === 1 ? ' is' : ' are') + ' right.');
   } else if (bad.length) {
     found.push(right + ' of ' + plural(checked, 'file') + (right === 1 ? ' is' : ' are') + ' right.');
     if (missing) found.push(missing + (missing === 1 ? ' is' : ' are') + ' missing.');
@@ -46,6 +57,7 @@ function checkWords(result, known) {
     notes.push((list === 'unreadable' ? 'The list of saved files in this folder cannot be read.' : 'This folder has no list of saved files.')
       + ' So this check looks only at how the .onshape-bundle, STEP, PDF, and Parasolid files are built. It cannot tell whether a file is missing, or has the size it was saved with.');
   }
+  if (result.lists_unreadable) notes.push(plural(result.lists_unreadable, 'additional list') + ' of saved files could not be read. Not everything could be checked.');
   if (result.not_checked) notes.push(plural(result.not_checked, 'other file') + (result.not_checked === 1 ? ' was' : ' were') + ' not checked.');
   if (result.folders_not_opened) notes.push(plural(result.folders_not_opened, 'folder') + ' inside could not be opened.');
   if (moved) notes.push('This folder was moved or copied after the export. The files were checked where they are now.');
@@ -80,7 +92,7 @@ function clearCheck() {
 function showCheck(folder, result) {
   const request = knownRequest(folder);
   const words = checkWords(result, request);
-  message($('c-text'), words.found, result.bad.length ? 'error' : result.stopped || !result.checked ? undefined : 'ok');
+  message($('c-text'), words.found, result.bad.length ? 'error' : !checkComplete(result) || !result.checked ? undefined : 'ok');
   for (const [id, text] of [['c-notes', words.notes], ['c-advice', words.advice]]) {
     $(id).textContent = text;
     $(id).hidden = !text;

@@ -38,6 +38,31 @@ pub(crate) struct Helper {
 /// The helpers of the folders in use, and of those that do not answer.
 static HELPERS: Mutex<Vec<(PathBuf, Arc<Helper>)>> = Mutex::new(Vec::new());
 
+thread_local! {
+    /// When the look on this thread last got something from the disk, for whoever waits for it.
+    static HEARD: std::cell::RefCell<Option<Arc<Mutex<Option<Instant>>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A long look got something from the disk, so it does not hang. Says nothing outside `ask_heard`.
+pub(crate) fn heard() {
+    HEARD.with_borrow(|heard| {
+        if let Some(heard) = heard {
+            *heard.lock().unwrap() = Some(Instant::now());
+        }
+    });
+}
+
+/// A reader that tells of every piece it gets.
+pub(crate) struct Heard<R>(pub(crate) R);
+impl<R: std::io::Read> std::io::Read for Heard<R> {
+    fn read(&mut self, piece: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(piece)?;
+        heard();
+        Ok(read)
+    }
+}
+
 impl Helper {
     /// The helper of this folder. An export that begins in a folder in which an earlier one hangs
     /// gets the same one.
@@ -129,6 +154,25 @@ impl Helper {
             return answers.try_recv().ok();
         }
         None
+    }
+
+    /// Like `ask`, for a look that can take long and calls `heard` while the disk delivers: only
+    /// `limit` without anything from the disk counts as no answer.
+    pub(crate) fn ask_heard<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        stopped: &dyn Fn() -> bool,
+        look: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let last = Arc::new(Mutex::new(None));
+        let told = last.clone();
+        self.ask_active(limit, stopped, &|| *last.lock().unwrap(), move || {
+            HEARD.set(Some(told));
+            // Also after a look that breaks off: the next one has its own.
+            let found = catch_unwind(AssertUnwindSafe(look));
+            HEARD.set(None);
+            found.unwrap_or_else(|broken| std::panic::resume_unwind(broken))
+        })
     }
 
     /// The same for a folder in which an earlier look hangs: it gets the time to come back first.
@@ -254,6 +298,27 @@ pub fn look_into<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_that_hears_from_the_disk_may_take_longer_than_one_limit() {
+        let helper = Helper::new();
+        let limit = Duration::from_millis(400);
+        let began = Instant::now();
+        let found = helper.ask_heard(limit, &|| false, || {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(50));
+                heard();
+            }
+            7
+        });
+        assert_eq!(found, Some(7));
+        assert!(began.elapsed() > limit * 2);
+        // The next look has to be heard from itself.
+        let (release, held) = mpsc::channel::<()>();
+        let silent = helper.ask_heard(limit, &|| false, move || held.recv().is_ok());
+        assert_eq!(silent, None);
+        drop(release);
+    }
     use std::sync::atomic::AtomicBool;
 
     const SHORT: Duration = Duration::from_millis(50);

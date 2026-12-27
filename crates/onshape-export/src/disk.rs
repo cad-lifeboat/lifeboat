@@ -1022,7 +1022,7 @@ pub(crate) mod slow {
             let state = self.state.lock().unwrap();
             (state.looks, state.most)
         }
-        pub(super) fn wait(&self) {
+        pub(crate) fn wait(&self) {
             let mut state = self.state.lock().unwrap();
             state.looks += 1;
             if let Some(delay) = state.delay.take() {

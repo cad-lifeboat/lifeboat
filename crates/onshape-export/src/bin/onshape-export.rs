@@ -870,7 +870,9 @@ fn verify_folder(
             "type": "finished", "checked": report.checked, "missing": report.missing,
             "changed": report.changed, "bad_bundles": report.bad_bundles,
             "bad_step": report.bad_step, "bad_pdf": report.bad_pdf,
-            "bad_parasolid": report.bad_parasolid, "rename_pending": report.rename_pending,
+            "bad_parasolid": report.bad_parasolid, "bad_formats": report.bad_formats,
+            "rename_pending": report.rename_pending,
+            "lists_unreadable": report.lists_unreadable,
             "exit_code": code,
         })
         .to_string()
@@ -887,6 +889,18 @@ fn verify_folder(
         )
     };
     VERIFIED.store(true, Ordering::Relaxed);
+    if report.bad_formats > 0 && !json {
+        let _ = write_line(
+            &mut io::stderr().lock(),
+            "A saved file in an additional format has a damaged header.",
+        );
+    }
+    if report.lists_unreadable > 0 && !json {
+        let _ = write_line(
+            &mut io::stderr().lock(),
+            "A list of saved files could not be read. Not everything could be checked.",
+        );
+    }
     if report.rename_pending && !json {
         let _ = write_line(&mut io::stderr().lock(), RENAME_PENDING);
     }
