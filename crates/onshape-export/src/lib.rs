@@ -2178,6 +2178,36 @@ fn export_source(
                 }
                 // How this tab was counted, when it has files.
                 let mut counted = None;
+                let mut saved_before = saved_before;
+                if saved_before && opts.save_step {
+                    let restored = loop {
+                        // None: the file was removed in this moment. The check at the end finds
+                        // that.
+                        let record =
+                            state.saved_record_mut(&link.host, &link.document_id, eid, &mid);
+                        let missing = record.is_none();
+                        let damaged_path = record.as_ref().map(|record| record.path.clone());
+                        let restored = record
+                            .map_or(Ok(resume::RestoredStep::Unchanged), resume::restore_step);
+                        if missing && f.disk_ready()? || disk_again(&mut f, &restored)? {
+                            continue;
+                        }
+                        let restored = restored?;
+                        if restored == resume::RestoredStep::Damaged {
+                            if let Some(path) = damaged_path {
+                                state.take_out(&HashSet::from([path]));
+                            }
+                            saved_before = false;
+                        }
+                        break restored;
+                    };
+                    if let resume::RestoredStep::Written(path) = restored {
+                        events(Event::Saved {
+                            path: bundle::display_path(&path),
+                        });
+                    }
+                    resume::store(opts.state_file.as_deref(), &state)?;
+                }
                 if saved_before {
                     found.begun(&link, &tab, true);
                     found.settle(&link, eid, &listed_mid, Some(&mid));
@@ -2248,26 +2278,6 @@ fn export_source(
                             continue;
                         }
                     };
-                    if opts.save_step {
-                        let restored = loop {
-                            // None: the file was removed in this moment. The check at the end finds
-                            // that.
-                            let record =
-                                state.saved_record_mut(&link.host, &link.document_id, eid, &mid);
-                            let missing = record.is_none();
-                            let restored = record.map_or(Ok(None), resume::restore_step);
-                            if missing && f.disk_ready()? || disk_again(&mut f, &restored)? {
-                                continue;
-                            }
-                            break restored?;
-                        };
-                        if let Some(path) = restored {
-                            events(Event::Saved {
-                                path: bundle::display_path(&path),
-                            });
-                        }
-                        resume::store(opts.state_file.as_deref(), &state)?;
-                    }
                     item_log(
                         &mut log.borrow_mut(),
                         clock,

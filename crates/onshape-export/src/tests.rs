@@ -762,7 +762,10 @@ fn step_pair_collision_disabled_and_local_resume() {
             );
             std::fs::remove_file(&path).unwrap();
             // This repair has no transport at all, so it cannot make requests.
-            assert_eq!(resume::restore_step(record).unwrap(), Some(path.clone()));
+            assert_eq!(
+                resume::restore_step(record).unwrap(),
+                resume::RestoredStep::Written(path.clone())
+            );
             assert_eq!(std::fs::read(&path).unwrap(), member);
             std::fs::remove_file(&path).unwrap();
             let before = events
@@ -940,7 +943,10 @@ fn assemblies_export_fail_disable_and_resume() {
                 .unwrap();
             let before = fake.requests;
             assert!(resume::saved(std::slice::from_ref(record), ID, ASM, "mid"));
-            assert!(resume::restore_step(record).unwrap().is_none());
+            assert_eq!(
+                resume::restore_step(record).unwrap(),
+                resume::RestoredStep::Unchanged
+            );
             assert_eq!(fake.requests, before); // local resume uses zero requests
             let before = fake.translations;
             let result = export_with_transport(
