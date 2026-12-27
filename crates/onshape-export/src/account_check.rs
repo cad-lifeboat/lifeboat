@@ -697,7 +697,7 @@ static KINDS: &[Row] = &[
         of: Of::PartStudio,
         ask: Ask::Json {
             path: "/partstudios/d/{d}/m/{m}/e/{e}/bodydetails",
-            query: "rollbackBarIndex=-1&includeGeometricData=true",
+            query: "rollbackBarIndex={n}&includeGeometricData=true",
             body: None,
             fields: &[every("", Any)],
             keep: None,
@@ -1096,7 +1096,10 @@ impl Check<'_, '_> {
                 keep,
             } => self.json(
                 &at.fill(path),
-                query.unwrap_or(usual),
+                // After the last step.
+                &query
+                    .unwrap_or(usual)
+                    .replace("{n}", &self.examples.features.len().to_string()),
                 body.and_then(|body| body(&self.examples)),
                 fields,
                 *keep,
