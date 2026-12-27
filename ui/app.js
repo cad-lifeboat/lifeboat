@@ -1121,8 +1121,7 @@ function handleEvent(ev) {
       onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
       break;
     case 'overview':
-      runView = ev;
-      showRun();
+      takeView(ev);
       break;
     case 'now':
       runNow = ev;

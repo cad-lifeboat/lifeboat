@@ -2211,9 +2211,11 @@ async function running(invoke = async () => true, view = {}) {
   await new Promise(setImmediate);
   a.run("show('onshape')");
   await a.run("startOnshape({links: ['x'], outputDir: '/exports', step: true, slow: false, waitForAllowance: true})");
-  const send = event => { a.context.sent = event; a.run('handleEvent(sent)'); };
+  // The page draws the same work at most once a second; here that second is over at once.
+  const send = event => { a.context.sent = event; a.run('handleEvent(sent); if (runLate) showRun();'); };
   send({ ...VIEW, ...view });
-  return { a, calls, send, text: id => a.el(id).textContent, shown: id => !a.el(id).hidden };
+  // A name on one line stands in two parts.
+  return { a, calls, send, text: id => a.run(`cutShown.get('${id}')`) ?? a.el(id).textContent, shown: id => !a.el(id).hidden };
 }
 const planOf = a => a.el('r-plan').children.map(row => row.children.map(part => part.textContent).join('|'));
 
@@ -2226,11 +2228,13 @@ test('a running export says where it is, how much is left, and what comes next',
   assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
   // One number, also when an earlier run saved a part of it.
   assert.equal(text('r-saved'), '13 of 312 saved');
-  assert.ok(!shown('r-failed-row') && !shown('r-shapes-row') && !shown('r-history-time'));
-  assert.equal(text('r-time-left'), 'I’ll know after the first 25 documents.');
+  assert.ok(!shown('r-shapes-row') && !shown('r-history-time') && !shown('r-history-note'));
+  // The row of the failed ones is there from the start, so nothing moves with the first one.
+  assert.ok(shown('r-failed-row') && text('r-failed') === '0' && !a.el('r-failed-row').className);
+  assert.equal(text('r-time-left') + ' ' + text('r-time-note'), 'I’ll know after the first 25 documents');
   assert.equal(text('r-pause'), 'Pause');
-  assert.ok(!shown('r-next') && !shown('r-more') && !shown('r-browser'));
-  assert.deepEqual(planOf(a), ['✓|Sign in to Onshape|done', '✓|Find your documents|done', '●|Save the documents|now', '○|Check the saved files|later', '○|Done|later']);
+  assert.ok(!shown('r-more') && !shown('r-browser'));
+  assert.deepEqual(planOf(a), ['✓|Sign in to Onshape|done', '✓|Find your documents|done', '●|Save the documents|now', '○|Wait for Onshape|if needed', '○|Check the saved files|later', '○|Done|later']);
   assert.equal(a.active(), 'r-headline');
 });
 
@@ -2253,8 +2257,8 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.equal(text('r-headline'), 'Saving the shapes first');
   assert.match(text('r-why'), /only so many of them at a time, so a large account takes days/);
   assert.deepEqual(['r-shapes', 'r-saved-name', 'r-saved'].map(text), ['40 of 312 saved', 'History', '13 of 312 saved']);
-  assert.equal(text('r-shapes-time'), 'I’ll know after the first 10 shapes.');
-  assert.equal(text('r-history-time'), 'I’ll know after Onshape’s first break.');
+  assert.equal(text('r-shapes-time') + ' ' + text('r-shapes-note'), 'I’ll know after the first 10 shapes');
+  assert.equal(text('r-history-time') + ' ' + text('r-history-note'), 'I’ll know after Onshape’s first break');
   assert.ok(shown('r-shapes-row') && !shown('r-time'));
   assert.equal(a.el('r-list').children[0].children.map(part => part.textContent).join('|'), '◐|Lamp|shape saved');
   assert.equal(a.el('r-tabs').children[0].children[0].textContent, '◐');
@@ -2263,7 +2267,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
   const eta = { low_hours: 5, high_hours: 9, mostly_waiting: false, rough: false };
   send({ ...VIEW, shapes: { ...shapes, eta }, eta: { low_hours: 120, high_hours: 288, mostly_waiting: true, rough: true } });
   assert.equal(text('r-shapes-time'), 'About 5 to 9 hours');
-  assert.match(text('r-history-time'), /^About 5 to 12 days for everything/);
+  assert.deepEqual(['r-history-time', 'r-history-note'].map(text), ['About 5 to 12 days', 'a rough guess for now']);
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'waiting', wait: { kind: 'onshape' }, limits: [LIMIT], history: [{ at: 1, what: 'shape', name: 'Gear' }] });
   assert.match(text('r-why'), /The shapes are safe already\. The export goes on by itself\.$/);
   assert.ok(planOf(a).includes('✓|Save the shapes, drawings, and files|done'));
@@ -2311,7 +2315,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
   // Nothing is called safe while a shape is missing.
   send({ ...VIEW, shapes: { ...shapes, saved: 311, done: true } });
   assert.doesNotMatch(text('r-why'), /safe/);
-  assert.equal(text('r-shapes-time'), 'The rest is tried again with the history');
+  assert.equal(text('r-shapes-time') + ' ' + text('r-shapes-note'), 'The rest is tried again with the history');
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, history: [{ at: 1, what: 'shape', name: 'Gear' }] });
   assert.match(a.el('r-history').children[0].children[1].textContent, /Saved the shape of Gear/);
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
@@ -2364,16 +2368,15 @@ test('a wait says why, counts down to the next try, and stands in the plan', asy
   const { a, text, shown } = await running(undefined, { state: 'waiting', waits: 1, wait: { kind: 'onshape', until: '2026-12-22T15:40:00Z', per_round: 90 } });
   assert.equal(text('r-headline'), 'Waiting for Onshape');
   assert.match(text('r-why'), /about 90 tabs at a time.*goes on by itself/);
-  const next = seconds => { a.run(`renderNextTry(runView, Date.parse('2026-12-22T15:40:00Z') - ${seconds * 1000})`); return text('r-next'); };
-  assert.match(next(720), /^Next try: .*, in 12 minutes$/);
-  assert.match(next(5400), /, in 1 hour 30 minutes$/);
-  assert.match(next(7200), /, in 2 hours$/);
-  assert.match(next(42), /, in 42 seconds$/);
-  assert.match(next(7200), /, in 2 hours$/);
-  assert.match(next(-5), /, now$/);
-  assert.ok(shown('r-next'));
+  const next = seconds => { a.run(`renderSeconds(Date.parse('2026-12-22T15:40:00Z') - ${seconds * 1000})`); return [text('r-more-name'), text('r-more-number')].join('|'); };
+  assert.match(next(7200), /^Next try at .*\d:\d\d.*\|2:00:00$/);
+  assert.match(next(5400), /\|1:30:00$/);
+  assert.match(next(720), /\|12:00$/);
+  assert.match(next(42), /\|0:42$/);
+  assert.match(next(-5), /\|0:00$/);
+  assert.deepEqual(['r-doing', 'r-step'].map(text), ['Onshape', 'Waiting']);
   assert.ok(planOf(a).includes('◐|Save the documents|goes on after'));
-  assert.ok(planOf(a).includes('●|Wait for Onshape (1 time)|now'));
+  assert.ok(planOf(a).includes('●|Wait for Onshape, 1×|now'));
 });
 
 test('the check of the saved files stands in the plan, and the end shows its result', async () => {
@@ -2384,7 +2387,7 @@ test('the check of the saved files stands in the plan, and the end shows its res
   assert.equal(text('r-part'), 'Checking tab 4 of 9');
   assert.ok(!shown('r-time'));
   assert.ok(planOf(a).includes('✓|Save the documents|done'));
-  assert.ok(planOf(a).includes('●|Check the saved files (4 of 9 tabs)|now'));
+  assert.ok(planOf(a).includes('●|Check the saved files|now'));
   // A file that was not right is saved again: the check comes once more afterwards.
   send({ ...VIEW, check: { ...check, n: 9, not_right: 2 } });
   assert.ok(planOf(a).includes('○|Check the saved files|later'));
@@ -2414,9 +2417,10 @@ test('the limits show what is left, and a time only when it is known', async () 
   const { a, send, shown, text } = await running(undefined, { limits: [
     { kind: 'sketches', left: 500, highest: 500 }, { kind: 'features', left: 25, highest: 100, back_at: Date.now() + 9e6 }, { kind: 'step', left: 0, highest: 60 }, { kind: 'drawing' }] });
   assert.ok(shown('r-limits'));
+  // Always in the same order, whatever is left of them.
   const rows = limitsOf(a);
-  assert.equal(rows[0], 'STEP files|used up|Back later; not known when yet');
-  assert.match(rows[1], /^Features\|25 of 100 left\|More at about .*\d:\d\d/);
+  assert.equal(rows[1], 'STEP files|used up|Back later; not known when yet');
+  assert.match(rows[0], /^Features\|25 of 100 left\|More at about .*\d:\d\d/);
   assert.equal(rows.length, 2);
   assert.equal(text('r-limits-rest'), 'Nothing used yet: sketches');
   a.context.back = back;
@@ -2467,6 +2471,10 @@ test('the list follows the current document until the person scrolls away', asyn
   a.el('r-follow').click();
   assert.equal(list.scrollTop, 20 * 30);
   assert.ok(!shown('r-follow'));
+  // With room for two rows, the current one is still one of them.
+  list.clientHeight = 60;
+  next(23);
+  assert.equal(list.scrollTop, 22 * 30);
 });
 
 test('only a running export makes the page wide', async () => {
@@ -2482,7 +2490,7 @@ test('only a running export makes the page wide', async () => {
 test('no connection is its own reason', async () => {
   const { text } = await running(undefined, { state: 'waiting', wait: { kind: 'network' } });
   assert.equal(text('r-headline'), 'Waiting for the internet');
-  assert.equal(text('r-next'), 'Next try: within a minute');
+  assert.deepEqual(['r-doing', 'r-step', 'r-more-name', 'r-more-number'].map(text), ['The internet', 'Waiting', 'Next try', 'within 1 min']);
 });
 
 test('a disk that is away or full is a wait of its own, with what to do', async () => {
@@ -2496,8 +2504,9 @@ test('a disk that is away or full is a wait of its own, with what to do', async 
     a.run(`renderSeconds(${T + 65000})`);
     assert.equal(text('r-headline'), headline);
     assert.match(text('r-why'), /Everything saved so far stays.* goes on by itself\.$/);
-    assert.match(text('r-doing'), /^Waiting since .*, 1 minute 5 seconds so far$/);
-    assert.equal(text('r-next'), 'CAD Lifeboat looks again within a minute');
+    assert.match(a.el('r-step-row').title, /^Waiting since .*, 1 minute 5 seconds so far$/);
+    assert.match(text('r-doing'), /^(Your backup|Free space)/);
+    assert.deepEqual(['r-step', 'r-time-so-far', 'r-more-name', 'r-more-number'].map(text), ['Waiting', '1:05', 'Next try', 'within 1 min']);
     assert.equal(text('r-leave-line'), 'It goes on by itself when the disk is ready.');
     assert.ok(shown('r-stop') && shown('r-pause'));
     // It does not wait for Onshape, and the plan does not say so.
@@ -2513,14 +2522,15 @@ const T = Date.parse('2026-12-22T15:00:00Z');
 async function watching(now, view) {
   const run = await running(undefined, view);
   if (now) run.send({ type: 'now', doing: 'load_step', since: T, heard: T, answered: false, bytes: 0, attempt: 1, attempts: 5, gives_up: T + 60000, retry_at: null, found: null, ...now });
-  return { ...run, at: seconds => { run.a.run(`renderSeconds(${T + seconds * 1000})`); return run.text('r-doing'); } };
+  return { ...run, at: seconds => { run.a.run(`calm = null; renderSeconds(${T + seconds * 1000})`); return run.a.el('r-step-row').title; } };
 }
 
 test('the page says what is done right now and counts every second by itself', async () => {
   const { a, send, at, text, shown } = await watching({ bytes: 3565158, heard: T + 11000 });
   assert.equal(at(12), 'Downloading the STEP file of Jaw: 3.4 MB, 12 seconds');
   assert.equal(at(13), 'Downloading the STEP file of Jaw: 3.4 MB, 13 seconds');
-  assert.ok(shown('r-right-now') && !shown('r-last'));
+  assert.deepEqual(['r-doing', 'r-step', 'r-time-so-far', 'r-more-name', 'r-more-number', 'r-last', 'r-last-when'].map(text), ['Vise', 'Saving', '0:13', 'Received', '3.4 MB', '', '']);
+  assert.ok(shown('r-rows'));
   const says = now => { send({ type: 'now', since: T, heard: T + 39000, answered: true, bytes: 0, attempt: 1, attempts: 5, ...now }); return at(40); };
   assert.equal(says({ doing: 'make_step' }), 'Onshape is making the STEP file of Jaw: 40 seconds so far; big parts take a few minutes');
   assert.equal(says({ doing: 'make_assembly' }), 'Onshape is making the STEP file of the assembly Jaw: 40 seconds so far; big parts take a few minutes');
@@ -2532,12 +2542,11 @@ test('the page says what is done right now and counts every second by itself', a
   assert.equal(at(3725), 'Checking the connection to Onshape: 1 h 2 min 5 s');
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
   a.run(`renderSeconds(${T})`);
-  assert.ok(!shown('r-right-now'));
-  assert.doesNotMatch(text('r-doing'), /undefined/);
+  assert.ok(!shown('r-rows'));
 });
 
 test('the seconds are not read aloud, the headline is', () => {
-  for (const id of ['r-right-now', 'r-next', 'r-last']) assert.match(html, new RegExp(`id="${id}"[^>]*aria-live="off"`));
+  assert.match(html, /id="r-rows"[^>]*aria-live="off"/);
   const spoken = html.split('id="r-now"')[1].split('</div>')[0];
   assert.match(spoken, /aria-live="polite"[\s\S]*r-headline/);
   assert.doesNotMatch(spoken, /r-doing/);
@@ -2584,9 +2593,9 @@ test('the last saved tab and what happened stand on the page, newest first', asy
   ];
   const { a, at, text, shown } = await watching({}, { last_saved: { name: 'P05f', at: T }, history });
   at(125);
-  assert.equal(text('r-last'), 'Last saved: P05f, 2 minutes ago');
+  assert.deepEqual(['r-last', 'r-last-when'].map(text), ['P05f', '2 min ago']);
   at(0);
-  assert.equal(text('r-last'), 'Last saved: P05f, just now');
+  assert.equal(text('r-last-when'), 'just now');
   assert.ok(shown('r-happened'));
   const rows = a.el('r-history').children;
   assert.equal(rows.length, 20);
@@ -2599,10 +2608,10 @@ test('every wait says since when, and a pause by another program is never called
   const { send, at, text } = await watching(null, { state: 'waiting', wait: { kind: 'held', since: T, reason: 'Paused by a test on this computer' } });
   assert.match(at(245), /^Waiting since .*\d:\d\d.*, 4 minutes 5 seconds so far$/);
   assert.equal(text('r-headline'), 'Paused by a test on this computer');
-  assert.equal(text('r-next'), 'Goes on as soon as that program allows it');
+  assert.deepEqual(['r-doing', 'r-more-name'].map(text), ['Another program', 'Goes on after that program']);
   send({ ...VIEW, state: 'waiting', wait: { kind: 'held', since: T, reason: 'Paused by a test on this computer', until: '2026-12-22T15:20:00Z' } });
   at(245);
-  assert.match(text('r-next'), /^Goes on: .*, in 15 minutes 55 seconds$/);
+  assert.match(text('r-more-name') + '|' + text('r-more-number'), /^Goes on at .*\|15:55$/);
   send({ ...VIEW, state: 'sign_in', history: [{ at: T, what: 'sign_in_needed' }] });
   assert.equal(at(65), 'Waiting for your sign-in, 1 minute 5 seconds so far');
 });
@@ -3081,7 +3090,7 @@ test('all documents start with no second click, and the end says what was left o
   assert.equal(a.el('r-stop').hidden, false);
   assert.equal(calls.filter(cmd => cmd === 'onshape_start').length, 1);
   send({ ...before, step: 'save', document: { n: 0, total: 12, name: '' } });
-  assert.equal(a.el('r-document').textContent, '12 documents');
+  assert.equal(a.run("cutShown.get('r-document')"), '12 documents');
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 12, skipped: 0, failed: 0, document: { n: 12, total: 12, name: 'Vise' } });
   send({ type: 'finished', saved: 30, failed: 0, skipped: 0, renamed: 0, folders_not_opened: 1, not_saved: { feature_studio: 2 } });
   send({ type: 'ended', state: 'failed', message: 'Saved 30 tabs. 1 folder could not be opened.' });
@@ -4138,7 +4147,7 @@ test('the next try and the limit it waits for name the same time', async () => {
   const { a, send } = await running(undefined, { state: 'waiting', wait: { kind: 'onshape', until }, limits: [LIMIT] });
   const time = a.run('waitUntil(' + JSON.stringify(until) + ')');
   const back = () => a.el('r-limit-list').children.map(row => row.children[row.children.length - 1].textContent);
-  assert.ok(a.el('r-next').textContent.startsWith('Next try: ' + time));
+  assert.equal(a.el('r-more-name').textContent, 'Next try at ' + time);
   assert.deepEqual(back(), ['Next try at ' + time]);
   // Another time was expected for the same limit: still one time on the page.
   send({ ...VIEW, state: 'waiting', wait: { kind: 'onshape', until }, limits: [{ ...LIMIT, back_at: Date.now() + 3600000 }] });
@@ -4150,7 +4159,56 @@ test('the next try and the limit it waits for name the same time', async () => {
 
 test('what is saved right now is named before the first detail about it arrives', async () => {
   const { a } = await running();
-  assert.equal(a.el('r-doing').textContent, 'Saving Jaw');
+  assert.equal(a.el('r-step-row').title, 'Saving Jaw');
+  assert.equal(a.el('r-step').textContent, 'Saving');
+});
+
+test('the rows under Right now change at most once a second, and a step that is over sooner is left out', async () => {
+  const { a, text } = await running();
+  const at = (ms, now) => {
+    a.context.now = { attempt: 1, attempts: 5, answered: false, since: T + ms, heard: T + ms, ...now };
+    a.run(`if (now.doing) runNow = { type: 'now', ...now }; renderSeconds(${T + ms})`);
+    return ['r-doing', 'r-step', 'r-time-so-far', 'r-more-name', 'r-more-number'].map(text).join('|');
+  };
+  a.run('calm = null');
+  assert.equal(at(0, { doing: 'geometry', bytes: 1048576 }), 'Vise|Saving|0:00|Received|1.0 MB');
+  // The next file of the same design goes on counting, with the new size a second later.
+  assert.equal(at(400, { doing: 'file', bytes: 2097152 }), 'Vise|Saving|0:00|Received|1.0 MB');
+  assert.equal(at(1000, {}), 'Vise|Saving|0:01|Received|2.0 MB');
+  // Half a second of something else is not shown.
+  assert.equal(at(2000, { doing: 'tabs' }), 'Vise|Saving|0:02|Received|2.0 MB');
+  assert.equal(at(2500, { doing: 'file', bytes: 3145728 }), 'Vise|Saving|0:02|Received|2.0 MB');
+  assert.equal(at(3000, {}), 'Vise|Saving|0:03|Received|3.0 MB');
+  assert.equal(at(4000, { doing: 'make_step' }), 'Vise|Saving|0:04|Received|3.0 MB');
+  assert.equal(at(5000, {}), 'Vise|Waiting|0:01||');
+  // One short design after the other: a name every three seconds.
+  const names = new Set();
+  for (let i = 0; i < 60; i++) names.add(at(5200 + 200 * i, { doing: 'document', name: 'D' + i }).split('|')[0]);
+  assert.ok(names.size >= 3 && names.size <= 5, [...names].join());
+  // A pause is shown at once.
+  a.run('runNow = null; setPaused(true)');
+  assert.match(at(17300, {}), /^Paused by you\|Waiting\|/);
+});
+
+test('a snapshot of the same work is drawn at most once a second, a new state at once', async () => {
+  const { a, text } = await running();
+  const take = (view, ms) => { a.context.sent = { ...VIEW, ...view }; a.run(`takeView(sent, ${T + ms})`); return text('r-saved'); };
+  a.run(`runDrawn = ${T}`);
+  assert.equal(take({ saved: 12 }, 400), '13 of 312 saved');
+  assert.equal(take({ saved: 13 }, 1000), '15 of 312 saved');
+  assert.equal(take({ saved: 14, state: 'waiting', wait: { kind: 'network' } }, 1100), '16 of 312 saved');
+});
+
+test('a long name stands on one line, cut in the middle, with the whole name to read', async () => {
+  const { a, send } = await running();
+  const name = 'Gearbox housing, second supplier variant, rev 17 LEFT';
+  send({ ...VIEW, document: { ...VIEW.document, name } });
+  const node = a.el('r-document');
+  assert.equal(node.title, name);
+  assert.deepEqual(node.children.map(part => part.className), ['cut-head', 'cut-tail']);
+  assert.equal(node.children.map(part => part.textContent).join(''), name);
+  assert.equal(node.children[1].textContent, ' 17 LEFT');
+  for (const rule of [/\.cut \{[^}]*white-space: pre/, /\.r-rows > p \{[^}]*height: 22px[^}]*white-space: nowrap/, /\.r-rows \.number \{[^}]*tabular-nums/]) assert.match(css, rule);
 });
 
 test('the document list shows whole rows only', async () => {
