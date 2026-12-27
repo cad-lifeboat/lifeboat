@@ -258,3 +258,135 @@ fn the_window_always_knows_what_is_done_right_now() {
     );
     std::fs::remove_dir_all(out).unwrap();
 }
+
+/// A progress file that arrives in small pieces, rather than fitting into one disk deadline.
+struct ProgressPieces {
+    left: usize,
+    delay: Duration,
+    /// Hold the final read until the test releases it, to model a disk that went silent.
+    silence: Option<std::sync::mpsc::Receiver<()>>,
+}
+impl std::io::Read for ProgressPieces {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            if let Some(release) = self.silence.take() {
+                let _ = release.recv();
+            }
+            return Ok(0);
+        }
+        std::thread::sleep(self.delay);
+        self.left -= 1;
+        bytes[0] = b'x';
+        Ok(1)
+    }
+}
+
+#[test]
+fn progress_that_keeps_arriving_outlives_one_disk_deadline() {
+    use std::time::Instant;
+    let dir = crate::test_support::tmp_dir("progress-pieces");
+    let helper = helper::Helper::of(&dir);
+    // Start the worker before measuring a short deadline.
+    assert_eq!(
+        helper.ask(Duration::from_secs(5), &|| false, || ()),
+        Some(())
+    );
+    let active = Arc::new(Mutex::new(None));
+    let reading = active.clone();
+    let began = Instant::now();
+    let limit = Duration::from_millis(500);
+    let found = helper.ask_active(limit, &|| false, &|| *active.lock().unwrap(), move || {
+        let mut reader = ProgressPieces {
+            left: 24,
+            delay: Duration::from_millis(50),
+            silence: None,
+        };
+        disk::read_progress(&mut reader, &|| {
+            *reading.lock().unwrap() = Some(Instant::now());
+        })
+        .unwrap()
+    });
+    assert_eq!(found, Some(vec![b'x'; 24]));
+    assert!(began.elapsed() > limit * 2);
+    assert!(!helper.stuck());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_progress_read_that_is_silent_or_stops_delivering_times_out() {
+    use std::time::Instant;
+    for pieces in [0, 3] {
+        let dir = crate::test_support::tmp_dir("progress-silent");
+        let helper = helper::Helper::of(&dir);
+        assert_eq!(
+            helper.ask(Duration::from_secs(5), &|| false, || ()),
+            Some(())
+        );
+        let active = Arc::new(Mutex::new(None));
+        let reading = active.clone();
+        let (release, silence) = std::sync::mpsc::channel();
+        let began = Instant::now();
+        let limit = Duration::from_millis(500);
+        let found = helper.ask_active(limit, &|| false, &|| *active.lock().unwrap(), move || {
+            let mut reader = ProgressPieces {
+                left: pieces,
+                delay: Duration::from_millis(50),
+                silence: Some(silence),
+            };
+            disk::read_progress(&mut reader, &|| {
+                *reading.lock().unwrap() = Some(Instant::now());
+            })
+            .unwrap()
+        });
+        assert_eq!(found, None);
+        assert!(began.elapsed() >= limit);
+        if let Some(last) = *active.lock().unwrap() {
+            assert!(last.elapsed() >= limit);
+        }
+        assert!(helper.stuck());
+        drop(release);
+        // Let the abandoned read finish before cleaning up, including on Windows.
+        assert_eq!(
+            helper.ask_again(Duration::from_secs(5), &|| false, || 7),
+            Some(7)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn arriving_progress_does_not_extend_the_deadline_after_stop() {
+    use std::time::Instant;
+    let dir = crate::test_support::tmp_dir("progress-stop");
+    let helper = helper::Helper::of(&dir);
+    assert_eq!(
+        helper.ask(Duration::from_secs(5), &|| false, || ()),
+        Some(())
+    );
+    let active = Arc::new(Mutex::new(None));
+    let reading = active.clone();
+    let began = Instant::now();
+    let found = helper.ask_active(
+        Duration::from_secs(1),
+        &|| began.elapsed() >= Duration::from_millis(200),
+        &|| *active.lock().unwrap(),
+        move || {
+            let mut reader = ProgressPieces {
+                left: 60,
+                delay: Duration::from_millis(50),
+                silence: None,
+            };
+            disk::read_progress(&mut reader, &|| {
+                *reading.lock().unwrap() = Some(Instant::now());
+            })
+            .unwrap()
+        },
+    );
+    assert_eq!(found, None);
+    assert!(began.elapsed() < Duration::from_secs(3));
+    assert_eq!(
+        helper.ask_again(Duration::from_secs(5), &|| false, || 7),
+        Some(7)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

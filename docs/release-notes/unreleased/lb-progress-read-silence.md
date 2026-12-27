@@ -1,0 +1,1 @@
+- **Slow disks can keep delivering**: Reading a large saved progress file can take more than 20 seconds while data keeps arriving. A disk that sends no data for 20 seconds still counts as unavailable.

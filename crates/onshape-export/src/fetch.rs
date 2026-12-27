@@ -263,6 +263,8 @@ pub struct Fetcher<'a> {
     /// The last item of each kind whose limit was taken for its own, until a file of that kind is
     /// made.
     own_limit: HashMap<String, String>,
+    /// Repeated daily refusals of one item. A later pass reports the reason without another request.
+    item_limits: HashMap<(String, String), String>,
     /// What is done now was put aside for such a limit, so it has been waited for once.
     pub(crate) waited_before: bool,
     /// Kinds of request whose wait was not sat out: their numbers are unknown after it.
@@ -336,6 +338,7 @@ impl<'a> Fetcher<'a> {
             aside_for_step: false,
             made: None,
             own_limit: HashMap::new(),
+            item_limits: HashMap::new(),
             waited_before: false,
             put_off: Default::default(),
             short_waits: Default::default(),
@@ -348,7 +351,8 @@ impl<'a> Fetcher<'a> {
     /// noted as a refusal of its kind.
     ///
     /// The text decides where it can. A size is the item's. A day or a number of requests is the
-    /// account's. Otherwise the others decide. It is the account's when Onshape also refuses to say
+    /// account's, unless the same item failed on different days with others made in between.
+    /// Otherwise the others decide. It is the account's when Onshape also refuses to say
     /// who is signed in, or when another item of the same kind failed like this and none was made
     /// since. After a wait it is the item's.
     pub(crate) fn only_this_limit(&mut self, error: &str, waited: bool) -> Result<bool, String> {
@@ -356,7 +360,9 @@ impl<'a> Fetcher<'a> {
         let (group, path) = self.made.clone().unwrap_or_default();
         let only_this = match text {
             LimitText::Item => true,
-            LimitText::Day => false,
+            LimitText::Day => self
+                .limits
+                .repeated_daily_item(&group, &path, self.clock.now()),
             LimitText::Shorter | LimitText::Unclear => {
                 let another = self.own_limit.get(&group).is_some_and(|last| *last != path);
                 self.session_works()? && (waited || !another)
@@ -367,6 +373,12 @@ impl<'a> Fetcher<'a> {
             self.limits
                 .refused_later(&group, self.clock.now(), for_a_day);
             self.tell_limits();
+        } else if text == LimitText::Day {
+            // The accepted job was no file, but this evidence gives no new wait for its kind.
+            self.limits.refused_later(&group, self.clock.now(), false);
+            self.tell_limits();
+            self.item_limits
+                .insert((group, path), item_limit(error, true));
         } else if text != LimitText::Item {
             self.own_limit.insert(group, path);
         }
@@ -1152,8 +1164,9 @@ impl<'a> Fetcher<'a> {
             worked += answered.min(MINUTE);
         }
         if job["requestState"] == "DONE" {
-            if let Some((group, _)) = &self.made {
+            if let Some((group, path)) = &self.made {
                 self.own_limit.remove(group);
+                self.limits.made_file(group, path);
             }
         }
         Ok(job)
@@ -1199,6 +1212,12 @@ impl<'a> Fetcher<'a> {
         let (mut sign_ins, mut signed_in) = (0, UNIX_EPOCH);
         let mut asked_again = false;
         let group = format!("{}{}", self.host, endpoint_group(path));
+        self.check()?;
+        if method == "POST" {
+            if let Some(reason) = self.item_limits.get(&(group.clone(), path.to_owned())) {
+                return Err(reason.clone());
+            }
+        }
         loop {
             self.check()?;
             self.may_ask(path)?;

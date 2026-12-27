@@ -89,6 +89,17 @@ impl Helper {
         stopped: &dyn Fn() -> bool,
         look: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
+        self.ask_active(limit, stopped, &|| None, look)
+    }
+
+    /// Like `ask`, but data from a long read renews its time to answer.
+    pub(crate) fn ask_active<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        stopped: &dyn Fn() -> bool,
+        active: &dyn Fn() -> Option<Instant>,
+        look: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
         if self.stuck() {
             return None;
         }
@@ -107,7 +118,7 @@ impl Helper {
                 late.fetch_sub(1, Ordering::SeqCst);
             }
         }));
-        if let Some(found) = in_time(&answers, limit, stopped) {
+        if let Some(found) = in_time_active(&answers, limit, stopped, active) {
             return Some(found);
         }
         // Counted before it is given up, so that the other side never takes away what is not there.
@@ -127,6 +138,17 @@ impl Helper {
         stopped: &dyn Fn() -> bool,
         look: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
+        self.ask_again_active(limit, stopped, &|| None, look)
+    }
+
+    /// The same for a read that reports arriving data.
+    pub(crate) fn ask_again_active<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        stopped: &dyn Fn() -> bool,
+        active: &dyn Fn() -> Option<Instant>,
+        look: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
         let until = Instant::now() + limit;
         while self.stuck() {
             if stopped() || Instant::now() >= until {
@@ -134,7 +156,7 @@ impl Helper {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.ask(limit, stopped, look)
+        self.ask_active(limit, stopped, active, look)
     }
 
     /// Work that has to be done at some time, such as the removal of a file of our own. It is done
@@ -185,10 +207,24 @@ fn in_time<T>(
     limit: Duration,
     stopped: &dyn Fn() -> bool,
 ) -> Option<T> {
+    in_time_active(answers, limit, stopped, &|| None)
+}
+
+fn in_time_active<T>(
+    answers: &mpsc::Receiver<T>,
+    limit: Duration,
+    stopped: &dyn Fn() -> bool,
+    active: &dyn Fn() -> Option<Instant>,
+) -> Option<T> {
     let mut until = Instant::now() + limit;
     let mut heard = stopped();
+    let mut stop_by: Option<Instant> = None;
     loop {
-        let left = until.saturating_duration_since(Instant::now());
+        if let Some(at) = active() {
+            until = until.max(at + limit);
+        }
+        let deadline = stop_by.map_or(until, |by| until.min(by));
+        let left = deadline.saturating_duration_since(Instant::now());
         match answers.recv_timeout(left.min(TICK)) {
             Ok(found) => return Some(found),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
@@ -197,7 +233,7 @@ fn in_time<T>(
         }
         if !heard && stopped() {
             heard = true;
-            until = until.min(Instant::now() + AFTER_STOP);
+            stop_by = Some(Instant::now() + AFTER_STOP);
         }
     }
 }

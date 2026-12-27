@@ -23,6 +23,8 @@ pub(super) struct Account<'a> {
     steps_first: usize,
     /// Onshape cannot make a STEP file of this document: it is too large.
     too_large: Option<usize>,
+    /// This item always reports a daily limit, even while the others work.
+    daily_item: Option<usize>,
     /// When each STEP file was asked for, and its path.
     asked_steps: Vec<(Duration, String)>,
     /// So many STEP files in 24 hours from the first one. Then Onshape says when it goes on.
@@ -50,6 +52,7 @@ impl<'a> Account<'a> {
             refusal: "Daily limit reached",
             steps_first: 0,
             too_large: None,
+            daily_item: None,
             asked_steps: Vec::new(),
             steps_a_day: None,
             steps: Vec::new(),
@@ -157,6 +160,12 @@ impl Transport for Account<'_> {
             ])
         } else if path.starts_with("/parts/") && path.ends_with("/none") {
             json!([])
+        } else if path.ends_with("/export/step")
+            && self.daily_item.is_some_and(|n| path.contains(&id(n)))
+        {
+            let attempts = self.asked_steps.iter().filter(|(_, p)| p == path).count();
+            assert!(attempts <= 2, "the same daily refusal was asked for again");
+            json!({"requestState": "FAILED", "failureReason": "Daily limit reached"})
         } else if path.ends_with("/export/step")
             && self.too_large.is_some_and(|n| path.contains(&id(n)))
         {
@@ -414,6 +423,70 @@ fn a_daily_limit_at_the_first_shape_is_waited_for_once() {
     let drawings = meanwhile.filter(|path| path.starts_with("/drawings/"));
     assert_eq!(drawings.count(), DOCUMENTS);
     assert_complete(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_repeated_daily_item_goes_behind_the_others_without_a_third_request() {
+    let dir = tmp_dir("shapes-repeated-daily-item");
+    let state = dir.join("out/state.json");
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock);
+    account.daily_item = Some(0);
+    let path = |n| {
+        format!(
+            "/partstudios/d/{}/w/{}/e/gear/export/step",
+            id(n),
+            id(1000 + n)
+        )
+    };
+    // An earlier run saw one refusal, waited its full day and margin, and then made another item.
+    {
+        let mut f = Fetcher::new(
+            &mut account,
+            &clock,
+            &|_| {},
+            Arc::default(),
+            Duration::ZERO,
+        );
+        f.wait_for_allowance = true;
+        f.limits = limits::Limits::load(Some(&state));
+        let job = f
+            .json("POST", &path(0), "", Some(bundle::step_request()))
+            .unwrap();
+        let job = f.translated(job).unwrap();
+        assert!(!f
+            .only_this_limit(&fetch::translation_failure(&job), false)
+            .unwrap());
+        clock.sleep(DAY);
+        let job = f
+            .json("POST", &path(1), "", Some(bundle::step_request()))
+            .unwrap();
+        assert_eq!(f.translated(job).unwrap()["requestState"], "DONE");
+    }
+    // The second refusal is now evidence about this item. The export's existing failed-shape
+    // queue puts it after the others; its history reports the reason without making the job again.
+    let run = run(&dir, &mut account, true);
+    assert_eq!(
+        (run.summary.saved, run.summary.failed),
+        (4 * DOCUMENTS - 1, 1)
+    );
+    assert!(!run.summary.stopped);
+    assert!(run.summary.halted.is_none(), "{:?}", run.summary.halted);
+    let bad: Vec<_> = account
+        .asked_steps
+        .iter()
+        .filter(|(_, p)| *p == path(0))
+        .collect();
+    assert_eq!(bad.len(), 2);
+    assert!(bad[1].0 >= bad[0].0 + DAY);
+    // No third job, including the final history's attempt. Every other shape was downloaded.
+    assert_eq!(account.count("/externaldata/step"), DOCUMENTS - 1);
+    let failed = std::fs::read_to_string(dir.join("out").join(FAILED_LIST)).unwrap();
+    assert!(failed.contains("Daily limit reached"), "{failed}");
+    let events = run.views.last().unwrap();
+    assert_eq!(events.failed, 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
