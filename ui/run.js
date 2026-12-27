@@ -796,7 +796,7 @@ $('r-stop').addEventListener('click', async () => {
   stopSlow = setTimeout(() => {
     $('r-stop-hint').textContent = 'Stopping takes longer than usual. The folder it saves into may not be answering. You can also close CAD Lifeboat: what’s saved stays, and an unfinished export goes on when you open it again.';
   }, 10000);
-  try { await invoke('onshape_stop'); } catch (e) {
+  try { await stopOnshape(); } catch (e) {
     clearTimeout(stopSlow);
     $('r-stop').disabled = false;
     $('r-stop-hint').textContent = 'That did not work. ' + (e?.message || String(e));
@@ -827,11 +827,12 @@ $('r-more').addEventListener('click', () => {
 
 // An export that was running when the app or the computer went down goes on by itself.
 // Right after a login, the drive with the folder may not be there yet: then again every minute.
-async function resumeUnfinished(tries = 60) {
-  if (onshapeRunning) return;
+let resumeGeneration = 0;
+async function resumeUnfinished(tries = 60, generation = resumeGeneration) {
+  if (onshapeRunning || generation !== resumeGeneration) return;
   const { paused, away, ...request } = await invoke('onshape_unfinished') || {};
-  if (!Array.isArray(request.links) || onshapeRunning) return;
-  const again = left => setTimeout(() => resumeUnfinished(left).catch(() => {}), 60000);
+  if (!Array.isArray(request.links) || onshapeRunning || generation !== resumeGeneration) return;
+  const again = left => setTimeout(() => resumeUnfinished(left, generation).catch(() => {}), 60000);
   // For as long as it takes. The page says so already: what the person does there stays.
   if (away && tries < 60) { again(tries); return; }
   $('o-links').value = request.links.join('\n');
@@ -851,15 +852,15 @@ async function resumeUnfinished(tries = 60) {
   showBasics(request);
   updateScope();
   $('o-folder').value = request.outputDir;
-  show('onshape');
+  if (tries === 60) show('onshape');
   showFolders();
   // No folder, or an empty one where the disk belongs: nothing may be saved into it.
   if (away) message($('o-message'), 'Connect your backup disk again. What your unfinished export saved is not in its folder now. The export goes on by itself when the disk is back.', true);
-  else await startOnshape(request);
+  else await startOnshape(request, false, true);
   if (paused && onshapeRunning) {
     setPaused(true);
     await invoke('onshape_pause', { paused: true });
   }
-  if (!onshapeRunning && !runView && tries > 1) again(tries - 1);
+  if (!onshapeRunning && !runView && tries > 1 && generation === resumeGeneration) again(tries - 1);
 }
 eventsReady.then(() => resumeUnfinished()).catch(() => {});

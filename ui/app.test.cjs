@@ -4231,3 +4231,108 @@ test('the document list shows whole rows only', async () => {
   a.run('fitList()');
   assert.equal(list.style.maxHeight, '');
 });
+
+test('Stop before event subscription finishes prevents a late start', async () => {
+  for (const button of ['o-stop', 'r-stop']) {
+    let subscribe;
+    let starts = 0;
+    const a = app(async cmd => { if (cmd === 'onshape_start') starts++; return {}; },
+      () => new Promise(resolve => { subscribe = resolve; }));
+    const started = a.run("startOnshape({links:['a'], outputDir:'/exports'})");
+    await a.el(button).click();
+    subscribe(() => {});
+    await started;
+    assert.equal(starts, 0, button);
+    assert.equal(a.run('onshapeRunning'), false);
+    assert.equal(a.el('o-stop').hidden, true);
+  }
+});
+
+test('a Stop refused during startup is held until that start answers', async () => {
+  for (const button of ['o-stop', 'r-stop']) {
+    let reply;
+    let stops = 0;
+    const a = app(cmd => {
+      if (cmd === 'onshape_start') return new Promise(resolve => { reply = resolve; });
+      if (cmd === 'onshape_stop') return ++stops > 1;
+      return {};
+    });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    const started = a.run("startOnshape({links:['a'], outputDir:'/exports'})");
+    await new Promise(setImmediate);
+    await a.el(button).click();
+    assert.equal(stops, 1);
+    reply();
+    await started;
+    assert.equal(stops, 2, button);
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    assert.equal(a.run('onshapeRunning'), false);
+  }
+});
+
+test('an accepted Stop is not sent again when startup answers', async () => {
+  let reply;
+  let stops = 0;
+  const a = app(cmd => {
+    if (cmd === 'onshape_start') return new Promise(resolve => { reply = resolve; });
+    if (cmd === 'onshape_stop') { stops++; return true; }
+    return {};
+  });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  const started = a.run("startOnshape({links:['a'], outputDir:'/exports'})");
+  await new Promise(setImmediate);
+  await a.el('r-stop').click();
+  reply();
+  await started;
+  assert.equal(stops, 1);
+});
+
+test('a delayed recovery lookup cannot restart an export after the person presses Stop', async () => {
+  let lookup;
+  let starts = 0;
+  const a = app(cmd => {
+    if (cmd === 'onshape_unfinished') return new Promise(resolve => { lookup = resolve; });
+    if (cmd === 'onshape_start') starts++;
+    return true;
+  });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  await a.el('r-stop').click();
+  lookup({ ...ALL, paused: false });
+  await new Promise(setImmediate);
+  assert.equal(starts, 0);
+});
+
+test('a recovery retry keeps the chosen screen and minute pacing', async () => {
+  let attempts = 0;
+  const a = app(cmd => {
+    if (cmd === 'onshape_unfinished') return { ...ALL, paused: false };
+    if (cmd === 'onshape_start') { attempts++; throw Error('The folder does not answer.'); }
+    return true;
+  });
+  await a.run('eventsReady');
+  await new Promise(setImmediate);
+  assert.equal(attempts, 1);
+  const retry = [...a.timers.values()].find(timer => timer.ms === 60000);
+  assert.ok(retry);
+  a.run("show('home')");
+  await retry.fn();
+  await new Promise(setImmediate);
+  assert.equal(attempts, 2);
+  assert.equal(a.el('home').hidden, false);
+  assert.equal(a.el('onshape').hidden, true);
+  assert.ok([...a.timers.values()].some(timer => timer.ms === 60000));
+});
+
+test('startup registers Stop before the folder is looked at, and remembers only after it', () => {
+  const source = fs.readFileSync(__dirname + '/../app/src/onshape.rs', 'utf8');
+  const start = source.slice(source.indexOf('pub fn start_export('), source.indexOf('pub fn onshape_pace('));
+  const look = start.indexOf('usable_folder(');
+  assert.ok(look > 0);
+  assert.ok(start.indexOf('*running = Some(Running') < look);
+  // A folder that is not there must not use up the date of a backup, or replace an unfinished export.
+  assert.ok(start.indexOf('unattended::remember(') > look);
+  assert.ok(start.indexOf('backup::began(') > look);
+});

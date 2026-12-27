@@ -23,6 +23,8 @@ pub struct OnshapeState {
     running: Mutex<Option<Running>>,
     history: Mutex<History>,
     quitting: AtomicBool,
+    /// A person's Stop is final even when Quit follows before the worker ends.
+    stopped: AtomicBool,
     browser: Arc<onshape_export::BrowserCleanup>,
 }
 
@@ -183,11 +185,24 @@ impl SignInReminder {
     }
 }
 
-fn remind_of_sign_in(app: &AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.unminimize();
-        let _ = window.show();
+/// An outage or a retry is still the same request for a sign-in.
+#[derive(Default)]
+struct SignInAction(std::cell::Cell<bool>);
+
+impl SignInAction {
+    fn show(&self, needed: bool, retrying: bool) -> bool {
+        if needed {
+            !self.0.replace(true)
+        } else {
+            if !retrying {
+                self.0.set(false);
+            }
+            false
+        }
     }
+}
+
+fn remind_of_sign_in(app: &AppHandle) {
     notify(
         app,
         "Your export is waiting for you",
@@ -287,6 +302,7 @@ impl Exporter for Library {
         let reminder = SignInReminder::new(REMIND, move || remind_of_sign_in(&app));
         let disk_told = std::cell::Cell::new(false);
         let begun = std::cell::Cell::new(false);
+        let sign_in = SignInAction::default();
         let forward = |event: onshape_export::Event| {
             // Before the first overview, also when a backup started by itself.
             let silent = matches!(&event, onshape_export::Event::Step { text } if text == onshape_export::NOT_ANSWERING);
@@ -294,7 +310,14 @@ impl Exporter for Library {
                 notify(&self.app, title, body);
             }
             if let onshape_export::Event::Overview(view) = &event {
-                reminder.set(self.quiet.is_none() && view.state == "sign_in");
+                let needed = view.state == "sign_in";
+                if sign_in.show(needed, view.state == "waiting") && self.quiet.is_none() {
+                    if let Some(window) = self.app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                    }
+                }
+                reminder.set(self.quiet.is_none() && needed);
                 let kind = view.wait.as_ref().map(|wait| wait.kind.as_str());
                 let message = kind.and_then(disk_message);
                 // Once each time, also when a disk that was away comes back full.
@@ -641,6 +664,9 @@ pub async fn onshape_forget_unfinished(app: AppHandle) {
     let Ok(dir) = app.path().app_data_dir() else {
         return;
     };
+    let Ok(_claim) = claim_export(&dir) else {
+        return;
+    };
     if let Some(out) = unattended::output_dir(&dir) {
         // Another window of the app can be running it. A folder that does not answer keeps nobody
         // from giving the export up.
@@ -747,25 +773,43 @@ pub async fn start_aside(
         .map_err(crate::failed)?
 }
 
-/// The one way an export of the window starts, also for a backup. `quiet`: it started by itself.
-/// `announce` tells the window what was started, when it did not ask for it itself. It can wait for
-/// the folder, so never call it on the window's own thread.
-pub fn start_export(
+/// Held through startup and export, before either app copy can claim a queued job.
+/// This is separate from the browser lock, which the exporter takes later itself.
+fn claim_export(dir: &std::path::Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(crate::failed)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.join("onshape-export.lock"))
+        .map_err(crate::failed)?;
+    file.try_lock()
+        .map_err(|_| onshape_export::PROFILE_IN_USE.to_string())?;
+    Ok(file)
+}
+
+fn job_slot(dir: &std::path::Path, profile: &std::path::Path) -> Option<std::fs::File> {
+    let claim = claim_export(dir).ok()?;
+    (!onshape_export::profile_in_use(profile)).then_some(claim)
+}
+
+/// Whether an export can save into this folder now. Stop ends the look.
+fn usable_folder(
     app: &AppHandle,
-    request: Request,
-    quiet: bool,
-    announce: bool,
+    folder: &std::path::Path,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let app = app.clone();
-    let folder = request.output_dir.clone();
-    onshape_export::look_into(&request.output_dir, &|| false, move || {
-        lifeboat_core::require_output_folder(&folder)
+    let stopped = || cancel.load(Ordering::SeqCst);
+    let out = folder.to_path_buf();
+    onshape_export::look_into(folder, &stopped, move || {
+        lifeboat_core::require_output_folder(&out)
     })
     .ok_or(crate::NO_ANSWER)??;
-    crate::check::refuse_export(&app, &request.output_dir)?;
+    crate::check::refuse_export(app, folder)?;
     // Another app window or the command can be exporting into this folder.
-    let progress = request.output_dir.join(STATE_FILE);
-    let in_use = onshape_export::look_into(&request.output_dir, &|| false, move || {
+    let progress = folder.join(STATE_FILE);
+    let in_use = onshape_export::look_into(folder, &stopped, move || {
         onshape_export::progress_in_use(&progress)
     });
     if in_use.ok_or(crate::NO_ANSWER)? {
@@ -774,6 +818,26 @@ pub fn start_export(
                 .into(),
         );
     }
+    Ok(())
+}
+
+fn export_unless_stopped<T>(cancel: &AtomicBool, export: impl FnOnce() -> T) -> Option<T> {
+    (!cancel.load(Ordering::SeqCst)).then(export)
+}
+
+/// The one way an export of the window starts, also for a backup. `quiet`: it started by itself.
+/// `announce` tells the window what was started, when it did not ask for it itself. It can wait for
+/// the folder, so never call it on the window's own thread. Stop works during that wait, too. A
+/// folder that cannot be used refuses the start and leaves an earlier unfinished export as it was.
+pub fn start_export(
+    app: &AppHandle,
+    request: Request,
+    quiet: bool,
+    announce: bool,
+) -> Result<(), String> {
+    let app = app.clone();
+    let dir = app.path().app_data_dir().map_err(crate::failed)?;
+    let claim;
     let pace = Arc::new(AtomicU64::new(pace_millis(request.slow)));
     let pause = Arc::new(AtomicBool::new(false));
     let signed_out = quiet.then(|| Arc::new(AtomicBool::new(false)));
@@ -785,10 +849,12 @@ pub fn start_export(
         if running.is_some() || state.quitting.load(Ordering::SeqCst) {
             return Err("An export is already running. Wait for it to finish, or stop it.".into());
         }
+        claim = claim_export(&dir)?;
         // Another copy of the app or the command. Before this export is noted as the unfinished one.
         if onshape_export::profile_in_use(&profile_dir(&app)?) {
             return Err(onshape_export::PROFILE_IN_USE.into());
         }
+        state.stopped.store(false, Ordering::SeqCst);
         *running = Some(Running {
             cancel: cancel.clone(),
             pace: Some(pace),
@@ -796,19 +862,26 @@ pub fn start_export(
             folder: Some(request.output_dir.clone()),
         });
     }
-    app.state::<OnshapeState>()
-        .history
-        .lock()
-        .unwrap()
-        .start(Some(request.clone()));
-    let unfinished = app.path().app_data_dir().ok();
-    if let Some(dir) = &unfinished {
-        unattended::remember(dir, &request);
-        if quiet {
-            unattended::change(dir, "quiet", true);
+    let usable = usable_folder(&app, &request.output_dir, &cancel);
+    let state = app.state::<OnshapeState>();
+    // Stop during that look ends the export like any other Stop, whatever the look found.
+    let remembered = {
+        let mut running = state.running.lock().unwrap();
+        let stopped = cancel.load(Ordering::SeqCst);
+        if let (Err(reason), false) = (usable, stopped) {
+            *running = None;
+            return Err(reason);
         }
-        backup::began(dir, &request);
-    }
+        state.history.lock().unwrap().start(Some(request.clone()));
+        if !stopped {
+            unattended::remember(&dir, &request);
+            if quiet {
+                unattended::change(&dir, "quiet", true);
+            }
+            backup::began(&dir, &request);
+        }
+        !stopped
+    };
     std::thread::spawn(move || {
         let emit = |event: Value| {
             publish(
@@ -832,7 +905,8 @@ pub fn start_export(
             *agent.busy.lock().unwrap() = Some((jobs::Busy::Window, None));
             let _ = agent.write();
         }
-        let result = exporter.export(&request, &emit, &cancel);
+        let result = export_unless_stopped(&cancel, || exporter.export(&request, &emit, &cancel))
+            .unwrap_or(Ok(()));
         let signed_out = signed_out.is_some_and(|flag| flag.load(Ordering::SeqCst));
         let stopped = cancel.load(Ordering::SeqCst) && !signed_out;
         let result = if signed_out {
@@ -858,10 +932,19 @@ pub fn start_export(
         let mut running = state.running.lock().unwrap();
         *running = None;
         // When the app quits, the export goes on the next time it is opened.
-        if let Some(dir) = unfinished.filter(|_| !state.quitting.load(Ordering::SeqCst)) {
+        let by_person = state.stopped.load(Ordering::SeqCst);
+        if by_person || remembered && !state.quitting.load(Ordering::SeqCst) {
+            // A backup that was stopped this early has had its turn, too.
+            if !remembered {
+                backup::began(&dir, &request);
+            }
             backup::ended(&dir, &request, outcome);
-            unattended::forget(&dir);
+            if remembered {
+                unattended::forget(&dir);
+            }
         }
+        // Before the window hears of the end, so that Resume finds the way free.
+        drop(claim);
         emit(ended_event(result, stopped));
         if let Some(agent) = app.try_state::<Arc<jobs::Agent>>() {
             *agent.busy.lock().unwrap() = None;
@@ -925,13 +1008,34 @@ pub async fn onshape_show_browser(app: AppHandle) -> Result<bool, String> {
 
 /// Stop the running export (the window's own, or a job's: the job then ends as canceled).
 #[tauri::command]
-pub fn onshape_stop(state: State<'_, OnshapeState>) -> bool {
-    match state.running.lock().unwrap().as_ref() {
-        Some(running) => {
-            running.cancel.store(true, Ordering::SeqCst);
-            true
+pub fn onshape_stop(app: AppHandle, state: State<'_, OnshapeState>) -> bool {
+    state.stop(app.path().app_data_dir().ok().as_deref())
+}
+
+impl OnshapeState {
+    fn stop(&self, dir: Option<&std::path::Path>) -> bool {
+        let running = self.running.lock().unwrap();
+        let Some(running) = running.as_ref() else {
+            return false;
+        };
+        self.stopped.store(true, Ordering::SeqCst);
+        running.cancel.store(true, Ordering::SeqCst);
+        // Do this now: Quit may end the app before the worker returns.
+        // While the folder is still looked at, the note can be about another export: that one stays.
+        if let Some(dir) = dir.filter(|_| running.pace.is_some()) {
+            if unattended::output_dir(dir) == running.folder {
+                unattended::forget(dir);
+            }
         }
-        None => false,
+        true
+    }
+}
+
+fn sign_in_delete_error(in_use: bool) -> &'static str {
+    if in_use {
+        "Another copy of CAD Lifeboat is using your saved sign-in. Close that copy first, then try again."
+    } else {
+        "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again."
     }
 }
 
@@ -948,9 +1052,20 @@ pub fn onshape_forget_sign_in(
     if !dir.exists() {
         return Ok(false);
     }
+    let data = app.path().app_data_dir().map_err(crate::failed)?;
+    let _claim = claim_export(&data).map_err(|error| {
+        if error == onshape_export::PROFILE_IN_USE {
+            sign_in_delete_error(true).to_string()
+        } else {
+            error
+        }
+    })?;
+    if onshape_export::profile_in_use(&dir) {
+        return Err(sign_in_delete_error(true).into());
+    }
     state.browser.close();
-    onshape_export::delete_profile(&dir).map_err(|_| {
-        "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again.".to_string()
+    onshape_export::delete_profile(&dir).map_err(|error| {
+        sign_in_delete_error(error.kind() == std::io::ErrorKind::WouldBlock).to_string()
     })?;
     Ok(true)
 }
@@ -978,6 +1093,16 @@ pub fn start_job_watcher(app: AppHandle) {
             .unwrap()
             .is_none();
         if idle && !jobs::pending(&home).is_empty() {
+            let claim = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .zip(profile_dir(&app).ok())
+                .and_then(|(dir, profile)| job_slot(&dir, &profile));
+            let Some(_claim) = claim else {
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            };
             let pause = Arc::new(AtomicBool::new(false));
             if let Ok(exporter) = exporter(&app, None, pause.clone(), None) {
                 let cancel_bridge = Arc::new(AtomicBool::new(false));
@@ -1131,6 +1256,101 @@ pub mod list;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_during_startup_is_final_even_if_quit_follows() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-stop-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let record = json!({"links": ["a"], "outputDir": dir.join("disk")});
+        let save = || std::fs::write(dir.join("running-export.json"), record.to_string()).unwrap();
+        let state = OnshapeState::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *state.running.lock().unwrap() = Some(Running {
+            cancel: cancel.clone(),
+            pace: Some(Arc::new(AtomicU64::new(2000))),
+            pause: Arc::new(AtomicBool::new(false)),
+            folder: Some(dir.join("disk")),
+        });
+        save();
+        // Quit alone keeps the export recoverable, even before any progress is saved.
+        assert!(begin_exit(&state.quitting));
+        cancel.store(true, Ordering::SeqCst);
+        assert!(unattended::unfinished(&dir).is_some());
+        // Stop is final even if the worker has not returned when Quit happens.
+        state.quitting.store(false, Ordering::SeqCst);
+        cancel.store(false, Ordering::SeqCst);
+        assert!(state.stop(Some(&dir)));
+        assert!(cancel.load(Ordering::SeqCst));
+        assert!(begin_exit(&state.quitting));
+        assert!(unattended::unfinished(&dir).is_none());
+        // The unfinished export of another folder is not what was stopped.
+        std::fs::write(
+            dir.join("running-export.json"),
+            json!({"links": ["b"], "outputDir": dir.join("other")}).to_string(),
+        )
+        .unwrap();
+        assert!(state.stop(Some(&dir)));
+        assert!(unattended::unfinished(&dir).is_some());
+        let requests = std::cell::Cell::new(0);
+        assert_eq!(export_unless_stopped(&cancel, || requests.set(1)), None);
+        assert_eq!(requests.get(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_idle_copy_leaves_jobs_queued_while_another_copy_exports() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-app-slot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let first = claim_export(&dir).unwrap();
+        let profile = dir.join("profile");
+        assert!(job_slot(&dir, &profile).is_none());
+        assert_eq!(
+            claim_export(&dir).unwrap_err(),
+            onshape_export::PROFILE_IN_USE
+        );
+        drop(first);
+        let next = job_slot(&dir, &profile).unwrap();
+        assert!(claim_export(&dir).is_err(), "the job keeps the same slot");
+        drop(next);
+        // A command holding the browser profile also keeps a job queued.
+        std::fs::create_dir_all(&profile).unwrap();
+        let browser = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(profile.join("lifeboat.lock"))
+            .unwrap();
+        browser.try_lock().unwrap();
+        assert!(job_slot(&dir, &profile).is_none());
+        drop(browser);
+        drop(job_slot(&dir, &profile).unwrap());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_profile_used_elsewhere_explains_which_app_to_close() {
+        let busy = sign_in_delete_error(true);
+        assert!(busy.contains("Another copy of CAD Lifeboat"));
+        assert!(busy.contains("Close that copy first"));
+        assert!(!busy.contains("Close the browser"));
+        assert!(sign_in_delete_error(false).contains("could not delete"));
+    }
+
+    #[test]
+    fn a_sign_in_brings_the_window_forward_once_across_retries() {
+        let action = SignInAction::default();
+        assert!(action.show(true, false));
+        for _ in 0..60 {
+            assert!(!action.show(true, false));
+            assert!(!action.show(false, true));
+            assert!(!action.show(true, false));
+        }
+        // Work resumed. A later sign-in is a new action.
+        assert!(!action.show(false, false));
+        assert!(action.show(true, false));
+    }
 
     #[test]
     fn a_missing_sign_in_is_asked_for_again_until_it_is_there() {
