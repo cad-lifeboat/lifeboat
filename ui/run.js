@@ -41,11 +41,11 @@ function range(eta) {
 }
 
 // "3:40 PM", with the day when it is not today.
-function waitUntil(iso) {
+function waitUntil(iso, weekday = 'long') {
   const at = new Date(iso);
   if (isNaN(at)) return iso;
   const time = at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return at.toDateString() === new Date().toDateString() ? time : at.toLocaleDateString([], { weekday: 'long' }) + ', ' + time;
+  return at.toDateString() === new Date().toDateString() ? time : at.toLocaleDateString([], { weekday }) + (weekday === 'long' ? ', ' : ' ') + time;
 }
 
 // What the check of the saved files found, for the end.
@@ -130,34 +130,29 @@ function renderLimits(limits, view, now = Date.now()) {
   const known = limits.filter(l => l.waiting || l.left != null);
   const nextTry = view.state === 'waiting' && view.wait.kind === 'onshape' && !isNaN(new Date(view.wait.until || NaN)) ? view.wait.until : null;
   const waitingFor = known.filter(l => l.waiting).length;
-  const used = known.filter(l => l.waiting || !l.left || !l.highest || l.left < l.highest);
   const share = l => l.waiting || !l.left ? 0 : l.highest ? l.left / l.highest : 1;
-  // Always in the same order, so that no row changes its place while the numbers fall.
+  // Always in the same order and one line each, so that no row changes its place while the numbers fall.
   const place = l => Object.keys(LIMITS).indexOf(LIMITS[l.kind] ? l.kind : 'other');
-  used.sort((a, b) => place(a) - place(b));
-  $('r-limits').hidden = !known.length;
-  $('r-limit-list').replaceChildren(...used.map(l => {
+  known.sort((a, b) => place(a) - place(b));
+  $('r-limits').hidden = view.state === 'finished' || view.state === 'stopped';
+  $('r-limits-none').hidden = !!known.length;
+  $('r-limit-list').replaceChildren(...known.map(l => {
     const empty = l.waiting || !l.left;
     const row = runNode('li', empty ? 'empty' : '');
-    row.append(runNode('span', '', limitOf(l.kind)[0]), runNode('span', 'much', empty ? 'used up' : l.left + (l.highest ? ' of ' + l.highest : '') + ' left'));
-    if (l.highest) {
-      const meter = runNode('span', 'meter'), fill = runNode('span');
-      meter.setAttribute('aria-hidden', 'true');
-      fill.style.width = Math.round(100 * share(l)) + '%';
-      meter.append(fill);
-      row.append(meter);
-    }
     // The next try at the top and the time here are the same one.
-    const next = l.waiting && nextTry && (!l.back_at || waitingFor === 1) ? 'Next try at ' + waitUntil(nextTry) : '';
-    const back = next ? next : l.back_at ? (empty ? 'Back' : 'More') + (l.back_at > now ? ' at about ' + waitUntil(l.back_at) : ' any minute now') : empty ? 'Back later; not known when yet' : '';
-    row.append(runNode('span', 'back', back));
+    const next = l.waiting && nextTry && (!l.back_at || waitingFor === 1) ? waitUntil(nextTry, 'short') : '';
+    const back = l.back_at > now ? waitUntil(l.back_at, 'short') : '';
+    const much = !empty ? l.left + (l.highest ? ' of ' + l.highest : '') + ' left' : 'used up, ' + (next ? 'next try ' + next : back ? 'back ' + back : l.back_at ? 'back any minute' : 'back later');
+    row.append(runNode('span', 'one', limitOf(l.kind)[0]), runNode('span', 'much', much));
+    row.title = limitOf(l.kind)[0] + ': ' + much + (empty && !next && !l.back_at ? '; not known when yet' : !empty && back ? '; more at about ' + back : '');
+    const meter = runNode('span', 'meter'), fill = runNode('span');
+    meter.setAttribute('aria-hidden', 'true');
+    fill.style.width = Math.round(100 * share(l)) + '%';
+    meter.append(fill);
+    row.append(meter);
     return row;
   }));
-  const rest = known.filter(l => !used.includes(l)).map(l => limitName(l.kind));
-  $('r-limits-rest').hidden = !rest.length;
-  setText('r-limits-rest', 'Nothing used yet: ' + listed(rest));
   const still = stillSaved(view, now);
-  $('r-limits-still').hidden = !still;
   setText('r-limits-still', still);
 }
 
@@ -362,15 +357,20 @@ function setTime(id, note, rows) { setText(id, rows[0]); setText(note, rows[1]);
 function setText(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
 
 // One line that never wraps. What does not fit is left out in the middle, because the end of a name often matters.
-const cutShown = new Map();
-function setCut(id, text) {
-  if (cutShown.get(id) === text) return;
-  cutShown.set(id, text);
-  const node = $(id), letters = Array.from(text);
+function cutInto(node, text) {
+  const letters = Array.from(text);
   // Names written from right to left are cut at their end by the browser.
   const tail = letters.length > 14 && !/[\u0590-\u08ff]/.test(text) ? Math.min(8, Math.floor(letters.length / 3)) : 0;
   node.replaceChildren(runNode('span', 'cut-head', letters.slice(0, letters.length - tail).join('')), runNode('span', 'cut-tail', letters.slice(letters.length - tail).join('')));
   node.title = text;
+  return node;
+}
+
+const cutShown = new Map();
+function setCut(id, text) {
+  if (cutShown.get(id) === text) return;
+  cutShown.set(id, text);
+  cutInto($(id), text);
 }
 
 function agoWords(ms) {
@@ -437,9 +437,13 @@ function renderHistory(entries) {
   list.replaceChildren(...newest.map(entry => {
     const [mark, text, more] = historyWords(entry);
     const row = runNode('li', entry.what === 'failed' ? 'failed' : mark === '✓' ? 'saved' : '');
-    const what = runNode('span', 'what', text);
-    if (more) what.append(runNode('span', '', more));
-    row.append(runNode('span', 'mark', mark), what, runNode('span', 'when', waitUntil(entry.at)));
+    // One line each, so that a new entry moves the others by one line and no more. The reason stands in the list of documents, too.
+    const what = cutInto(runNode('span', 'what cut'), text);
+    if (more) {
+      what.title += ': ' + more;
+      what.append(runNode('span', 'unseen', ': ' + more));
+    }
+    row.append(runNode('span', 'mark', mark), what, runNode('span', 'when', waitUntil(entry.at, 'short')));
     return row;
   }));
   if (moved) list.scrollTop = list.scrollHeight - below;
@@ -464,7 +468,8 @@ function updateRows(list, rows, items, build) {
     const [mark, state] = STATES[item.state] || STATES.later;
     const row = rows[i]?.row || runNode('li');
     row.className = item.state;
-    const what = runNode('span', 'what', item.name);
+    const what = runNode('span', 'what');
+    what.append(cutInto(runNode('span', 'cut'), item.name || ''));
     if (item.reason) what.append(runNode('span', '', item.reason));
     row.replaceChildren(runNode('span', 'mark', mark), what, build(item, state));
     rows[i] = { key, row, state: item.state };

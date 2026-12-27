@@ -223,7 +223,6 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-middle { grid-area: middle; }
 .r-right { grid-area: right; }
 .r-left { grid-area: left; }
-.r-left .when { white-space: nowrap; }
 .r-foot { grid-area: foot; }
 .r-middle, .r-right { display: flex; flex-direction: column; gap: 14px; min-width: 0; min-height: 0; }
 
@@ -245,7 +244,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 /* The blue of the other rings is nearly as bright as this band. The headline shows no ring here either. */
 .r-now.is-sign_in :focus-visible:not(h3) { outline: 3px solid var(--warn-bg); outline-offset: 3px; }
 .r-plan-dates { margin: 10px 0 0 !important; font-size: 14px; line-height: 20px; min-height: 80px; }
-.r-still { margin: 0 0 6px; font-size: 14px; font-weight: 550; }
+.r-still { margin: 4px 0 0; font-size: 14px; line-height: 20px; height: 40px; font-weight: 550; }
 .r-live { display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
 .r-live .label { display: block; font-size: 13px; font-weight: 550; }
 .r-right-now { text-wrap: balance; font-size: 18px; font-weight: 650; line-height: 1.35; }
@@ -281,7 +280,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 #r-now:is(.is-running, .is-waiting, .is-paused) .r-controls { min-height: 112px; }
 /* As high for a document with one tab as for one with fifty. */
 .r-where { height: 149px; }
-.r-tabs .what { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.r-list .when { white-space: nowrap; }
 .r-time > *, .r-own-time { display: block; height: 20px; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #r-time-note { font-size: 13px; }
 .r-empty { color: var(--muted); margin: 0; }
@@ -289,7 +288,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-list li { display: flex; gap: 8px; margin: 0; padding: 3px 0; max-height: none; overflow: visible; font-size: 15px; }
 .r-list li::before { content: none !important; }
 .r-list .what { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.r-list .what span { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
+.r-list .what > span:not(.cut, .cut-head, .cut-tail, .unseen) { display: block; color: var(--muted); font-size: 13px; font-weight: 400; }
 .r-list .mark { width: 1.2em; flex-shrink: 0; text-align: center; color: var(--muted); }
 .r-list .when { color: var(--muted); font-size: 13px; line-height: 23px; }
 .r-list .done .mark, .r-list .saved .mark { color: var(--ok); }
@@ -315,12 +314,14 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 :is(#r-list, #fv-failures) .now { background: var(--info-bg); }
 :is(#r-history, #fv-history) { max-height: 260px; overflow: auto; padding-right: 6px; }
 .r-limits ul { list-style: none; margin: 0; padding: 0; }
-.r-limits li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; padding: 3px 0; font-size: 14px; }
+/* As high from the start as with every limit in it. */
+.r-limits { display: flex; flex-direction: column; height: 236px; }
+.r-limits ul { flex: 1 1 0; min-height: 0; overflow: auto; }
+.r-limits li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; height: 31px; font-size: 14px; line-height: 21px; white-space: nowrap; }
 .r-limits .much { color: var(--muted); font-variant-numeric: tabular-nums; }
 .r-limits .empty .much { color: var(--warn); font-weight: 600; }
-.r-limits .meter { flex: 0 0 100%; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.r-limits .meter { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
 .r-limits .meter span { display: block; height: 100%; background: var(--navy); }
-.r-limits .back { flex: 0 0 100%; color: var(--muted); font-size: 13px; }
 .r-counts { display: grid; gap: 8px 12px; margin: 0; }
 #r-counts-title { margin-top: 9px !important; padding-top: 9px; border-top: 1px solid var(--line); }
 :is(#o-view, #f-view) .r-left h3 { margin-bottom: 4px; }
