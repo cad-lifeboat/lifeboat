@@ -111,13 +111,10 @@ fn has_units(map: &serde_json::Map<String, Value>) -> bool {
             .any(|word| UNITS.contains(&word))
 }
 
-/// Where a body details snapshot is asked for: before the feature `index`, or at the end.
+/// Where a body details snapshot is asked for: before the feature `index`, or after the last one.
+/// Never -1: for Onshape that is where the user left the end mark, which can be before the end.
 pub(crate) fn rollback_bar(index: usize, features: usize) -> String {
-    if index >= features {
-        "-1".to_owned()
-    } else {
-        index.to_string()
-    }
+    index.min(features).to_string()
 }
 
 pub(crate) fn bodydetails_query(bar: &str) -> String {

@@ -28,7 +28,9 @@ records. Local entries and central directory entries have the same order:
 The JSON payloads other than the manifest and bodydetails index are saved API
 responses, not normalized records. Bodydetails snapshots are selected around
 features needing topology and certain body-creating operations. An index equal
-to the feature count means the final rollback position. The index can be empty.
+to the feature count means after the last feature, wherever the user left the end
+mark. Up to version 0.2.0 that snapshot shows the design at the end mark instead.
+The index can be empty.
 The final topology response is linked by `elements[].files.featurescript`.
 
 A nonempty feature list containing only suppressed features, sketches, and
