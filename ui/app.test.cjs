@@ -2260,7 +2260,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.equal(text('r-shapes-time') + ' ' + text('r-shapes-note'), 'I’ll know after the first 10 shapes');
   assert.equal(text('r-history-time') + ' ' + text('r-history-note'), 'I’ll know after Onshape’s first break');
   assert.ok(shown('r-shapes-row') && !shown('r-time'));
-  assert.equal(a.el('r-list').children[0].children.map(part => part.textContent).join('|'), '◐|Lamp|shape saved');
+  assert.equal(a.el('r-list').children[0].children.map(said).join('|'), '◐|Lamp|shape saved');
   assert.equal(a.el('r-tabs').children[0].children[0].textContent, '◐');
   assert.ok(planOf(a).includes('●|Save the shapes, drawings, and files|now'));
   assert.ok(planOf(a).includes('○|Save the histories|later'));
@@ -2295,9 +2295,10 @@ test('shapes and histories have their own counts, times, and places in the plan'
   send({ ...VIEW, shapes, limits: [LIMIT] });
   assert.equal(text('r-limits-still'), 'Still saved meanwhile: shapes, drawings, and files.');
   send({ ...VIEW, shapes });
-  assert.ok(!shown('r-limits-still'));
+  // Its room stays.
+  assert.ok(shown('r-limits-still') && text('r-limits-still') === '');
   send({ ...VIEW, shapes, state: 'waiting', wait: { kind: 'onshape' }, eta: days, limits: [step] });
-  assert.ok(!shown('r-limits-still'));
+  assert.equal(text('r-limits-still'), '');
   assert.equal(text('r-why').match(/about 81 shapes and/g).length, 1);
   send({ ...VIEW, shapes: { ...shapes, eta: days }, state: 'waiting', wait: { kind: 'onshape' }, eta: { ...days, rough: true }, limits: [{ ...step, per_day: undefined, a_day: undefined }] });
   assert.match(text('r-why'), /about 90 shapes and about 100 histories a day, .*\. The shapes take longest, so this will take about 13 days/);
@@ -2317,7 +2318,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
   assert.doesNotMatch(text('r-why'), /safe/);
   assert.equal(text('r-shapes-time') + ' ' + text('r-shapes-note'), 'The rest is tried again with the history');
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, history: [{ at: 1, what: 'shape', name: 'Gear' }] });
-  assert.match(a.el('r-history').children[0].children[1].textContent, /Saved the shape of Gear/);
+  assert.match(said(a.el('r-history').children[0].children[1]), /Saved the shape of Gear/);
   send({ ...VIEW, shapes: { ...shapes, saved: 312, done: true }, state: 'finished', step: 'done', saved: 312, skipped: 0 });
   assert.ok(!shown('r-shapes-row') && !shown('r-time'));
   assert.equal(text('r-headline'), 'All 312 documents saved');
@@ -2397,6 +2398,8 @@ test('the check of the saved files stands in the plan, and the end shows its res
 });
 
 const LIMIT = { kind: 'features', left: 0, highest: 100, waiting: true };
+// A name on one line stands in two parts, with the whole of it as the tooltip.
+const said = node => node.children?.[0]?.className === 'cut' ? node.children[0].title : node.title || node.textContent;
 const limitsOf = a => a.el('r-limit-list').children.map(row => row.children.map(part => part.textContent).filter(Boolean).join('|'));
 
 test('a wait says which limit it is, and only what was measured about it', async () => {
@@ -2419,21 +2422,24 @@ test('the limits show what is left, and a time only when it is known', async () 
   assert.ok(shown('r-limits'));
   // Always in the same order, whatever is left of them.
   const rows = limitsOf(a);
-  assert.equal(rows[1], 'STEP files|used up|Back later; not known when yet');
-  assert.match(rows[0], /^Features\|25 of 100 left\|More at about .*\d:\d\d/);
-  assert.equal(rows.length, 2);
-  assert.equal(text('r-limits-rest'), 'Nothing used yet: sketches');
+  assert.deepEqual(rows, ['Features|25 of 100 left', 'Sketches|500 of 500 left', 'STEP files|used up, back later']);
+  assert.match(a.el('r-limit-list').children[0].title, /^Features: 25 of 100 left; more at about .*\d:\d\d/);
+  assert.equal(a.el('r-limit-list').children[2].title, 'STEP files: used up, back later; not known when yet');
   a.context.back = back;
   a.run("renderLimits([{ kind: 'features', left: 0, highest: 100, back_at: back }], { state: 'running' }, back - 1000)");
-  assert.match(limitsOf(a)[0], /\|Back at about .*9:30/);
+  assert.match(limitsOf(a)[0], /\|used up, back .*9:30/);
+  // The panel is there from the start to the end of the export, and says why it is empty.
   send(VIEW);
+  assert.ok(shown('r-limits') && shown('r-limits-none') && !limitsOf(a).length);
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
   assert.ok(!shown('r-limits'));
+  assert.match(css, /\.r-limits \{[^}]*height: 236px/);
 });
 
 test('the tabs of the current document stand with their kind and state, and the page works without them', async () => {
   const tabs = [{ name: 'Plate', state: 'saved', kind: 'part_studio' }, { name: 'Jaw', state: 'now', kind: 'assembly' }, { name: 'Sheet', state: 'later', kind: 'drawing' }];
   const { a, send, shown, text } = await running(undefined, { tabs });
-  assert.deepEqual(a.el('r-tabs').children.map(row => row.children[0].textContent + row.children[1].textContent + ' ' + row.children[2].textContent), ['✓Plate Part Studio', '●Jaw assembly', '○Sheet drawing']);
+  assert.deepEqual(a.el('r-tabs').children.map(row => row.children[0].textContent + said(row.children[1]) + ' ' + row.children[2].textContent), ['✓Plate Part Studio', '●Jaw assembly', '○Sheet drawing']);
   assert.equal(a.el('r-tabs').children[1].children[2].children[0].textContent, ', now');
   assert.equal(text('r-part'), 'Tab 3 of 5');
   send(VIEW);
@@ -2513,7 +2519,7 @@ test('a disk that is away or full is a wait of its own, with what to do', async 
     assert.ok(planOf(a).some(row => row.includes('Wait for Onshape')) && !planOf(a).some(row => row.startsWith('●|Wait for Onshape')));
     send({ ...VIEW, history: [{ at: T, what: 'waited', detail: kind, seconds: 120 }] });
     assert.equal(text('r-headline'), 'Saving your documents');
-    assert.equal(a.el('r-history').children[0].children[1].textContent, waited);
+    assert.equal(said(a.el('r-history').children[0].children[1]), waited);
   }
 });
 
@@ -2599,8 +2605,8 @@ test('the last saved tab and what happened stand on the page, newest first', asy
   assert.ok(shown('r-happened'));
   const rows = a.el('r-history').children;
   assert.equal(rows.length, 20);
-  assert.deepEqual(rows.slice(0, 8).map(row => row.children[1].textContent), ['Saved P05f', 'Could not save P04', 'Waited for Onshape, 12 minutes', 'Tried again', 'You signed in to Onshape', 'Onshape asked for your sign-in', 'Opened the browser window again', 'Paused by a test on this computer']);
-  assert.equal(rows[1].children[1].children[0].textContent, 'It has an error in Onshape.');
+  assert.deepEqual(rows.slice(0, 8).map(row => said(row.children[1])), ['Saved P05f', 'Could not save P04: It has an error in Onshape.', 'Waited for Onshape, 12 minutes', 'Tried again', 'You signed in to Onshape', 'Onshape asked for your sign-in', 'Opened the browser window again', 'Paused by a test on this computer']);
+  assert.equal(rows[1].children[1].children[2].textContent, ': It has an error in Onshape.');
   assert.match(rows[0].children[2].textContent, /\d:\d\d/);
 });
 
@@ -2696,8 +2702,8 @@ test('the end lists what is missing and why, and Try again starts the same expor
   assert.equal(text('r-all-title'), 'Not saved completely');
   const seen = () => a.el('r-list').children.filter(row => !row.hidden);
   assert.equal(seen().length, 1);
-  assert.equal(seen()[0].children[1].textContent, 'Clip');
-  assert.equal(seen()[0].children[1].children[0].textContent, 'It has an error in Onshape.');
+  assert.equal(said(seen()[0].children[1]), 'Clip');
+  assert.equal(seen()[0].children[1].children[1].textContent, 'It has an error in Onshape.');
   a.el('r-show-all').click();
   assert.equal(seen().length, 3);
   assert.equal(a.el('r-show-all').attrs['aria-pressed'], 'true');
@@ -4146,15 +4152,15 @@ test('the next try and the limit it waits for name the same time', async () => {
   const until = new Date(Date.now() + 4 * 3600000).toISOString();
   const { a, send } = await running(undefined, { state: 'waiting', wait: { kind: 'onshape', until }, limits: [LIMIT] });
   const time = a.run('waitUntil(' + JSON.stringify(until) + ')');
-  const back = () => a.el('r-limit-list').children.map(row => row.children[row.children.length - 1].textContent);
+  const back = () => a.el('r-limit-list').children.map(row => row.children[1].textContent);
   assert.equal(a.el('r-more-name').textContent, 'Next try at ' + time);
-  assert.deepEqual(back(), ['Next try at ' + time]);
+  assert.deepEqual(back(), ['used up, next try ' + a.run('waitUntil(' + JSON.stringify(until) + ", 'short')")]);
   // Another time was expected for the same limit: still one time on the page.
   send({ ...VIEW, state: 'waiting', wait: { kind: 'onshape', until }, limits: [{ ...LIMIT, back_at: Date.now() + 3600000 }] });
-  assert.deepEqual(back(), ['Next try at ' + time]);
+  assert.deepEqual(back(), ['used up, next try ' + a.run('waitUntil(' + JSON.stringify(until) + ", 'short')")]);
   // No connection says nothing about the limit.
   send({ ...VIEW, state: 'waiting', wait: { kind: 'network', until }, limits: [LIMIT] });
-  assert.deepEqual(back(), ['Back later; not known when yet']);
+  assert.deepEqual(back(), ['used up, back later']);
 });
 
 test('what is saved right now is named before the first detail about it arrives', async () => {
