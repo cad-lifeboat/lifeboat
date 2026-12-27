@@ -3383,6 +3383,34 @@ test('a refused check shows why, and a started export is remembered for its fold
   assert.deepEqual(JSON.parse(storage.get('onshape-requests')), [REQUEST]);
 });
 
+test('unreadable lists report the checked count without calling the whole backup right', async () => {
+  for (const over of [{ list: 'unreadable' }, { lists_unreadable: 1 }]) {
+    const { a } = await checked(found(over));
+    assert.match(a.el('c-text').textContent, /list of saved files could not be read/);
+    assert.match(a.el('c-text').textContent, /Not everything could be checked/);
+    assert.match(a.el('c-text').textContent, /Checked 3 files/);
+    assert.doesNotMatch(a.el('c-text').textContent, /All|The file is right/);
+    assert.equal(a.el('c-text').classList.contains('ok'), false);
+  }
+  const { a } = await checked(found({ list: 'unreadable', checked: 0, total: 0 }));
+  assert.match(a.el('c-text').textContent, /Checked 0 files/);
+  assert.doesNotMatch(a.el('c-text').textContent, /list.*empty/);
+});
+
+test('a stopped or partly read folder gets no all-files claim', async () => {
+  for (const over of [{ stopped: true, checked: 1 }, { checked: 2 }, { folders_not_opened: 1 }, { not_checked: 1 }]) {
+    const { a } = await checked(found(over));
+    assert.doesNotMatch(a.el('c-text').textContent, /All|The file is right/);
+  }
+});
+
+test('a disk that does not answer shows why and leaves the next check available', async () => {
+  const { a } = await checked(new Error('The backup disk does not answer. Check the disk, or the connection to the network folder, then check again. Nothing was changed.'));
+  assert.match(a.el('c-text').textContent, /disk does not answer/);
+  assert.equal(a.el('c-choose').disabled, false);
+  assert.equal(a.el('c-stop').hidden, true);
+});
+
 // ---- the page of a running Fusion export (fusion-run.js) ----
 const FT = Date.parse('2026-11-23T09:30:00Z');
 function fusionPage() {

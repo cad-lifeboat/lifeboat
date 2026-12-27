@@ -35,7 +35,7 @@ impl ShapeFormats {
 
 /// One Part Studio or assembly in one format, at one revision.
 #[derive(Clone, Serialize, Deserialize)]
-struct Row {
+pub(super) struct Row {
     host: String,
     document: String,
     element: String,
@@ -127,9 +127,7 @@ const REFUSALS: usize = 5;
 
 /// Whether a saved file is there with its size and still begins as it should.
 fn right(file: &SavedFile) -> bool {
-    file.there()
-        && (file.path.extension().is_none_or(|e| e != "x_t")
-            || std::fs::File::open(&file.path).is_ok_and(|mut file| valid_text(&mut file)))
+    file.right()
 }
 
 /// Whether a file begins like a Parasolid file in text form (`.x_t`).

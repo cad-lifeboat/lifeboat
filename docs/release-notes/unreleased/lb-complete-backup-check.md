@@ -1,0 +1,1 @@
+- **The check at the end reads everything**: After an export, every design file of that export is read to its last byte, and a damaged one is saved again. **Check a backup** says so when one of its lists cannot be read, and Stop works there also when the disk no longer answers.

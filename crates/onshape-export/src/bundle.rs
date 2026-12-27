@@ -1133,6 +1133,7 @@ pub(crate) fn members_match(path: &Path, cancel: &AtomicBool) -> Option<bool> {
             if file.read_exact(&mut buffer[..want]).is_err() {
                 return Some(false);
             }
+            helper::heard();
             crc = crc32_update(crc, &buffer[..want]);
             left -= want as u64;
         }
