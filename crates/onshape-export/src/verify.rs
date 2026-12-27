@@ -191,7 +191,9 @@ pub(crate) fn check_tab(
                     // The bundle holds a copy.
                     tab.not_right += 1;
                     match resume::restore_step(record)? {
-                        Some(path) if problem(&path, None, false).is_none() => {
+                        resume::RestoredStep::Written(path)
+                            if problem(&path, None, false).is_none() =>
+                        {
                             tab.restored.push(path);
                         }
                         _ => {
@@ -746,6 +748,35 @@ mod tests {
         v
     }
     const STEP: &[u8] = b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n";
+
+    #[test]
+    fn a_missing_step_in_a_damaged_bundle_needs_an_export() {
+        let dir = tmp_dir("verify-damaged-step");
+        let path = dir.join("saved.onshape-bundle");
+        let step = path.with_extension("step");
+        let mut bytes = bundle::zip(&[("partstudios/e/export.step".into(), STEP.to_vec())]);
+        let start = bytes
+            .windows(13)
+            .position(|w| w == b"ISO-10303-21;")
+            .unwrap();
+        bytes[start] = b'X';
+        std::fs::write(&path, &bytes).unwrap();
+        let file = state(
+            &dir,
+            vec![row(&path, Some(&step), Some(bytes.len() as u64))],
+        );
+        let mut saved = resume::load(Some(&file)).unwrap();
+        assert_eq!(saved.len(), 1);
+        let checked = check_tab(&mut saved, ["cad.onshape.com", "d", "e", "m"], true).unwrap();
+        assert_eq!(checked.files, 2);
+        assert_eq!(checked.not_right, 1);
+        assert!(checked.missing && !checked.right);
+        assert_eq!(checked.take_out, [path.clone()]);
+        assert!(checked.restored.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!step.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_clean_folder_passes() {

@@ -576,8 +576,15 @@ fn store_now<T: Serialize + ?Sized>(path: &Path, s: &T) -> Result<(), String> {
     write_now(path, &data).map_err(bundle::save_error)
 }
 
-/// Local repair only: no transport or request is needed.
-pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, String> {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RestoredStep {
+    Unchanged,
+    Written(PathBuf),
+    Damaged,
+}
+
+/// Local repair only: no transport or request is needed. Damage needs a new export; disk errors do not.
+pub(crate) fn restore_step(record: &mut Record) -> Result<RestoredStep, String> {
     // An assembly's STEP, a drawing's PDF, and an uploaded file stand alone: there is no bundle to
     // restore from.
     if record.uploaded
@@ -586,26 +593,36 @@ pub(crate) fn restore_step(record: &mut Record) -> Result<Option<PathBuf>, Strin
             Some("step" | "pdf")
         )
     {
-        return Ok(None);
+        return Ok(RestoredStep::Unchanged);
     }
     let path = record
         .step_path
         .clone()
         .unwrap_or_else(|| record.path.with_extension("step"));
     // Trusted when present: comparing it with the bundle would read every file on each resume.
-    if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0) {
-        record.step_path = Some(path);
-        return Ok(None);
+    match std::fs::metadata(&path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => {
+            record.step_path = Some(path);
+            return Ok(RestoredStep::Unchanged);
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(bundle::save_error(error)),
     }
-    if let Some(step) = bundle::read_member(
+    let step = match bundle::read_member_checked(
         &record.path,
         &format!("partstudios/{}/export.step", record.element),
-    )? {
+    ) {
+        Ok(step) => step,
+        Err(bundle::MemberError::Damaged) => return Ok(RestoredStep::Damaged),
+        Err(bundle::MemberError::Io(error)) => return Err(bundle::save_error(error)),
+    };
+    if let Some(step) = step {
         atomic_write(&path, &step).map_err(bundle::save_error)?;
         record.step_path = Some(path.clone());
-        Ok(Some(path))
+        Ok(RestoredStep::Written(path))
     } else {
-        Ok(None)
+        Ok(RestoredStep::Unchanged)
     }
 }
 
@@ -944,7 +961,10 @@ mod unit_tests {
         let dir = tmp_dir("restore");
         // A record that is itself a STEP file has nothing to restore.
         let mut step_record = record(&dir.join("a.step")).record;
-        assert_eq!(restore_step(&mut step_record).unwrap(), None);
+        assert_eq!(
+            restore_step(&mut step_record).unwrap(),
+            RestoredStep::Unchanged
+        );
         assert!(step_record.step_path.is_none());
 
         // A bundle with the STEP member, and no sidecar yet: written next to the bundle.
@@ -956,40 +976,98 @@ mod unit_tests {
         let mut r = record(&bundle).record;
         let restored = restore_step(&mut r).unwrap();
         let sidecar = dir.join("one.step");
-        assert_eq!(restored.as_deref(), Some(sidecar.as_path()));
+        assert_eq!(restored, RestoredStep::Written(sidecar.clone()));
         assert_eq!(r.step_path.as_deref(), Some(sidecar.as_path()));
         assert_eq!(std::fs::read(&sidecar).unwrap(), b"STEPDATA");
 
         // Now the sidecar exists and is trusted: no second restore.
-        assert_eq!(restore_step(&mut r).unwrap(), None);
+        assert_eq!(restore_step(&mut r).unwrap(), RestoredStep::Unchanged);
 
         // An empty sidecar is replaced from the bundle.
         std::fs::write(&sidecar, b"").unwrap();
         r.step_path = None;
-        assert_eq!(restore_step(&mut r).unwrap(), Some(sidecar.clone()));
+        assert_eq!(
+            restore_step(&mut r).unwrap(),
+            RestoredStep::Written(sidecar.clone())
+        );
         assert_eq!(std::fs::read(&sidecar).unwrap(), b"STEPDATA");
 
         // A recorded step_path elsewhere is used instead of the default name.
         let custom = dir.join("custom.step");
         r.step_path = Some(custom.clone());
-        assert_eq!(restore_step(&mut r).unwrap(), Some(custom.clone()));
+        assert_eq!(
+            restore_step(&mut r).unwrap(),
+            RestoredStep::Written(custom.clone())
+        );
         assert!(custom.is_file());
 
         // A bundle without the member restores nothing.
         let plain = bundle_file(&dir, "two.onshape-bundle", &[("manifest.json", b"{}")]);
         let mut r = record(&plain).record;
-        assert_eq!(restore_step(&mut r).unwrap(), None);
+        assert_eq!(restore_step(&mut r).unwrap(), RestoredStep::Unchanged);
         assert!(r.step_path.is_none());
         assert!(!dir.join("two.step").exists());
 
-        // An unreadable bundle is an error.
+        // Malformed bytes need a new export, rather than stopping every later run.
         let junk = dir.join("junk.onshape-bundle");
         std::fs::write(&junk, b"junk").unwrap();
         let mut r = record(&junk).record;
+        assert_eq!(restore_step(&mut r).unwrap(), RestoredStep::Damaged);
+    }
+
+    #[test]
+    fn a_size_timeout_keeps_the_completed_file_when_the_disk_answers_again() {
+        let dir = tmp_dir("size-timeout");
+        let mut opts = Options::new(dir.join("profile"), dir.clone());
+        opts.wait_for_allowance = true;
+        opts.state_file = Some(dir.join("state.json"));
+        let path = dir.join("saved.step");
+        std::fs::write(&path, b"completed backup").unwrap();
+        let mut state = State::default();
+        state.push(record(&path));
+        store(opts.state_file.as_deref(), &state).unwrap();
+        let cancel = Arc::default();
+        let watching = disk::watch(&opts, None, &|_| {}, &cancel).unwrap();
+        disk::started();
+        let folder = disk::slow::Folder::begin(Duration::from_millis(50));
+        folder.hang();
+        assert!(disk::size_of(&path, "Could not check the saved file.").is_err());
+        assert!(disk::silent());
+        disk::slow::end();
+        let free = |_: &Path| Ok(1 << 40);
+        // After the late answer has finished, looking again normally flushes queued removals.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while disk::silent() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(disk::look(&free), Ok(()));
+        assert_eq!(std::fs::read(&path).unwrap(), b"completed backup");
+        assert!(saved(
+            &load(opts.state_file.as_deref()).unwrap(),
+            "d",
+            "e",
+            "m"
+        ));
         assert_eq!(
-            restore_step(&mut r).unwrap_err(),
-            "The saved bundle cannot be read."
+            disk::size_of(&path, "Could not check the saved file.").unwrap(),
+            16
         );
+        drop(watching);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unreadable_bundle_is_not_damage() {
+        let dir = tmp_dir("restore-unreadable");
+        let path = dir.join("unreadable.onshape-bundle");
+        std::fs::create_dir(&path).unwrap();
+        let mut r = record(&path).record;
+        assert!(restore_step(&mut r).is_err());
+        assert!(r.step_path.is_none());
+        assert!(!path.with_extension("step").exists());
+        assert!(path.is_dir());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1168,6 +1246,82 @@ mod rename_tests {
         assert_eq!(recovered[0].path, new);
         assert!(!old.exists());
         assert_eq!(std::fs::read(&recovered[0].path).unwrap(), payload);
+    }
+
+    #[test]
+    fn every_rename_crash_boundary_finishes_without_losing_a_file() {
+        // Check before the plan, after every file operation, and after the state write.
+        for boundary in 0..8 {
+            let dir = crate::test_support::tmp_dir("rename-boundary");
+            let progress = dir.join("state");
+            let old = dir.join("old.onshape-bundle");
+            let new = dir.join("new.onshape-bundle");
+            let old_step = old.with_extension("step");
+            let new_step = new.with_extension("step");
+            let bytes = bundle::zip(&[("manifest.json".into(), b"{}".to_vec())]);
+            std::fs::write(&old, &bytes).unwrap();
+            std::fs::write(&old_step, b"STEPDATA").unwrap();
+            let mut state = State::default();
+            state.push(HostedRecord {
+                host: "cad.onshape.com".into(),
+                record: Record {
+                    document: "d".into(),
+                    element: "e".into(),
+                    microversion: "m".into(),
+                    path: old.clone(),
+                    step_path: Some(old_step.clone()),
+                    uploaded: false,
+                    workspace: None,
+                },
+            });
+            store(Some(&progress), &state).unwrap();
+            let mut next = serde_json::to_value(&state).unwrap();
+            next[0]["path"] = json!(new);
+            next[0]["step_path"] = json!(new_step);
+            let plan = Rename {
+                moves: vec![
+                    (old.clone(), new.clone()),
+                    (old_step.clone(), new_step.clone()),
+                ],
+                state: next,
+            };
+            if boundary >= 1 {
+                store_now(&journal(&progress), &plan).unwrap();
+            }
+            if boundary >= 2 {
+                std::fs::hard_link(&old, &new).unwrap();
+            }
+            if boundary >= 3 {
+                std::fs::remove_file(&old).unwrap();
+            }
+            if boundary >= 4 {
+                std::fs::hard_link(&old_step, &new_step).unwrap();
+            }
+            if boundary >= 5 {
+                std::fs::remove_file(&old_step).unwrap();
+            }
+            if boundary >= 6 {
+                store_now(&progress, &plan.state).unwrap();
+            }
+            if boundary >= 7 {
+                std::fs::remove_file(journal(&progress)).unwrap();
+            }
+            let recovered = load(Some(&progress)).unwrap();
+            assert_eq!(recovered.len(), 1, "boundary {boundary}");
+            let (bundle, step) = if boundary == 0 {
+                (&old, &old_step)
+            } else {
+                (&new, &new_step)
+            };
+            assert_eq!(&recovered[0].path, bundle);
+            assert_eq!(recovered[0].step_path.as_ref(), Some(step));
+            assert_eq!(std::fs::read(bundle).unwrap(), bytes);
+            assert_eq!(std::fs::read(step).unwrap(), b"STEPDATA");
+            assert!(!journal(&progress).exists());
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+            assert_eq!(load(Some(&progress)).unwrap().len(), 1);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

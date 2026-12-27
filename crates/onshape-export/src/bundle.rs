@@ -1145,48 +1145,71 @@ pub(crate) fn members_match(path: &Path, cancel: &AtomicBool) -> Option<bool> {
 
 /// Read one stored member, seeking past other payloads.
 pub(crate) fn read_member(path: &Path, name: &str) -> Result<Option<Vec<u8>>, String> {
-    use std::io::{Read, Seek, SeekFrom};
-    let invalid = || "The saved bundle cannot be read.".to_owned();
+    read_member_checked(path, name).map_err(|_| "The saved bundle cannot be read.".to_owned())
+}
+
+#[derive(Debug)]
+pub(crate) enum MemberError {
+    Damaged,
+    Io(std::io::Error),
+}
+impl From<std::io::Error> for MemberError {
+    fn from(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            Self::Damaged
+        } else {
+            Self::Io(error)
+        }
+    }
+}
+
+/// Keep disk errors distinct from malformed bytes so repair never downloads over an unreadable disk.
+pub(crate) fn read_member_checked(path: &Path, name: &str) -> Result<Option<Vec<u8>>, MemberError> {
     #[cfg(test)]
     BUNDLE_OPENS.with(|count| count.set(count.get() + 1));
-    let mut file = std::fs::File::open(path).map_err(|_| invalid())?;
-    let len = file.metadata().map_err(|_| invalid())?.len();
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    read_member_from(&mut file, len, name)
+}
+
+fn read_member_from(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    len: u64,
+    name: &str,
+) -> Result<Option<Vec<u8>>, MemberError> {
+    use std::io::{Read, SeekFrom};
     loop {
         let mut h = [0; 30];
-        file.read_exact(&mut h[..4]).map_err(|_| invalid())?;
+        file.read_exact(&mut h[..4])?;
         if h[..4] == 0x02014b50u32.to_le_bytes() {
             return Ok(None);
         }
         if h[..4] != 0x04034b50u32.to_le_bytes() {
-            return Err(invalid());
+            return Err(MemberError::Damaged);
         }
-        file.read_exact(&mut h[4..]).map_err(|_| invalid())?;
+        file.read_exact(&mut h[4..])?;
         let u16_at = |i| u16::from_le_bytes(h[i..i + 2].try_into().unwrap());
         let u32_at = |i| u32::from_le_bytes(h[i..i + 4].try_into().unwrap());
         if u16_at(6) != 0x0800 || u16_at(8) != 0 || u32_at(18) != u32_at(22) {
-            return Err(invalid());
+            return Err(MemberError::Damaged);
         }
         let mut entry = vec![0; u16_at(26) as usize];
-        file.read_exact(&mut entry).map_err(|_| invalid())?;
-        file.seek(SeekFrom::Current(u16_at(28) as i64))
-            .map_err(|_| invalid())?;
+        file.read_exact(&mut entry)?;
+        file.seek(SeekFrom::Current(u16_at(28) as i64))?;
         let size = u32_at(18) as u64;
-        let start = file.stream_position().map_err(|_| invalid())?;
+        let start = file.stream_position()?;
         if start.checked_add(size).is_none_or(|end| end > len) {
-            return Err(invalid());
+            return Err(MemberError::Damaged);
         }
         if entry == name.as_bytes() {
             let mut data = Vec::new();
-            file.take(size)
-                .read_to_end(&mut data)
-                .map_err(|_| invalid())?;
+            file.take(size).read_to_end(&mut data)?;
             if data.len() as u64 != size || crc32(&data) != u32_at(14) {
-                return Err(invalid());
+                return Err(MemberError::Damaged);
             }
             return Ok(Some(data));
         }
-        file.seek(SeekFrom::Current(size as i64))
-            .map_err(|_| invalid())?;
+        file.seek(SeekFrom::Current(size as i64))?;
     }
 }
 
@@ -1292,6 +1315,54 @@ mod unit_tests {
         assert_eq!(err, "The saved bundle cannot be read.");
         std::fs::write(&path, b"").unwrap();
         assert!(read_member(&path, "one").is_err());
+    }
+
+    #[test]
+    fn member_damage_and_disk_errors_stay_distinct() {
+        use std::io::{Cursor, Error, ErrorKind, Read, Seek, SeekFrom};
+        struct Unreadable(Cursor<Vec<u8>>, ErrorKind, u8);
+        impl Read for Unreadable {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.2 == 0 || self.2 == 1 && self.0.position() >= 31 {
+                    Err(Error::from(self.1))
+                } else {
+                    self.0.read(out)
+                }
+            }
+        }
+        impl Seek for Unreadable {
+            fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+                if self.2 == 2 {
+                    Err(Error::from(self.1))
+                } else {
+                    self.0.seek(from)
+                }
+            }
+        }
+        let bytes = zip(&entries(&[("x", b"payload")]));
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::PermissionDenied,
+            ErrorKind::Other,
+        ] {
+            for point in 0..3 {
+                let mut file = Unreadable(Cursor::new(bytes.clone()), kind, point);
+                assert!(matches!(
+                    read_member_from(&mut file, bytes.len() as u64, "x"),
+                    Err(MemberError::Io(error)) if error.kind() == kind
+                ));
+            }
+        }
+        let mut damaged = bytes.clone();
+        damaged[31] ^= 1;
+        assert!(matches!(
+            read_member_from(&mut Cursor::new(damaged), bytes.len() as u64, "x"),
+            Err(MemberError::Damaged)
+        ));
+        assert!(matches!(
+            read_member_from(&mut Cursor::new(&bytes[..2]), 2, "x"),
+            Err(MemberError::Damaged)
+        ));
     }
 
     #[test]

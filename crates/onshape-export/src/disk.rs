@@ -680,8 +680,10 @@ pub(crate) fn size_of(path: &Path, message: &str) -> Result<u64, String> {
         Some(answer) => answer.unwrap_or_else(|| Err(no_answer())),
         None => size(path),
     };
-    found.map_err(|_| {
-        undo(path, message);
+    found.map_err(|error| {
+        // An unanswered size check says nothing about a completed file's contents.
+        // Wait or fail without scheduling that file for removal.
+        report(&error);
         message.to_owned()
     })
 }

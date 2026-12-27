@@ -1,0 +1,1 @@
+- **A damaged file no longer stops the export**: When a saved bundle is damaged and its STEP file is missing, only that design is exported again. The damaged file stays where it is. A backup disk that is slow to answer never costs you a finished file.
