@@ -317,7 +317,10 @@ fn shapes_first(dir: &Path) -> Options {
 fn progress(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("out/state.json")).unwrap();
     let root = std::fs::canonicalize(dir).unwrap();
-    let text = text.replace(root.to_str().unwrap(), "");
+    // On a Mac the temporary folder is a link, and the progress keeps the name it was given.
+    let text = text
+        .replace(root.to_str().unwrap(), "")
+        .replace(dir.to_str().unwrap(), "");
     let mut rows: Vec<Value> = serde_json::from_str(&text).unwrap();
     // The time inside a history changes its compressed size by a byte. The size of each file is
     // checked where the export reads its progress.
