@@ -845,15 +845,36 @@ function formRequest(all) {
 }
 
 // fromLine: resumed from the line about an unfinished export, which then also shows a refusal.
-async function startOnshape(request, fromLine = false) {
+let pendingStart = null;
+
+// A click before the start command is sent must not turn into an export afterward.
+async function stopOnshape() {
+  resumeGeneration++;
+  const pending = pendingStart;
+  if (pending) pending.stopped = true;
+  if (pending && !pending.sent) return;
+  const stopped = await invoke('onshape_stop');
+  if (pending && stopped !== false) pending.accepted = true;
+}
+
+async function startOnshape(request, fromLine = false, automatic = false) {
   if (onshapeRunning) return;
+  if (!automatic) resumeGeneration++;
+  const pending = { stopped: false, sent: false, accepted: false };
+  pendingStart = pending;
   lastRequest = request;
   runFolder = request.outputDir;
   beginRun(null);
   message($('o-message'), '');
   try {
     await eventsReady;
+    if (pending.stopped) {
+      handleEvent({ type: 'ended', state: 'canceled' });
+      return;
+    }
+    pending.sent = true;
     await invoke('onshape_start', request);
+    if (pending.stopped && !pending.accepted && onshapeRunning) await invoke('onshape_stop');
     rememberRequest(request);
     if (fromLine && $('onshape').hidden) show('onshape');
   } catch (e) {
@@ -869,6 +890,8 @@ async function startOnshape(request, fromLine = false) {
     }
     message($('o-message'), e?.message || String(e), true);
     if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
+  } finally {
+    if (pendingStart === pending) pendingStart = null;
   }
 }
 
@@ -1233,7 +1256,7 @@ $('o-stop').addEventListener('click', async () => {
   message($('o-step-text'), 'Stopping…');
   try {
     // The ordered ended event owns the outcome, including a run that just finished.
-    await invoke('onshape_stop');
+    await stopOnshape();
   } catch (e) {
     $('o-stop').disabled = false;
     message($('o-step-text'), e.message || String(e), true);

@@ -1,0 +1,1 @@
+- **Stop means stop**: Stop now also works while CAD Lifeboat still looks for your backup folder, and it stays final when you quit right after it. A second open copy leaves waiting exports alone until the first one is done. A wait for the sign-in brings the window to the front once, not again after every retry.
