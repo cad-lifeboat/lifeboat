@@ -123,6 +123,8 @@ struct Place {
     state_file: Option<PathBuf>,
     /// What the marker of this run says.
     token: String,
+    /// Last bytes read from the progress file during the current look.
+    reading: Mutex<Option<std::time::Instant>>,
     /// Checksums of every version of the progress file that this run read or wrote.
     written: Mutex<HashSet<[u8; 32]>>,
     /// There was a progress file, or this run has written one.
@@ -216,11 +218,19 @@ impl Place {
         path.starts_with(&self.out_dir).then_some(path)
     }
 
+    /// Read in pieces, so a disk that keeps delivering is not taken for a silent one.
+    fn read_progress(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        read_progress(&mut file, &|| {
+            *self.reading.lock().unwrap() = Some(std::time::Instant::now());
+        })
+    }
+
     fn progress(&self) -> Progress {
         let Some(path) = self.progress_inside() else {
             return Progress::Outside;
         };
-        match std::fs::read(path) {
+        match self.read_progress(path) {
             Ok(bytes) if !self.knows(&bytes) => Progress::Other,
             Ok(bytes) if bytes.trim_ascii().len() <= 2 => Progress::Empty,
             Ok(_) => Progress::Own,
@@ -282,10 +292,36 @@ impl Place {
     }
 }
 
+/// Each successful read renews the silence deadline; EOF and errors keep their usual meanings.
+pub(crate) fn read_progress(
+    reader: &mut dyn std::io::Read,
+    active: &dyn Fn(),
+) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut piece = [0; 64 * 1024];
+    loop {
+        match reader.read(&mut piece) {
+            Ok(0) => return Ok(bytes),
+            Ok(n) => {
+                active();
+                bytes.extend_from_slice(&piece[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl Watch {
     /// What `look` finds in the folder, or None when the folder does not answer.
     fn ask<T: Send + 'static>(&self, look: impl FnOnce(&Place) -> T + Send + 'static) -> Option<T> {
-        self.helper.ask(limit(), &|| self.stopped(), self.at(look))
+        *self.place.reading.lock().unwrap() = None;
+        self.helper.ask_active(
+            limit(),
+            &|| self.stopped(),
+            &|| *self.place.reading.lock().unwrap(),
+            self.at(look),
+        )
     }
 
     /// `look` at this folder, ready for the other thread.
@@ -416,6 +452,7 @@ pub(crate) fn watch(
             out_dir: opts.out_dir.clone(),
             state_file: opts.state_file.clone(),
             token: token(),
+            reading: Mutex::default(),
             written: Mutex::default(),
             landed: AtomicBool::new(false),
         }),
@@ -436,14 +473,22 @@ pub(crate) fn watch(
     };
     let begun = until_answered(events, cancel, |_| {
         let look = watch.at(|place| {
-            if let Some(bytes) = place.progress_inside().and_then(|p| std::fs::read(p).ok()) {
+            if let Some(bytes) = place
+                .progress_inside()
+                .and_then(|p| place.read_progress(p).ok())
+            {
                 place.know(&bytes);
                 place.landed.store(true, Ordering::SeqCst);
             }
             place.mark().is_ok() || place.progress() == Progress::Own
         });
         // The marker says the same each time, so a look that came too late does no harm.
-        watch.helper.ask_again(limit(), &|| watch.stopped(), look)
+        watch.helper.ask_again_active(
+            limit(),
+            &|| watch.stopped(),
+            &|| *watch.place.reading.lock().unwrap(),
+            look,
+        )
     });
     match begun {
         Some(true) => {}

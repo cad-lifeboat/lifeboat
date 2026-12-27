@@ -199,8 +199,8 @@ pub struct Limit {
     /// About how many Onshape gives out in a day, once a day has shown it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per_day: Option<u64>,
-    /// How many the export asks for in a day: a part of `per_day`. Without that number, the most
-    /// that came in a day, when that is more than usual.
+    /// How many the export asks for in a day: a part of `per_day`, or the safe number after a
+    /// refusal. Without either, the most that came in a day, when that is more than usual.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub a_day: Option<u64>,
     /// Onshape refused this kind for hours in the last days, so it does have such a number.
@@ -1594,6 +1594,23 @@ mod tests {
         r.wait("network", None, HOUR);
         r.wait("", None, HOUR);
         r.view.each_document.map(|time| time.high_hours)
+    }
+
+    #[test]
+    fn dates_after_a_partial_day_refusal_use_the_safe_pace() {
+        let mut limits = crate::limits::Limits::default();
+        let group = "cad.onshape.com/partstudios/d/*/w/*/e/*/export/step";
+        limits.given(group, std::time::UNIX_EPOCH);
+        limits.refused_later(group, std::time::UNIX_EPOCH, true);
+        let mut r = Report::default();
+        r.limits(limits.view("cad.onshape.com", std::time::UNIX_EPOCH));
+        // The first day starts after the refusal's full wait, including its margin.
+        let begins = 24.0 + crate::limits::MARGIN as f64 / 3600.0;
+        for left in [170.0, 187.0] {
+            let time = r.by_day("step", left).unwrap();
+            assert_eq!(time.low_hours, begins + 48.0);
+            assert_eq!(time.high_hours, begins + 72.0);
+        }
     }
 
     #[test]

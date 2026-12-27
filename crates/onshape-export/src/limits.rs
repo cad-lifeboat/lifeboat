@@ -61,6 +61,10 @@ struct Kind {
     refused: Option<u64>,
     /// `until` is only 24 hours after that refusal: Onshape's day goes on after it.
     same_day: bool,
+    /// Files made since this kind was first seen, to distinguish an item from its account.
+    made: u64,
+    /// Daily refusals by hashed item path: when, and how many files had been made then.
+    daily_items: BTreeMap<String, (u64, u64)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -113,6 +117,14 @@ fn key(group: &str) -> String {
     format!("{hash:016x}{}", path.join("/"))
 }
 
+/// An item's ids are useful only for equality, and are never written down.
+fn item_key(path: &str) -> String {
+    Sha256::digest(path.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// The length of a wait from the newest waits that agree. One alone is not enough.
 fn length(waits: &[(u64, u64)]) -> Option<u64> {
     let (mut after, mut by, mut agreeing) = (0, u64::MAX, 0);
@@ -127,6 +139,13 @@ fn length(waits: &[(u64, u64)]) -> Option<u64> {
 }
 
 impl Kind {
+    /// Whether pacing falls back to the safe number after a refusal.
+    fn safe_number(&self, makes_files: bool) -> bool {
+        self.per_day.is_none()
+            && self.refused.is_some()
+            && ((1..=COUNTED).contains(&self.highest) || self.highest == 0 && makes_files)
+    }
+
     /// Keeps a wait when its two ends are close enough to tell something.
     fn observe(&mut self, after: u64, by: u64) {
         if by >= after && by - after <= LONGEST_STEP + SLACK {
@@ -375,6 +394,7 @@ impl Limits {
         // there would hold up everything.
         let makes_files = makes_files(&key);
         let kind = self.kinds.get_mut(&key)?;
+        let safe_number = kind.safe_number(makes_files);
         // A clock that was set back must not turn this into weeks.
         if kind.until.is_some_and(|until| until > now + STALE) {
             kind.until = None;
@@ -389,8 +409,7 @@ impl Limits {
             // up to a number that is safe.
             if let (None, None, Some(refused)) = (kind.until, kind.per_day, kind.refused) {
                 let end = refused + DAY + MARGIN;
-                let low = (1..=COUNTED).contains(&kind.highest) || kind.highest == 0 && makes_files;
-                if low && kind.given >= SAFE && (now..=now + DAY + MARGIN).contains(&end) {
+                if safe_number && kind.given >= SAFE && (now..=now + DAY + MARGIN).contains(&end) {
                     (kind.until, kind.same_day) = (Some(end), true);
                 }
             }
@@ -466,6 +485,33 @@ impl Limits {
         self.save();
     }
 
+    /// A completed file is evidence about this kind, rather than about requests of other kinds.
+    pub(crate) fn made_file(&mut self, group: &str, path: &str) {
+        let kind = self.kinds.entry(key(group)).or_default();
+        kind.made = kind.made.saturating_add(1);
+        kind.daily_items.remove(&item_key(path));
+        if kind.used {
+            self.save();
+        }
+    }
+
+    /// The same item failed on different days, with a file of this kind made in between.
+    pub(crate) fn repeated_daily_item(&mut self, group: &str, path: &str, now: SystemTime) -> bool {
+        let now = seconds(now);
+        let kind = self.kinds.entry(key(group)).or_default();
+        let item = item_key(path);
+        let previous = kind.daily_items.get(&item).copied();
+        let repeated =
+            previous.is_some_and(|(at, made)| now.saturating_sub(at) >= DAY && kind.made > made);
+        // Keep the first observation within a day, including files made after that refusal.
+        if previous.is_none_or(|(at, _)| now < at || now.saturating_sub(at) >= DAY) {
+            kind.daily_items.insert(item, (now, kind.made));
+        }
+        kind.used = true;
+        self.save();
+        repeated
+    }
+
     /// How long this kind takes to come back, once two waits agree.
     pub(crate) fn learned(&self, group: &str) -> Option<Duration> {
         let kind = self.kinds.get(&key(group))?;
@@ -490,8 +536,8 @@ impl Limits {
                     "translations" if path.starts_with("/drawings/") => "drawing",
                     _ => return None,
                 };
-                // Refused before any number came: nothing to show.
-                if kind.highest <= 1 {
+                // Without a number, only a refusal that calls for safe pacing says anything.
+                if kind.highest <= 1 && !kind.safe_number(makes_files(key)) {
                     return None;
                 }
                 let learned = length(&kind.waits);
@@ -513,6 +559,7 @@ impl Limits {
                     a_day: kind
                         .per_day
                         .map(nine_tenths)
+                        .or_else(|| kind.safe_number(makes_files(key)).then_some(SAFE))
                         .or_else(|| more.then_some(kind.most)),
                     refused: kind
                         .refused
@@ -927,6 +974,78 @@ mod tests {
         // After a week the number is learned again.
         limits.given(STEP, at(safe + 50 + STALE));
         assert_eq!(view(&limits, safe + 50 + STALE)[0].per_day, None);
+    }
+
+    #[test]
+    fn the_shown_day_uses_the_same_number_as_pacing() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        for highest in [0, 10] {
+            let mut limits = Limits::default();
+            limits.answered(STEP, at(0), (highest, highest), false, 0);
+            limits.given(STEP, at(0));
+            limits.told(STEP, at(60), hours(10));
+            let next = 60 + 10 * HOUR + MARGIN;
+            assert_eq!(limits.view("cad.onshape.com", at(61))[0].a_day, Some(SAFE));
+            for n in 0..SAFE {
+                assert_eq!(limits.rest(STEP, at(next + n)), None);
+                limits.given(STEP, at(next + n));
+            }
+            assert_eq!(
+                limits.rest(STEP, at(next + SAFE)),
+                Some(at(60 + DAY + MARGIN))
+            );
+            // A partial day's refusal did not teach a number. The window must use 80, too.
+            let view = limits.view("cad.onshape.com", at(next + SAFE));
+            assert_eq!((view[0].per_day, view[0].a_day), (None, Some(SAFE)));
+        }
+        // A complete day already uses nine tenths for both pacing and the window.
+        let mut limits = Limits::default();
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        for n in 0..100 {
+            limits.given(STEP, at(n));
+        }
+        limits.told(STEP, at(100), Duration::from_secs(DAY - 100));
+        let next = DAY + MARGIN;
+        let each = limits.view("cad.onshape.com", at(101))[0].a_day.unwrap();
+        assert_eq!(each, 90);
+        for n in 0..each {
+            assert_eq!(limits.rest(STEP, at(next + n)), None);
+            limits.given(STEP, at(next + n));
+        }
+        assert_eq!(
+            limits.rest(STEP, at(next + each)),
+            Some(at(next + DAY + MARGIN))
+        );
+    }
+
+    #[test]
+    fn a_repeated_daily_item_needs_another_file_of_its_kind_in_between() {
+        let dir = tmp_dir("limits-daily-item");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load(Some(&state));
+        assert!(!limits.repeated_daily_item(STEP, "one", at(0)));
+        // The same day is not enough.
+        assert!(!limits.repeated_daily_item(STEP, "one", at(60)));
+        // No file since the last refusal is not enough, either.
+        assert!(!limits.repeated_daily_item(STEP, "one", at(DAY + 60)));
+        limits.made_file("cad.onshape.com/drawings/translations", "drawing");
+        assert!(!limits.repeated_daily_item(STEP, "one", at(2 * DAY + 60)));
+        limits.made_file(STEP, "two");
+        let mut limits = Limits::load(Some(&state));
+        assert!(limits.repeated_daily_item(STEP, "one", at(3 * DAY + 60)));
+        // A successful file of the item itself clears that evidence.
+        limits.made_file(STEP, "one");
+        assert!(!limits.repeated_daily_item(STEP, "one", at(4 * DAY + 60)));
+        // A second refusal on the same day keeps the evidence from the first one.
+        assert!(!limits.repeated_daily_item(STEP, "three", at(5 * DAY)));
+        limits.made_file(STEP, "two");
+        assert!(!limits.repeated_daily_item(STEP, "three", at(5 * DAY + 60)));
+        assert!(limits.repeated_daily_item(STEP, "three", at(6 * DAY)));
+        // Neither ids nor paths of items are kept in the file.
+        let saved = std::fs::read_to_string(file(&state)).unwrap();
+        assert!(!saved.contains("one"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
