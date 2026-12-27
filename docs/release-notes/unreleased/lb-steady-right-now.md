@@ -1,0 +1,1 @@
+- Onshape export: the "Right now" section stands still. It has the same rows in the same places all the time, one line each. It changes at most once a second and leaves out steps that are over sooner. Long names are cut in the middle; point at one to read all of it.

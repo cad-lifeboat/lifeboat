@@ -19,6 +19,17 @@ function timeLeft(view) {
   return 'I’ll know after the first ' + (view.eta_after || 25) + ' documents.';
 }
 
+// The same in two short rows: [the time, what to know about it].
+function timeRows(view) {
+  if (!view.eta) return ['I’ll know after', view.eta_after_break || view.shapes ? 'Onshape’s first break' : 'the first ' + (view.eta_after || 25) + ' documents'];
+  return [range(view.eta), view.eta.rough ? 'a rough guess for now' : view.eta.mostly_waiting ? 'most of it waiting for Onshape' : ''];
+}
+
+function shapeRows(shapes, total) {
+  if (!shapes.done) return shapes.eta ? [range(shapes.eta), ''] : ['I’ll know after', 'the first 10 shapes'];
+  return shapes.saved === total ? ['This round is done', ''] : ['The rest is tried again', 'with the history'];
+}
+
 function range(eta) {
   // One unit for both ends, chosen by the longer one.
   const { low_hours: from, high_hours: to } = eta;
@@ -121,7 +132,9 @@ function renderLimits(limits, view, now = Date.now()) {
   const waitingFor = known.filter(l => l.waiting).length;
   const used = known.filter(l => l.waiting || !l.left || !l.highest || l.left < l.highest);
   const share = l => l.waiting || !l.left ? 0 : l.highest ? l.left / l.highest : 1;
-  used.sort((a, b) => share(a) - share(b));
+  // Always in the same order, so that no row changes its place while the numbers fall.
+  const place = l => Object.keys(LIMITS).indexOf(LIMITS[l.kind] ? l.kind : 'other');
+  used.sort((a, b) => place(a) - place(b));
   $('r-limits').hidden = !known.length;
   $('r-limit-list').replaceChildren(...used.map(l => {
     const empty = l.waiting || !l.left;
@@ -137,7 +150,7 @@ function renderLimits(limits, view, now = Date.now()) {
     // The next try at the top and the time here are the same one.
     const next = l.waiting && nextTry && (!l.back_at || waitingFor === 1) ? 'Next try at ' + waitUntil(nextTry) : '';
     const back = next ? next : l.back_at ? (empty ? 'Back' : 'More') + (l.back_at > now ? ' at about ' + waitUntil(l.back_at) : ' any minute now') : empty ? 'Back later; not known when yet' : '';
-    if (back) row.append(runNode('span', 'back', back));
+    row.append(runNode('span', 'back', back));
     return row;
   }));
   const rest = known.filter(l => !used.includes(l)).map(l => limitName(l.kind));
@@ -280,37 +293,117 @@ function rightNow(view, now, at) {
   return what + (parts.length ? ': ' + parts.join(', ') : '');
 }
 
+// What it does, in one of a few words that stay the same: "Opening", "Saving", "Checking", or "Waiting".
+const STEP_WORDS = { sign_in: 'Checking', connect: 'Checking', list: 'Opening', document: 'Opening', tabs: 'Opening', make_step: 'Waiting', make_assembly: 'Waiting', make_drawing: 'Waiting' };
+const WAITS_FOR = { onshape: 'Onshape', refused: 'Onshape', network: 'The internet', list: 'Your list of documents', held: 'Another program', disk_gone: 'Your backup disk', disk_full: 'Free space on the disk', disk_unwritable: 'Your backup folder' };
+
+// "0:45", "12:05", "1:02:03": as wide from one second to the next.
+function clockSpan(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000)), two = n => String(n).padStart(2, '0');
+  return (s >= 3600 ? Math.floor(s / 3600) + ':' + two(Math.floor(s % 3600 / 60)) : Math.floor(s / 60)) + ':' + two(s % 60);
+}
+
+// The section "Right now" as rows that are always there: `what` (which design), `step` with the time `since` then,
+// and `more` with its number. An empty value leaves its row empty.
+function rightRows(view, now, at) {
+  const row = (what, step, since = null, more = '', number = '') => ({ what, step, since, more, number });
+  const wait = view.wait;
+  if (view.state === 'waiting') {
+    const until = wait.until ? new Date(wait.until).getTime() : NaN, held = wait.kind === 'held';
+    const next = !isNaN(until) ? [(held ? 'Goes on at ' : 'Next try at ') + waitUntil(wait.until), clockSpan(until - at)]
+      : held ? ['Goes on after that program', ''] : ['Next try', 'within 1 min'];
+    return row(WAITS_FOR[wait.kind] || 'Onshape', 'Waiting', wait.since, ...next);
+  }
+  if (view.state === 'sign_in') {
+    const asked = (view.history || []).find(h => h.what === 'sign_in_needed' || h.what === 'signed_in');
+    return row('Your sign-in to Onshape', 'Waiting', asked?.what === 'sign_in_needed' ? asked.at : null);
+  }
+  const busy = now && !now.answered && !now.retry_at;
+  if (view.state === 'paused' && !busy) return row('Paused by you', 'Waiting', view.pausedAt || null);
+  if (view.step === 'check') return row('The saved files', 'Checking', null, 'Tab', view.check ? view.check.n + ' of ' + view.check.total : '');
+  const document = view.document?.name;
+  if (!now) return view.step === 'save' && document ? row(document, 'Saving', null, 'Received') : row(view.step === 'sign_in' ? 'Onshape' : 'Your documents', 'Opening');
+  const what = ['document', 'tabs'].includes(now.doing) && now.name || (now.doing === 'list' ? '' : document) || (['sign_in', 'connect'].includes(now.doing) ? 'Onshape' : 'Your documents');
+  const tries = now.attempts > now.attempt ? 'Try ' + (now.attempt + 1) + ' of ' + now.attempts : 'Last try';
+  if (now.retry_at) return row(what, 'No connection', null, tries, 'in ' + clockSpan(now.retry_at - at + 999));
+  const heard = Math.max(now.heard || 0, now.since || 0);
+  if (!now.answered && heard && at - heard >= SILENT) return row(what, 'No answer', heard, now.gives_up ? tries : '', now.gives_up ? (now.attempts > now.attempt ? 'in ' : 'ends in ') + clockSpan(now.gives_up - at + 999) : '');
+  const step = STEP_WORDS[now.doing] || 'Saving';
+  if (now.doing === 'list') return row(what, step, now.since, 'Found', now.found != null ? String(now.found) : '');
+  return row(what, step, now.since, step === 'Saving' ? 'Received' : '', step === 'Saving' && now.bytes ? size(now.bytes) : '');
+}
+
+// Keeps the rows calm. New rows are taken at most once a second, and only when they have lasted a second.
+// A design that is over sooner is left out; when one short design follows the other, the page names one every three seconds.
+const CALM = 1000, HURRY = 3000;
+let calm = null;
+function calmRows(rows, state, at) {
+  const same = (a, b) => a.what === b.what && a.step === b.step;
+  const start = rows.since || at;
+  const show = (shown, since) => Object.assign(calm, { shown, since: shown.since == null ? null : since, named: at });
+  if (!calm || calm.state !== state || at < calm.painted) {
+    // Something else altogether, such as a pause: at once.
+    calm = { state, next: rows, seen: at, start, painted: at };
+    return show(rows, start);
+  }
+  if (!same(calm.next, rows)) { calm.seen = at; calm.start = start; }
+  calm.next = rows;
+  if (at - calm.painted < CALM) return calm;
+  calm.painted = at;
+  // The next file of the same design goes on counting; the silence after an answer counts anew.
+  if (same(calm.shown, rows)) show(rows, calm.since == null || rows.step === 'No answer' ? start : calm.since);
+  else if (at - calm.seen >= CALM) show(rows, calm.start);
+  else if (at - calm.named >= HURRY && calm.shown.what !== rows.what) show({ ...calm.shown, what: rows.what, number: '' }, calm.start);
+  return calm;
+}
+
+function setTime(id, note, rows) { setText(id, rows[0]); setText(note, rows[1]); }
+
 function setText(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
+
+// One line that never wraps. What does not fit is left out in the middle, because the end of a name often matters.
+const cutShown = new Map();
+function setCut(id, text) {
+  if (cutShown.get(id) === text) return;
+  cutShown.set(id, text);
+  const node = $(id), letters = Array.from(text);
+  // Names written from right to left are cut at their end by the browser.
+  const tail = letters.length > 14 && !/[\u0590-\u08ff]/.test(text) ? Math.min(8, Math.floor(letters.length / 3)) : 0;
+  node.replaceChildren(runNode('span', 'cut-head', letters.slice(0, letters.length - tail).join('')), runNode('span', 'cut-tail', letters.slice(letters.length - tail).join('')));
+  node.title = text;
+}
+
+function agoWords(ms) {
+  const minutes = Math.floor(ms / 60000);
+  return minutes < 1 ? 'just now' : minutes < 60 ? minutes + ' min ago' : minutes < 2880 ? Math.floor(minutes / 60) + ' h ago' : Math.floor(minutes / 1440) + ' days ago';
+}
 
 // Everything that counts. Runs by itself, so the page is right even when a download hangs.
 function renderSeconds(at = Date.now()) {
   const view = shownRun();
   if (!view) return;
   fitList(); // The window may have changed its size.
-  const doing = rightNow(view, runNow, at);
-  $('r-right-now').hidden = !doing;
-  setText('r-doing', doing);
-  renderNextTry(view, at);
-  if (view.step === 'count') setText('r-document', foundWords(view));
+  const ended = view.state === 'finished' || view.state === 'stopped';
+  $('r-rows').hidden = ended;
+  if (ended) { calm = null; return; }
+  const before = calm?.painted;
+  const { shown, since, painted } = calmRows(rightRows(view, runNow, at), view.state + '/' + view.step + '/' + (view.wait?.kind || ''), at);
+  if (painted === before && at !== painted) return;
+  setCut('r-doing', shown.what);
+  setText('r-step', shown.step);
+  setText('r-time-so-far', since == null ? '' : clockSpan(at - since));
+  setText('r-more-name', shown.more);
+  setText('r-more-number', shown.number);
+  // The whole sentence, for who wants to know more.
+  $('r-step-row').title = rightNow(view, runNow, at);
+  if (view.step === 'count') setCut('r-document', foundWords(view));
   const last = view.last_saved;
-  $('r-last').hidden = !last || !doing;
-  if (last) setText('r-last', 'Last saved: ' + last.name + ', ' + (at - last.at < 1000 ? 'just now' : span(at - last.at < 3600000 && at - last.at >= 60000 ? Math.floor((at - last.at) / 60000) * 60 : (at - last.at) / 1000) + ' ago'));
+  setCut('r-last', last ? last.name : '');
+  setText('r-last-when', last ? agoWords(at - last.at) : '');
 }
 
 // Whether it waits for the disk or the folder it saves into.
 const diskWait = view => view.state === 'waiting' && !!view.wait?.kind?.startsWith('disk_');
-
-// "Next try: 3:40 PM, in 12 minutes 4 seconds", counting down, so that a wait looks alive.
-function renderNextTry(view, now = Date.now()) {
-  const row = $('r-next');
-  const until = view.state === 'waiting' && view.wait.until ? new Date(view.wait.until) : null;
-  const held = view.state === 'waiting' && view.wait.kind === 'held';
-  row.hidden = !(view.state === 'waiting');
-  if (row.hidden) return;
-  if (!until || isNaN(until)) { setText('r-next', held ? 'Goes on as soon as that program allows it' : diskWait(view) ? 'CAD Lifeboat looks again within a minute' : 'Next try: within a minute'); return; }
-  const seconds = Math.max(0, Math.round((until - now) / 1000));
-  setText('r-next', (held ? 'Goes on: ' : 'Next try: ') + waitUntil(view.wait.until) + (seconds ? ', in ' + span(seconds) : ', now'));
-}
 
 // One row of "What happened": [mark, text, more].
 function historyWords(entry) {
@@ -400,7 +493,9 @@ function currentRow() { return listRows.find(r => r.state === 'now')?.row; }
 function followList() {
   const list = $('r-list'), row = currentRow();
   if (listFollows && row && !row.hidden) {
-    list.scrollTop = row.offsetTop - 2 * row.offsetHeight;
+    // Two rows before it, or fewer when there is room for only two or three.
+    const before = Math.max(0, Math.min(2, Math.floor(list.clientHeight / row.offsetHeight) - 1));
+    list.scrollTop = row.offsetTop - before * row.offsetHeight;
     listTop = list.scrollTop;
   }
   $('r-follow').hidden = listFollows || !row || !!row.hidden;
@@ -476,6 +571,7 @@ function renderRun(view) {
   $('r-now').className = 'r-now is-' + view.state + (finished && (view.failed || view.message) ? ' some-failed' : '');
   setText('r-headline', headline);
   setText('r-why', why);
+  $('r-why').title = why;
 
   const goesOn = view.state === 'paused' || view.state === 'stopped';
   $('r-pause').hidden = finished || signIn;
@@ -506,15 +602,14 @@ function renderRun(view) {
   // Before the first tab is saved there is no current document.
   const current = !counting && view.step !== 'check' && at && at.n;
   $('r-document-n').textContent = current && at.name ? 'Document ' + at.n + ' of ' + total : '';
-  setText('r-document', counting ? foundWords(view) : current ? at.name || 'Document ' + at.n + ' of ' + total : plural(total, 'document'));
+  setCut('r-document', counting ? foundWords(view) : current ? at.name || 'Document ' + at.n + ' of ' + total : plural(total, 'document'));
   const tabs = current && !finished && view.tabs || [];
-  $('r-part').textContent = checking ? 'Checking tab ' + view.check.n + ' of ' + view.check.total : current && view.part ? 'Tab ' + view.part.n + ' of ' + view.part.total + (tabs.length ? '' : ': ' + view.part.name) : '';
+  setCut('r-part', checking ? 'Checking tab ' + view.check.n + ' of ' + view.check.total : current && view.part ? 'Tab ' + view.part.n + ' of ' + view.part.total + (tabs.length ? '' : ': ' + view.part.name) : '');
   renderTabs(tabs);
   // The bar moves only by what is saved, and shows nothing while the documents are still being looked for.
   const saved = view.saved + view.skipped;
   $('r-all').querySelector('.progress').hidden = counting || view.step === 'sign_in' || !total;
   const shapes = !ended && view.shapes;
-  const first = shapes && !shapes.done;
   // Both are shown while there are two rounds, and 100% only when nothing is missing.
   const percent = n => (n >= total ? 100 : Math.min(99, Math.round(100 * n / total))) + '%';
   $('r-all').classList.toggle('two', !!shapes);
@@ -527,31 +622,32 @@ function renderRun(view) {
   setText('r-saved', count(saved));
   setText('r-saved-name', shapes ? 'History' : 'Complete');
   setText('r-failed', String(view.failed));
-  $('r-failed-row').hidden = !view.failed;
+  $('r-failed-row').className = view.failed ? 'bad' : '';
   $('r-shapes-row').hidden = !shapes;
-  $('r-history-time').hidden = !shapes || view.step === 'check';
+  $('r-history-time').hidden = $('r-history-note').hidden = !shapes || view.step === 'check';
   if (shapes) {
     setText('r-shapes', count(shapes.saved));
-    setText('r-shapes-time', first ? shapes.eta ? range(shapes.eta) : 'I’ll know after the first 10 shapes.' : shapes.saved === total ? 'This round is done' : 'The rest is tried again with the history');
-    setText('r-history-time', timeLeft(view));
+    setTime('r-shapes-time', 'r-shapes-note', shapeRows(shapes, total));
+    setTime('r-history-time', 'r-history-note', timeRows(view));
   }
   $('r-time').hidden = ended || shapes || view.step === 'check';
-  $('r-time-left').textContent = timeLeft(view);
+  setTime('r-time-left', 'r-time-note', timeRows(view));
 
   const order = ['sign_in', 'count', 'shapes', 'save', 'check', 'done'];
   const now = finished ? order.length : order.indexOf(view.step === 'save' && view.shapes && !view.shapes.done ? 'shapes' : view.step);
   // While no STEP file comes, the histories are saved, or have begun.
   const closed = closedNow(view);
   const meanwhile = view.state === 'running' && view.step === 'save' && closed.steps;
-  $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id === 'shapes' ? view.shapes : id !== 'wait' || view.state === 'waiting' && view.wait.kind === 'onshape' || view.waits).map(([id, text]) => {
+  $('r-plan').replaceChildren(...RUN_STEPS.filter(([id]) => id === 'shapes' ? view.shapes : id !== 'wait' || !finished || view.waits).map(([id, text]) => {
     const place = order.indexOf(id);
     let state = place < now ? 'done' : place === now ? 'now' : 'later';
     if (id === 'wait') state = view.state === 'waiting' && !diskWait(view) ? 'now' : now > order.indexOf('save') ? 'done' : 'later';
     let what = id === 'save' && view.shapes ? 'Save the histories' : text;
-    if (id === 'wait' && view.waits) what += ' (' + plural(view.waits, 'time') + ')';
+    // There from the start, so that the first wait moves nothing.
+    if (id === 'wait' && view.waits) what += ', ' + view.waits + '×';
     if (id === 'check' && view.check) {
+      // How far it is stands under "Right now".
       if (state === 'done') what += ' (' + checkResult(view.check) + ')';
-      else if (state === 'now') what += ' (' + view.check.n + ' of ' + view.check.total + ' tabs)';
     }
     if (meanwhile && id === 'save') state = !closed.histories ? 'now' : saved ? 'begun' : 'later';
     if (meanwhile && id === 'shapes' && !closed.histories) state = 'begun';
@@ -560,7 +656,7 @@ function renderRun(view) {
     if (view.state === 'sign_in' && id !== 'wait') state = id === 'sign_in' ? 'now' : place < now ? 'done' : place === now ? 'begun' : 'later';
     if ((view.state === 'paused' || view.state === 'stopped') && place === now) state = 'begun';
     const row = runNode('li', state);
-    row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', what), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' || view.state === 'stopped' ? view.state : 'goes on after', later: 'later' }[state]));
+    row.append(runNode('span', 'mark', { done: '✓', now: '●', begun: '◐', later: '○' }[state]), runNode('span', 'what', what), runNode('span', 'when', { done: 'done', now: 'now', begun: view.state === 'paused' || view.state === 'stopped' ? view.state : 'goes on after', later: id === 'wait' ? 'if needed' : 'later' }[state]));
     return row;
   }));
 
@@ -600,9 +696,21 @@ function shownRun() {
   return shown;
 }
 
-function showRun() {
+// A new snapshot of the same work is drawn at most once a second; anything else at once.
+let runDrawn = 0, runLate = false;
+function takeView(view, at = Date.now()) {
+  const kind = v => v && [v.state, v.step, v.wait?.kind, v.wait?.until].join('/');
+  const same = kind(runView) === kind(view) && !$('o-view').hidden;
+  runView = view;
+  if (same && at - runDrawn >= 0 && at - runDrawn < CALM) runLate = true;
+  else showRun(at);
+}
+
+function showRun(at = Date.now()) {
   const shown = shownRun();
   if (!shown) return;
+  runDrawn = at;
+  runLate = false;
   if ($('o-view').hidden) {
     $('o-view').hidden = false;
     $('o-run').hidden = true;
@@ -654,7 +762,7 @@ function layoutPage() {
 }
 
 // Twice a second, so that no second is left out.
-setInterval(() => renderSeconds(), 500);
+setInterval(() => { if (runLate && Date.now() - runDrawn >= CALM) showRun(); else renderSeconds(); }, 500);
 
 $('r-pause').addEventListener('click', async () => {
   if (runView && runView.state === 'stopped') { if (lastRequest) startOnshape(lastRequest); return; }
