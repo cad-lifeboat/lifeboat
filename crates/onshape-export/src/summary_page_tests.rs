@@ -372,3 +372,35 @@ fn the_page_counts_designs_whose_files_do_not_say_what_they_use() {
     assert_eq!(unread(&page), None);
     std::fs::remove_dir_all(out).unwrap();
 }
+
+#[test]
+fn the_end_mark_of_a_version_comes_without_advice_that_cannot_help() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let tab = json!({"id": "a", "name": "Tab", "elementType": "PARTSTUDIO"});
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("a.onshape-bundle"));
+    for (kind, fixed) in [("w", false), ("v", true), ("m", true)] {
+        let address = format!("https://cad.onshape.com/documents/{DOC}/{kind}/{AT}");
+        let document = Document {
+            link: parse_link(&address).unwrap(),
+            mid: "mid".into(),
+            name: "Doc".into(),
+            workspace: None,
+        };
+        let mut summaries = Summaries::default();
+        summaries.listed(&document, &(vec![tab.clone()], Vec::new()), &opts);
+        summaries.note(&Event::EndMark {
+            document: "Doc".into(),
+            tab: "Tab".into(),
+            step: 1,
+            steps: 3,
+            link: format!("{address}/e/a"),
+        });
+        write(&summaries, &out, &state);
+        let rows = rows(&out.join("index.html"));
+        assert_eq!(rows[0]["s"], "end_mark");
+        assert_eq!(rows[0]["r"], end_mark_text(1, 3, fixed), "{kind}");
+    }
+    std::fs::remove_dir_all(out).unwrap();
+}

@@ -56,6 +56,9 @@ struct Tab {
     /// Saved because another design uses it, at the revision that is used.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     used: bool,
+    /// Found through a link to a version or a revision, which never changes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fixed: bool,
 }
 
 #[derive(Serialize)]
@@ -284,6 +287,7 @@ impl Summaries {
                 end_mark: None,
                 gone: false,
                 used: false,
+                fixed: link.kind != "w",
             };
             let key = [
                 link.host.clone(),
@@ -913,9 +917,7 @@ impl Summaries {
                     r: match (&tab.failed, tab.end_mark) {
                         (Some(reason), _) => Some(reason.into()),
                         (None, Some([step, steps])) if newest => {
-                            // Also so for a tab that another design uses.
-                            let fixed = tab.at == tab.revision;
-                            Some(crate::end_mark_text(step, steps, fixed).into())
+                            Some(crate::end_mark_text(step, steps, tab.fixed).into())
                         }
                         _ => None,
                     },
