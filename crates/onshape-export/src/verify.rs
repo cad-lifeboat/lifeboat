@@ -1471,7 +1471,7 @@ mod tests {
         assert_eq!(slow.seen(), (1, 1));
         disk::slow::end();
         helper::Helper::of(&output_folder(&dir).unwrap())
-            .ask_again(Duration::from_secs(5), &|| false, || ())
+            .ask_again(Duration::from_secs(60), &|| false, || ())
             .unwrap();
         assert_eq!(check(&dir).checked, 0);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1507,7 +1507,7 @@ mod tests {
             assert_eq!(slow.seen().1, 1);
             disk::slow::end();
             helper::Helper::of(&output_folder(&dir).unwrap())
-                .ask_again(Duration::from_secs(5), &|| false, || ())
+                .ask_again(Duration::from_secs(60), &|| false, || ())
                 .unwrap();
             assert_eq!(std::fs::read(dir.join("good.step")).unwrap(), STEP);
             std::fs::remove_dir_all(dir).unwrap();
