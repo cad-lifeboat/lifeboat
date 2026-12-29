@@ -301,6 +301,7 @@ finished summary (or the requested help or version).
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
+| `end_mark` | `document`, `tab`, `link` (strings), `step`, `steps` (integers): the end mark of this history stands after `step` of `steps` steps, so the STEP file holds only those |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |

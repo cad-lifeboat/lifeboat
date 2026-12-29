@@ -1577,7 +1577,7 @@ pub fn check_account_with_transport(
     let scratch = Scratch::new(&out)?;
     let state = opts.state_file.as_deref().map(output_folder).transpose()?;
     let seen = RefCell::new(Seen {
-        limits: limits::Limits::only_read(state.as_deref()),
+        limits: limits::Limits::only_read(state.as_deref(), &opts.profile_dir),
         ..Seen::default()
     });
     let mut once = Once {

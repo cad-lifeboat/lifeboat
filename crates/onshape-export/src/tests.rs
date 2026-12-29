@@ -129,6 +129,7 @@ fn resume_and_atomic() {
             step_path: None,
             uploaded: false,
             workspace: None,
+            end_mark: None,
         }],
     )
     .unwrap();
@@ -1932,6 +1933,68 @@ fn bundle_preserves_sketch_variable_surface_and_derived_features() {
         assert_eq!(saved, features);
         std::fs::remove_dir_all(p).unwrap();
     }
+}
+
+#[test]
+fn a_design_with_its_end_mark_up_never_looks_whole() {
+    let p = bundle_case_dir();
+    let mut opts = Options::new(p.join("profile"), p.clone());
+    opts.min_interval = Duration::ZERO;
+    opts.state_file = Some(p.join("state"));
+    let events = RefCell::new(Vec::new());
+    let views = RefCell::new(Vec::new());
+    let sink = |e| match e {
+        Event::Overview(view) => views.borrow_mut().push(view),
+        e => events.borrow_mut().push(e),
+    };
+    let clock = FakeClock(RefCell::new(UNIX_EPOCH));
+    let mut fake = BundleCases {
+        inner: Fake {
+            limited: false,
+            missing_configuration: false,
+            step: true,
+            downloaded: false,
+        },
+        features: json!({"rollbackIndex": 2, "features": [
+            {"featureType": "newSketch", "featureId": "a", "parameters": []},
+            {"featureType": "newSketch", "featureId": "b", "parameters": []},
+            {"featureType": "fillet", "featureId": "c", "parameters": []},
+        ]}),
+        parts: json!([{"bodyType": "solid"}]),
+        moved: false,
+        required_missing: false,
+    };
+    // Also when nothing changed since: the saved file is still not the whole part.
+    for round in 1..=2 {
+        let result = export_with_transport(
+            &[link()],
+            &opts,
+            &sink,
+            Arc::new(AtomicBool::new(false)),
+            &mut fake,
+            &clock,
+        )
+        .unwrap();
+        assert_eq!((result.saved, result.skipped), (2 - round, round - 1));
+        let marks = events.borrow();
+        let marks = marks.iter().filter(|e| {
+            matches!(
+                e,
+                Event::EndMark {
+                    step: 2,
+                    steps: 3,
+                    ..
+                }
+            )
+        });
+        assert_eq!(marks.count(), round);
+        let last = views.borrow().last().unwrap().clone();
+        let words = last.documents[0].end_mark.clone().unwrap();
+        assert!(words.contains("step 2 of 3"), "{words}");
+        let page = std::fs::read_to_string(p.join("index.html")).unwrap();
+        assert!(page.contains("step 2 of 3"));
+    }
+    std::fs::remove_dir_all(p).unwrap();
 }
 
 #[test]

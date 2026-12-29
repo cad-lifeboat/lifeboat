@@ -2322,6 +2322,21 @@ test('a running export says where it is, how much is left, and what comes next',
   assert.equal(a.active(), 'r-headline');
 });
 
+test('a design saved only up to its end mark never looks finished', async () => {
+  const end_mark = 'Part 1: Saved as far as step 2 of 4, because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.';
+  const { a, send, text } = await running(undefined, { state: 'finished', step: 'done', saved: 2, skipped: 0, failed: 0, document: { n: 2, total: 2, name: 'Vise' }, part: null,
+    documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Vise', state: 'saved', end_mark }] });
+  assert.equal(text('r-headline'), 'Saved, but 1 document only in part');
+  assert.match(a.el('r-now').className, /some-failed/);
+  const row = a.el('r-list').children[1];
+  assert.equal(row.className, 'partly');
+  assert.ok(row.children[1].children.some(part => part.textContent === end_mark));
+  assert.equal(row.children[2].textContent, 'partly saved');
+  const mark = { type: 'end_mark', document: 'Vise', tab: 'Part 1', step: 2, steps: 4, link: 'x' };
+  send(mark);
+  assert.equal(a.el('o-marks').hidden, false);
+});
+
 test('the time left is a range in one unit, and never a number before it is known', () => {
   const a = app();
   const left = eta => { a.context.view = { eta }; return a.run("timeRows(view).join(' ').trim()"); };

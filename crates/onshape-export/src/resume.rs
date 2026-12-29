@@ -14,6 +14,10 @@ pub(crate) struct Record {
     /// The id of the workspace the file is named after, when that is not the default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Steps before the end mark and steps in all, when the mark was before the last step: the
+    /// STEP file holds the design only up to there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_mark: Option<[usize; 2]>,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -728,6 +732,7 @@ mod unit_tests {
                 step_path: None,
                 uploaded: false,
                 workspace: None,
+                end_mark: None,
             },
         }
     }
@@ -1201,6 +1206,7 @@ mod rename_tests {
                 step_path: None,
                 uploaded: false,
                 workspace: None,
+                end_mark: None,
             },
         });
         store(Some(&progress), &state).unwrap();
@@ -1272,6 +1278,7 @@ mod rename_tests {
                     step_path: Some(old_step.clone()),
                     uploaded: false,
                     workspace: None,
+                    end_mark: None,
                 },
             });
             store(Some(&progress), &state).unwrap();

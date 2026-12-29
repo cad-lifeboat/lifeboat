@@ -589,7 +589,10 @@ impl History {
         self.sequence += 1;
         event.sequence = self.sequence;
         let kind = event.event["type"].as_str().unwrap_or("").to_owned();
-        if matches!(kind.as_str(), "saved" | "no_step" | "failed_item") {
+        if matches!(
+            kind.as_str(),
+            "saved" | "no_step" | "end_mark" | "failed_item"
+        ) {
             self.saved.push(event.clone());
         } else {
             self.latest.insert(kind.clone(), event.clone());

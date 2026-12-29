@@ -185,6 +185,10 @@ function runWords(view) {
       if (view.failed) return [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are in the list below; “Try again” tries only those.' + leftOut];
       if (view.message) return ['Not everything was saved', view.message];
       if (!total) return ['Nothing to save', onshapeListed ? listedText(onshapeListed) : 'No documents were found.'];
+      if (view.documents?.some(d => d.end_mark)) {
+        const partly = view.documents.filter(d => d.end_mark).length;
+        return ['Saved, but ' + plural(partly, 'document') + ' only in part', 'The end mark in Onshape stands before the last step there. The list below names each one and says what to do.' + tabs + leftOut];
+      }
       return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
       if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
@@ -454,7 +458,7 @@ function foundWords(view) {
 }
 
 const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'file' };
-const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'] };
+const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'], partly: ['◐', 'partly saved'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
 function updateRows(list, rows, items, build) {
@@ -531,7 +535,7 @@ function renderList(view) {
   setText('r-show-failed', 'Not complete: ' + failed);
   $('r-show-all').setAttribute('aria-pressed', String(!only));
   $('r-show-failed').setAttribute('aria-pressed', String(!!only));
-  updateRows($('r-list'), listRows, documents.map(d => d.state === 'failed' && !d.reason ? { ...d, reason: 'The reason is not known.' } : d.state === 'now' && word ? { ...d, word } : d), (d, state) => runNode('span', 'when', d.word || state));
+  updateRows($('r-list'), listRows, documents.map(d => d.end_mark && (d.state === 'saved' || d.state === 'skipped') ? { ...d, state: 'partly', reason: d.end_mark } : d.state === 'failed' && !d.reason ? { ...d, reason: 'The reason is not known.' } : d.state === 'now' && word ? { ...d, word } : d), (d, state) => runNode('span', 'when', d.word || state));
   for (const r of listRows) {
     const hide = !!only && r.state !== 'failed';
     if (r.row.hidden !== hide) r.row.hidden = hide;
@@ -571,7 +575,7 @@ function renderRun(view) {
   const ended = finished || view.state === 'stopped';
   const signIn = view.state === 'sign_in';
   const failed = (view.documents || []).some(d => d.state === 'failed') || view.failed > 0;
-  $('r-now').className = 'r-now is-' + view.state + (finished && (view.failed || view.message) ? ' some-failed' : '');
+  $('r-now').className = 'r-now is-' + view.state + (finished && (view.failed || view.message || view.documents?.some(d => d.end_mark)) ? ' some-failed' : '');
   setText('r-headline', headline);
   setText('r-why', why);
   $('r-why').title = why;

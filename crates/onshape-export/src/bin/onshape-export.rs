@@ -593,6 +593,16 @@ fn plain_event(e: &Event) -> String {
             }
         }
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
+        Event::EndMark {
+            document,
+            tab,
+            step,
+            steps,
+            ..
+        } => format!(
+            "{document}, {tab}: {}",
+            onshape_export::end_mark_text(*step, *steps)
+        ),
         Event::Error { plain } => plain.clone(),
         // The reason follows in the error.
         Event::FailedItem { document, tab, .. } if tab.is_empty() => {
@@ -1821,6 +1831,13 @@ mod tests {
             },
             Event::NoStep {
                 part_studio: "Sketch".into(),
+            },
+            Event::EndMark {
+                document: "Document 1".into(),
+                tab: "Part Studio 1".into(),
+                step: 2,
+                steps: 4,
+                link: "https://cad.onshape.com/documents/x".into(),
             },
             Event::Error {
                 plain: "Could not save".into(),

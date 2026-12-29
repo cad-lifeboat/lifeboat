@@ -296,7 +296,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-list .begun .mark, .r-list .now .mark, .r-list .now .when { color: var(--navy); }
 .r-list .later .what { color: var(--muted); }
 .r-list .shape .mark { color: var(--navy); font-size: 1.35em; line-height: 1; width: .9em; }
-.r-list .failed .mark, .r-list .failed .when { color: var(--accent); }
+.r-list .failed .mark, .r-list .failed .when, .r-list .partly .mark, .r-list .partly .when { color: var(--accent); }
 .r-tabs { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(210px, 100%), 1fr)); gap: 0 20px; margin-top: 6px; max-height: 59px; overflow: hidden auto; }
 .r-all { display: flex; flex-direction: column; min-height: 0; }
 #r-all .r-all-head { min-height: 31px; }

@@ -268,6 +268,7 @@ fn note(
                             step_path: None,
                             uploaded,
                             workspace,
+                            end_mark: None,
                         },
                     },
                     size,

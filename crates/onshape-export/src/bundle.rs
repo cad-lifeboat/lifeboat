@@ -466,11 +466,12 @@ pub(crate) fn save(
         None,
         &[],
         &mut false,
+        &mut None,
     )
 }
 /// Saves a Part Studio. `shape`: its STEP file, when that was saved before. `old_bundles`: those
 /// saved of it before, for [`history_savings`]. `holds_nothing` is set when there is nothing in it,
-/// so that no STEP file is saved.
+/// so that no STEP file is saved. `end_mark` is set when the history's end mark is before the end.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn save_with(
     f: &mut Fetcher<'_>,
@@ -483,6 +484,7 @@ pub(crate) fn save_with(
     shape: Option<&resume::StepFile>,
     old_bundles: &[PathBuf],
     holds_nothing: &mut bool,
+    end_mark: &mut Option<[usize; 2]>,
 ) -> Result<(PathBuf, Option<PathBuf>, bool, u64), String> {
     let did = &link.document_id;
     let wid = &link.workspace_or_version_id;
@@ -533,11 +535,13 @@ pub(crate) fn save_with(
     let versioned = answer
         .as_ref()
         .is_some_and(|v| v["serializationVersion"].is_string());
+    let rollback = answer.as_ref().and_then(|v| v["rollbackIndex"].as_u64());
     let list = answer
         .and_then(|v| v["features"].as_array().cloned())
         .ok_or(
             "Onshape sent a feature list this app cannot read. Update CAD Lifeboat and try again.",
         )?;
+    *end_mark = history_savings::end_mark(rollback, list.len());
     files.push((
         format!("{prefix}/features.json"),
         features_text.into_bytes(),
@@ -827,6 +831,10 @@ pub(crate) fn save_with(
     // Tells a later run which revision of the tab this history is of.
     if let Some(revision) = revision {
         manifest["elements"][0]["microversionId"] = json!(revision);
+    }
+    // The STEP file and the final FeatureScript answer hold the design only up to this mark.
+    if let Some([step, steps]) = *end_mark {
+        manifest["elements"][0]["end_mark"] = json!({"after_step": step, "steps": steps});
     }
     // Tells a later run which workspace the file is named after.
     if let Some(workspace) = workspace {

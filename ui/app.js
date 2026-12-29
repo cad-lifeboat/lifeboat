@@ -949,6 +949,18 @@ async function startOnshape(request, fromLine = false, automatic = false) {
 function clearFailedItems() {
   $('o-failed').hidden = true;
   $('o-failed-list').textContent = '';
+  $('o-marks').hidden = true;
+  $('o-marks-list').textContent = '';
+  marked = new Set();
+}
+// Designs whose end mark stands before the last step: Onshape's STEP file holds only the steps before it.
+let marked = new Set();
+function showEndMark(ev) {
+  const name = [ev.document, ev.tab].filter(Boolean).join(', ');
+  if (marked.has(ev.link || name)) return;
+  marked.add(ev.link || name);
+  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.', ev.link || name));
+  $('o-marks').hidden = false;
 }
 function showFailedItem(ev) {
   const name = [ev.document, ev.tab].filter(Boolean).join(', ');
@@ -1177,6 +1189,9 @@ function handleEvent(ev) {
       if (isBundle(name)) onshapeSaved += 1;
       break;
     }
+    case 'end_mark':
+      showEndMark(ev);
+      break;
     case 'no_step': {
       const li = resultRow(ev.part_studio + ': only sketches, so no STEP file');
       li.className = 'skip';
