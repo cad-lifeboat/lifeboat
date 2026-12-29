@@ -231,16 +231,16 @@ async fn choose_folder(
 
 #[tauri::command]
 fn default_folder(name: String) -> Result<String, String> {
+    Ok(suggested_folder(&home()?, &name).display().to_string())
+}
+
+/// Where the window suggests to save. Nothing makes it before an export starts there.
+fn suggested_folder(home: &std::path::Path, name: &str) -> PathBuf {
     let safe: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
         .collect();
-    Ok(home()?
-        .join("Documents")
-        .join("Lifeboat")
-        .join(safe)
-        .display()
-        .to_string())
+    home.join("Documents").join("Lifeboat").join(safe)
 }
 
 /// Open an available folder in Finder / Explorer / the file manager.
@@ -253,11 +253,14 @@ async fn open_folder(path: String) -> Result<(), String> {
         );
     }
     let folder = path.clone();
-    in_folder(path.clone(), move || {
-        lifeboat_core::require_output_folder(&folder)
+    let problem = in_folder(path.clone(), move || {
+        lifeboat_core::output::problem(&folder)
     })
     .await
-    .ok_or(NO_ANSWER)??;
+    .ok_or(NO_ANSWER)?;
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 

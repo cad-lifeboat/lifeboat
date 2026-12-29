@@ -12,23 +12,19 @@ const RUN_STEPS = [
 
 function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
-// A range from the run's own speed. Never a number before there is enough to go on.
-function timeLeft(view) {
-  if (view.eta) return range(view.eta) + (view.eta.rough ? ' for everything; more exact after the next break' : view.eta.mostly_waiting ? ', most of it waiting for Onshape' : '');
-  if (view.eta_after_break || view.shapes) return 'I’ll know after Onshape’s first break.';
-  return 'I’ll know after the first ' + (view.eta_after || 25) + ' documents.';
-}
-
-// The same in two short rows: [the time, what to know about it].
+// The time left in two short rows that read as one sentence, in the same place before and after there is a number.
+// It comes from the run's own speed. Never a number before there is enough to go on.
 function timeRows(view) {
-  if (!view.eta) return ['I’ll know after', view.eta_after_break || view.shapes ? 'Onshape’s first break' : 'the first ' + (view.eta_after || 25) + ' documents'];
-  return [range(view.eta), view.eta.rough ? 'a rough guess for now' : view.eta.mostly_waiting ? 'most of it waiting for Onshape' : ''];
+  if (!view.eta) return ['Time left: shown after', view.eta_after_break || view.shapes ? 'Onshape’s first break' : 'the first ' + (view.eta_after || 25) + ' documents'];
+  return [leftWords(view.eta), view.eta.rough ? 'This is a rough guess for now' : view.eta.mostly_waiting ? 'Most of it is waiting for Onshape' : ''];
 }
 
 function shapeRows(shapes, total) {
-  if (!shapes.done) return shapes.eta ? [range(shapes.eta), ''] : ['I’ll know after', 'the first 10 shapes'];
-  return shapes.saved === total ? ['This round is done', ''] : ['The rest is tried again', 'with the history'];
+  if (!shapes.done) return shapes.eta ? [leftWords(shapes.eta), ''] : ['Time left: shown after', 'the first 10 shapes'];
+  return shapes.saved === total ? ['All shapes are saved', ''] : ['Missing shapes are tried', 'again with the history'];
 }
+
+function leftWords(eta) { return 'Time left: a' + range(eta).slice(1); }
 
 function range(eta) {
   // One unit for both ends, chosen by the longer one.
@@ -85,7 +81,7 @@ function dayWords(view, now = Date.now()) {
   }
   const known = limits.filter(l => l.per_day && !(l.kind === 'assembly' && limits.some(s => s.kind === 'step' && s.per_day))).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
   const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day, and CAD Lifeboat stops at nine tenths of that.' : '';
-  return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
+  return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is saved around ' : ' Everything should be saved around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 
 // In an export of days: first when every document has something, then when everything is there.
@@ -97,7 +93,7 @@ function planDates(view, now = Date.now()) {
   const today = whenOver(view, each, now).toDateString() === new Date(now).toDateString();
   const first = each.high_hours > 24 ? 'around ' + day(each) : today ? 'by the end of today' : 'by ' + day(each);
   const text = each.rough || eta?.rough ? 'As a rough guess: ' + first : first[0].toUpperCase() + first.slice(1);
-  return text + ', every document has at least one shape and one history.' + (eta ? ' Everything is here around ' + day(eta) + '.' : '');
+  return text + ', every document has at least one shape and one history.' + (eta ? ' Everything is saved around ' + day(eta) + '.' : '');
 }
 
 // Which limit a wait is for, and only what was measured about it.
@@ -174,7 +170,7 @@ function runWords(view) {
       return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
       if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: everything saved so far stays. The export goes on by itself after this pause.'];
-      if (view.wait.kind === 'disk_gone') return ['Connect your backup disk again to go on', 'CAD Lifeboat cannot find the folder it saves into, or the folder does not answer. Everything saved so far stays on that disk. Connect the disk or the network folder again. The export then goes on by itself.'];
+      if (view.wait.kind === 'disk_gone') return ['The backup folder cannot be reached', 'CAD Lifeboat saves into ' + (view.folder ? '“' + folderName(view.folder) + '”' : 'a folder') + '. It is not there now, or it does not answer. Everything saved so far stays in it. If it is on another disk or a network, connect that again. If it was moved, move it back. The export then goes on by itself.'];
       if (view.wait.kind === 'disk_full') return ['Free some space to go on', 'The disk with your backup is full. Everything saved so far stays. Delete or move files you do not need, so that at least 512 MB are free, or more for very large files. The export then goes on by itself.'];
       if (view.wait.kind === 'disk_unwritable') return ['Your backup folder takes no files', 'The folder is there, but nothing can be saved into it. Everything saved so far stays. Check that the disk is not locked, and that you may save files there. The export then goes on by itself.'];
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
@@ -675,7 +671,7 @@ function renderRun(view) {
   $('r-foot').hidden = ended;
   // Nobody should leave while the export needs them.
   $('r-leave').hidden = signIn;
-  setText('r-leave-line', diskWait(view) ? 'It goes on by itself when the disk is ready.' : view.state === 'paused' ? 'You can lock the screen or leave. It stays paused.' : 'You can lock the screen or leave. It goes on by itself.');
+  setText('r-leave-line', diskWait(view) ? 'The export goes on by itself when the disk is ready.' : view.state === 'paused' ? 'You can lock the screen or leave. The export stays paused.' : 'You can lock the screen or leave. The export goes on by itself.');
 }
 
 // The window's own export. The last snapshot, whether the person paused, and what the end was.
@@ -779,7 +775,7 @@ $('r-pause').addEventListener('click', async () => {
   } catch (e) {
     setPaused(!paused);
     showRun();
-    $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
+    $('r-pause-hint').textContent = (paused ? 'Pausing' : 'Resuming') + ' did not work. ' + (e?.message || String(e));
   }
 });
 // A folder that stops answering in the middle of a file can hold up Stop. Closing the app always works.
@@ -799,7 +795,7 @@ $('r-stop').addEventListener('click', async () => {
   try { await stopOnshape(); } catch (e) {
     clearTimeout(stopSlow);
     $('r-stop').disabled = false;
-    $('r-stop-hint').textContent = 'That did not work. ' + (e?.message || String(e));
+    $('r-stop-hint').textContent = 'Stopping did not work. ' + (e?.message || String(e));
   }
 });
 $('r-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
@@ -808,7 +804,7 @@ $('r-overview').addEventListener('click', async () => {
   hint.hidden = true;
   try { await invoke('open_overview', { path: overviewFolder }); } catch (e) {
     hint.hidden = false;
-    hint.textContent = 'That did not work. ' + (e?.message || String(e));
+    hint.textContent = 'The overview did not open. ' + (e?.message || String(e));
   }
 });
 $('r-browser').addEventListener('click', async () => {
@@ -852,10 +848,11 @@ async function resumeUnfinished(tries = 60, generation = resumeGeneration) {
   showBasics(request);
   updateScope();
   $('o-folder').value = request.outputDir;
+  updateFolderText();
   if (tries === 60) show('onshape');
   showFolders();
   // No folder, or an empty one where the disk belongs: nothing may be saved into it.
-  if (away) message($('o-message'), 'Connect your backup disk again. What your unfinished export saved is not in its folder now. The export goes on by itself when the disk is back.', true);
+  if (away) message($('o-message'), 'What your unfinished export saved is not in its folder now. If the folder is on another disk or a network, connect that again. The export goes on by itself when the folder is back.', true);
   else await startOnshape(request, false, true);
   if (paused && onshapeRunning) {
     setPaused(true);

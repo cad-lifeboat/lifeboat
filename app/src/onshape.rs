@@ -393,8 +393,8 @@ impl Exporter for Library {
 fn disk_message(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
         "disk_gone" => Some((
-            "Connect your backup disk again",
-            "CAD Lifeboat cannot find the backup folder, or the folder does not answer. The export waits, and goes on by itself when the disk is back.",
+            "The backup folder cannot be reached",
+            "The folder CAD Lifeboat saves into is not there now, or it does not answer. The export waits, and goes on by itself when the folder is back.",
         )),
         "disk_full" => Some((
             "Your backup disk is full",
@@ -692,7 +692,8 @@ pub async fn onshape_folders(output_dir: String) -> bool {
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces,
 /// skip_documents (the ids of documents left unchecked), newest_first, company_documents, and
-/// address count only with it.
+/// address count only with it. create_folder: the window's own suggested folder is still in the
+/// form, so it is made if nobody made it yet. A resumed export and a backup never send it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub async fn onshape_start(
@@ -715,6 +716,7 @@ pub async fn onshape_start(
     company_documents: Option<bool>,
     address: Option<String>,
     versions: Option<String>,
+    create_folder: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
@@ -758,7 +760,23 @@ pub async fn onshape_start(
         address,
         versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
+    if create_folder.unwrap_or(false) {
+        let folder = request.output_dir.clone();
+        crate::in_folder(folder.clone(), move || make_suggested(&folder))
+            .await
+            .ok_or(crate::NO_ANSWER)??;
+    }
     start_aside(app, request, quiet.unwrap_or(false), false).await
+}
+
+/// The folder of the form, when it is the one the window suggests.
+fn make_suggested(folder: &std::path::Path) -> Result<(), String> {
+    make_suggested_in(&crate::home()?, folder)
+}
+
+fn make_suggested_in(home: &std::path::Path, folder: &std::path::Path) -> Result<(), String> {
+    let suggested = onshape_export::output_folder(&crate::suggested_folder(home, "Onshape"))?;
+    lifeboat_core::output::make_suggested(folder, &suggested)
 }
 
 /// [`start_export`] for the window, which stays usable while the folder is looked at.
@@ -1402,6 +1420,28 @@ mod tests {
         // The clock was set back: the running time still counts.
         assert!(due(&mut asked, at(7300, 0), REMIND));
         assert!(!due(&mut asked, at(7301, 1), REMIND));
+    }
+
+    #[test]
+    fn a_new_user_who_keeps_the_suggested_folder_can_export() {
+        // The window gets the folder as text and sends it back; so does this test.
+        let home = std::env::temp_dir().join(format!("lifeboat-new-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shown = crate::suggested_folder(&home, "Onshape")
+            .display()
+            .to_string();
+        let sent = onshape_export::output_folder(&PathBuf::from(shown)).unwrap();
+        assert!(sent.is_absolute() && !sent.exists());
+        make_suggested_in(&home, &sent).unwrap();
+        assert_eq!(lifeboat_core::require_output_folder(&sent), Ok(()));
+        std::fs::write(sent.join("design.step"), b"saved").unwrap();
+        // A folder the person chose, on a drive that is not connected now, is not made.
+        let chosen = home.join("drive").join("Designs");
+        make_suggested_in(&home, &chosen).unwrap();
+        assert!(!chosen.exists());
+        assert!(lifeboat_core::require_output_folder(&chosen).is_err());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

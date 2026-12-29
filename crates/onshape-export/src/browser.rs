@@ -16,6 +16,8 @@ fn helper_output_timeout(
     timeout: Duration,
 ) -> std::io::Result<std::process::Output> {
     use std::process::Stdio;
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(command, 0x0800_0000); // no console window
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

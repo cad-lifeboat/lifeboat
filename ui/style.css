@@ -98,7 +98,7 @@ h3 { margin: 0 0 8px; font-size: 16px; }
 .message.ok { color: var(--ok); font-weight: 550; }
 
 button { font: inherit; }
-.actions button, .folder-row button {
+.actions button, .save-into button {
   padding: 9px 16px; border-radius: 8px; border: 1px solid var(--line);
   background: var(--panel); color: var(--text); cursor: pointer;
 }
@@ -130,7 +130,12 @@ kbd {
 
 .form .field { display: block; margin-bottom: 14px; }
 .form .label { display: block; margin-bottom: 4px; }
-.folder-row { display: flex; gap: 8px; }
+.save-into { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 20px; margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
+.save-words { flex: 1 1 18em; min-width: 0; overflow-wrap: anywhere; }
+.save-words p { margin: 0; }
+.save-words .message:not(:empty) { margin-top: 6px; }
+.folder-name { font-size: 22px; font-weight: 650; line-height: 1.25; }
+.into { color: var(--text); font-weight: 550; overflow-wrap: anywhere; }
 input[type=text], textarea {
   width: 100%; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--bg); color: var(--text); font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace;
@@ -173,18 +178,14 @@ textarea { resize: vertical; }
 .saved.failed li::before { content: "✗\a0"; color: var(--accent); }
 
 /* Let enlarged text and narrow windows grow vertically. */
-.folder-row { flex-wrap: wrap; }
 .progress { flex-wrap: wrap; }
 .row { flex-wrap: wrap; }
-.folder-row input { flex: 1 1 12em; min-width: 0; }
 .brand > div, .card, .field, .panel, .message { min-width: 0; }
 .panel, .message, .card, .brand { overflow-wrap: anywhere; }
 .live .dot, .brand img { flex-shrink: 0; }
 .bar { min-width: 4em; }
 
-.folder-row button { white-space: nowrap; flex-shrink: 0; }
-.folder-full { display: none; overflow-wrap: anywhere; }
-.field:focus-within .folder-full { display: block; }
+.folder-full { overflow-wrap: anywhere; }
 #o-forget-msg:not(:empty) { display: block; margin-top: 8px; }
 
 .step-text.error { color: var(--accent); }
@@ -193,7 +194,7 @@ textarea { resize: vertical; }
 h1:focus-visible, h2:focus-visible, h3:focus-visible { outline: none; }
 
 /* Control boundaries remain visible in both themes. */
-.actions button, .folder-row button, input[type=text], textarea, select { border-color: var(--control-border); }
+.actions button, .save-into button, input[type=text], textarea, select { border-color: var(--control-border); }
 select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 8px; font: inherit; padding: 8px 34px 8px 10px; appearance: none; -webkit-appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-size: 6px 6px; background-position: right 17px center, right 11px center; background-repeat: no-repeat; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
@@ -207,13 +208,12 @@ input[type=checkbox] { accent-color: var(--navy); }
 .row > *, .progress-text, .actions > *, select { min-width: 0; max-width: 100%; }
 .progress-text { overflow-wrap: anywhere; }
 button { max-width: 100%; overflow-wrap: anywhere; }
-.folder-row button { white-space: normal; }
 @media (max-width: 600px) { .cards { grid-template-columns: minmax(0, 1fr); } }
 
 /* The page of a running export: everything in one view, in columns that scroll inside themselves.
    Narrow or low windows, and enlarged text, get fewer columns and scroll as a page. */
 .run-page { max-width: none; padding: 14px 24px 12px; }
-.run-page :is(#onshape, #fusion) > .fine, .run-page #c-panel { display: none; }
+.run-page :is(#onshape, #fusion) > .fine { display: none; }
 .run-page .screen-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; margin-bottom: 10px; }
 .run-page .screen-head h2 { margin: 0; font-size: 18px; }
 :is(#o-view, #f-view) { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); grid-template-areas: "now" "middle" "right" "left" "foot"; }
@@ -334,7 +334,6 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .r-counts dd { margin: 0; }
 .r-counts .bad dd { color: var(--accent); }
 .r-time { margin: 8px 0 0; padding-top: 8px; border-top: 1px solid var(--line); }
-.r-time .label { display: block; font-size: 13px; }
 .r-foot { position: relative; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px; }
 .r-speed { margin-left: auto; }
 .r-leave { display: flex; flex-wrap: wrap; gap: 4px 14px; }
@@ -435,10 +434,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 .start-page .o-grid { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); align-items: start; margin-bottom: 14px; }
 .start-page .o-grid > *, .start-page #o-form > * { grid-column: 1 / -1; margin: 0; }
 .start-page #onshape .fine { margin: 0; }
-.start-page #c-panel { padding: 14px 16px; }
-.start-page #c-panel h3 { font-size: 15px; }
-.start-page #c-panel .actions { margin-bottom: 0; }
-.start-page #c-panel .message:empty { display: none; }
+.o-band .into { margin: 0 0 8px; }
 /* What gets the focus must not be under the band. */
 .start-page .o-grid button, .start-page .o-grid input, .start-page .o-grid select, .start-page .o-grid textarea, .start-page .o-grid summary { scroll-margin-top: 170px; }
 @media (min-width: 640px) {
@@ -448,8 +444,6 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 }
 @media (min-width: 960px) {
   .start-page .o-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .start-page #o-form > .o-first { grid-column: span 2; }
-  .start-page .o-grid > #c-panel { grid-column: 3; }
   .start-page.options-open #o-form > #o-files-card { grid-column: 2; grid-row: span 2; }
   .start-page.options-open #o-form > #o-pace-card { grid-column: 3; }
 }

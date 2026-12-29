@@ -92,6 +92,7 @@ document.addEventListener('keydown', (e) => {
 
 $('go-fusion').addEventListener('click', () => show('fusion'));
 $('go-onshape').addEventListener('click', () => show('onshape'));
+for (const id of ['go-check', 'o-check']) $(id).addEventListener('click', () => show('check'));
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => show('home'));
 
 invoke('app_info').then((info) => { $('version').textContent = 'Version ' + info.version + '.'; });
@@ -445,7 +446,7 @@ $('f-copy-diagnostics').addEventListener('click', async () => {
 const fusionGuidance = {
   disk_full: ['The export stopped because the disk is full.', 'Free space on the output disk, then export again.'],
   failing: ['The export stopped after several designs failed in a row.', 'Check that Fusion is online and signed in, then export again.'],
-  output_missing: ['The output folder is no longer available.', 'Reconnect the output drive, then export again.'],
+  output_missing: ['The output folder is no longer there.', 'Choose another folder, or bring this one back (reconnect its drive if it has one), then export again.'],
   output_unwritable: ['Fusion cannot write to the output folder.', 'Choose a writable output folder, then export again.'],
   output_unusable: ['Fusion cannot create or use the output folder.', 'Choose another output folder, then export again.'],
   memory: ['The export stopped because Fusion is using too much memory.', 'Restart Fusion, then export again to carry on.'],
@@ -708,6 +709,7 @@ function renderUnfinished() {
   shownUnfinished = saved;
   $('unfinished').hidden = !saved;
   message($('unfinished-message'), '');
+  $('unfinished-choose').hidden = true;
   if (!saved) return;
   const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, address } = saved.request;
   const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
@@ -732,6 +734,13 @@ function unfinishedAsShown() {
 $('unfinished-resume').addEventListener('click', () => {
   const saved = unfinishedAsShown();
   if (saved) return startOnshape(saved.request, true);
+});
+// The folder was moved or renamed, or its drive has another name now.
+$('unfinished-choose').addEventListener('click', async () => {
+  const saved = unfinishedAsShown();
+  if (!saved) return;
+  const outputDir = await invoke('choose_folder', { start: null, title: 'Choose the folder this export goes on in' });
+  if (outputDir) return startOnshape({ ...saved.request, outputDir }, true);
 });
 $('unfinished-dismiss').addEventListener('click', async () => {
   if (!unfinishedAsShown()) return;
@@ -794,26 +803,53 @@ async function onshapeOpen() {
   $('o-start').disabled = !available || onshapeRunning;
   $('o-pick').disabled = !available || onshapeRunning;
   if (!$('o-folder').value) {
-    $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
+    suggestedFolder = await invoke('default_folder', { name: 'Onshape' });
+    $('o-folder').value = suggestedFolder;
     updateFolderText();
   }
   await showFolders();
 }
 
-function updateFolderText() {
-  $('o-folder').title = $('o-folder').value;
-  $('o-folder-full').textContent = $('o-folder').value;
+// The folder this window suggested. The export makes it; any other folder must be there already.
+let suggestedFolder = null;
+
+// The folder's own name, or the whole path of a drive or a disk's top folder.
+const folderName = path => path.split(/[\\/]/).filter(Boolean).pop()?.replace(/^([a-z]:)$/i, '$1\\') || path;
+
+// Names the folder at "Save into" and beside Start, on the page of Onshape (o) or Fusion (f).
+function showFolder(page) {
+  const path = $(page + '-folder').value;
+  $(page + '-folder-name').textContent = path ? folderName(path) : 'No folder chosen yet';
+  $(page + '-folder-full').textContent = path;
+  $(page + '-into').textContent = path ? 'Saves into ' + folderName(path) : '';
+  $(page + '-into').title = path;
+}
+const updateFolderText = () => showFolder('o');
+
+// Errors about the folder also stand at "Save into", beside the button that chooses another one.
+const aboutFolder = text => /choose another folder|the folder does not answer/i.test(text);
+function folderMessage(page, text) {
+  const shown = aboutFolder(text);
+  $(page + '-folder-message').textContent = shown ? text : '';
+  $(page + '-folder-message').hidden = !shown;
+  return shown;
 }
 
-$('o-choose').addEventListener('click', async () => {
+async function chooseFolder() {
   const folder = await invoke('choose_folder', { start: $('o-folder').value });
-  if (folder) {
-    $('o-folder').value = folder;
-    updateFolderText();
-    foldersChosen = false;
-    await showFolders();
-  }
-});
+  if (!folder) return;
+  $('o-folder').value = folder;
+  updateFolderText();
+  startMessage('');
+  foldersChosen = false;
+  await showFolders();
+}
+$('o-choose').addEventListener('click', chooseFolder);
+
+function startMessage(text) {
+  message($('o-message'), text, !!text);
+  return folderMessage('o', text);
+}
 
 // An error about the links goes away as soon as they are edited.
 $('o-links').addEventListener('input', () => { message($('o-message'), ''); refreshOptions(); });
@@ -828,6 +864,7 @@ function formRequest(all) {
   return {
     links: all ? [] : $('o-links').value.split(/\r?\n/),
     outputDir: $('o-folder').value,
+    ...(suggestedFolder && $('o-folder').value === suggestedFolder ? { createFolder: true } : {}),
     step: $('o-step').checked,
     drawings: $('o-drawings').checked,
     ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
@@ -862,10 +899,12 @@ async function startOnshape(request, fromLine = false, automatic = false) {
   if (!automatic) resumeGeneration++;
   const pending = { stopped: false, sent: false, accepted: false };
   pendingStart = pending;
-  lastRequest = request;
+  // Going on later needs the folder with what was saved in it, so it is not made again then.
+  const { createFolder, ...kept } = request;
+  lastRequest = kept;
   runFolder = request.outputDir;
   beginRun(null);
-  message($('o-message'), '');
+  startMessage('');
   try {
     await eventsReady;
     if (pending.stopped) {
@@ -884,12 +923,14 @@ async function startOnshape(request, fromLine = false, automatic = false) {
     showStart(true);
     renderUnfinished();
     if (fromLine && shownUnfinished) {
-      message($('unfinished-message'), e?.message || String(e), true);
+      const text = e?.message || String(e);
+      message($('unfinished-message'), text, true);
+      $('unfinished-choose').hidden = !aboutFolder(text);
       $('unfinished-resume').focus();
       return;
     }
-    message($('o-message'), e?.message || String(e), true);
-    if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
+    const folder = startMessage(e?.message || String(e));
+    if (!$('onshape').hidden) $(folder ? 'o-choose' : request.allDocuments ? 'o-all' : 'o-links').focus();
   } finally {
     if (pendingStart === pending) pendingStart = null;
   }

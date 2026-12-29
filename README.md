@@ -62,7 +62,7 @@ tab and click **Fusion Bulk Export**.
 Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY` settings for its downloads from GitHub.
 
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
-`Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
+`Documents/Lifeboat/Onshape` under your home folder; click **Choose where to save…** to choose another folder.
 Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
 assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
 The other choices named below are under **More options**: more documents in the first card. The cards **Which files** and **Folders and pace** open beside it.
@@ -157,7 +157,7 @@ are not sure you may keep copies. If your company or school signs in at its own 
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
-**Check a saved backup.** On the Onshape page, click **Choose a folder…** under **Check a saved backup**. CAD Lifeboat
+**Check a saved backup.** Click **Check a saved backup** on the first page, then **Choose the backup to check…**. CAD Lifeboat
 reads the folder on your computer only: no sign-in, no browser, and nothing is changed, so a read-only drive works too.
 
 - With the folder's `.onshape-export-state.json`, it checks every file on that list. The file must be there and have its

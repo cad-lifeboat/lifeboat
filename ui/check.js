@@ -1,5 +1,5 @@
 'use strict';
-// "Check a saved backup" on the Onshape page: reads a folder and says which files are right, and
+// "Check a saved backup" screen: reads a folder and says which files are right, and
 // what to do about the others. It needs no sign-in and changes nothing.
 const CHECK_LIST_MAX = 200;
 const CHECK_FAULTS = { missing: 'missing', size: 'not the size it was saved with', damaged: 'damaged' };
@@ -137,7 +137,7 @@ async function runCheck(folder) {
 
 $('c-choose').addEventListener('click', async () => {
   if (checkRunning) return;
-  const folder = await invoke('choose_folder', { start: $('o-folder').value, title: 'Choose the backup folder to check' });
+  const folder = await invoke('choose_folder', { start: $('o-folder').value || null, title: 'Choose the backup folder to check' });
   if (folder && !checkRunning) await runCheck(folder);
 });
 $('c-stop').addEventListener('click', async () => {
@@ -152,5 +152,6 @@ $('c-again').addEventListener('click', () => {
     return;
   }
   clearCheck();
+  show('onshape');
   return startOnshape(request);
 });
