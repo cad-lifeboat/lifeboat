@@ -30,7 +30,7 @@ fn with<T>(app: &AppHandle, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) ->
             folder: &|folder| {
                 let out = folder.to_path_buf();
                 onshape_export::look_into(folder, &|| false, move || {
-                    lifeboat_core::require_output_folder(&out)
+                    lifeboat_core::require_backup_folder(&out)
                 })
             },
         },

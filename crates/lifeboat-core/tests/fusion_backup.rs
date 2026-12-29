@@ -7,7 +7,7 @@ use lifeboat_core::fusion_backup::{
 };
 use lifeboat_core::jobs;
 use lifeboat_core::schedule::{self, Every, Outcome, Stored};
-use lifeboat_core::{fusion_export, require_output_folder, schedule::next_after};
+use lifeboat_core::{fusion_export, require_backup_folder, schedule::next_after};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ impl Test {
             asking: None,
             silent: false,
         };
-        fs::create_dir_all(test.out()).unwrap();
+        test.save_something();
         test.export("first", &test.out());
         test.end("first", "done", Value::Null, 0);
         test
@@ -79,6 +79,10 @@ impl Test {
 
     fn out(&self) -> PathBuf {
         self.root.path().join("out")
+    }
+
+    fn save_something(&self) {
+        self.write(&self.out().join("manifest.json"), &json!({}));
     }
 
     fn jobs(&self) -> PathBuf {
@@ -158,7 +162,7 @@ impl Test {
             installed: Some("0.8.0"),
             now: time(self.now),
             alive: &|_| false,
-            folder: &|folder| (!silent).then(|| require_output_folder(folder)),
+            folder: &|folder| (!silent).then(|| require_backup_folder(folder)),
         };
         work(&place, &mut self.asking)
     }
@@ -346,7 +350,19 @@ fn a_missing_folder_is_waited_for_and_never_created() {
     assert_eq!(test.phase(), Phase::NoFolder);
     assert!(test.answer(Answer::Start).is_err());
     assert!(!test.out().exists());
+
+    // An empty folder is only the place where the disk belongs: Fusion would export everything
+    // again, onto the wrong disk.
     fs::create_dir_all(test.out()).unwrap();
+    assert_eq!(test.pass(HOUR), []);
+    assert_eq!(test.phase(), Phase::NoFolder);
+    let error = test.answer(Answer::Start).unwrap_err();
+    assert!(
+        error.contains("is empty. Connect your backup disk"),
+        "{error}"
+    );
+    assert!(!test.started());
+    test.save_something();
     assert_eq!(test.pass(30), [TOLD]);
 }
 

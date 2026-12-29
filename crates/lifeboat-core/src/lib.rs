@@ -11,4 +11,4 @@ pub mod schedule;
 pub mod update;
 pub mod version;
 
-pub use output::require_output_folder;
+pub use output::{require_backup_folder, require_output_folder};

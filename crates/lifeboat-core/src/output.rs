@@ -15,6 +15,23 @@ pub fn require_output_folder(path: &Path) -> Result<(), String> {
     }
 }
 
+/// The same for the folder of a backup. An export saved into it before, so an empty one is only the
+/// place where the disk belongs.
+pub fn require_backup_folder(path: &Path) -> Result<(), String> {
+    require_output_folder(path)?;
+    match std::fs::read_dir(path).map(|mut entries| entries.next().is_some()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(format!(
+            "The folder \"{}\" is empty. Connect your backup disk again. If you emptied the folder yourself, start a new export of everything into it.",
+            shown(path)
+        )),
+        Err(error) => Err(format!(
+            "The folder \"{}\" could not be read ({error}). Check the disk, then try again.",
+            shown(path)
+        )),
+    }
+}
+
 /// Make the folder the app suggested, which nobody has made yet. Any other folder stays as it is.
 pub fn make_suggested(path: &Path, suggested: &Path) -> Result<(), String> {
     if path != suggested || path.is_dir() {
@@ -90,6 +107,19 @@ mod tests {
         std::fs::write(&file, b"").unwrap();
         let error = require_output_folder(&file).unwrap_err();
         assert!(error.contains("is not a folder. Choose another"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_folder_is_not_the_folder_of_a_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("backup");
+        let error = require_backup_folder(&folder).unwrap_err();
+        assert!(error.contains("is not there. "), "{error}");
+        std::fs::create_dir(&folder).unwrap();
+        let error = require_backup_folder(&folder).unwrap_err();
+        assert!(error.contains("is empty. Connect"), "{error}");
+        std::fs::write(folder.join("manifest.json"), b"{}").unwrap();
+        assert!(require_backup_folder(&folder).is_ok());
     }
 
     #[test]

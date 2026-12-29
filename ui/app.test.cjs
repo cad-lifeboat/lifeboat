@@ -4378,7 +4378,7 @@ test('the Fusion backup says what it waits for and how the last one ended', asyn
     [{ phase: 'too_old' }, /Update the add-in/],
     [{ phase: 'busy' }, /waits until Fusion has finished its export/],
     [{ phase: 'later', later: NEXT }, /asks again at /],
-    [{ phase: 'no_folder' }, /That folder is not there now, or it does not answer\./],
+    [{ phase: 'no_folder' }, /That folder is empty, is not there, or does not answer\./],
     [{ phase: 'running' }, /It is running now\./],
     [last('stopped'), /It was stopped\./],
     [last('failed', 'memory'), /The export stopped because Fusion is using too much memory\./],

@@ -93,7 +93,7 @@ pub struct Place<'a> {
     pub installed: Option<&'a str>,
     pub now: SystemTime,
     pub alive: &'a dyn Fn(u32) -> bool,
-    /// [`crate::require_output_folder`] for a folder, or None when the folder does not answer.
+    /// [`crate::require_backup_folder`] for a folder, or None when the folder does not answer.
     pub folder: &'a dyn Fn(&Path) -> Option<Result<(), String>>,
 }
 
@@ -122,7 +122,7 @@ pub enum Phase {
     NotDue,
     /// Due, and the person chose "In an hour".
     Later,
-    /// Due, but the folder is not there, or it does not answer.
+    /// Due, but the folder is empty, is not there, or does not answer.
     NoFolder,
     /// Due, but Fusion is closed, or the add-in is off.
     Closed,
@@ -170,7 +170,7 @@ impl Event {
             ),
             Event::Remind(Phase::NoFolder) => (
                 "The Fusion backup is due",
-                "Its folder is not there now, or it does not answer, so connect the drive it is on. CAD Lifeboat shows which folder it is.",
+                "Its folder is empty, is not there, or does not answer, so connect the drive it is on. CAD Lifeboat shows which folder it is.",
             ),
             Event::Remind(_) => (
                 "The Fusion backup is due",
@@ -546,7 +546,8 @@ impl FusionBackup {
     }
 
     fn start(&mut self, place: &Place) -> Result<(), String> {
-        // Fusion would create the folder, also where a drive is missing.
+        // Fusion would create the folder, also where a drive is missing. Into an empty one it would
+        // export everything again, maybe onto the wrong disk.
         (place.folder)(&self.output_dir).ok_or(NO_ANSWER)??;
         match place.readiness() {
             Readiness::Ready => {}
