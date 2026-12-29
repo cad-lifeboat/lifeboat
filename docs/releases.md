@@ -71,7 +71,7 @@ five installers. If the GitHub-hosted macOS job has not acquired a runner within
    The tagged revision must contain this workflow support, and the workflow must
    also be available on the default branch. This is a new run, not “Re-run jobs”:
    it rebuilds Windows and Linux and never queues a Mac job.
-4. Review the draft: exactly `.exe`, `.msi`, `.AppImage`, `.deb`, and `SHA256SUMS`
+4. Review the draft: exactly `.exe`, `.msi`, `.AppImage`, `.AppImage.zsync`, `.deb`, and `SHA256SUMS`
    must be present. The workflow generates notes from `docs/release-notes/vX.Y.Z.md`,
    replacing the Mac Download row with
    "Not in this release yet; use vA.B.C's .dmg". Choose vA.B.C as the

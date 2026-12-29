@@ -16,6 +16,7 @@
         "height": 700,
         "minWidth": 560,
         "minHeight": 480,
+        "backgroundColor": "#0f3d5e",
         "resizable": true,
         "zoomHotkeysEnabled": true,
         "center": true

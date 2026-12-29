@@ -65,8 +65,12 @@ foreach ($mode in 'light', 'dark') {
   $end = (Get-Date).AddSeconds(30)
   do { Start-Sleep -Milliseconds 300; $app = Get-Process lifeboat -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } } until ($app -or (Get-Date) -gt $end)
   if (-not $app) { throw "CAD Lifeboat did not open after the last page ($mode)" }
-  Start-Sleep -Seconds 3
-  Save-Window ($app | Select-Object -First 1).MainWindowHandle (Join-Path $Out "installer-$mode-app.png")
+  # The first start prepares the web view: see what is there at once, and when it is done.
+  $window = ($app | Select-Object -First 1).MainWindowHandle
+  foreach ($seconds in 1, 3, 12) {
+    Start-Sleep -Seconds $seconds
+    Save-Window $window (Join-Path $Out "installer-$mode-app-$seconds.png")
+  }
   "${mode}: CAD Lifeboat opened by itself"
   $app | Stop-Process -Force
   Start-Sleep -Seconds 1

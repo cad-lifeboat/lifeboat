@@ -9,7 +9,7 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from release import add_mac, cask, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
+from release import add_mac, cask, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, update_data, MAC_UNAVAILABLE, new_notes
 from check_serial_commas import findings
 
 
@@ -288,11 +288,13 @@ class ReleaseTests(unittest.TestCase):
 class VerifyTests(unittest.TestCase):
     setUp = ReleaseTests.setUp
 
-    def canned(self, tag='v1.2.3', names=None, body='Release notes\nmore', sums=None, draft=False):
+    def canned(self, tag='v1.2.3', names=None, body='Release notes\nmore', sums=None, draft=False, updates=True):
         names = installer_names('1.2.3') if names is None else names
         files = {n: n.encode() for n in names}
         if sums is None:
             sums = ''.join(f'{hashlib.sha256(c).hexdigest()}  {n}\n' for n, c in files.items())
+        if updates:
+            files[update_data('1.2.3')] = b'update data'
         base = 'https://example.test/'
         assets = [{'name': n, 'browser_download_url': base + n,
                    'url': f'https://api.github.com/repos/test/repo/releases/assets/{i}'}
@@ -402,6 +404,11 @@ class VerifyTests(unittest.TestCase):
 
     def test_missing_asset(self):
         self.assertTrue(self.failed(self.canned(names=installer_names('1.2.3')[:4])))
+
+    def test_the_appimage_needs_its_update_data(self):
+        failures = self.failed(self.canned(updates=False))
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('.AppImage.zsync', failures[0])
 
     def test_undotted_name(self):
         names = installer_names('1.2.3')

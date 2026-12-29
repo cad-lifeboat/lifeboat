@@ -123,6 +123,10 @@ def installer_names(version, allow_missing_mac=False):
     return [stem + tail for tail in (tails[1:] if allow_missing_mac else tails)]
 
 
+def update_data(version):
+    return f'CAD.Lifeboat_{version}_amd64.AppImage.zsync'
+
+
 MAC_UNAVAILABLE = "Not in this release yet; use the previous release's .dmg"
 
 
@@ -213,7 +217,11 @@ def verify(root, tag, download=False, get=None, allow_missing_mac=False, draft=F
     skip_mac = allow_missing_mac and missing_mac
     expected = installer_names(version, skip_mac)
     missing = [n for n in expected + ['SHA256SUMS'] if n not in assets]
-    extra = sorted(n for n in assets if n not in expected + ['SHA256SUMS'])
+    # The update data of the AppImage came with 0.2.1.
+    updates = update_data(version)
+    if tuple(map(int, version.split('.'))) >= (0, 2, 1) and updates not in assets:
+        missing.append(updates)
+    extra = sorted(n for n in assets if n not in expected + ['SHA256SUMS', updates])
     record(not missing and not extra, f'assets are {len(expected)} installers and SHA256SUMS (missing {missing}, unexpected {extra})')
 
     sums = {}
@@ -403,7 +411,7 @@ def add_mac(root, tag, dmg, output=None, get=None):
     if any(a['name'].lower().endswith('.dmg') for a in assets):
         raise ValueError('Release already has a .dmg')
     by_name = {a['name']: a for a in assets}
-    if len(by_name) != len(assets) or set(by_name) != set(existing + ['SHA256SUMS']):
+    if len(by_name) != len(assets) or set(by_name) - {update_data(version)} != set(existing + ['SHA256SUMS']):
         raise ValueError('Expected exactly four non-Mac installers and SHA256SUMS')
     old_sums = get(by_name['SHA256SUMS']['browser_download_url']).decode('utf-8')
     sums = {}
