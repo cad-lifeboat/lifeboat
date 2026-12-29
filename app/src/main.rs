@@ -9,6 +9,7 @@ mod onshape;
 mod unattended;
 
 use lifeboat_core::fusion;
+use lifeboat_core::output::NO_ANSWER;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -26,9 +27,6 @@ struct AppState {
 fn failed(e: impl std::fmt::Display) -> String {
     format!("CAD Lifeboat could not complete this action. Try again; if it keeps happening, restart CAD Lifeboat. ({e})")
 }
-
-/// A network folder can stop answering, and a call into it then never comes back.
-const NO_ANSWER: &str = "The folder does not answer. Check the disk, or the connection to the network folder, then try again.";
 
 /// What `look` finds in this folder, or None when the folder does not answer. The window stays
 /// usable meanwhile.

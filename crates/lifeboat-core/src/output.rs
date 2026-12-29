@@ -2,6 +2,9 @@
 
 use std::path::Path;
 
+/// A network folder can stop answering, and a call into it then never comes back.
+pub const NO_ANSWER: &str = "The folder does not answer. Check the disk, or the connection to the network folder, then try again.";
+
 /// A remembered output must still exist: recreating it could write onto a mount point
 /// after its removable drive was disconnected. Folder creation belongs in the picker, except for
 /// the folder the app itself suggests ([`make_suggested`]).

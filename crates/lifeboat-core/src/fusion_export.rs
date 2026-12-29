@@ -280,6 +280,13 @@ pub fn current_at(home: &Path, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> 
     })
 }
 
+/// Whether the add-in wrote how this job ended. Unlike [`job_at`], it reads nothing in the output
+/// folder, which may be a network folder that does not answer.
+pub fn has_ended(home: &Path, id: &str) -> bool {
+    jobs::read_job(&jobs_dir(home).join(format!("{id}.status.json")))
+        .is_ok_and(|status| is_final(&status))
+}
+
 /// What became of one job. `id` is one that [`start`] gave.
 pub fn job_at(home: &Path, id: &str, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> JobState {
     let dir = jobs_dir(home);
@@ -335,12 +342,14 @@ pub fn running_into(
         .map(|job| job.id)
 }
 
-/// The newest export of everything that ended.
-pub fn last_finished(home: &Path) -> Option<Finished> {
+/// The newest export of everything that ended, if its folder `answers`: how it ended is partly told
+/// by a file there.
+pub fn last_finished(home: &Path, answers: &dyn Fn(&Path) -> bool) -> Option<Finished> {
     let job = ours(home)
         .into_iter()
         .filter(|job| job.everything && job.is_final())
-        .max_by(|a, b| (a.finished(), &a.id).cmp(&(b.finished(), &b.id)))?;
+        .max_by(|a, b| (a.finished(), &a.id).cmp(&(b.finished(), &b.id)))
+        .filter(|job| answers(&job.output_dir))?;
     let ended = ended(job.status.as_ref()?);
     Some(Finished {
         id: job.id,

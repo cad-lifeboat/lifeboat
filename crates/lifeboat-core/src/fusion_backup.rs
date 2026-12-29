@@ -8,6 +8,7 @@
 //! The caller brings the clock and calls [`look`] every half minute.
 use crate::fusion_export::{self, Ended, JobState, Readiness, LOST};
 use crate::jobs;
+use crate::output::NO_ANSWER;
 use crate::schedule::{self, next_after, Every, Outcome, Stored, DAY, HOUR};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -92,6 +93,8 @@ pub struct Place<'a> {
     pub installed: Option<&'a str>,
     pub now: SystemTime,
     pub alive: &'a dyn Fn(u32) -> bool,
+    /// [`crate::require_output_folder`] for a folder, or None when the folder does not answer.
+    pub folder: &'a dyn Fn(&Path) -> Option<Result<(), String>>,
 }
 
 impl Place<'_> {
@@ -100,6 +103,10 @@ impl Place<'_> {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs()
+    }
+
+    fn answers(&self, folder: &Path) -> bool {
+        (self.folder)(folder).is_some()
     }
 
     fn readiness(&self) -> Readiness {
@@ -115,7 +122,7 @@ pub enum Phase {
     NotDue,
     /// Due, and the person chose "In an hour".
     Later,
-    /// Due, but the folder is not there.
+    /// Due, but the folder is not there, or it does not answer.
     NoFolder,
     /// Due, but Fusion is closed, or the add-in is off.
     Closed,
@@ -163,7 +170,7 @@ impl Event {
             ),
             Event::Remind(Phase::NoFolder) => (
                 "The Fusion backup is due",
-                "Its folder is not there now, so connect the drive it is on. CAD Lifeboat shows which folder it is.",
+                "Its folder is not there now, or it does not answer, so connect the drive it is on. CAD Lifeboat shows which folder it is.",
             ),
             Event::Remind(_) => (
                 "The Fusion backup is due",
@@ -241,7 +248,7 @@ pub fn switch_on(
     every: Every,
     start_by_itself: bool,
 ) -> Result<(), String> {
-    let finished = fusion_export::last_finished(place.home)
+    let finished = fusion_export::last_finished(place.home, &|folder| place.answers(folder))
         .filter(|finished| finished.ended.is_whole() && finished.output_dir.is_absolute())
         .ok_or("Finish a Fusion export that you started here first.")?;
     let now = place.seconds();
@@ -269,8 +276,10 @@ pub fn switch_off(place: &Place, asking: &mut Option<Ask>) -> Result<(), String>
         .map_err(|e| format!("The backup could not be switched off. ({e})"))?;
     *asking = None;
     if let Stored::On(FusionBackup { job: Some(job), .. }) = stored {
-        let state = fusion_export::job_at(place.home, &job.id, place.now, place.alive);
-        if state == JobState::Waiting {
+        let waiting = !fusion_export::has_ended(place.home, &job.id)
+            && fusion_export::job_at(place.home, &job.id, place.now, place.alive)
+                == JobState::Waiting;
+        if waiting {
             fusion_export::withdraw(place.home, &job.id);
         }
     }
@@ -373,16 +382,16 @@ pub fn view(place: &Place, asking: &Option<Ask>) -> View {
     };
     if let Some(backup) = &mut backup {
         // An export that ended since the last look does not run. The next look saves and tells it.
-        let ended = backup.job.as_ref().is_some_and(|job| {
-            let state = fusion_export::job_at(place.home, &job.id, place.now, place.alive);
-            matches!(state, JobState::Ended(_))
-        });
+        let ended = backup
+            .job
+            .as_ref()
+            .is_some_and(|job| fusion_export::has_ended(place.home, &job.id));
         if ended {
             backup.follow(place);
         }
     }
     let running = matches!(place.readiness(), Readiness::Busy | Readiness::Ours);
-    let offer = fusion_export::last_finished(place.home)
+    let offer = fusion_export::last_finished(place.home, &|folder| place.answers(folder))
         .filter(|finished| {
             !running
                 && finished.ended.is_whole()
@@ -450,7 +459,7 @@ impl FusionBackup {
         if self.later.is_some_and(|later| now < later) {
             return Phase::Later;
         }
-        if !self.output_dir.is_dir() {
+        if !matches!((place.folder)(&self.output_dir), Some(Ok(()))) {
             return Phase::NoFolder;
         }
         match place.readiness() {
@@ -538,7 +547,7 @@ impl FusionBackup {
 
     fn start(&mut self, place: &Place) -> Result<(), String> {
         // Fusion would create the folder, also where a drive is missing.
-        crate::require_output_folder(&self.output_dir)?;
+        (place.folder)(&self.output_dir).ok_or(NO_ANSWER)??;
         match place.readiness() {
             Readiness::Ready => {}
             Readiness::Off => return Err(NOT_ON.into()),
@@ -573,6 +582,11 @@ impl FusionBackup {
             self.begin(id, now);
             return None;
         };
+        // A file in the folder tells whether everything was read. A folder that does not answer is
+        // asked again at the next look, so that no backup counts as complete without it.
+        if fusion_export::has_ended(place.home, &job.id) && !place.answers(&self.output_dir) {
+            return None;
+        }
         let nothing_saved = Ended {
             outcome: Outcome::Stopped,
             reason: None,

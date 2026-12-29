@@ -215,8 +215,8 @@ own **Back up now**. The Onshape and the Fusion backup don't wait for each other
   10 minutes after the message. When the app or the computer was off or asleep in between, the 10 minutes
   begin again. While CAD Lifeboat cannot save its settings, nothing starts by itself.
 - CAD Lifeboat never opens Fusion. While Fusion is closed, or the add-in is off, the backup stays due, and you get one
-  notification a day. When Fusion is open again, the message comes. If the folder's drive is not connected, the backup
-  waits and you are told in the same way.
+  notification a day. When Fusion is open again, the message comes. If the folder's drive is not connected, or the
+  folder does not answer, the backup waits and you are told in the same way.
 - A backup never starts while Fusion exports something else.
 - The window shows how the last backup ended. When Fusion was closed, crashed, or stopped because of its memory, the
   backup does not count as finished. The files saved so far stay, and the next backup carries on. The window also says

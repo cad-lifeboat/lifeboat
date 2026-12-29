@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager};
 /// The message on the screen. Whoever holds it may also change the settings.
 static ASKING: Mutex<Option<Ask>> = Mutex::new(None);
 
+/// It can wait for a network folder, so never call it on the window's own thread.
 fn with<T>(app: &AppHandle, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) -> Result<T, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let home = super::home()?;
@@ -26,9 +27,25 @@ fn with<T>(app: &AppHandle, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) ->
             installed: installed.as_deref(),
             now: SystemTime::now(),
             alive: &fusion::process_alive,
+            folder: &|folder| {
+                let out = folder.to_path_buf();
+                onshape_export::look_into(folder, &|| false, move || {
+                    lifeboat_core::require_output_folder(&out)
+                })
+            },
         },
         &mut asking,
     ))
+}
+
+/// Work for a command of the window, which stays usable meanwhile.
+async fn aside<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app))
+        .await
+        .map_err(super::failed)?
 }
 
 /// When the export started whose end was told last.
@@ -59,32 +76,48 @@ fn update_login(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn fusion_backup_status(app: AppHandle) -> Result<View, String> {
-    with(&app, |place, asking| fusion_backup::view(place, asking))
+pub async fn fusion_backup_status(app: AppHandle) -> Result<View, String> {
+    aside(app, |app| {
+        with(app, |place, asking| fusion_backup::view(place, asking))
+    })
+    .await
 }
 
 /// Keep the export that ended last up to date.
 #[tauri::command]
-pub fn fusion_backup_on(app: AppHandle, every: Every, start_by_itself: bool) -> Result<(), String> {
-    with(&app, |place, asking| {
-        fusion_backup::switch_on(place, asking, every, start_by_itself)
-    })??;
-    update_login(&app);
-    Ok(())
+pub async fn fusion_backup_on(
+    app: AppHandle,
+    every: Every,
+    start_by_itself: bool,
+) -> Result<(), String> {
+    aside(app, move |app| {
+        with(app, |place, asking| {
+            fusion_backup::switch_on(place, asking, every, start_by_itself)
+        })??;
+        update_login(app);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn fusion_backup_off(app: AppHandle) -> Result<(), String> {
-    with(&app, fusion_backup::switch_off)??;
-    update_login(&app);
-    Ok(())
+pub async fn fusion_backup_off(app: AppHandle) -> Result<(), String> {
+    aside(app, |app| {
+        with(app, fusion_backup::switch_off)??;
+        update_login(app);
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn fusion_backup_by_itself(app: AppHandle, start_by_itself: bool) -> Result<(), String> {
-    with(&app, |place, asking| {
-        fusion_backup::set_start_by_itself(place, asking, start_by_itself)
-    })?
+pub async fn fusion_backup_by_itself(app: AppHandle, start_by_itself: bool) -> Result<(), String> {
+    aside(app, move |app| {
+        with(app, |place, asking| {
+            fusion_backup::set_start_by_itself(place, asking, start_by_itself)
+        })?
+    })
+    .await
 }
 
 /// The Start button of the Fusion page wrote this job.
@@ -97,10 +130,13 @@ pub fn started(app: &AppHandle, id: &str, folder: &Path) {
 
 /// "Start now" or "Back up now", "In an hour", and "Skip this time".
 #[tauri::command]
-pub fn fusion_backup_answer(app: AppHandle, answer: Answer) -> Result<(), String> {
-    with(&app, |place, asking| {
-        fusion_backup::answer(place, asking, answer)
-    })?
+pub async fn fusion_backup_answer(app: AppHandle, answer: Answer) -> Result<(), String> {
+    aside(app, move |app| {
+        with(app, |place, asking| {
+            fusion_backup::answer(place, asking, answer)
+        })?
+    })
+    .await
 }
 
 /// Looks every 30 seconds. The wall clock is read each time, so a date that passed while the

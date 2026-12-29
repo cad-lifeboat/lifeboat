@@ -7,7 +7,7 @@ use lifeboat_core::fusion_backup::{
 };
 use lifeboat_core::jobs;
 use lifeboat_core::schedule::{self, Every, Outcome, Stored};
-use lifeboat_core::{fusion_export, schedule::next_after};
+use lifeboat_core::{fusion_export, require_output_folder, schedule::next_after};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -43,6 +43,8 @@ struct Test {
     now: u64,
     fusion: Fusion,
     asking: Option<Ask>,
+    /// The folder is on a network that does not answer.
+    silent: bool,
 }
 
 impl Test {
@@ -53,6 +55,7 @@ impl Test {
             now: MONDAY,
             fusion: Fusion::Ready,
             asking: None,
+            silent: false,
         };
         fs::create_dir_all(test.out()).unwrap();
         test.export("first", &test.out());
@@ -148,12 +151,14 @@ impl Test {
     fn with<T>(&mut self, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) -> T {
         self.addin();
         let dir = self.dir();
+        let silent = self.silent;
         let place = Place {
             dir: &dir,
             home: self.root.path(),
             installed: Some("0.8.0"),
             now: time(self.now),
             alive: &|_| false,
+            folder: &|folder| (!silent).then(|| require_output_folder(folder)),
         };
         work(&place, &mut self.asking)
     }
@@ -346,6 +351,49 @@ fn a_missing_folder_is_waited_for_and_never_created() {
 }
 
 #[test]
+fn a_folder_that_does_not_answer_is_waited_for() {
+    let mut test = Test::due(true);
+    test.silent = true;
+    assert_eq!(test.pass(HOUR), [Event::Remind(Phase::NoFolder)]);
+    assert_eq!(test.phase(), Phase::NoFolder);
+    let error = test.answer(Answer::Start).unwrap_err();
+    assert!(error.starts_with("The folder does not answer."), "{error}");
+    assert!(!test.started());
+    test.silent = false;
+    assert_eq!(test.pass(30), [TOLD]);
+
+    // It stops answering while Fusion exports: the end is noted once the folder can be read, with
+    // what the file in it says.
+    test.answer(Answer::Start).unwrap();
+    let id = test.job();
+    test.run(&id);
+    let started = jobs::iso(time(test.now));
+    test.now += HOUR;
+    let finished = jobs::iso(time(test.now));
+    let file = test.out().join("autorun-result.json");
+    test.write(&file, &json!({"finished": finished, "discovery_errors": 1}));
+    test.status(
+        &id,
+        &json!({"state": "done", "started": started, "finished": finished, "updated": finished,
+            "counts": {"exported": 3, "failed": 0}, "result": file}),
+    );
+    test.fusion = Fusion::Ready;
+    test.silent = true;
+    assert_eq!(test.look(), None);
+    assert_eq!(test.view().offer, None);
+    assert!(test.started());
+    test.silent = false;
+    assert!(matches!(test.look(), Some(Event::Ended { .. })));
+    let last = test.backup().last.unwrap();
+    assert_eq!(last.reason.as_deref(), Some("unread"));
+
+    // Switching off never needs the folder.
+    test.silent = true;
+    test.with(switch_off).unwrap();
+    assert_eq!(test.view().state, "off");
+}
+
+#[test]
 fn a_missed_date_is_made_up_once() {
     let mut test = Test::due(false);
     test.now = MONDAY + 60 * DAY;
@@ -495,7 +543,7 @@ fn an_export_that_could_not_read_every_folder_is_not_done() {
         // The page of the export says the same, and it can still be kept up to date.
         let page = latest_job_result(test.root.path()).unwrap();
         assert_eq!(page.unread, noted.is_some());
-        assert!(fusion_export::last_finished(test.root.path())
+        assert!(fusion_export::last_finished(test.root.path(), &|_| true)
             .unwrap()
             .ended
             .is_whole());
