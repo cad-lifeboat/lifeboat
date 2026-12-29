@@ -832,7 +832,7 @@ async function onshapeOpen() {
   $('o-pick').disabled = !available || onshapeRunning;
   if (!$('o-folder').value) {
     suggestedFolder = await invoke('default_folder', { name: 'Onshape' });
-    $('o-folder').value = suggestedFolder;
+    if (!$('o-folder').value) $('o-folder').value = rememberedFolder() || suggestedFolder;
     updateFolderText();
   }
   await showFolders();
@@ -840,6 +840,14 @@ async function onshapeOpen() {
 
 // The folder this window suggested. The export makes it; any other folder must be there already.
 let suggestedFolder = null;
+
+// The folder chosen last, also after the app was closed. Version 0.2.0 kept only the folders it exported into.
+const FOLDER_KEY = 'onshape-folder';
+function rememberedFolder() {
+  let folder = '';
+  try { folder = localStorage.getItem(FOLDER_KEY) || ''; } catch (_) {}
+  return folder || storedRequests().pop()?.outputDir || '';
+}
 
 // The folder's own name, or the whole path of a drive or a disk's top folder.
 const folderName = path => path.split(/[\\/]/).filter(Boolean).pop()?.replace(/^([a-z]:)$/i, '$1\\') || path;
@@ -867,6 +875,7 @@ async function chooseFolder() {
   const folder = await invoke('choose_folder', { start: $('o-folder').value });
   if (!folder) return;
   $('o-folder').value = folder;
+  try { localStorage.setItem(FOLDER_KEY, folder); } catch (_) {}
   updateFolderText();
   startMessage('');
   foldersChosen = false;

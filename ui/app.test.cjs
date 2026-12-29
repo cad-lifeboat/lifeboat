@@ -344,6 +344,40 @@ test('the export makes the suggested folder, and only that one', async () => {
   assert.equal('createFolder' in sent[2], false);
   assert.equal(sent[2].outputDir, '/home/me/Designs');
 });
+test('the chosen folder is still there after the app was closed, also one from 0.2.0', async () => {
+  const fresh = async stored => {
+    const sent = [];
+    const a = app(async (cmd, args) => {
+      if (cmd === 'onshape_available') return true;
+      if (cmd === 'default_folder') return '/home/me/Documents/Lifeboat/Onshape';
+      if (cmd === 'choose_folder') return '/home/me/Designs';
+      if (cmd === 'onshape_start') { sent.push(plain(args)); return null; }
+      return {};
+    });
+    for (const [key, value] of Object.entries(stored)) a.run('localStorage.setItem(' + JSON.stringify(key) + ',' + JSON.stringify(value) + ')');
+    await a.run('onshapeOpen()');
+    return { a, sent };
+  };
+  const first = (await fresh({})).a;
+  await first.el('o-choose').click();
+  const kept = first.run("localStorage.getItem('onshape-folder')");
+  assert.equal(kept, '/home/me/Designs');
+  const next = (await fresh({ 'onshape-folder': kept })).a;
+  assert.equal(next.el('o-folder').value, '/home/me/Designs');
+  assert.equal(next.el('o-into').textContent, 'Saves into Designs');
+  // 0.2.0 kept the requests of its exports, the newest last.
+  const request = outputDir => ({ links: ['https://cad.onshape.com/documents/' + 'a'.repeat(24)], outputDir, step: true, drawings: true, slow: false, waitForAllowance: true });
+  const old = await fresh({ 'onshape-requests': JSON.stringify([request('/old'), request('/home/me/Backup')]) });
+  assert.equal(old.a.el('o-folder').value, '/home/me/Backup');
+  await old.a.run('startOnshape(formRequest(true))');
+  assert.equal(old.sent[0].outputDir, '/home/me/Backup');
+  assert.equal('createFolder' in old.sent[0], false);
+  // The suggested folder is still made when it is the one kept, and damaged data counts as nothing.
+  const same = await fresh({ 'onshape-folder': '/home/me/Documents/Lifeboat/Onshape' });
+  await same.a.run('startOnshape(formRequest(true))');
+  assert.equal(same.sent[0].createFolder, true);
+  assert.equal((await fresh({ 'onshape-requests': '{' })).a.el('o-folder').value, '/home/me/Documents/Lifeboat/Onshape');
+});
 test('sign-in wait hides animated progress until export progress arrives', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'sign_in_needed'})");
