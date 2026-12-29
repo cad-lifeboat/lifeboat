@@ -14,6 +14,7 @@
       <p id="unfinished-text" role="status" aria-live="polite" aria-atomic="true"></p>
       <div class="actions">
         <button id="unfinished-resume" type="button" aria-describedby="unfinished-text">Resume</button>
+        <button id="unfinished-choose" type="button" aria-describedby="unfinished-text" hidden>Choose its folder…</button>
         <button id="unfinished-dismiss" type="button" aria-describedby="unfinished-text">Dismiss</button>
         <span id="unfinished-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
       </div>
@@ -64,7 +65,19 @@
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
-      <p class="fine">CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them. <span id="version"></span></p>
+      <p id="newer" class="panel info" role="status" hidden><span id="newer-text"></span> <button id="newer-open" type="button">Get the new version</button></p>
+      <p class="fine">CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them.</p>
+      <p class="fine"><button id="go-check" class="link" type="button">Check a saved backup</button></p>
+      <details id="about" class="fine">
+        <summary>About CAD Lifeboat <span id="version"></span></summary>
+        <p>Your designs stay on this computer. CAD Lifeboat has no account, no server, and no analytics. It asks GitHub for newer versions, and opens Onshape in its own browser window.</p>
+        <p>Free and open source under the MIT license, © 2026 the CAD Lifeboat contributors.</p>
+        <p class="links"><button id="about-source" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat">Source code</button>
+          <button id="about-license" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat/blob/main/LICENSE">License</button>
+          <button id="about-privacy" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat#privacy">Privacy</button>
+          <button id="about-credits" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat/graphs/contributors">Contributors</button>
+          <button id="about-report" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat/issues">Report a problem</button></p>
+      </details>
     </section>
 
     <!-- Fusion -->
@@ -77,6 +90,25 @@
         <p>Fusion runs only on macOS and Windows. Set up Fusion on a Mac or Windows computer.</p>
       </div>
       <div id="fusion-main">
+        <div id="f-export" class="panel form" hidden>
+          <h3>Export from here</h3>
+          <div class="save-into" role="group" aria-labelledby="f-into-label">
+            <div class="save-words">
+              <span id="f-into-label" class="label">Save into</span>
+              <p id="f-folder-name" class="folder-name">No folder chosen yet</p>
+              <p id="f-folder-full" class="hint folder-full"></p>
+              <p id="f-folder-message" class="message error" hidden></p>
+            </div>
+            <button id="f-choose" type="button" aria-describedby="f-folder-name f-folder-full f-folder-message">Choose where to save…</button>
+            <input id="f-folder" type="hidden">
+          </div>
+          <p class="hint">You cannot use Fusion while it exports, and Fusion must stay signed in. Starting again with the same folder carries on.</p>
+          <div class="actions">
+            <button id="f-start" type="button" aria-describedby="f-into">Start export</button>
+            <span id="f-into" class="into"></span>
+            <span id="f-export-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
+          </div>
+        </div>
         <div class="panel status">
           <div class="row" role="status" aria-live="polite" aria-atomic="true"><span class="label">In Fusion now</span><span id="f-installed">Checking…</span></div>
           <div class="row" role="status" aria-live="polite" aria-atomic="true"><span class="label">Available to install</span><span id="f-offer">Checking…</span></div>
@@ -95,21 +127,6 @@
         <div id="f-progress" class="progress" hidden><div class="bar" role="progressbar" aria-label="Installation progress" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div><span class="progress-text" aria-live="polite" aria-atomic="true"></span></div>
         <p id="f-call" role="status" aria-live="polite" hidden></p>
         <div id="f-job" role="status" aria-live="polite" aria-atomic="true" class="panel info" hidden></div>
-        <div id="f-export" class="panel form" hidden>
-          <h3>Export from here</h3>
-          <div class="field">
-            <label class="label" for="f-folder">Save into</label>
-            <span class="folder-row">
-              <input id="f-folder" type="text" placeholder="No folder chosen yet" readonly>
-              <button id="f-choose" type="button" aria-label="Change the Fusion save folder">Change…</button>
-            </span>
-          </div>
-          <p class="hint">You cannot use Fusion while it exports, and Fusion must stay signed in. Starting again with the same folder carries on.</p>
-          <div class="actions">
-            <button id="f-start" type="button">Start export</button>
-            <span id="f-export-message" class="message" role="status" aria-live="polite" aria-atomic="true"></span>
-          </div>
-        </div>
         <div id="f-done" role="status" aria-live="polite" aria-atomic="true" class="panel success" hidden></div>
         <div id="f-steps" class="panel steps" hidden>
           <h3 id="f-setup-title">Start the exporter in Fusion</h3>
@@ -195,34 +212,41 @@
         </div>
         <div class="r-controls">
           <div class="r-buttons">
-            <button id="o-start" class="primary" type="submit" form="o-form" aria-describedby="o-owned">Start export</button>
+            <button id="o-start" class="primary" type="submit" form="o-form" aria-describedby="o-into o-owned">Start export</button>
           </div>
+          <p id="o-into" class="into"></p>
           <p id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
-          <p class="hint">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
+          <p class="hint">Sign in once in the Chrome or Edge window that opens. When it asks to save the password, choose Save.</p>
         </div>
       </div>
       <div class="o-grid">
       <form id="o-form" autocomplete="off">
         <div class="panel form o-first" role="group" aria-labelledby="o-first-title">
           <h3 id="o-first-title">Where and which documents</h3>
-          <div class="field">
-            <label class="label" for="o-folder">Save into</label>
-            <span class="folder-row">
-              <input id="o-folder" type="text" aria-describedby="o-folder-full" readonly>
-              <button id="o-choose" type="button" aria-label="Change save folder">Change…</button>
-            </span>
-            <span id="o-folder-full" class="hint folder-full"></span>
+          <div class="save-into" role="group" aria-labelledby="o-into-label">
+            <div class="save-words">
+              <span id="o-into-label" class="label">Save into</span>
+              <p id="o-folder-name" class="folder-name"></p>
+              <p id="o-folder-full" class="hint folder-full"></p>
+              <p id="o-folder-message" class="message error" hidden></p>
+            </div>
+            <button id="o-choose" type="button" aria-describedby="o-folder-name o-folder-full o-folder-message">Choose where to save…</button>
+            <input id="o-folder" type="hidden">
           </div>
           <div class="check-row">
             <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
             <button id="o-pick" type="button">Choose documents</button>
           </div>
-          <p id="o-all-hint" class="hint" hidden>Pick fewer with Choose documents, or uncheck this to paste links. Company documents and other workspaces (branches) are under More options.</p>
+          <p id="o-all-hint" class="hint" hidden>For documents of other people, public ones too, uncheck this to paste links. Company documents and other workspaces (branches) are under More options.</p>
           <label id="o-links-field" class="field">
             <span class="label">Document links</span>
             <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-            <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape, and CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in them.</span>
+            <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape. CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in each document, also those in folders of tabs.</span>
           </label>
+          <div id="o-one-tab-field" hidden>
+            <label class="check"><input id="o-one-tab" type="checkbox" aria-describedby="o-one-tab-hint"> Save only the tab that each link opens</label>
+            <p id="o-one-tab-hint" class="hint">Leave this unchecked to save the whole document.</p>
+          </div>
           <details id="o-more" class="more">
             <summary>More options<span id="o-more-changed" class="changed"></span></summary>
             <div class="group">
@@ -250,7 +274,7 @@
               <details class="why"><summary><span id="o-versions-hint" class="hint">Saved last, and takes longer.</span></summary><p class="hint">Saves the STEP files, drawings, studios, and uploaded files of each version (no feature histories), as fast as Onshape’s limits allow.</p></details>
             </div>
           </details>
-          <p class="hint o-narrow">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
+          <p class="hint o-narrow">Sign in once in the Chrome or Edge window that opens. When it asks to save the password, choose Save.</p>
         </div>
         <!-- These two stand beside the first card while More options is open. -->
         <div id="o-files-card" class="panel form group o-card" role="group" aria-labelledby="o-files-title">
@@ -286,7 +310,9 @@
             </select></div>
           <p id="o-pace-hint" class="hint">The time between requests. Slower suits very large exports.</p>
           <label class="check"><input id="o-wait" type="checkbox" checked aria-describedby="o-wait-hint"> Carry on by itself when Onshape allows it again</label>
-          <details class="why"><summary><span id="o-wait-hint" class="hint">Waits as long as Onshape says, for days if needed. Onshape may ask you to sign in again about once a day.</span></summary><p class="hint">Goes on even if you close the browser window, or close the app and open it again later. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p></details>
+          <details class="why"><summary><span id="o-wait-hint" class="hint">Waits as long as Onshape says, for days if needed.</span></summary><p class="hint">Goes on even if you close the browser window, or close the app and open it again later. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p></details>
+          <label class="check"><input id="o-sign-in" type="checkbox" checked aria-describedby="o-sign-in-hint"> Sign in again by itself</label>
+          <details class="why"><summary><span id="o-sign-in-hint" class="hint">Onshape signs you out about once a day. CAD Lifeboat then signs in with the password saved in its own browser window, so a long export doesn’t stop.</span></summary><p class="hint">The password stays in that browser, and CAD Lifeboat never reads it. An account that signs in through Google, Apple, or a company page needs you each time.</p></details>
         </div>
       </form>
 
@@ -320,9 +346,14 @@
           </div>
           <div id="r-live" class="r-live">
             <!-- Changes every second, so it is not announced; the headline above is. -->
-            <p id="r-right-now" class="r-right-now" aria-live="off" hidden><span class="label">Right now</span><span id="r-doing"></span></p>
-            <p id="r-next" class="r-next" aria-live="off" hidden></p>
-            <p id="r-last" class="r-last" aria-live="off" hidden></p>
+            <!-- The rows are always there, one line each, so nothing on the page moves when they change. -->
+            <div id="r-rows" class="r-rows" aria-live="off">
+              <p class="label">Right now</p>
+              <p class="r-what"><span id="r-doing" class="cut"></span></p>
+              <p id="r-step-row"><span id="r-step" class="r-step"></span><span id="r-time-so-far" class="number"></span></p>
+              <p><span id="r-more-name" class="one"></span><span id="r-more-number" class="number"></span></p>
+              <p class="r-last-row"><span>Last<span class="r-roomy"> saved</span></span><span id="r-last" class="cut"></span><span id="r-last-when" class="number"></span></p>
+            </div>
             <p id="r-folder-row" class="r-folder" hidden><span class="label">Your files are in</span><b id="r-folder"></b></p>
           </div>
           <div class="r-controls">
@@ -344,8 +375,8 @@
         </div>
         <div class="r-middle">
           <div id="r-where" class="panel r-where">
-            <div class="r-place"><span id="r-document-n"></span><span id="r-part"></span></div>
-            <p id="r-document" class="r-document"></p>
+            <div class="r-place"><span id="r-document-n"></span><span id="r-part" class="cut"></span></div>
+            <p id="r-document" class="r-document cut"></p>
             <ul id="r-tabs" class="r-list r-tabs" tabindex="0" aria-label="Tabs of this document" hidden></ul>
           </div>
           <div id="r-all" class="panel r-all">
@@ -366,27 +397,27 @@
         <div class="r-right">
           <div id="r-happened" class="panel r-happened">
             <h3 id="r-happened-title">What happened</h3>
-            <p id="r-nothing" class="r-empty">Nothing yet. What is saved and every wait appear here, with the time.</p>
+            <p id="r-nothing" class="r-empty">Nothing has happened yet. What is saved and every wait appear here, with the time.</p>
             <ul id="r-history" class="r-list" tabindex="0" aria-labelledby="r-happened-title"></ul>
           </div>
           <div id="r-limits" class="panel r-limits" hidden>
             <h3 id="r-limits-title">Onshape’s limits</h3>
-            <p id="r-limits-still" class="r-still" hidden></p>
-            <ul id="r-limit-list" aria-labelledby="r-limits-title"></ul>
-            <p id="r-limits-rest" class="hint" hidden></p>
+            <ul id="r-limit-list" tabindex="0" aria-labelledby="r-limits-title"></ul>
+            <p id="r-limits-none" class="hint">Onshape’s limits are shown after its first answers.</p>
+            <p id="r-limits-still" class="r-still"></p>
           </div>
         </div>
         <div class="r-left panel">
           <h3>The plan</h3>
-          <p id="r-plan-dates" class="r-plan-dates" hidden></p>
           <ol id="r-plan" class="r-list"></ol>
           <h3 id="r-counts-title">Documents</h3>
           <dl id="r-counts" aria-labelledby="r-counts-title" class="r-counts">
-            <div id="r-shapes-row" hidden><dt>Shapes</dt><dd id="r-shapes"></dd><dd id="r-shapes-time" class="r-own-time"></dd></div>
-            <div><dt id="r-saved-name">Complete</dt><dd id="r-saved"></dd><dd id="r-history-time" class="r-own-time"></dd></div>
-            <div id="r-failed-row" class="bad"><dt>Not complete</dt><dd id="r-failed"></dd></div>
+            <div id="r-shapes-row" hidden><dt>Shapes</dt><dd id="r-shapes"></dd><dd id="r-shapes-time" class="r-own-time"></dd><dd id="r-shapes-note" class="r-own-time"></dd></div>
+            <div><dt id="r-saved-name">Complete</dt><dd id="r-saved"></dd><dd id="r-history-time" class="r-own-time"></dd><dd id="r-history-note" class="r-own-time"></dd></div>
+            <div id="r-failed-row"><dt>Not complete</dt><dd id="r-failed"></dd></div>
           </dl>
-          <p id="r-time" class="r-time"><span class="label">Time left</span> <b id="r-time-left"></b></p>
+          <p id="r-time" class="r-time"><b id="r-time-left"></b><span id="r-time-note"></span></p>
+          <p id="r-plan-dates" class="r-plan-dates" hidden></p>
         </div>
         <div id="r-foot" class="r-foot">
           <div id="r-leave" class="r-leave">
@@ -427,6 +458,10 @@
           <p class="hint">These could not be saved. The same list is in <b>lifeboat-onshape-failed.txt</b> in the folder.</p>
           <ul id="o-failed-list" class="saved failed"></ul>
         </div>
+        <div id="o-marks" class="panel" hidden>
+          <h3>Saved only as far as the end mark</h3>
+          <ul id="o-marks-list" class="saved failed"></ul>
+        </div>
         <div class="actions">
           <button id="o-stop" type="button">Stop</button>
           <button id="o-resume" class="primary" type="button" hidden>Resume</button>
@@ -434,13 +469,22 @@
           <button id="o-again" type="button" hidden>Export more</button>
         </div>
       </div>
+      </div>
+      <p class="fine"><button id="o-check" class="link" type="button">Check a saved backup</button></p>
+      <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg" role="status" aria-live="polite" aria-atomic="true"></span></p>
+    </section>
 
+    <!-- Check a saved backup -->
+    <section id="check" class="screen" hidden>
+      <div class="screen-head">
+        <button class="back" type="button" data-back>← Back</button>
+        <h2 tabindex="-1">Check a saved backup</h2>
+      </div>
       <div id="c-panel" class="panel">
-        <h3 id="c-title">Check a saved backup</h3>
-        <p class="hint">Checks, with no sign-in and no changes, that every saved file of a backup folder on this computer is there, has its size, and opens.</p>
+        <p id="c-what">Checks, with no sign-in and no changes, that every saved file of a backup folder on this computer is there, has its size, and opens.</p>
         <p id="c-folder" class="hint folder-full" hidden></p>
         <div class="actions">
-          <button id="c-choose" type="button" aria-describedby="c-title">Choose a folder…</button>
+          <button id="c-choose" type="button" aria-describedby="c-what">Choose the backup to check…</button>
           <button id="c-stop" type="button" hidden>Stop</button>
         </div>
         <p id="c-progress" aria-live="off" hidden></p>
@@ -452,9 +496,6 @@
         </div>
         <p id="c-notes" class="hint" style="white-space: pre-line" hidden></p>
       </div>
-
-      </div>
-      <p class="fine"><button id="o-forget" class="link" type="button">Forget my Onshape sign-in</button> <span id="o-forget-msg" role="status" aria-live="polite" aria-atomic="true"></span></p>
     </section>
   </main>
   <script src="app.js"></script>

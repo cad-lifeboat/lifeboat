@@ -4,15 +4,20 @@ use lifeboat_core::{fusion, fusion_export};
 use std::path::PathBuf;
 
 #[tauri::command]
-pub fn fusion_export_start(output_dir: String) -> Result<(), String> {
+pub async fn fusion_export_start(output_dir: String) -> Result<(), String> {
+    let folder = PathBuf::from(output_dir);
+    if folder.is_absolute() {
+        let look = folder.clone();
+        super::in_folder(folder.clone(), move || {
+            lifeboat_core::require_output_folder(&look)
+        })
+        .await
+        .ok_or(super::NO_ANSWER)??;
+    }
     let installed = fusion::addins_dir()
         .and_then(|addins| fusion::installed(&addins))
         .and_then(|installed| installed.version);
-    fusion_export::start(
-        &super::home()?,
-        installed.as_deref(),
-        &PathBuf::from(output_dir),
-    )
+    fusion_export::start(&super::home()?, installed.as_deref(), &folder)
 }
 
 #[tauri::command]

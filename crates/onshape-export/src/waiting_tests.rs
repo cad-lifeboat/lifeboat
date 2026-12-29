@@ -731,6 +731,56 @@ fn a_daily_limit_in_an_answer_still_counts_for_the_next_runs() {
 }
 
 #[test]
+fn a_daily_limit_on_an_assembly_also_counts_for_part_studios_but_not_for_drawings() {
+    let dir = tmp_dir("waiting-daily-shared");
+    let clock = TestClock::new();
+    let mut account = Account::new(&clock, vec![assembly()], |path, _| {
+        path.starts_with("/assemblies/")
+            .then(|| failed_with("Daily limit reached"))
+            .flatten()
+    });
+    let first = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(
+        (first.outcome(), &first.halted),
+        ((0, 0, 0), &json!("limit"))
+    );
+    // Drawings have a day of their own.
+    let mut account = Account::new(&clock, vec![drawing("sheet")], |_, _| None);
+    let second = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(
+        (second.outcome(), &second.halted),
+        ((1, 0, 0), &Value::Null)
+    );
+    let studio = json!({"id": "studio", "name": "Part", "elementType": "PARTSTUDIO"});
+    let mut account = Account::new(&clock, vec![studio], |_, _| None);
+    let third = run(&dir, &mut account, &clock, false, false);
+    assert_eq!(
+        (third.outcome(), &third.halted),
+        ((0, 0, 0), &json!("limit"))
+    );
+    assert_eq!(account.count("/partstudios/"), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_item_with_an_unclear_limit_between_others_that_work_never_stops_them() {
+    let dir = tmp_dir("waiting-unclear-apart");
+    let clock = TestClock::new();
+    let tabs = ["one", "two", "three", "four"].map(drawing).to_vec();
+    // The first and the third are refused, and the second is made in between.
+    let mut account = Account::new(&clock, tabs, |path, _| {
+        (path.contains("/e/one/") || path.contains("/e/three/"))
+            .then(|| failed_with("Limit reached"))
+            .flatten()
+    });
+    let run = run(&dir, &mut account, &clock, true, false);
+    assert_eq!((run.outcome(), &run.halted), ((2, 0, 2), &Value::Null));
+    assert_eq!((run.looks(), run.waits()), (0, 0));
+    assert!(clock.monotonic() < HOUR);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn a_limit_that_does_not_say_whose_it_is_is_the_accounts_from_the_second_item_on() {
     // How many drawings are refused, what is saved and failed, and whether a day is waited.
     for (refused, outcome, waits) in [(1, (2, 0, 1), 0), (2, (2, 0, 1), 1)] {

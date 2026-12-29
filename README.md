@@ -30,8 +30,19 @@ Download the installer for your computer from the [latest release](https://githu
 | Windows | `CAD.Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
 | Linux | `CAD.Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
 
-The builds are not signed yet, so your computer may block the first launch. The
-steps for each system are in [docs/first-run.md](docs/first-run.md).
+On a Mac you can also install it with [Homebrew](https://brew.sh):
+
+```
+brew tap cad-lifeboat/lifeboat https://github.com/cad-lifeboat/lifeboat
+brew install --cask cad-lifeboat/lifeboat/cad-lifeboat
+```
+
+Your computer may ask before it opens CAD Lifeboat the first time:
+
+- **Mac:** click **Done**, then open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Windows:** click **More info**, then **Run anyway**.
+
+The steps with pictures are in [docs/first-run.md](docs/first-run.md).
 
 ## Upgrading
 
@@ -40,6 +51,8 @@ See [upgrading in place](docs/upgrading.md) for each installer, what is kept,
 and how to update the Fusion add-in separately.
 
 ## Using it
+
+You have a backup and need the designs in it? See [Use your backup](docs/use-your-backup.md).
 
 **Fusion.** Click **Fusion**, then **Install** (or **Update to <version>**). Then, in Fusion: press
 **Shift+S**, find **FusionBulkExport**, check **Run on Startup**, and switch **Run** on.
@@ -60,9 +73,9 @@ tab and click **Fusion Bulk Export**.
 Behind a company proxy, CAD Lifeboat uses the usual `HTTPS_PROXY` and `NO_PROXY` settings for its downloads from GitHub.
 
 **Onshape.** Install Chrome or Edge first (Chromium also works on Linux, including Snap and Flatpak). Click **Onshape**. **Save into** defaults to
-`Documents/Lifeboat/Onshape` under your home folder; click **Change…** to choose another folder.
-Paste one or more document links, or text that contains them, and click **Start export**. A link copied from a Part Studio,
-assembly, drawing, Feature Studio, Variable Studio, or uploaded file tab selects just that tab. Remove the `/e/…` part to export all supported tabs.
+`Documents/Lifeboat/Onshape` under your home folder; click **Choose where to save…** to choose another folder.
+Paste one or more document links, or text that contains them, and click **Start export**. Each link saves its whole document with
+all supported tabs, also those in folders of tabs. The address bar of Onshape names the open tab in the link (`/e/…`): check **Save only the tab that each link opens** to save just that one.
 The other choices named below are under **More options**: more documents in the first card. The cards **Which files** and **Folders and pace** open beside it.
 When it is closed, it names the choices that differ from the default. A choice that
 does not apply is hidden and keeps its value. **Every configuration** follows the lists and checkboxes of a
@@ -74,8 +87,12 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
 Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
 starts as soon as it has counted your documents. A large account can take several days of
-Onshape's daily allowance. In that time Onshape may end your sign-in, in our tests about a day after you signed in. The
-app then waits, sends a notification, and goes on by itself when you have signed in again. It never stores your password.
+Onshape's daily allowance. In that time Onshape ends your sign-in, in our tests about a day after you signed in. If you let
+the browser window save your password at the first sign-in, CAD Lifeboat signs in again with it by itself: it clicks the
+fields and takes the browser's own suggestion. The password stays in that browser, and CAD Lifeboat never reads it. It
+tries once per sign-out, only on Onshape's own sign-in page, and stops at an error, a request code, or a captcha. Then, and for
+accounts that sign in through Google, Apple, or a company page, the app waits, sends a notification, and goes on by itself
+when you have signed in. To always sign in yourself, uncheck **Sign in again by itself** under **More options**.
 The shapes are saved first, so they are safe long before the histories.
 To save only some documents, or some of them first, click **Choose documents** beside **All documents I own**. After the
 sign-in the app lists your documents and saves nothing yet. All are checked. Uncheck the ones to leave out, or search by
@@ -124,10 +141,11 @@ use** under **More options** to save the parts too.
 - For a shorter wait, CAD Lifeboat pauses and says until when, then carries on by itself. **Stop**
   stops the export. **Resume** starts the same export again and skips unchanged items already saved.
 - When the disk is full, or the output folder disappears (a disconnected drive, for example), does not answer for 20
-  seconds, or cannot be written, the export waits and sends a notification. Finished files are kept. Connect the disk again, or free some space: about
-  512 MB, and more for very large files. The export looks again at least once a minute, saves what was interrupted once
-  more, and goes on by itself. It goes on only in the same folder with its saved progress, and never makes that folder
-  again. An empty folder in its place stays empty. A backup that is due waits for its folder in the same way.
+  seconds, or cannot be written, the export waits and sends a notification. Finished files are kept. Connect the disk
+  again, or free some space: about 512 MB, and more for very large files. The export looks again at least once a minute,
+  saves what was interrupted once more, and goes on by itself. It goes on only in the same folder with its saved
+  progress, and never makes that folder again. An empty folder in its place stays empty. A backup that is due waits for
+  its folder in the same way.
 - With **Carry on by itself when Onshape allows it again** switched off, the
   export stops when the disk is full or the folder is missing. A new export does not begin when its folder is missing or takes no file at all.
 - `lifeboat-onshape.log` in the output folder has one line for every Part Studio, assembly, drawing, studio, and uploaded file, with a
@@ -158,14 +176,16 @@ use** under **More options** to save the parts too.
 - The chosen folder also holds `.onshape-export-state.json` for resuming exports. Keep it to
   avoid exporting saved items again. **Open the folder** shows the files after a run ends.
 
-**Check a saved backup.** On the Onshape page, click **Choose a folder…** under **Check a saved backup**. CAD Lifeboat
+**Check a saved backup.** Click **Check a saved backup** on the first page, then **Choose the backup to check…**. CAD Lifeboat
 reads the folder on your computer only: no sign-in, no browser, and nothing is changed, so a read-only drive works too.
 
 - With the folder's `.onshape-export-state.json`, it checks every file on that list. The file must be there and have its
-  saved size. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must begin and end
-  properly, and a PDF must have its header and ending. Your own uploaded files are checked for presence and size only.
+  saved size, except that no size is compared for a STEP file beside an `.onshape-bundle`, a `.csv` file, or a
+  `document.json` file. An `.onshape-bundle` must open, and its contents must match their checksums. A STEP file must
+  begin and end properly. A PDF must have its header and ending. An `.x_t` file must have its header. Your own uploaded
+  files are checked for presence and size only.
   Files in folders are looked up in their folders, and the `document.json` files must be there too.
-- Without that list, it looks at how every `.onshape-bundle`, `.step`, and `.pdf` file in the folder is built. It cannot
+- Without that list, it looks at how every `.onshape-bundle`, `.step`, `.pdf`, and `.x_t` file in the folder is built. It cannot
   tell whether a file is missing.
 - The result names what is missing or damaged. When you last exported into that folder from this computer, **Export again
   into this folder** repeats that export, which saves the missing files. Nothing is deleted. A bundle whose contents no
@@ -182,7 +202,7 @@ only what is new or changed.
 - The app must be running. While the backup is switched on, CAD Lifeboat opens when you log in.
 - A date that passed while the computer was off is made up once, at the next start.
 - A backup that starts by itself uses the same browser window as any export. The window can stay in the background, and
-  keeping it open keeps your Onshape sign-in. If the sign-in has ended, the backup ends, and you get a notification
+  keeping it open keeps your Onshape sign-in. If the sign-in has ended and CAD Lifeboat cannot sign in again with the password saved in that window, the backup ends, and you get a notification
   **Please sign in to Onshape**. Click **Back up now** to sign in. Otherwise CAD Lifeboat looks again at the next date.
 - A backup never starts while another export runs, while a job from another program waits, or while an earlier export
   is unfinished.
@@ -206,11 +226,11 @@ from where it stopped.
 ## Privacy
 
 - Saved designs stay on your computer. CAD Lifeboat has no account, no server, and no analytics.
-- It connects to GitHub (to check releases and download the Fusion add-in and its checksum) and, for Onshape,
+- It connects to GitHub (to look for a newer CAD Lifeboat when it opens, and to download the Fusion add-in with its checksum) and, for Onshape,
   to Onshape through the browser window it opens. Company sign-in can visit other sites,
   and the browser may make its own background connections.
 - Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer. Stop any export and close the browser window it opened, then click
-  **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies
+  **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies, a password you saved there,
   and company sign-in data. It keeps your exports, resume file, and usual browser profile.
 - To resume an unfinished export, CAD Lifeboat keeps its document links, folder, and options on this computer. It removes them
   when the export is done or you dismiss it. No password, cookie, or token is among them.

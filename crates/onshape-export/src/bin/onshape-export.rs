@@ -67,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--linked-documents] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--sign-in-again] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--linked-documents] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -96,6 +96,7 @@ Sign-in waits until completed, the browser is closed, or Ctrl-C is pressed.
 browser window again, and continues automatically. It also waits while the output disk is full or
 not connected, and goes on by itself when the same folder can be used again.
 --keep-browser leaves the browser window open at the end, and uses one that is already open.
+--sign-in-again signs in with the password that this browser window has saved, once per sign-out. It is never read.
 Closing it can end the sign-in, so the next export would ask for it again.
 --versions N|all also saves the named versions of each document, the newest N or all: their
 STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
@@ -130,6 +131,7 @@ enum Command {
         profile: Option<PathBuf>,
         /// The browser window stays open, and one that is open is used.
         keep_browser: bool,
+        sign_in_again: bool,
         state: Option<PathBuf>,
         json: bool,
         save_step: bool,
@@ -198,6 +200,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut only_file = None;
     let mut wait_for_allowance = false;
     let mut keep_browser = false;
+    let mut sign_in_again = false;
     let mut all = false;
     let mut all_workspaces = false;
     let mut company_documents = false;
@@ -276,6 +279,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             "--wait-for-allowance" => wait_for_allowance = true,
             "--keep-browser" if keep_browser => return Err("Pass --keep-browser only once.".into()),
             "--keep-browser" => keep_browser = true,
+            "--sign-in-again" => sign_in_again = true,
             "--all" if all => return Err("Pass --all only once.".into()),
             "--all" => all = true,
             "--all-workspaces" if all_workspaces => {
@@ -330,6 +334,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || shape_formats.is_some()
             || wait_for_allowance
             || keep_browser
+            || sign_in_again
             || all
             || all_workspaces
             || only_file.is_some()
@@ -400,6 +405,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         out,
         profile,
         keep_browser,
+        sign_in_again,
         state,
         json,
         save_step,
@@ -605,6 +611,16 @@ fn plain_event(e: &Event) -> String {
             }
         }
         Event::NoStep { part_studio } => format!("No STEP file for {part_studio}."),
+        Event::EndMark {
+            document,
+            tab,
+            step,
+            steps,
+            ..
+        } => format!(
+            "{document}, {tab}: {}",
+            onshape_export::end_mark_text(*step, *steps)
+        ),
         Event::Error { plain } => plain.clone(),
         // The reason follows in the error.
         Event::FailedItem { document, tab, .. } if tab.is_empty() => {
@@ -730,6 +746,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         out,
         profile: prof,
         keep_browser,
+        sign_in_again,
         state,
         json,
         save_step,
@@ -785,6 +802,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
     opts.keep_browser_open = keep_browser;
+    opts.saved_sign_in = sign_in_again;
     // An export that ends at the limit would leave the first documents without their histories.
     opts.shapes_first = all && wait_for_allowance;
     let cancel = Arc::new(AtomicBool::new(false));
@@ -888,7 +906,11 @@ fn verify_folder(
             "type": "finished", "checked": report.checked, "missing": report.missing,
             "changed": report.changed, "bad_bundles": report.bad_bundles,
             "bad_step": report.bad_step, "bad_pdf": report.bad_pdf,
-            "bad_parasolid": report.bad_parasolid, "rename_pending": report.rename_pending,
+            "bad_parasolid": report.bad_parasolid, "bad_formats": report.bad_formats,
+            "rename_pending": report.rename_pending,
+            "lists_unreadable": report.lists_unreadable,
+            "short_histories": report.short_histories,
+            "short_older_histories": report.short_older_histories,
             "exit_code": code,
         })
         .to_string()
@@ -905,6 +927,27 @@ fn verify_folder(
         )
     };
     VERIFIED.store(true, Ordering::Relaxed);
+    if report.bad_formats > 0 && !json {
+        let _ = write_line(
+            &mut io::stderr().lock(),
+            "A saved file in an additional format has a damaged header.",
+        );
+    }
+    if report.lists_unreadable > 0 && !json {
+        let _ = write_line(
+            &mut io::stderr().lock(),
+            "A list of saved files could not be read. Not everything could be checked.",
+        );
+    }
+    if report.short_histories > 0 && !json {
+        let _ = write_line(
+            &mut io::stderr().lock(),
+            &format!(
+                "Histories without a picture of the design after its last step: {}. An export into this folder with this version completes those of designs that did not change since.",
+                report.short_histories
+            ),
+        );
+    }
     if report.rename_pending && !json {
         let _ = write_line(&mut io::stderr().lock(), RENAME_PENDING);
     }
@@ -1389,6 +1432,7 @@ mod tests {
         for bad in [
             vec!["--out", "out", "--keep-browser", "--keep-browser", LINK],
             vec!["--verify", "out", "--keep-browser"],
+            vec!["--verify", "out", "--sign-in-again"],
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
@@ -1892,6 +1936,13 @@ mod tests {
             Event::NoStep {
                 part_studio: "Sketch".into(),
             },
+            Event::EndMark {
+                document: "Document 1".into(),
+                tab: "Part Studio 1".into(),
+                step: 2,
+                steps: 4,
+                link: "https://cad.onshape.com/documents/x".into(),
+            },
             Event::Error {
                 plain: "Could not save".into(),
             },
@@ -1924,6 +1975,7 @@ mod tests {
             "paused",
             "saved",
             "no_step",
+            "end_mark",
             "error",
             "failed_item",
             "finished",

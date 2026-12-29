@@ -22,6 +22,7 @@ function changedOptions() {
     $('o-folders').checked !== foldersShown && ($('o-folders').checked ? 'folders on' : 'folders off'),
     $('o-pace').value === 'slow' && 'slower speed',
     !$('o-wait').checked && 'no carrying on',
+    !$('o-sign-in').checked && 'sign in yourself',
   ].filter(Boolean);
 }
 

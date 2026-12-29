@@ -21,6 +21,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, studios, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--keep-browser` | Leaves the browser window open at the end, and uses the one that is already open for this profile. Closing the window can end the sign-in, so without this option the next export may ask you to sign in again. Use it for one export at a time. |
+| `--sign-in-again` | When Onshape asks to sign in, tries once with the password that this browser window has saved for Onshape's own sign-in page. The password is never read. Without a saved one, or when Onshape asks for something more, it waits for you as usual. |
 | `--wait-for-allowance` | Waits when Onshape's request limit is reached, then carries on by itself. Uses the time Onshape gives plus 10 minutes, or 24 hours after the first request when it gives none. From the second day on, it stops asking at nine tenths of what Onshape gave out in a day. Also keeps trying without an end when there is no connection or Onshape is not available, and opens the browser window again when it is closed. Waits for an output disk that is full or not connected too. With `--all`, the shapes (STEP) of all Part Studios, the files, and the drawings are saved first, and the histories after them, or while the shapes wait: Onshape allows only so many STEP files and histories a day, so a large account takes days. Among the histories, the documents that changed since a history of theirs was saved come first, then those that need the fewest requests to be complete; when the app's **Most recently changed first** is chosen, the order stays as it is. See [What ends an export that waits](#what-ends-an-export-that-waits). Off by default; Ctrl-C still stops it. |
 | `--no-step` | Leaves out the separate STEP copies and assemblies. Without it, each assembly gets its STEP file and, beside it, `<name>.assembly.json` with its parts, positions, and mates, at one more request each. |
 | `--no-drawings` | Leaves out drawings. Without it, each drawing is saved as a PDF, which costs several requests per drawing. |
@@ -273,7 +274,7 @@ again from the bundle, without asking Onshape.
 `.onshape-export-state.json` inside `DIR`) and the lists beside it, and checks every file they name, without
 changing anything or opening a browser. It is the same check as the app's **Check a saved backup**, so both say the
 same about the same folder:
-- each `.onshape-bundle` has an intact end record and zip directory;
+- each `.onshape-bundle` has an intact end record and zip directory, and its contents match their checksums;
 - each recorded STEP file starts with `ISO-10303-21;` and ends with `END-ISO-10303-21;`;
 - each drawing PDF starts with `%PDF-` and ends with `%%EOF` (whitespace may follow);
 - no listed file is missing;
@@ -287,7 +288,7 @@ This finds cut-off STEP files. No size is recorded for a STEP file beside a bund
 
 It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF, X bad Parasolid`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step`, `bad_pdf`, `bad_parasolid`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `bad_pdf`, `bad_parasolid`, `rename_pending`, `lists_unreadable`, `short_histories`, `short_older_histories`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
 
 If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.
@@ -299,6 +300,11 @@ The files are looked up in `DIR` and in the folders that `<state>.folders` lists
 moved or copied to another drive or computer too. A file outside of `DIR` is never taken for one of the backup: not a path
 that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
 compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
+
+`short_histories` counts the histories saved by version 0.2.0 or earlier that lack the picture of the design after its last
+step, because its end mark was further up. In plain mode one sentence on stderr says so. The files are not damaged, so
+the exit code stays the same. An export into the folder completes those of designs that did not change since.
+`short_older_histories` counts the same for earlier revisions, where the folder has a later history of the same tab.
 
 The app's check also works without a state file. The command does not.
 
@@ -331,6 +337,7 @@ finished summary (or the requested help or version).
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
+| `end_mark` | `document`, `tab`, `link` (strings), `step`, `steps` (integers): the end mark of this history stands after `step` of `steps` steps, so the STEP file holds only those |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |

@@ -1,7 +1,7 @@
 //! Checks of saved files against the saved-progress file: of a whole folder, which only reads (for
 //! the command and for the window), and of the tabs of one export at its end.
 use super::*;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 
 /// Counts from [`verify`]. A file falls in at most one problem count.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -12,7 +12,7 @@ pub struct VerifyReport {
     pub missing: usize,
     /// Recorded files whose size differs from the recorded size, or that are no longer files.
     pub changed: usize,
-    /// Bundles with a damaged end record or zip directory.
+    /// Bundles with a damaged directory, member, or checksum.
     pub bad_bundles: usize,
     /// STEP files without a valid ISO-10303-21 header and ending.
     pub bad_step: usize,
@@ -20,15 +20,25 @@ pub struct VerifyReport {
     pub bad_pdf: usize,
     /// Parasolid files without the header of one.
     pub bad_parasolid: usize,
+    /// Other exported formats without their known header.
+    pub bad_formats: usize,
     /// An interrupted rename left a valid plan beside the state file. Running the export again
     /// finishes it. Files it moves are looked up at their old or new path.
     pub rename_pending: bool,
+    /// Lists beside the progress file that could not be read.
+    pub lists_unreadable: usize,
+    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
+    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    pub short_histories: usize,
+    /// The same of earlier revisions, with a later history of the same tab in the folder.
+    pub short_older_histories: usize,
 }
 impl VerifyReport {
     /// True when no recorded file has a problem.
     pub fn ok(&self) -> bool {
-        let damaged = self.bad_bundles + self.bad_step + self.bad_pdf + self.bad_parasolid;
-        self.missing + self.changed + damaged == 0
+        let damaged =
+            self.bad_bundles + self.bad_step + self.bad_pdf + self.bad_parasolid + self.bad_formats;
+        self.missing + self.changed + damaged + self.lists_unreadable == 0
     }
 }
 
@@ -71,26 +81,22 @@ fn valid_directory(path: &Path) -> bool {
     if start.checked_add(size) != Some(len - 22) {
         return false;
     }
-    let mut central = Vec::new();
-    if file.seek(SeekFrom::Start(start)).is_err()
-        || file.by_ref().take(size).read_to_end(&mut central).is_err()
-        || central.len() as u64 != size
-    {
-        return false;
-    }
-    let (mut offset, mut seen) = (0usize, 0usize);
-    while offset < central.len() {
-        let Some(head) = central.get(offset..offset + 46) else {
-            return false;
-        };
-        if head[..4] != 0x02014b50u32.to_le_bytes() {
+    let (mut offset, mut seen) = (start, 0usize);
+    while offset < start + size {
+        helper::heard();
+        let mut head = [0; 46];
+        if offset + 46 > start + size
+            || file.seek(SeekFrom::Start(offset)).is_err()
+            || file.read_exact(&mut head).is_err()
+            || head[..4] != 0x02014b50u32.to_le_bytes()
+        {
             return false;
         }
-        let field = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]) as usize;
-        let local = u32::from_le_bytes(head[42..46].try_into().unwrap()) as u64;
+        let field = |i: usize| u64::from(u16::from_le_bytes([head[i], head[i + 1]]));
+        let local = u64::from(u32::from_le_bytes(head[42..46].try_into().unwrap()));
         offset += 46 + field(28) + field(30) + field(32);
         let mut signature = [0; 4];
-        if offset > central.len()
+        if offset > start + size
             || local >= start
             || file.seek(SeekFrom::Start(local)).is_err()
             || file.read_exact(&mut signature).is_err()
@@ -118,11 +124,23 @@ enum Problem {
     Step,
     Pdf,
     Parasolid,
+    Format,
 }
 
 /// Look at one saved file: whether it is there, then its recorded size, then how its format begins
-/// and ends. Nothing but the zip directory is held in memory.
+/// and ends. Bundle members are read in pieces, with their checksums.
 fn problem(path: &Path, size: Option<u64>, uploaded: bool) -> Option<Problem> {
+    let found = file_problem(path, size, uploaded);
+    if found.is_none() && !uploaded && has_extension(path, "onshape-bundle") {
+        (bundle::members_match(path, &AtomicBool::new(false)) != Some(true))
+            .then_some(Problem::Bundle)
+    } else {
+        found
+    }
+}
+
+/// Presence, size, and format boundaries, before the cancellable reading of bundle members.
+fn file_problem(path: &Path, size: Option<u64>, uploaded: bool) -> Option<Problem> {
     let Ok(meta) = std::fs::metadata(path) else {
         return Some(Problem::Missing);
     };
@@ -142,9 +160,24 @@ fn problem(path: &Path, size: Option<u64>, uploaded: bool) -> Option<Problem> {
         let valid =
             std::fs::File::open(path).is_ok_and(|mut file| shape_formats::valid_text(&mut file));
         (!valid).then_some(Problem::Parasolid)
+    } else if ["dwg", "dxf", "zip"]
+        .iter()
+        .any(|ext| has_extension(path, ext))
+    {
+        let valid = std::fs::File::open(path).is_ok_and(|file| {
+            let mut start = Vec::new();
+            file.take(65_536).read_to_end(&mut start).is_ok()
+                && drawing_formats::content(&start).is_some_and(|kind| has_extension(path, kind))
+        });
+        (!valid).then_some(Problem::Format)
     } else {
         None
     }
+}
+
+/// The same checks for files in the passes that save a format again.
+pub(crate) fn format_file_right(path: &Path, size: u64) -> bool {
+    problem(path, Some(size), false).is_none()
 }
 
 /// The files of one saved tab, looked at when its export ends.
@@ -191,7 +224,9 @@ pub(crate) fn check_tab(
                     // The bundle holds a copy.
                     tab.not_right += 1;
                     match resume::restore_step(record)? {
-                        Some(path) if problem(&path, None, false).is_none() => {
+                        resume::RestoredStep::Written(path)
+                            if problem(&path, None, false).is_none() =>
+                        {
                             tab.restored.push(path);
                         }
                         _ => {
@@ -282,12 +317,14 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
         output_folder(&path)
     };
     let (folder, state_file) = (full(folder)?, full(state_file)?);
-    let bytes = std::fs::read(&state_file).map_err(|_| UNREADABLE.to_owned())?;
-    let rows: Vec<Value> = serde_json::from_slice(&bytes).map_err(|_| UNREADABLE.to_owned())?;
+    let file = std::fs::File::open(&state_file).map_err(|_| UNREADABLE.to_owned())?;
+    let rows: Vec<Value> = serde_json::from_reader(BufReader::new(helper::Heard(file)))
+        .map_err(|_| UNREADABLE.to_owned())?;
     let mut check = FolderCheck::default();
     let targets = listed_targets(&rows, &state_file, &folder, &mut check)?;
     let mut report = VerifyReport {
         rename_pending: check.rename_pending,
+        lists_unreadable: check.lists_unreadable,
         ..Default::default()
     };
     let never = AtomicBool::new(false);
@@ -297,16 +334,32 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
         };
         report.checked += 1;
         match found {
-            None => {}
+            None if !is_short(&target) => {}
+            None if target.older => report.short_older_histories += 1,
+            None => report.short_histories += 1,
             Some((Problem::Missing, _)) => report.missing += 1,
             Some((Problem::Changed, _)) => report.changed += 1,
             Some((Problem::Bundle, _)) => report.bad_bundles += 1,
             Some((Problem::Step, _)) => report.bad_step += 1,
             Some((Problem::Pdf, _)) => report.bad_pdf += 1,
             Some((Problem::Parasolid, _)) => report.bad_parasolid += 1,
+            Some((Problem::Format, _)) => report.bad_formats += 1,
         }
     }
     Ok(report)
+}
+
+/// Whether this is a right file with a history that ends at the end mark.
+fn is_short(target: &Target) -> bool {
+    !target.uploaded
+        && target
+            .path
+            .extension()
+            .is_some_and(|e| e == "onshape-bundle")
+        && matches!(
+            old_histories::look(&target.path),
+            Ok(old_histories::Look::Short(_))
+        )
 }
 
 /// [`verify_folder`] of the folder that holds the progress file.
@@ -365,6 +418,13 @@ pub struct FolderCheck {
     pub not_checked: usize,
     /// Without a progress file: folders inside that could not be opened.
     pub folders_not_opened: usize,
+    /// Lists beside the progress file that could not be read.
+    pub lists_unreadable: usize,
+    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
+    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    pub short_histories: usize,
+    /// The same of earlier revisions, with a later history of the same tab in the folder.
+    pub short_older_histories: usize,
 }
 
 const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
@@ -372,12 +432,15 @@ const FOLDER_IN_USE: &str =
     "An export is using this folder. Wait for it to finish, or stop it, then check again.";
 
 /// One file for [`check_folder`] to look at.
+#[derive(Clone)]
 struct Target {
     path: PathBuf,
     size: Option<u64>,
     uploaded: bool,
     /// Only the shape of a Part Studio so far: an export takes a file of the right size as it is.
     shape: bool,
+    /// A history of an earlier revision: the progress file has a later one of the same tab.
+    older: bool,
 }
 
 /// The file name of a recorded path, also of one written on another system.
@@ -472,6 +535,49 @@ pub(crate) fn place(
     .unwrap_or(path)
 }
 
+/// Use each list's own schema, including its defaults for older backups. Export loaders may
+/// recover from a damaged list by treating it as empty; a check must say that it was not read.
+fn unreadable_lists(state_file: &Path) -> usize {
+    fn readable<T: serde::de::DeserializeOwned>(file: std::fs::File) -> bool {
+        serde_json::from_reader::<_, T>(BufReader::new(helper::Heard(file))).is_ok()
+    }
+    Beside::ALL
+        .iter()
+        .filter(|list| {
+            if !matches!(
+                list,
+                Beside::Shapes
+                    | Beside::Definitions
+                    | Beside::Drawings
+                    | Beside::Formats
+                    | Beside::Configurations
+                    | Beside::Versions
+                    | Beside::Parts
+                    | Beside::Documents
+                    | Beside::Folders
+            ) {
+                return false;
+            }
+            let file = match std::fs::File::open(list.path(state_file)) {
+                Ok(file) => file,
+                Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+            };
+            !match list {
+                Beside::Shapes => readable::<Vec<resume::Shape>>(file),
+                Beside::Definitions => readable::<Vec<definitions::Row>>(file),
+                Beside::Drawings => readable::<Vec<drawing_formats::Row>>(file),
+                Beside::Formats => readable::<Vec<shape_formats::Row>>(file),
+                Beside::Configurations => readable::<Vec<configurations::Tab>>(file),
+                Beside::Versions => readable::<Vec<named_versions::Row>>(file),
+                Beside::Documents => readable::<Vec<document_info::Row>>(file),
+                Beside::Folders => readable::<folders::Stored>(file),
+                Beside::Parts => parts::readable_list(file),
+                _ => unreachable!(),
+            }
+        })
+        .count()
+}
+
 /// The files that a progress file and the list of shapes beside it name.
 fn listed_targets(
     rows: &[Value],
@@ -479,6 +585,7 @@ fn listed_targets(
     folder: &Path,
     check: &mut FolderCheck,
 ) -> Result<Vec<Target>, String> {
+    check.lists_unreadable = unreadable_lists(state_file);
     let plan = pending_rename(state_file);
     check.rename_pending = plan.is_some();
     let mut targets = Vec::new();
@@ -495,7 +602,21 @@ fn listed_targets(
             documents.extend(path.map(|path| (path, key.clone())));
         }
     }
+    // The progress file is in the order of saving.
+    let mut newest = HashSet::new();
+    let mut older = HashSet::new();
+    for row in rows.iter().rev() {
+        let path = text(row, "path").unwrap_or_default();
+        if has_extension(Path::new(&path), "onshape-bundle") {
+            let tab = ["document", "element", "workspace"].map(|key| text(row, key));
+            if !newest.insert((host(row), tab)) {
+                older.insert(path);
+            }
+        }
+    }
     for file in listed(rows)? {
+        helper::heard();
+        let earlier = older.contains(&*file.path.to_string_lossy());
         let document = documents.get(&*file.path.to_string_lossy());
         let own = document.and_then(|key| sorted.get(key));
         let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
@@ -507,6 +628,7 @@ fn listed_targets(
                 size: file.size,
                 uploaded: file.uploaded,
                 shape: false,
+                older: earlier,
             });
         }
     }
@@ -542,12 +664,14 @@ fn listed_targets(
                 size: Some(step.size),
                 uploaded: false,
                 shape: true,
+                older: false,
             });
         }
     }
     // Lists of parts, further formats of drawings, further formats of shapes, other
     // configurations, and version files.
     for file in side_files(state_file) {
+        helper::heard();
         let own = sorted.get(&folders::document_key(&file.host, &file.document));
         let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
         check.moved |= moved;
@@ -558,6 +682,7 @@ fn listed_targets(
                 size: Some(file.size),
                 uploaded: file.uploaded,
                 shape: false,
+                older: false,
             });
         }
     }
@@ -572,6 +697,7 @@ fn listed_targets(
                 size: None,
                 uploaded: false,
                 shape: false,
+                older: false,
             });
         }
     }
@@ -591,9 +717,18 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
             check.folders_not_opened += 1;
             continue;
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            helper::heard();
+            if cancel.load(Ordering::SeqCst) {
+                break;
+            }
+            let Ok(entry) = entry else {
+                check.folders_not_opened += 1;
+                continue;
+            };
             let name = entry.file_name().to_string_lossy().into_owned();
             let Ok(kind) = entry.file_type() else {
+                check.not_checked += 1;
                 continue;
             };
             // Hidden files and the export's own logs are not saved designs.
@@ -604,7 +739,7 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
             if kind.is_dir() {
                 folders.push(path);
             } else if kind.is_file() {
-                if ["onshape-bundle", "step", "pdf", "x_t"]
+                if ["onshape-bundle", "step", "pdf", "x_t", "dwg", "dxf", "zip"]
                     .iter()
                     .any(|wanted| has_extension(&path, wanted))
                 {
@@ -623,6 +758,7 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
             size: None,
             uploaded: false,
             shape: false,
+            older: false,
         })
         .collect()
 }
@@ -635,15 +771,69 @@ fn fault(target: &Target, folder: &Path, cancel: &AtomicBool) -> Option<Option<(
     if moved::leads_outside(&target.path, folder) {
         return Some(Some((Problem::Missing, false)));
     }
-    Some(match problem(&target.path, target.size, target.uploaded) {
-        Some(Problem::Step) => Some((Problem::Step, !target.shape)),
-        Some(found) => Some((found, true)),
-        None if !target.uploaded && has_extension(&target.path, "onshape-bundle") => {
-            // The end of an export does not read the members, so it would keep this file.
-            (!bundle::members_match(&target.path, cancel)?).then_some((Problem::Bundle, false))
+    Some(
+        match file_problem(&target.path, target.size, target.uploaded) {
+            Some(Problem::Step) => Some((Problem::Step, !target.shape)),
+            Some(found) => Some((found, true)),
+            None if !target.uploaded && has_extension(&target.path, "onshape-bundle") => {
+                // Not promised as replaced: an export reads the bundles of its own tabs only.
+                (!bundle::members_match(&target.path, cancel)?).then_some((Problem::Bundle, false))
+            }
+            None => None,
+        },
+    )
+}
+
+const DISK_NO_ANSWER: &str = "The backup disk does not answer. Check the disk, or the connection to the network folder, then check again. Nothing was changed.";
+
+type ReadLocks = (Option<std::fs::File>, Option<std::fs::File>);
+
+/// All disk work, including locks, list discovery, and closing files, uses the same helper as
+/// exports. A late read cannot block Stop or start a second hanging thread for this folder.
+struct FolderReader<'a> {
+    helper: Arc<helper::Helper>,
+    cancel: &'a AtomicBool,
+    worker_cancel: Arc<AtomicBool>,
+    locks: Option<ReadLocks>,
+}
+impl FolderReader<'_> {
+    fn ask<T: Send + 'static>(
+        &self,
+        look: impl FnOnce(Arc<AtomicBool>) -> T + Send + 'static,
+    ) -> Result<T, String> {
+        let first = std::cell::Cell::new(true);
+        let stopped = || {
+            let initial = first.replace(false);
+            let stopped = self.cancel.load(Ordering::SeqCst);
+            self.worker_cancel.store(stopped, Ordering::SeqCst);
+            stopped && !initial
+        };
+        let cancel = self.worker_cancel.clone();
+        #[cfg(test)]
+        let slow = disk::slow::folder();
+        #[cfg(test)]
+        let limit = slow
+            .as_ref()
+            .map_or(helper::ANSWERS_WITHIN, |slow| slow.limit);
+        #[cfg(not(test))]
+        let limit = helper::ANSWERS_WITHIN;
+        self.helper
+            .ask_heard(limit, &stopped, move || {
+                #[cfg(test)]
+                if let Some(slow) = slow {
+                    slow.wait();
+                }
+                look(cancel)
+            })
+            .ok_or_else(|| DISK_NO_ANSWER.to_owned())
+    }
+}
+impl Drop for FolderReader<'_> {
+    fn drop(&mut self) {
+        if let Some(locks) = self.locks.take() {
+            self.helper.later(move || drop(locks));
         }
-        None => None,
-    })
+    }
 }
 
 /// Check the files of a backup folder for a person: every file the progress file named
@@ -657,51 +847,97 @@ pub fn check_folder(
 ) -> Result<FolderCheck, String> {
     let folder = std::path::absolute(folder).map_err(|_| NO_FOLDER.to_owned())?;
     let folder = output_folder(&folder)?;
-    std::fs::read_dir(&folder).map_err(|_| NO_FOLDER.to_owned())?;
-    let state_file = folder.join(state_name);
-    // Held to the end, so that no export starts in this folder meanwhile.
-    let in_use = |()| FOLDER_IN_USE.to_owned();
-    let _state_lock =
-        resume::hold_for_reading(&folder.join(format!("{state_name}.lock"))).map_err(in_use)?;
-    // An export that was given no progress file holds only the lock of its log.
-    let _log_lock =
-        resume::hold_for_reading(&folder.join("lifeboat-onshape.log.lock")).map_err(in_use)?;
     let mut check = FolderCheck::default();
-    let rows: Option<Vec<Value>> = std::fs::read(&state_file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-    let targets = match rows.map(|rows| listed_targets(&rows, &state_file, &folder, &mut check)) {
-        Some(Ok(targets)) => {
-            check.list = FileList::Read;
-            targets
-        }
-        _ => {
-            if state_file.exists() {
-                check = FolderCheck {
-                    list: FileList::Unreadable,
-                    ..Default::default()
-                };
-            }
-            found_targets(&folder, cancel, &mut check)
-        }
+    if cancel.load(Ordering::SeqCst) {
+        check.stopped = true;
+        return Ok(check);
+    }
+    let mut reader = FolderReader {
+        helper: helper::Helper::of(&folder),
+        cancel,
+        worker_cancel: Arc::new(AtomicBool::new(false)),
+        locks: None,
     };
+    let state_file = folder.join(state_name);
+    let place = folder.clone();
+    let name = state_name.to_owned();
+    let (targets, found, locks) = reader.ask(move |cancel| {
+        std::fs::read_dir(&place).map_err(|_| NO_FOLDER.to_owned())?;
+        let in_use = |()| FOLDER_IN_USE.to_owned();
+        let state_lock =
+            resume::hold_for_reading(&place.join(format!("{name}.lock"))).map_err(in_use)?;
+        let log_lock =
+            resume::hold_for_reading(&place.join("lifeboat-onshape.log.lock")).map_err(in_use)?;
+        let mut check = FolderCheck::default();
+        let rows = match std::fs::File::open(&state_file) {
+            Ok(file) => {
+                serde_json::from_reader::<_, Vec<Value>>(BufReader::new(helper::Heard(file)))
+                    .map(Some)
+                    .map_err(|_| ())
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(_) => Err(()),
+        };
+        let targets = match rows {
+            Ok(Some(rows)) => match listed_targets(&rows, &state_file, &place, &mut check) {
+                Ok(targets) => {
+                    check.list = FileList::Read;
+                    targets
+                }
+                Err(_) => {
+                    check = FolderCheck {
+                        list: FileList::Unreadable,
+                        lists_unreadable: unreadable_lists(&state_file),
+                        ..Default::default()
+                    };
+                    found_targets(&place, &cancel, &mut check)
+                }
+            },
+            other => {
+                check.list = if other.is_err() {
+                    FileList::Unreadable
+                } else {
+                    FileList::Missing
+                };
+                check.lists_unreadable = unreadable_lists(&state_file);
+                found_targets(&place, &cancel, &mut check)
+            }
+        };
+        Ok::<_, String>((targets, check, (state_lock, log_lock)))
+    })??;
+    check = found;
+    reader.locks = Some(locks);
     check.total = targets.len();
     progress(0, check.total);
     for target in targets {
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        let Some(found) = fault(&target, &folder, cancel) else {
+        let file = target.clone();
+        let place = folder.clone();
+        let looked = reader.ask(move |cancel| {
+            let found = fault(&file, &place, &cancel)?;
+            let short = found.is_none() && is_short(&file);
+            Some((found, short))
+        })?;
+        let Some((found, short)) = looked else {
             break;
         };
         check.checked += 1;
+        if short && target.older {
+            check.short_older_histories += 1;
+        } else if short {
+            check.short_histories += 1;
+        }
         if let Some((found, replaced)) = found {
             let fault = match found {
                 Problem::Missing => Fault::Missing,
                 Problem::Changed => Fault::Size,
-                Problem::Bundle | Problem::Step | Problem::Pdf | Problem::Parasolid => {
-                    Fault::Damaged
-                }
+                Problem::Bundle
+                | Problem::Step
+                | Problem::Pdf
+                | Problem::Parasolid
+                | Problem::Format => Fault::Damaged,
             };
             let name = target.path.strip_prefix(&folder).unwrap_or(&target.path);
             check.bad.push(BadFile {
@@ -715,7 +951,15 @@ pub fn check_folder(
     }
     check.stopped = cancel.load(Ordering::SeqCst);
     // A folder that went away says nothing about the files in it.
-    std::fs::read_dir(&folder).map_err(|_| NO_FOLDER.to_owned())?;
+    if !check.stopped {
+        reader.ask(move |_| {
+            std::fs::read_dir(&folder)
+                .map(|_| ())
+                .map_err(|_| NO_FOLDER.to_owned())
+        })??;
+    }
+    let locks = reader.locks.take();
+    reader.ask(move |_| drop(locks))?;
     Ok(check)
 }
 
@@ -746,6 +990,35 @@ mod tests {
         v
     }
     const STEP: &[u8] = b"ISO-10303-21;\nHEADER;\nENDSEC;\nEND-ISO-10303-21;\n";
+
+    #[test]
+    fn a_missing_step_in_a_damaged_bundle_needs_an_export() {
+        let dir = tmp_dir("verify-damaged-step");
+        let path = dir.join("saved.onshape-bundle");
+        let step = path.with_extension("step");
+        let mut bytes = bundle::zip(&[("partstudios/e/export.step".into(), STEP.to_vec())]);
+        let start = bytes
+            .windows(13)
+            .position(|w| w == b"ISO-10303-21;")
+            .unwrap();
+        bytes[start] = b'X';
+        std::fs::write(&path, &bytes).unwrap();
+        let file = state(
+            &dir,
+            vec![row(&path, Some(&step), Some(bytes.len() as u64))],
+        );
+        let mut saved = resume::load(Some(&file)).unwrap();
+        assert_eq!(saved.len(), 1);
+        let checked = check_tab(&mut saved, ["cad.onshape.com", "d", "e", "m"], true).unwrap();
+        // The bundle is damaged, and its STEP file is missing.
+        assert_eq!((checked.files, checked.not_right), (2, 2));
+        assert!(checked.missing && !checked.right);
+        assert_eq!(checked.take_out, [path.clone()]);
+        assert!(checked.restored.is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!step.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_clean_folder_passes() {
@@ -1177,6 +1450,177 @@ mod tests {
         let found = check_folder(&dir, NAME, &cancel, &mut |_, _| {}).unwrap();
         assert!(found.stopped);
         assert_eq!(found.checked, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unreadable_side_lists_make_the_report_incomplete() {
+        let dir = tmp_dir("check-side-lists");
+        let step = dir.join("good.step");
+        std::fs::write(&step, STEP).unwrap();
+        let file = state(&dir, vec![row(&step, None, Some(STEP.len() as u64))]);
+        for list in [
+            Beside::Shapes,
+            Beside::Definitions,
+            Beside::Drawings,
+            Beside::Formats,
+            Beside::Configurations,
+            Beside::Versions,
+            Beside::Parts,
+            Beside::Documents,
+            Beside::Folders,
+        ] {
+            let path = list.path(&file);
+            for bytes in [b"[{".as_slice(), b"[{}]".as_slice()] {
+                std::fs::write(&path, bytes).unwrap();
+                let before = snapshot(&dir);
+                let report = verify(&file).unwrap();
+                assert_eq!(
+                    (report.checked, report.lists_unreadable),
+                    (1, 1),
+                    "{list:?}"
+                );
+                assert!(!report.ok());
+                let found = check(&dir);
+                assert_eq!(found.list, FileList::Read);
+                assert_eq!((found.checked, found.lists_unreadable), (1, 1), "{list:?}");
+                assert!(found.bad.is_empty());
+                assert_eq!(snapshot(&dir), before);
+            }
+            std::fs::remove_file(path).unwrap();
+        }
+        // Older backups never had these lists.
+        assert!(verify(&file).unwrap().ok());
+        assert_eq!(check(&dir).lists_unreadable, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_side_list_that_is_not_a_file_is_not_silently_empty() {
+        let dir = tmp_dir("check-side-directory");
+        let file = state(&dir, vec![]);
+        std::fs::create_dir(Beside::Drawings.path(&file)).unwrap();
+        assert_eq!(check(&dir).lists_unreadable, 1);
+        assert!(!verify(&file).unwrap().ok());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_silent_disk_times_out_and_does_not_get_a_second_reader() {
+        let dir = tmp_dir("check-silent-disk");
+        helper::Helper::of(&output_folder(&dir).unwrap())
+            .ask(Duration::from_secs(5), &|| false, || ())
+            .unwrap();
+        let slow = disk::slow::Folder::begin(Duration::from_millis(50));
+        slow.hang();
+        let began = std::time::Instant::now();
+        assert_eq!(
+            check_folder(&dir, NAME, &AtomicBool::new(false), &mut |_, _| {}),
+            Err(DISK_NO_ANSWER.to_owned())
+        );
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert_eq!(
+            check_folder(&dir, NAME, &AtomicBool::new(false), &mut |_, _| {}),
+            Err(DISK_NO_ANSWER.to_owned())
+        );
+        assert_eq!(slow.seen(), (1, 1));
+        disk::slow::end();
+        helper::Helper::of(&output_folder(&dir).unwrap())
+            .ask_again(Duration::from_secs(60), &|| false, || ())
+            .unwrap();
+        assert_eq!(check(&dir).checked, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stop_ends_a_check_when_the_disk_stops_during_a_file_or_at_the_end() {
+        for at_end in [false, true] {
+            let dir = tmp_dir("check-stop-silent-disk");
+            std::fs::write(dir.join("good.step"), STEP).unwrap();
+            let slow = disk::slow::Folder::begin(Duration::from_secs(30));
+            let cancel = AtomicBool::new(false);
+            let began = std::time::Instant::now();
+            std::thread::scope(|threads| {
+                let slow = &slow;
+                let cancel = &cancel;
+                threads.spawn(move || {
+                    let expected = if at_end { 3 } else { 2 };
+                    while slow.seen().0 < expected {
+                        assert!(began.elapsed() < Duration::from_secs(5));
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    cancel.store(true, Ordering::SeqCst);
+                });
+                let result = check_folder(&dir, NAME, cancel, &mut |checked, total| {
+                    if (at_end && checked == total) || (!at_end && checked == 0) {
+                        slow.hang();
+                    }
+                });
+                assert_eq!(result, Err(DISK_NO_ANSWER.to_owned()));
+            });
+            assert!(began.elapsed() < Duration::from_secs(5));
+            assert_eq!(slow.seen().1, 1);
+            disk::slow::end();
+            helper::Helper::of(&output_folder(&dir).unwrap())
+                .ask_again(Duration::from_secs(60), &|| false, || ())
+                .unwrap();
+            assert_eq!(std::fs::read(dir.join("good.step")).unwrap(), STEP);
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_last_piece_of_a_large_member_is_checked() {
+        let dir = tmp_dir("check-member-pieces");
+        let path = dir.join("large.onshape-bundle");
+        let payload = vec![b'q'; 3 * 65_536 + 17];
+        let mut bytes = bundle::zip(&[("data".to_owned(), payload.clone())]);
+        std::fs::write(&path, &bytes).unwrap();
+        let file = state(&dir, vec![row(&path, None, Some(bytes.len() as u64))]);
+        assert!(verify(&file).unwrap().ok());
+        let start = bytes
+            .windows(32)
+            .position(|part| part == &payload[..32])
+            .unwrap();
+        bytes[start + payload.len() - 1] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            problem(&path, Some(bytes.len() as u64), false),
+            Some(Problem::Bundle)
+        ));
+        assert_eq!(verify(&file).unwrap().bad_bundles, 1);
+        assert_eq!(
+            check(&dir).bad,
+            [bad("large.onshape-bundle", Fault::Damaged, false)]
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn known_extra_format_headers_are_checked_also_when_the_size_matches() {
+        let dir = tmp_dir("check-extra-headers");
+        for (extension, bytes) in [
+            ("dwg", b"AC1024body".as_slice()),
+            ("dxf", b"0\nSECTION\n2\nHEADER\n".as_slice()),
+            ("zip", b"PK\x03\x04body".as_slice()),
+        ] {
+            let path = dir.join(format!("drawing.{extension}"));
+            std::fs::write(&path, bytes).unwrap();
+            let file = state(&dir, vec![row(&path, None, Some(bytes.len() as u64))]);
+            assert!(verify(&file).unwrap().ok(), "{extension}");
+            assert!(format_file_right(&path, bytes.len() as u64));
+            let broken = vec![b'?'; bytes.len()];
+            std::fs::write(&path, &broken).unwrap();
+            assert!(!format_file_right(&path, bytes.len() as u64));
+            assert_eq!(verify(&file).unwrap().bad_formats, 1);
+            assert_eq!(check(&dir).bad[0].fault, Fault::Damaged);
+            // An uploaded file is checked only by its presence and size, whatever its extension.
+            let mut uploaded = row(&path, None, Some(bytes.len() as u64));
+            uploaded["uploaded"] = json!(true);
+            state(&dir, vec![uploaded]);
+            assert!(verify(&file).unwrap().ok());
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
