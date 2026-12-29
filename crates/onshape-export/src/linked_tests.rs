@@ -668,6 +668,18 @@ fn a_refused_history_after_its_shape_is_still_named() {
         (&others[0]["n"], &others[0]["o"], &others[0]["a"]),
         (&json!("Doc 5"), &json!(true), &json!(true))
     );
+
+    // Without the choice, nobody asks again. The history is still missing, and still named.
+    let (summary, _) = run(&dir, &mut account, false);
+    assert_eq!(summary.linked_documents, linked(1, 0, 1));
+    assert_eq!(account.count(5, "/features"), 0);
+    assert_eq!(others_on_page(&dir)[0]["n"], "Doc 5");
+
+    // Once Onshape gives it, nothing is missing any more.
+    account.no_history.clear();
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

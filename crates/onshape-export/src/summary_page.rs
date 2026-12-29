@@ -372,7 +372,8 @@ impl Summaries {
             .insert(key.map(str::to_owned), list.to_path_buf());
     }
 
-    /// The same for one tab of it, which then has a row only when its shape was saved before.
+    /// Onshape does not let this account save one tab that a design uses. It then has a row only
+    /// when its shape was saved before.
     pub(crate) fn not_given(&mut self, link: &Link, element: &str) {
         let at = &link.workspace_or_version_id;
         if let Some(tab) = self.tab(&link.host, &link.document_id, at, element) {
@@ -596,6 +597,19 @@ impl Summaries {
         designs
     }
 
+    /// Tabs whose history Onshape refused, in this run or in an earlier one. Such a tab only stays
+    /// for the shape that is saved: see [`Summaries::not_given`].
+    fn refused(&self) -> linked::Refused {
+        let mut refused = self.refused.clone();
+        for doc in &self.docs {
+            let given_up = doc.tabs.iter().filter(|tab| tab.used && tab.gone);
+            refused.extend(given_up.map(|tab| {
+                [&doc.host, &doc.id, &tab.revision, &tab.element].map(String::clone)
+            }));
+        }
+        refused
+    }
+
     fn others(
         &self,
         designs: &[linked::Design],
@@ -609,7 +623,7 @@ impl Summaries {
             local,
             out_dir,
             state_file,
-            &self.refused,
+            &self.refused(),
         )
     }
 
