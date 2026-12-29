@@ -161,8 +161,8 @@ fn read(path: &Path, own: &str, element: &str) -> Option<BTreeSet<Reference>> {
     let member = format!("partstudios/{element}/features.json");
     match bundle::read_member_checked(path, &member) {
         Ok(Some(bytes)) => Some(of_history(&serde_json::from_slice(&bytes).ok()?, own)),
-        Ok(None) => Some(BTreeSet::new()),
-        Err(_) => None,
+        // Every history has this list. Without it the file does not say what is used.
+        Ok(None) | Err(_) => None,
     }
 }
 

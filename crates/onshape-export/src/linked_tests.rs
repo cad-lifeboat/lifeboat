@@ -455,10 +455,64 @@ fn a_file_that_cannot_be_read_is_not_known_and_keeps_what_it_said_before() {
         std::fs::write(path, bytes).unwrap();
         assert_eq!(uses(&unknown), said);
     }
+    // A history without its feature list does not say what it uses.
+    let other = bundle::zip(&[("manifest.json".to_owned(), b"{}".to_vec())]);
+    std::fs::write(&history, other).unwrap();
+    assert_eq!(Reader::default().uses(&history, "own", "gear"), None);
     // A file without any other document is known to use none.
     std::fs::write(&list, "{}").unwrap();
     let none = Reader::default().uses(&list, "own", "asm");
     assert_eq!(none, Some(BTreeSet::new()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_named_version_with_only_the_shape_of_a_part_does_not_have_its_history() {
+    let dir = tmp_dir("linked-version-shape");
+    let host = "cad.onshape.com";
+    let state_file = dir.join("state.json");
+    let step = dir.join("Saved.step");
+    std::fs::write(&step, STEP).unwrap();
+    let tab = |element: &str, kind: &str| {
+        json!({"element": element, "name": element, "kind": kind,
+            "file": step, "size": STEP.len()})
+    };
+    let versions = json!([{
+        "host": host, "document": id(5), "document_name": "Doc 5",
+        "version": {"id": "v1", "name": "V1", "microversion": "r"},
+        "tabs": [tab("gear", "PARTSTUDIO"), tab("asm", "ASSEMBLY")],
+    }]);
+    std::fs::write(Beside::Versions.path(&state_file), versions.to_string()).unwrap();
+
+    let local = document_info::Local {
+        state: &resume::State::default(),
+        shapes: &resume::Shapes::default(),
+        empties: &resume::Empties::default(),
+    };
+    let missing = |element: &str| {
+        let part = json!({"documentId": id(5), "elementId": element, "documentMicroversion": "r"});
+        let file = json!({"document": {"id": "own"},
+            "definition": {"rootAssembly": {"instances": [part]}}});
+        let source = dir.join("Box.assembly.json");
+        std::fs::write(&source, file.to_string()).unwrap();
+        let design = Design {
+            host: host.into(),
+            document: "own".into(),
+            element: "box".into(),
+            names: ["Doc".into(), "Box".into()],
+            source,
+            files: Vec::new(),
+        };
+        let reader = Reader::default();
+        let refused = Refused::default();
+        let (others, unread) =
+            others(&[design], &reader, &local, &dir, Some(&state_file), &refused);
+        assert_eq!(unread, 0);
+        count(&others)
+    };
+    // The assembly is saved whole. Of the Part Studio, only the shape is there.
+    assert_eq!(missing("asm"), None);
+    assert_eq!(missing("gear"), linked(1, 0, 1));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

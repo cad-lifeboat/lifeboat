@@ -167,7 +167,8 @@ pub(crate) struct SavedVersion {
     /// The name of each tab and its file. The file can be named after another version, or be one
     /// of the current state.
     pub files: Vec<(String, PathBuf)>,
-    /// The tabs that have their file, or have nothing in them.
+    /// The tabs that have their file, or have nothing in them. A Part Studio is never one of
+    /// them: only its shape is saved with a version, and not its history.
     pub elements: Vec<String>,
     /// Every tab with something in it has its file.
     pub complete: bool,
@@ -186,6 +187,7 @@ pub(crate) fn saved_versions(state_file: &Path) -> Vec<SavedVersion> {
             let elements = row
                 .tabs
                 .iter()
+                .filter(|tab| tab.kind != "PARTSTUDIO")
                 .filter(|tab| tab.empty || tab.file.as_deref().is_some_and(Path::is_file))
                 .map(|tab| tab.element.clone())
                 .collect();
