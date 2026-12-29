@@ -1,0 +1,1 @@
+- The window now fits on small screens when it opens for the first time.

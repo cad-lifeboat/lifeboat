@@ -160,8 +160,8 @@ def main(exe, out):
         wait('the running screen', lambda: page.visible('o-run'))
         time.sleep(6.0)  # the browser opens on Onshape's sign-in page
         shot(out, '12-onshape-running.png')
-        page.click('o-stop')
-        wait('the stopped screen', lambda: page.visible('o-open'), timeout=60)
+        page.click('r-stop')
+        wait('the stopped screen', lambda: not page.visible('r-stop') and page.visible('r-open'), timeout=60)
         time.sleep(0.5)
         shot(out, '13-onshape-stopped.png')
 
