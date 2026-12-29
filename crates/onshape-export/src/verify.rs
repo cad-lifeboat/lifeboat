@@ -27,6 +27,9 @@ pub struct VerifyReport {
     pub rename_pending: bool,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
+    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
+    /// files are not damaged, and an export into the folder completes those that are the newest.
+    pub short_histories: usize,
 }
 impl VerifyReport {
     /// True when no recorded file has a problem.
@@ -329,7 +332,7 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
         };
         report.checked += 1;
         match found {
-            None => {}
+            None => report.short_histories += usize::from(is_short(&target)),
             Some((Problem::Missing, _)) => report.missing += 1,
             Some((Problem::Changed, _)) => report.changed += 1,
             Some((Problem::Bundle, _)) => report.bad_bundles += 1,
@@ -340,6 +343,19 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
         }
     }
     Ok(report)
+}
+
+/// Whether this is a right file with a history that ends at the end mark.
+fn is_short(target: &Target) -> bool {
+    !target.uploaded
+        && target
+            .path
+            .extension()
+            .is_some_and(|e| e == "onshape-bundle")
+        && matches!(
+            old_histories::look(&target.path),
+            Ok(old_histories::Look::Short(_))
+        )
 }
 
 /// [`verify_folder`] of the folder that holds the progress file.
@@ -400,6 +416,9 @@ pub struct FolderCheck {
     pub folders_not_opened: usize,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
+    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
+    /// files are not damaged, and an export into the folder completes those that are the newest.
+    pub short_histories: usize,
 }
 
 const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
@@ -870,10 +889,16 @@ pub fn check_folder(
         }
         let file = target.clone();
         let place = folder.clone();
-        let Some(found) = reader.ask(move |cancel| fault(&file, &place, &cancel))? else {
+        let looked = reader.ask(move |cancel| {
+            let found = fault(&file, &place, &cancel)?;
+            let short = found.is_none() && is_short(&file);
+            Some((found, short))
+        })?;
+        let Some((found, short)) = looked else {
             break;
         };
         check.checked += 1;
+        check.short_histories += usize::from(short);
         if let Some((found, replaced)) = found {
             let fault = match found {
                 Problem::Missing => Fault::Missing,

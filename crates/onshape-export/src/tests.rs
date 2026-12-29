@@ -130,6 +130,7 @@ fn resume_and_atomic() {
             uploaded: false,
             workspace: None,
             end_mark: None,
+            end_checked: false,
         }],
     )
     .unwrap();

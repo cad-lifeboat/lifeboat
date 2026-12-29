@@ -40,6 +40,9 @@ mod moved;
 mod moved_tests;
 mod name_key;
 mod named_versions;
+mod old_histories;
+#[cfg(test)]
+mod old_histories_tests;
 pub mod overview;
 mod parts;
 mod run_log;
@@ -1713,7 +1716,7 @@ fn export_source(
                     continue;
                 } else if let Some(item) = aside
                     .open(None, clock.now())
-                    .then(|| found.next_history(lanes.then_some(&shapes)))
+                    .then(|| found.next_history(lanes.then_some((&shapes, &state))))
                     .flatten()
                 {
                     (from, history) = (Queue::Histories, true);
@@ -1994,6 +1997,38 @@ fn export_source(
                 let saved_before = f.with_disk(|| {
                     resume::saved_host(&state, &link.host, &link.document_id, eid, &mid)
                 })?;
+                // A history that ends at the end mark is completed where it is, in the round of the
+                // histories.
+                let mut short = if saved_before && tab["elementType"] == "PARTSTUDIO" {
+                    let at = [
+                        link.host.as_str(),
+                        link.document_id.as_str(),
+                        eid,
+                        mid.as_str(),
+                    ];
+                    short_history(&mut f, &mut state, opts.state_file.as_deref(), at)?
+                } else {
+                    None
+                };
+                if short.is_some() && opts.shapes_first && !history {
+                    report.borrow_mut().shape_done(
+                        place,
+                        &shown_tab(&link, eid),
+                        Ok(false),
+                        clock.monotonic(),
+                    );
+                    show(true);
+                    done -= 1;
+                    let workspace = workspace.map(str::to_owned);
+                    let document = Document {
+                        link,
+                        mid: listed_mid,
+                        name,
+                        workspace,
+                    };
+                    found.histories.push_back(Item { document, tab });
+                    continue;
+                }
                 let shape_only = opts.shapes_first
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
@@ -2221,6 +2256,7 @@ fn export_source(
                                 state.take_out(&HashSet::from([path]));
                             }
                             saved_before = false;
+                            short = None;
                         }
                         break restored;
                     };
@@ -2231,7 +2267,7 @@ fn export_source(
                     }
                     resume::store(opts.state_file.as_deref(), &state)?;
                 }
-                if saved_before {
+                if saved_before && short.is_none() {
                     found.begun(&link, &tab, true);
                     found.settle(&link, eid, &listed_mid, Some(&mid));
                     // The name follows the place the file is in, not the choice of this run.
@@ -2338,11 +2374,13 @@ fn export_source(
                     refused_items.clear();
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
                 } else {
+                    let shown = tab["name"].as_str().unwrap_or("the Part Studio");
                     events(Event::Step {
-                        text: format!(
-                            "Saving {}…",
-                            tab["name"].as_str().unwrap_or("the Part Studio")
-                        ),
+                        text: if short.is_some() {
+                            format!("Completing the saved history of {shown}…")
+                        } else {
+                            format!("Saving {shown}…")
+                        },
                     });
                     // What Onshape was preparing before a long wait may be gone after it: an item that
                     // fails across a wait gets one more try. So does one whose document changed.
@@ -2364,10 +2402,21 @@ fn export_source(
                     let mut holds_nothing = false;
                     let mut end_mark = None;
                     let mut new_shape = false;
+                    // The last snapshot of a short history, once Onshape sent it.
+                    let mut snapshot = None;
                     let result = loop {
                         let waits = f.waits;
+                        // After a wait the document can be at another revision: that one is saved
+                        // as a whole.
+                        if short.as_ref().is_some_and(|short| short.mid != mid) {
+                            short = None;
+                        }
                         // The folder is made only for a tab that is saved now.
-                        let place = layout.options(opts, &link.host, &link.document_id, &name);
+                        let place = if short.is_some() {
+                            Ok(std::borrow::Cow::Borrowed(opts))
+                        } else {
+                            layout.options(opts, &link.host, &link.document_id, &name)
+                        };
                         // Used only when the folder could be made: see the error below.
                         let at: &Options = place.as_deref().unwrap_or(opts);
                         f.expect(arriving::Note::Tab {
@@ -2376,7 +2425,10 @@ fn export_source(
                             element: eid.into(),
                             microversion: mid.clone(),
                             uploaded,
-                            workspace: workspace.map(|_| link.workspace_or_version_id.clone()),
+                            workspace: match &short {
+                                Some(old) => old.workspace.clone(),
+                                None => workspace.map(|_| link.workspace_or_version_id.clone()),
+                            },
                         });
                         let single = match &place {
                             Err(e) => Some(Err(e.clone())),
@@ -2398,7 +2450,31 @@ fn export_source(
                             }
                             Ok(_) => None,
                         };
-                        let result = if let Some(saved) = single {
+                        let result = if let Some(old) = &short {
+                            let record = (eid, old.path.as_path());
+                            let put = old_histories::repair(
+                                &mut f,
+                                &link,
+                                &mid,
+                                record,
+                                old.short,
+                                &mut snapshot,
+                            );
+                            if put == Ok(false) {
+                                // It is damaged, which nobody looked at before: saved anew.
+                                state.take_out(&HashSet::from([old.path.clone()]));
+                                short = None;
+                                continue;
+                            }
+                            end_mark = old.short.end_mark;
+                            put.and_then(|_| {
+                                let size = disk::size_of(
+                                    &old.path,
+                                    "Could not check the saved bundle file.",
+                                )?;
+                                Ok(Some((old.path.clone(), old.step_path.clone(), false, size)))
+                            })
+                        } else if let Some(saved) = single {
                             // No file: an assembly with nothing in it.
                             saved.and_then(|path| {
                                 let Some(path) = path else {
@@ -2550,6 +2626,9 @@ fn export_source(
                             });
                         }
                         Ok(Some((path, step_path, sketch_only, file_size))) => {
+                            if short.is_some() {
+                                state.take_out(&HashSet::from([path.clone()]));
+                            }
                             state.push_written(
                                 resume::HostedRecord {
                                     host: link.host.clone(),
@@ -2560,9 +2639,14 @@ fn export_source(
                                         path: path.clone(),
                                         step_path: step_path.clone(),
                                         uploaded,
-                                        workspace: workspace
-                                            .map(|_| link.workspace_or_version_id.clone()),
+                                        workspace: match &short {
+                                            Some(old) => old.workspace.clone(),
+                                            None => workspace
+                                                .map(|_| link.workspace_or_version_id.clone()),
+                                        },
                                         end_mark,
+                                        end_checked: tab["elementType"] == "PARTSTUDIO"
+                                            && !uploaded,
                                     },
                                 },
                                 file_size,
@@ -2595,8 +2679,10 @@ fn export_source(
                                 .get(&link.host, &link.document_id, eid, &mid)
                                 .and_then(|shape| shape.step.as_ref())
                                 .map(|step| step.path.clone());
-                            if let Some(path) = step_path.filter(|path| Some(path) != told.as_ref())
-                            {
+                            // The STEP file of a history that was completed is an earlier one.
+                            let new_step = step_path
+                                .filter(|path| Some(path) != told.as_ref() && short.is_none());
+                            if let Some(path) = new_step {
                                 events(Event::Saved {
                                     path: bundle::display_path(&path),
                                 });
@@ -3098,14 +3184,16 @@ impl Found {
     }
 
     /// The next history. With `shaped`, first those whose shape is saved: the others also ask for
-    /// STEP files, and a limit on those would then hold up every history.
-    fn next_history(&mut self, shaped: Option<&resume::Shapes>) -> Option<Item> {
-        let at = shaped.and_then(|shapes| {
+    /// STEP files, and a limit on those would then hold up every history. One that is saved and
+    /// only short needs none.
+    fn next_history(&mut self, shaped: Option<(&resume::Shapes, &resume::State)>) -> Option<Item> {
+        let at = shaped.and_then(|(shapes, state)| {
             kinds::next_place(&self.histories, &self.with_history, |item| {
                 let Document { link, mid, .. } = &item.document;
                 let eid = item.tab["id"].as_str().unwrap_or("");
                 let shape = shapes.get(&link.host, &link.document_id, eid, mid);
                 shape.is_some()
+                    || resume::saved_host(state, &link.host, &link.document_id, eid, mid)
             })
         });
         self.histories.remove(at.unwrap_or(0))
@@ -3392,6 +3480,52 @@ pub fn end_mark_text(step: usize, steps: usize) -> String {
         "Saved as far as step {step} of {steps}, because the end mark in Onshape stands there. \
          Drag it to the end and export again for the whole part."
     )
+}
+/// A history saved up to version 0.2.0 that ends at the end mark.
+struct ShortHistory {
+    mid: String,
+    path: PathBuf,
+    step_path: Option<PathBuf>,
+    workspace: Option<String>,
+    short: old_histories::Short,
+}
+/// Looks once into the saved history of a tab at one revision. None: nothing is missing in it.
+fn short_history(
+    f: &mut Fetcher<'_>,
+    state: &mut resume::State,
+    progress: Option<&Path>,
+    [host, document, element, mid]: [&str; 4],
+) -> Result<Option<ShortHistory>, String> {
+    use old_histories::Look;
+    loop {
+        let record = state.saved_record_mut(host, document, element, mid);
+        let Some(record) =
+            record.filter(|record| !record.end_checked && old_histories::is_history(record))
+        else {
+            return Ok(None);
+        };
+        match old_histories::look(&record.path) {
+            Ok(Look::Whole(end_mark)) => {
+                record.end_mark = end_mark;
+                record.end_checked = true;
+                resume::store(progress, state)?;
+                return Ok(None);
+            }
+            Ok(Look::Short(short)) => {
+                return Ok(Some(ShortHistory {
+                    mid: mid.to_owned(),
+                    path: record.path.clone(),
+                    step_path: record.step_path.clone(),
+                    workspace: record.workspace.clone(),
+                    short,
+                }))
+            }
+            // The check at the end of the export finds it.
+            Ok(Look::Damaged) => return Ok(None),
+            Err(e) if f.disk_again(&e)? => {}
+            Err(_) => return Ok(None),
+        }
+    }
 }
 fn tell_end_mark(
     events: &dyn Fn(Event),

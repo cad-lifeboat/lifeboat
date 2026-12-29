@@ -891,6 +891,7 @@ fn verify_folder(
             "bad_parasolid": report.bad_parasolid, "bad_formats": report.bad_formats,
             "rename_pending": report.rename_pending,
             "lists_unreadable": report.lists_unreadable,
+            "short_histories": report.short_histories,
             "exit_code": code,
         })
         .to_string()
@@ -917,6 +918,15 @@ fn verify_folder(
         let _ = write_line(
             &mut io::stderr().lock(),
             "A list of saved files could not be read. Not everything could be checked.",
+        );
+    }
+    if report.short_histories > 0 && !json {
+        let _ = write_line(
+            &mut io::stderr().lock(),
+            &format!(
+                "Histories without a picture of the design after its last step: {}. An export into this folder with this version completes those that are the newest in Onshape.",
+                report.short_histories
+            ),
         );
     }
     if report.rename_pending && !json {

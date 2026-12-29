@@ -155,9 +155,14 @@ impl Fetcher<'_> {
     /// The same for a file of our own that is written again where it is.
     pub(crate) fn publish_over(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
-        let note = self.expected.take();
         let mut pending = PendingFile::new(path)?;
         pending.file().write_all(bytes)?;
+        self.replace(pending, path)
+    }
+
+    /// The same for one that is written already.
+    pub(crate) fn replace(&mut self, pending: PendingFile, path: &Path) -> std::io::Result<()> {
+        let note = self.expected.take();
         let files = [(pending, path.to_path_buf())];
         if let (Some(list), Some(note)) = (&self.arriving, note) {
             let _ = list.write(note, &files);
@@ -258,6 +263,10 @@ fn note(
             let mut state = resume::load(Some(state_file))?;
             if !resume::saved_host(&state, &host, &document, &element, &microversion) {
                 let end_mark = resume::end_mark_of(&path);
+                // A history that was completed where it is keeps its STEP file, and has one record.
+                let before = state.iter().find(|record| record.path == path);
+                let step_path = before.and_then(|record| record.step_path.clone());
+                state.take_out(&HashSet::from([path.clone()]));
                 state.push_written(
                     resume::HostedRecord {
                         host,
@@ -266,10 +275,11 @@ fn note(
                             element,
                             microversion,
                             path,
-                            step_path: None,
+                            step_path,
                             uploaded,
                             workspace,
                             end_mark,
+                            end_checked: false,
                         },
                     },
                     size,

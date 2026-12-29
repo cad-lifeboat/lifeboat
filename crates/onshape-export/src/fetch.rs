@@ -1197,6 +1197,12 @@ impl<'a> Fetcher<'a> {
             tried.clear();
         }
     }
+    /// Whether every file in a saved archive has the checksum written beside it.
+    pub(crate) fn members_match(&self, path: &Path) -> Result<bool, String> {
+        let whole = bundle::members_match(path, &self.cancel);
+        self.check()?;
+        Ok(whole.unwrap_or(false))
+    }
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) {
             Err("Export stopped.".into())

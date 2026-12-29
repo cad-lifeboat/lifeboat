@@ -3593,6 +3593,19 @@ test('a refused check shows why, and a started export is remembered for its fold
   assert.deepEqual(JSON.parse(storage.get('onshape-requests')), [REQUEST]);
 });
 
+test('a history that ends at the end mark is never shown as all right', async () => {
+  for (const [count, words] of [[1, /1 design history is incomplete/], [2, /2 design histories are incomplete/]]) {
+    const { a } = await checked(found({ short_histories: count }));
+    assert.match(a.el('c-text').textContent, words);
+    assert.equal(a.el('c-text').classList.contains('ok'), false);
+    assert.match(a.el('c-text').textContent, /^Checked 3 files\. None is missing or damaged\./);
+    assert.match(a.el('c-advice').textContent, /Export again into this folder with this version/);
+    assert.match(a.el('c-advice').textContent, /Start an export of the same documents into this folder/);
+  }
+  const { a } = await checked(found({ list: 'none', short_histories: 1 }));
+  assert.match(a.el('c-advice').textContent, /export the same documents into a new folder/);
+});
+
 test('unreadable lists report the checked count without calling the whole backup right', async () => {
   for (const over of [{ list: 'unreadable' }, { lists_unreadable: 1 }]) {
     const { a } = await checked(found(over));
