@@ -557,7 +557,10 @@ fn a_file_that_two_workspaces_share_is_checked_and_saved_again_once() {
     assert_eq!(places.len(), 2, "{places:?}");
     assert_ne!(places[0].0, places[1].0);
     assert_eq!(places[0].1, places[1].1);
-    assert_eq!(files(&dir)["f0.txt"], "content of f0-000\n");
+    // A name stays taken for the rest of the run.
+    let saved = files(&dir);
+    assert_eq!(saved["f0 (2).txt"], "content of f0-000\n");
+    assert!(!saved.contains_key("f0.txt"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
