@@ -205,7 +205,7 @@
           </div>
           <p id="o-into" class="into"></p>
           <p id="o-message" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
-          <p class="hint">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
+          <p class="hint">Sign in once in the Chrome or Edge window that opens. When it asks to save the password, choose Save.</p>
         </div>
       </div>
       <div class="o-grid">
@@ -259,7 +259,7 @@
               <details class="why"><summary><span id="o-versions-hint" class="hint">Saved last, and takes longer.</span></summary><p class="hint">Saves the STEP files, drawings, studios, and uploaded files of each version (no feature histories), as fast as Onshape’s limits allow.</p></details>
             </div>
           </details>
-          <p class="hint o-narrow">You sign in to Onshape in a Chrome or Edge window that CAD Lifeboat opens. Your password goes only to Onshape.</p>
+          <p class="hint o-narrow">Sign in once in the Chrome or Edge window that opens. When it asks to save the password, choose Save.</p>
         </div>
         <!-- These two stand beside the first card while More options is open. -->
         <div id="o-files-card" class="panel form group o-card" role="group" aria-labelledby="o-files-title">
@@ -295,7 +295,9 @@
             </select></div>
           <p id="o-pace-hint" class="hint">The time between requests. Slower suits very large exports.</p>
           <label class="check"><input id="o-wait" type="checkbox" checked aria-describedby="o-wait-hint"> Carry on by itself when Onshape allows it again</label>
-          <details class="why"><summary><span id="o-wait-hint" class="hint">Waits as long as Onshape says, for days if needed. Onshape may ask you to sign in again about once a day.</span></summary><p class="hint">Goes on even if you close the browser window, or close the app and open it again later. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p></details>
+          <details class="why"><summary><span id="o-wait-hint" class="hint">Waits as long as Onshape says, for days if needed.</span></summary><p class="hint">Goes on even if you close the browser window, or close the app and open it again later. The export ends early only when you press Stop, when the disk is full, when the folder cannot be written, when the browser window cannot be opened for an hour, or when your folders are too many or too deep to list.</p></details>
+          <label class="check"><input id="o-sign-in" type="checkbox" checked aria-describedby="o-sign-in-hint"> Sign in again by itself</label>
+          <details class="why"><summary><span id="o-sign-in-hint" class="hint">Onshape signs you out about once a day. CAD Lifeboat then signs in with the password saved in its own browser window, so a long export doesn’t stop.</span></summary><p class="hint">The password stays in that browser, and CAD Lifeboat never reads it. An account that signs in through Google, Apple, or a company page needs you each time.</p></details>
         </div>
       </form>
 

@@ -349,6 +349,7 @@ fn main() {
             onshape::onshape_pause,
             onshape::onshape_show_browser,
             onshape::onshape_forget_sign_in,
+            onshape::onshape_sign_in_again,
             check::onshape_check,
             check::onshape_check_stop,
             backup::backup_status,

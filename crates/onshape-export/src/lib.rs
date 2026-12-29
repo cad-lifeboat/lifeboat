@@ -43,6 +43,7 @@ mod named_versions;
 pub mod overview;
 mod parts;
 mod run_log;
+mod saved_sign_in;
 mod shape_formats;
 mod studios;
 mod summary_page;
@@ -254,6 +255,9 @@ pub struct Options {
     /// Leave the browser open, with its sign-in, when the export ends for whatever reason.
     /// `browser_cleanup` closes it when the app quits.
     pub keep_browser_open: bool,
+    /// When Onshape asks to sign in, try once with the password that this browser has saved. It is
+    /// never read. Off here; the window has it on.
+    pub saved_sign_in: bool,
     /// While this is true, nothing is asked of Onshape. The browser stays as it is.
     pub pause: Option<Arc<AtomicBool>>,
     /// Another program on this computer holds the export with this file: see `docs/hold.md`.
@@ -317,6 +321,7 @@ impl Options {
             wait_for_allowance: false,
             headless: false,
             keep_browser_open: false,
+            saved_sign_in: false,
             pause: None,
             hold_file: None,
             window_geometry: None,
@@ -338,6 +343,11 @@ impl Options {
             named_versions: NamedVersions::None,
             browser_cleanup: None,
         }
+    }
+    /// Where a try to sign in is noted, when one is wanted.
+    fn tried_sign_in(&self) -> Option<saved_sign_in::Tried> {
+        self.saved_sign_in
+            .then(|| saved_sign_in::Tried::of(&self.profile_dir))
     }
 }
 #[derive(Default, Debug)]
@@ -722,6 +732,7 @@ fn export_source(
         wait_for_allowance: opts.wait_for_allowance,
         headless: opts.headless,
         keep_browser_open: opts.keep_browser_open,
+        saved_sign_in: opts.saved_sign_in,
         pause: opts.pause.clone(),
         hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
@@ -906,6 +917,7 @@ fn export_source(
     f.break_length = Some(&break_length);
     f.live_interval = opts.live_interval.clone();
     f.watch_sign_in = opts.keep_browser_open && opts.wait_for_allowance;
+    f.saved_sign_in = opts.tried_sign_in();
     f.pause_request = opts.pause.clone();
     f.hold_file = opts.hold_file.clone();
     f.own_list = matches!(source, Source::Owned(_));

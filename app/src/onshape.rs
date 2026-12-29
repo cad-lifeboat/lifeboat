@@ -256,6 +256,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         // Closed only by the person, or when the app quits: closing it can end the sign-in.
         options.keep_browser_open = true;
+        options.saved_sign_in = signs_in_by_itself(&self.profile_dir);
         options.pause = Some(self.pause.clone());
         // Only the window's own export: a job has its own requester.
         if self.pace.is_some() {
@@ -1062,6 +1063,34 @@ fn sign_in_delete_error(in_use: bool) -> &'static str {
     } else {
         "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again."
     }
+}
+
+/// Beside the browser profile, not in it: "Forget my Onshape sign-in" keeps the choice.
+fn sign_in_by_hand(profile: &Path) -> PathBuf {
+    profile.with_file_name("onshape-sign-in-by-hand")
+}
+/// Whether an export, a list, or a backup may sign in again with the password that CAD Lifeboat's
+/// own browser has saved. On, unless the person turned it off.
+fn signs_in_by_itself(profile: &Path) -> bool {
+    !sign_in_by_hand(profile).exists()
+}
+/// The checkbox "Sign in again by itself": `on` changes it. The answer is how it stands. A running
+/// export goes on as it began.
+#[tauri::command]
+pub fn onshape_sign_in_again(app: AppHandle, on: Option<bool>) -> Result<bool, String> {
+    let profile = profile_dir(&app)?;
+    let note = sign_in_by_hand(&profile);
+    match on {
+        Some(false) => {
+            if let Some(dir) = note.parent() {
+                std::fs::create_dir_all(dir).map_err(crate::failed)?;
+            }
+            std::fs::write(&note, "").map_err(crate::failed)?;
+        }
+        Some(true) if note.exists() => std::fs::remove_file(&note).map_err(crate::failed)?,
+        _ => {}
+    }
+    Ok(signs_in_by_itself(&profile))
 }
 
 /// Delete Lifeboat's own browser profile: Onshape asks to sign in again next time.

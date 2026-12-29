@@ -248,6 +248,10 @@ pub struct Overview {
     /// Somebody signed in with another account than the one the export began with.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub other_account: bool,
+    /// The sign-in is missing, and why CAD Lifeboat did not do it by itself: `not_saved`,
+    /// `not_taken`, or `elsewhere`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in_note: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
     /// Long breaks for Onshape so far.
@@ -344,6 +348,7 @@ impl Default for Report<'_> {
                 eta_after: ENOUGH,
                 eta_after_break: false,
                 other_account: false,
+                sign_in_note: None,
                 wait: None,
                 waits: 0,
                 last_saved: None,
@@ -1038,7 +1043,7 @@ impl<'a> Report<'a> {
     }
 
     /// `cause` empty: the wait is over.
-    pub fn wait(&mut self, cause: &str, until: Option<String>, now: Duration) {
+    pub fn wait(&mut self, cause: &'static str, until: Option<String>, now: Duration) {
         if let Some(since) = self.waiting_since.take() {
             self.waited += now.saturating_sub(since);
         }
@@ -1052,6 +1057,7 @@ impl<'a> Report<'a> {
             }
         }
         self.view.other_account = cause == "other_account";
+        self.view.sign_in_note = cause.strip_prefix("sign_in_");
         // The end of an outage or a hold in between is no sign-in.
         if cause.is_empty() && !waited && std::mem::take(&mut self.signing_in) {
             self.happened("signed_in", None, None);
@@ -1059,7 +1065,7 @@ impl<'a> Report<'a> {
         self.view.state = "running";
         match cause {
             "" => {}
-            "sign_in" => {
+            "sign_in" | "sign_in_not_saved" | "sign_in_not_taken" | "sign_in_elsewhere" => {
                 self.view.state = "sign_in";
                 self.signing_in = true;
                 if std::mem::take(&mut self.asked) {

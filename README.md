@@ -76,8 +76,12 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
 Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
 starts as soon as it has counted your documents. A large account can take several days of
-Onshape's daily allowance. In that time Onshape may end your sign-in, in our tests about a day after you signed in. The
-app then waits, sends a notification, and goes on by itself when you have signed in again. It never stores your password.
+Onshape's daily allowance. In that time Onshape ends your sign-in, in our tests about a day after you signed in. If you let
+the browser window save your password at the first sign-in, CAD Lifeboat signs in again with it by itself: it clicks the
+fields and takes the browser's own suggestion. The password stays in that browser, and CAD Lifeboat never reads it. It
+tries once per sign-out, only on Onshape's own sign-in page, and stops at an error, a request code, or a captcha. Then, and for
+accounts that sign in through Google, Apple, or a company page, the app waits, sends a notification, and goes on by itself
+when you have signed in. To always sign in yourself, uncheck **Sign in again by itself** under **More options**.
 The shapes are saved first, so they are safe long before the histories.
 To save only some documents, or some of them first, click **Choose documents** beside **All documents I own**. After the
 sign-in the app lists your documents and saves nothing yet. All are checked. Uncheck the ones to leave out, or search by
@@ -183,7 +187,7 @@ only what is new or changed.
 - The app must be running. While the backup is switched on, CAD Lifeboat opens when you log in.
 - A date that passed while the computer was off is made up once, at the next start.
 - A backup that starts by itself uses the same browser window as any export. The window can stay in the background, and
-  keeping it open keeps your Onshape sign-in. If the sign-in has ended, the backup ends, and you get a notification
+  keeping it open keeps your Onshape sign-in. If the sign-in has ended and CAD Lifeboat cannot sign in again with the password saved in that window, the backup ends, and you get a notification
   **Please sign in to Onshape**. Click **Back up now** to sign in. Otherwise CAD Lifeboat looks again at the next date.
 - A backup never starts while another export runs, while a job from another program waits, or while an earlier export
   is unfinished.
@@ -211,7 +215,7 @@ from where it stopped.
   to Onshape through the browser window it opens. Company sign-in can visit other sites,
   and the browser may make its own background connections.
 - Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer. Stop any export and close the browser window it opened, then click
-  **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies
+  **Forget my Onshape sign-in**. This deletes the whole app browser profile, including its cookies, a password you saved there,
   and company sign-in data. It keeps your exports, resume file, and usual browser profile.
 - To resume an unfinished export, CAD Lifeboat keeps its document links, folder, and options on this computer. It removes them
   when the export is done or you dismiss it. No password, cookie, or token is among them.

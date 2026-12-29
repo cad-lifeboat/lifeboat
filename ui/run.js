@@ -165,9 +165,9 @@ function runWords(view) {
   const tabs = saved ? ' In it: ' + plural(saved, 'tab') + '.' : '';
   switch (view.state) {
     case 'sign_in':
-      if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
+      if (view.step === 'sign_in' && !['not_taken', 'elsewhere'].includes(view.sign_in_note)) return ['Please sign in to Onshape', 'Sign in once in the browser window that CAD Lifeboat opened. When it asks to save the password, choose Save. CAD Lifeboat can then sign in again by itself when Onshape signs you out, so a long export doesn’t stop. The password stays in that browser, and CAD Lifeboat never reads it.'];
       if (view.other_account) return ['Another account is signed in', 'This export began with another Onshape account. Sign out in the browser window that CAD Lifeboat opened, and sign in with the one you used at the start. The export then goes on by itself. Everything saved so far stays.'];
-      return ['Sign in to Onshape again', 'The export waits here and loses nothing. Onshape has ended your sign-in, as it does about once a day. Everything saved so far stays. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
+      return ['Sign in to Onshape again', 'The export waits here and loses nothing. ' + (SIGN_IN_NOTES[view.sign_in_note] || 'Onshape has ended your sign-in, as it does about once a day. Sign in again in the browser window that CAD Lifeboat opened.') + ' Everything saved so far stays. The export then goes on by itself.'];
     case 'paused':
       return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
@@ -191,11 +191,11 @@ function runWords(view) {
       }
       return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
-      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
+      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there. When the browser asks to save the password, choose Save.'];
       if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       if (view.shapes) {
-        const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape may ask you to sign in again about once a day.';
+        const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape ends your sign-in about once a day.';
         if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + dayWords(view) + ' CAD Lifeboat goes on by itself.'];
         const closed = closedNow(view);
         const used = 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(closed.steps);
@@ -291,6 +291,12 @@ function rightNow(view, now, at) {
 }
 
 // What it does, in one of a few words that stay the same: "Opening", "Saving", "Checking", or "Waiting".
+// Why the export did not sign in again by itself.
+const SIGN_IN_NOTES = {
+  not_saved: 'The browser has no saved password for Onshape yet. Sign in in the browser window that CAD Lifeboat opened, and choose Save when it asks. The next time works by itself.',
+  not_taken: 'Onshape did not take the saved password, or asks for something more, so CAD Lifeboat won’t try it again. Sign in in the browser window that CAD Lifeboat opened.',
+  elsewhere: 'Your account signs in through a page other than Onshape’s own, so CAD Lifeboat leaves it to you. Sign in in the browser window that CAD Lifeboat opened.',
+};
 const STEP_WORDS = { sign_in: 'Checking', connect: 'Checking', list: 'Opening', document: 'Opening', tabs: 'Opening', make_step: 'Waiting', make_assembly: 'Waiting', make_drawing: 'Waiting' };
 const WAITS_FOR = { onshape: 'Onshape', refused: 'Onshape', network: 'The internet', list: 'Your list of documents', held: 'Another program', disk_gone: 'Your backup disk', disk_full: 'Free space on the disk', disk_unwritable: 'Your backup folder' };
 

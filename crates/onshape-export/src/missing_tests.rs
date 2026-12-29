@@ -400,3 +400,103 @@ fn a_deleted_tab_waits_for_a_clear_answer_about_the_sign_in() {
     assert!(result.unwrap_err().ends_with("(Onshape answered 403)"));
     assert_eq!(sign_ins, 0);
 }
+
+/// Signs in with what the browser has saved: how often, and how it ends.
+struct Saved(Answers, usize, saved_sign_in::SignInTry);
+impl Transport for Saved {
+    fn call(
+        &mut self,
+        m: &str,
+        path: &str,
+        q: &str,
+        b: Option<Value>,
+        bytes: bool,
+    ) -> Result<Response, String> {
+        self.0.call(m, path, q, b, bytes)
+    }
+    fn sign_in_again(
+        &mut self,
+        origin: &str,
+        press: &mut dyn FnMut() -> bool,
+    ) -> Result<saved_sign_in::SignInTry, String> {
+        assert_eq!(origin, "https://cad.onshape.com");
+        self.1 += 1;
+        if self.2 == saved_sign_in::SignInTry::Done {
+            assert!(press());
+        }
+        Ok(self.2)
+    }
+}
+/// Waits for the sign-in: how often the browser was used, and what the window was told.
+fn saved(
+    profile: &Path,
+    end: saved_sign_in::SignInTry,
+    answers: &[(u16, &'static str)],
+) -> (usize, Vec<String>) {
+    let mut transport = Saved(Answers(answers.to_vec(), Vec::new()), 0, end);
+    let clock = TestClock::new();
+    let said = RefCell::new(Vec::new());
+    let events = |event: Event| match event {
+        Event::SignInNeeded => said.borrow_mut().push("asked".to_owned()),
+        Event::Waiting { cause, .. } => said.borrow_mut().push(cause.to_owned()),
+        _ => {}
+    };
+    let mut f = Fetcher::new(
+        &mut transport,
+        &clock,
+        &events,
+        Arc::default(),
+        Duration::ZERO,
+    );
+    f.saved_sign_in = Some(saved_sign_in::Tried::of(profile));
+    f.wait_for_sign_in(false).unwrap();
+    drop(f);
+    assert!(transport.0 .0.is_empty());
+    (transport.1, said.into_inner())
+}
+
+#[test]
+fn a_saved_password_brings_the_export_back_without_a_word() {
+    let dir = tmp_dir("saved-sign-in");
+    let (tries, said) = saved(
+        &dir,
+        saved_sign_in::SignInTry::Done,
+        &[(204, ""), (200, ME)],
+    );
+    assert_eq!(tries, 1);
+    assert!(said.is_empty(), "{said:?}");
+    // The next sign-out gets its own try.
+    assert!(!saved_sign_in::Tried::of(&dir).noted());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_password_that_onshape_did_not_take_is_sent_once_also_after_a_restart() {
+    let dir = tmp_dir("saved-sign-in-refused");
+    let out = [(204, ""), (204, ""), (204, ""), (200, ME)];
+    let (tries, said) = saved(&dir, saved_sign_in::SignInTry::Done, &out);
+    assert_eq!(tries, 1);
+    assert_eq!(said, ["asked", "sign_in_not_taken", ""]);
+    // The app was closed while the sign-in was still missing.
+    assert!(saved_sign_in::Tried::of(&dir).note());
+    let (tries, said) = saved(&dir, saved_sign_in::SignInTry::Done, &out);
+    assert_eq!(tries, 0);
+    assert_eq!(said, ["asked", "sign_in_not_taken", ""]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_window_hears_why_the_person_has_to_sign_in() {
+    let dir = tmp_dir("saved-sign-in-why");
+    for (end, cause) in [
+        (saved_sign_in::SignInTry::NotSaved, "sign_in_not_saved"),
+        (saved_sign_in::SignInTry::Elsewhere, "sign_in_elsewhere"),
+        (saved_sign_in::SignInTry::LeftAlone, "sign_in"),
+    ] {
+        let (tries, said) = saved(&dir, end, &[(204, ""), (204, ""), (200, ME)]);
+        assert_eq!(tries, 1);
+        assert_eq!(said, ["asked", cause, ""]);
+        assert!(!saved_sign_in::Tried::of(&dir).noted());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

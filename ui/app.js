@@ -16,7 +16,7 @@ const commandLabels = {
   has_overview: 'Looking for the overview', open_overview: 'Opening the overview',
   onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export', onshape_forget_unfinished: 'Dismissing the unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
-  onshape_forget_sign_in: 'Removing saved Onshape sign-in',
+  onshape_forget_sign_in: 'Removing saved Onshape sign-in', onshape_sign_in_again: 'Saving your choice',
   onshape_check_stop: 'Stopping the check',
   backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
 };
@@ -551,6 +551,19 @@ $('o-wait').checked = true;
 try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } catch (_) {}
 $('o-wait').addEventListener('change', () => {
   try { localStorage.setItem('onshape-wait', String($('o-wait').checked)); } catch (_) {}
+});
+// Kept by the app and not by the page: a backup or an export that goes on by itself follows it too.
+$('o-sign-in').checked = true;
+invoke('onshape_sign_in_again', {}).then(on => { $('o-sign-in').checked = on !== false; updateOptions(); }).catch(() => {});
+$('o-sign-in').addEventListener('change', async () => {
+  const on = $('o-sign-in').checked;
+  try {
+    await invoke('onshape_sign_in_again', { on });
+  } catch (e) {
+    $('o-sign-in').checked = !on;
+    message($('o-message'), String(e), true);
+  }
+  updateOptions();
 });
 let paceNoticeShown = false;
 function paceNotice(text) {

@@ -1565,7 +1565,7 @@ for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
   'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
-  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
+  'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_sign_in_again', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
     const a = app(() => new Promise(() => {}));
@@ -2786,6 +2786,39 @@ test('a needed sign-in offers the browser window', async () => {
   assert.match(text('r-browser-hint'), /not open yet/);
 });
 
+test('the page says why the export did not sign in by itself', async () => {
+  for (const [note, why] of [['not_saved', /no saved password for Onshape yet\. .* choose Save/], ['not_taken', /won’t try it again/], ['elsewhere', /a page other than Onshape’s own/]]) {
+    const { shown, text } = await running(undefined, { state: 'sign_in', sign_in_note: note });
+    assert.match(text('r-why'), why);
+    assert.match(text('r-why'), /loses nothing\. .* goes on by itself\./);
+    assert.ok(shown('r-browser'));
+  }
+  const first = await running(undefined, { state: 'sign_in', step: 'sign_in', sign_in_note: 'not_saved' });
+  assert.match(first.text('r-why'), /^Sign in once .* choose Save\. .* never reads it\.$/);
+});
+
+test('signing in again by itself is on, follows the app, and is saved there', async () => {
+  const calls = [];
+  const with_ = answer => app(async (cmd, args) => { if (cmd === 'onshape_sign_in_again') { calls.push(plain(args)); return answer(args); } return {}; });
+  const a = with_(() => true);
+  await new Promise(setImmediate);
+  assert.equal(a.el('o-sign-in').checked, true);
+  a.el('o-sign-in').checked = false;
+  await a.el('o-sign-in').change();
+  assert.deepEqual(calls, [{}, { on: false }]);
+  assert.match(a.el('o-more-changed').textContent, /sign in yourself/);
+  const b = with_(() => false);
+  await new Promise(setImmediate);
+  assert.equal(b.el('o-sign-in').checked, false);
+  const c = with_(args => { if ('on' in args) throw Error('The disk is full.'); return true; });
+  await new Promise(setImmediate);
+  c.el('o-sign-in').checked = false;
+  await c.el('o-sign-in').change();
+  await new Promise(setImmediate);
+  assert.equal(c.el('o-sign-in').checked, true);
+  assert.match(c.el('o-message').textContent, /disk is full/);
+});
+
 test('another account than at the start is named as the reason', async () => {
   const { shown, text } = await running(undefined, { state: 'sign_in', other_account: true });
   assert.equal(text('r-headline'), 'Another account is signed in');
@@ -3026,7 +3059,7 @@ test('a refused Resume says why, keeps the line, and creates nothing', async () 
     assert.equal(a.active(), 'unfinished-resume');
     assert.equal(storage.get(UNFINISHED), record());
     assert.equal(a.run('onshapeRunning'), false);
-    assert.deepEqual([...used], ['app_info', 'onshape_unfinished', 'onshape_start']);
+    assert.deepEqual([...used], ['app_info', 'onshape_sign_in_again', 'onshape_unfinished', 'onshape_start']);
   }
 });
 
@@ -3916,7 +3949,7 @@ test('the start of an export shows few choices, and the rest is under More optio
     .replace(/@media[^{]*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g, '$1');
   assert.equal(flat.match(/\{[^{}]*\{/), null);
   assert.equal(form.match(/<div id="o-(?:files|pace)-card" class="[^"]*\bo-card\b/g).length, 2);
-  assert.deepEqual(ids(form.slice(card)), ['o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait']);
+  assert.deepEqual(ids(form.slice(card)), ['o-step', 'o-shape-formats', 'o-configurations', 'o-drawings', 'o-drawing-formats', 'o-folders', 'o-pace', 'o-wait', 'o-sign-in']);
 });
 
 test('the start page has a band and three cards with plain headings, and no hint is longer than two sentences', () => {

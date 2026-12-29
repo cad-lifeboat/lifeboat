@@ -1241,6 +1241,7 @@ mod tests {
         assert_eq!(day(&limits, DAY + 51), (Some(50), Some(45)));
     }
 
+    #[test]
     fn a_refusal_in_the_answer_about_a_file_stops_the_kind_for_a_day() {
         let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
         let drawing = "cad.onshape.com/drawings/d/*/w/*/e/*/translations";

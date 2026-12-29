@@ -17,6 +17,7 @@ pub async fn onshape_list_documents(
     options.window_geometry = window_geometry(&app);
     options.browser_cleanup = Some(app.state::<OnshapeState>().browser.clone());
     options.keep_browser_open = true;
+    options.saved_sign_in = signs_in_by_itself(&options.profile_dir);
     // The list an export with these choices reads.
     options.company_documents = company_documents.unwrap_or(false);
     options.host = match address {

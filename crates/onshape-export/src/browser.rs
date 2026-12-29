@@ -1052,7 +1052,7 @@ fn http_timeout(port: u16, method: &str, path: &str, timeout: Duration) -> Resul
 
 /// Prefix of a DevTools protocol error, such as "Execution context was destroyed" while a
 /// sign-in page redirects. A closed window or a failing page script reads differently.
-const BROWSER_ERROR: &str = "browser: ";
+pub(crate) const BROWSER_ERROR: &str = "browser: ";
 const TAB_DISCONNECTED: &str = "The Onshape tab was closed. Click Resume to open it again.";
 const WINDOW_CLOSED: &str = "The browser window was closed. Click Resume to open it again.";
 
@@ -1247,7 +1247,27 @@ impl Browser {
         Tab::onshape(self.port)
     }
 }
+impl saved_sign_in::Page for Tab {
+    fn command(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.call(method, params)
+    }
+    fn eval(&mut self, expression: &str) -> Result<Value, String> {
+        Tab::eval(self, expression)
+    }
+    fn pause(&mut self, time: Duration) -> Result<(), String> {
+        self.check_cancel()?;
+        thread::sleep(time);
+        Ok(())
+    }
+}
 impl Transport for Tab {
+    fn sign_in_again(
+        &mut self,
+        origin: &str,
+        press: &mut dyn FnMut() -> bool,
+    ) -> Result<saved_sign_in::SignInTry, String> {
+        saved_sign_in::sign_in(self, origin, press)
+    }
     fn download_origin(
         &mut self,
         origin: &str,
@@ -1347,6 +1367,13 @@ impl<'a> Session<'a> {
     }
 }
 impl Transport for Session<'_> {
+    fn sign_in_again(
+        &mut self,
+        origin: &str,
+        press: &mut dyn FnMut() -> bool,
+    ) -> Result<saved_sign_in::SignInTry, String> {
+        self.tab.sign_in_again(origin, press)
+    }
     fn alive(&mut self) -> bool {
         self.tab.window_open()
     }
