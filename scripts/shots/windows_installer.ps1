@@ -12,6 +12,8 @@ public class Wizard {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
@@ -62,11 +64,16 @@ foreach ($mode in 'light', 'dark') {
   }
   if (-not $finished) { throw "The installer never came to its last page ($mode)" }
   if (-not $p.WaitForExit(30000)) { throw "The installer stayed open ($mode)" }
-  $end = (Get-Date).AddSeconds(30)
-  do { Start-Sleep -Milliseconds 300; $app = Get-Process lifeboat -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } } until ($app -or (Get-Date) -gt $end)
-  if (-not $app) { throw "CAD Lifeboat did not open after the last page ($mode)" }
-  # The first start prepares the web view: see what is there at once, and when it is done.
-  $window = ($app | Select-Object -First 1).MainWindowHandle
+  # The app shows its window once the page in it has loaded. Its hidden helper windows don't count.
+  $since = Get-Date
+  $end = $since.AddSeconds(40)
+  do {
+    Start-Sleep -Milliseconds 200
+    $app = Get-Process lifeboat -ErrorAction SilentlyContinue
+    $window = [Wizard]::FindWindow([NullString]::Value, 'CAD Lifeboat')
+  } until (($app -and $window -ne 0 -and [Wizard]::IsWindowVisible($window)) -or (Get-Date) -gt $end)
+  if (-not $app -or $window -eq 0 -or -not [Wizard]::IsWindowVisible($window)) { throw "CAD Lifeboat did not open after the last page ($mode)" }
+  "${mode}: the window was there after $([int]((Get-Date) - $since).TotalSeconds) seconds"
   foreach ($seconds in 1, 3, 12) {
     Start-Sleep -Seconds $seconds
     Save-Window $window (Join-Path $Out "installer-$mode-app-$seconds.png")

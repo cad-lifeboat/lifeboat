@@ -104,7 +104,20 @@ async function connect(profile) {
   const type = async text => {
     for (const key of text) { await call('Input.dispatchKeyEvent', { type: 'keyDown', text: key, key }); await call('Input.dispatchKeyEvent', { type: 'keyUp', key }); }
   };
-  return { call, value, click, type, close: async () => { await Promise.race([call('Browser.close'), wait(2000)]); socket.close(); } };
+  // On a busy computer the page can miss the first click or key.
+  const fill = async (what, text) => {
+    const now = () => value(`document.querySelector(${JSON.stringify(what)}).value`);
+    for (let n = 0; n < 5; n += 1) {
+      await click(what);
+      await until('the cursor in ' + what, () => value(`document.activeElement === document.querySelector(${JSON.stringify(what)})`), 5).catch(() => {});
+      await value(`document.querySelector(${JSON.stringify(what)}).select()`);
+      await type(text);
+      if (await now() === text) return;
+      await wait(1000);
+    }
+    throw Error('The page does not take the text for ' + what);
+  };
+  return { call, value, click, fill, close: async () => { await Promise.race([call('Browser.close'), wait(2000)]); socket.close(); } };
 }
 
 // Presses Save in the browser's "Save password?" prompt. On Windows and macOS the system's own
@@ -146,12 +159,10 @@ async function save(profile) {
   const page = await connect(profile);
   await until('the sign-in page', () => page.value("location.pathname === '/signin' && !!document.querySelector('[name=username]')"));
   await wait(1500);
-  await page.click('[name=username]');
-  await page.type(NAME);
+  await page.fill('[name=username]', NAME);
   await page.click('#b');
   await wait(500);
-  await page.click('[name=password]');
-  await page.type(PASSWORD);
+  await page.fill('[name=password]', PASSWORD);
   await page.click('#b');
   await until('the documents', () => page.value("location.pathname === '/documents'"));
   await wait(2000);
