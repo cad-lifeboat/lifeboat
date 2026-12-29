@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 440" width="660" height="440" font-family="'Open Sans', 'Helvetica Neue', Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 460" width="660" height="460" font-family="'Open Sans', 'Helvetica Neue', Arial, sans-serif">
   <!-- The middle blue reads with black labels (light mode) and white ones (dark mode): 4.5 to 1 for both. -->
-  <rect width="660" height="440" fill="#4a7a9c"/>
+  <rect width="660" height="460" fill="#4a7a9c"/>
   <rect width="660" height="74" fill="#0f3d5e"/>
   <path d="M0 84 q27.5 14 55 0 t55 0 t55 0 t55 0 t55 0 t55 0 t55 0 t55 0 t55 0 t55 0 t55 0 t55 0 V70 H0 Z" fill="#0f3d5e"/>
   <text x="330" y="53" font-size="27" font-weight="600" fill="#f4f1ea" text-anchor="middle">Drag CAD Lifeboat to Applications</text>
@@ -8,7 +8,7 @@
     <path d="M276 196 H380"/>
     <path d="M354 168 L382 196 L354 224"/>
   </g>
-  <rect y="336" width="660" height="104" fill="#0f3d5e"/>
+  <rect y="336" width="660" height="124" fill="#0f3d5e"/>
   <text x="330" y="364" font-size="15" font-weight="600" fill="#f4f1ea" text-anchor="middle">The first time, macOS asks you to allow the app:</text>
   <text x="330" y="389" font-size="14" fill="#f4f1ea" text-anchor="middle">1. Open CAD Lifeboat from Applications, and click Done.</text>
   <text x="330" y="412" font-size="14" fill="#f4f1ea" text-anchor="middle">2. In System Settings &gt; Privacy &amp; Security, scroll down and click Open Anyway.</text>

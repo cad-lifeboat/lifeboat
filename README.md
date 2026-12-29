@@ -30,6 +30,13 @@ Download the installer for your computer from the [latest release](https://githu
 | Windows | `CAD.Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
 | Linux | `CAD.Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
 
+On a Mac you can also install it with [Homebrew](https://brew.sh):
+
+```
+brew tap cad-lifeboat/lifeboat https://github.com/cad-lifeboat/lifeboat
+brew install --cask cad-lifeboat/lifeboat/cad-lifeboat
+```
+
 Your computer may ask before it opens CAD Lifeboat the first time:
 
 - **Mac:** click **Done**, then open **System Settings → Privacy & Security** and click **Open Anyway**.

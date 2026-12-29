@@ -50,6 +50,8 @@ The maintainer's steps after tagging are:
 4. Publish the reviewed draft manually and mark it latest.
 5. Run the same review command again to verify the published downloads. The
    existing `verify --download` command also checks that it is latest.
+6. Run `python3 scripts/release.py cask --tag vX.Y.Z` and open a pull request with
+   the changed `Casks/cad-lifeboat.rb`, so that Homebrew installs the new version.
 
 The check never cancels or dispatches workflows, edits notes, publishes releases,
 or changes the latest marker. Human review still decides whether to publish.

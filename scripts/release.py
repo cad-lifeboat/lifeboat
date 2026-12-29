@@ -443,9 +443,28 @@ def add_mac(root, tag, dmg, output=None, get=None):
     ]
 
 
+def cask(root, tag, get=None):
+    """Point the Homebrew cask at a published release: its version and the Mac installer's checksum."""
+    if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+', tag):
+        raise ValueError('Expected a stable vX.Y.Z tag')
+    mac = installer_names(tag[1:])[0]
+    sums = (get or fetch)(f'https://github.com/cad-lifeboat/lifeboat/releases/download/{tag}/SHA256SUMS').decode('utf-8')
+    found = re.findall(rf'(?m)^([0-9a-f]{{64}})  {re.escape(mac)}$', sums)
+    if len(found) != 1:
+        raise ValueError(f'SHA256SUMS of {tag} names no {mac}')
+    path = root / 'Casks' / 'cad-lifeboat.rb'
+    text = path.read_text(encoding='utf-8')
+    for name, value in (('version', tag[1:]), ('sha256', found[0])):
+        text, count = re.subn(rf'(?m)^  {name} "[^"]*"$', f'  {name} "{value}"', text)
+        if count != 1:
+            raise ValueError(f'The cask has {count} lines with {name}')
+    path.write_text(text, encoding='utf-8')
+    return f'The Homebrew cask installs {tag[1:]} now. Open a pull request with it.'
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'notes', 'add-mac'])
+    parser.add_argument('command', choices=['check', 'review', 'prepare', 'verify', 'new-notes', 'notes', 'add-mac', 'cask'])
     parser.add_argument('version', nargs='?', help='Release version for new-notes (x.y.z)')
     parser.add_argument('--fbe', help='Built-in Fusion Bulk Export version (x.y.z)')
     parser.add_argument('--tag')
@@ -480,6 +499,14 @@ if __name__ == '__main__':
         sys.exit(0)
     if args.version is not None or args.fbe is not None:
         parser.error('version and --fbe are only supported for new-notes')
+    if args.command == 'cask':
+        if not args.tag:
+            parser.error('cask requires --tag')
+        try:
+            print(cask(Path.cwd(), args.tag))
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+        sys.exit(0)
     if args.command == 'add-mac':
         if not args.tag or args.dmg is None:
             parser.error('add-mac requires --tag and --dmg')

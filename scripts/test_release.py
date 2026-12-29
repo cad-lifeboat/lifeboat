@@ -9,8 +9,26 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from release import add_mac, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
+from release import add_mac, cask, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
 from check_serial_commas import findings
+
+
+class CaskTests(unittest.TestCase):
+    def test_takes_the_version_and_checksum_of_the_mac_installer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'Casks').mkdir()
+            path = root / 'Casks/cad-lifeboat.rb'
+            before = (Path(__file__).resolve().parents[1] / 'Casks/cad-lifeboat.rb').read_text()
+            path.write_text(before)
+            sums = ''.join(f'{str(n) * 64}  {name}\n' for n, name in enumerate(installer_names('9.8.7')))
+            cask(root, 'v9.8.7', lambda url: sums.encode())
+            text = path.read_text()
+            self.assertIn('  version "9.8.7"\n  sha256 "' + '0' * 64 + '"\n', text)
+            self.assertEqual(text.splitlines()[3:], before.splitlines()[3:])
+            with self.assertRaises(ValueError):
+                cask(root, 'v9.8.6', lambda url: sums.encode())
+            self.assertEqual(path.read_text(), text)
 
 
 class NewNotesTests(unittest.TestCase):

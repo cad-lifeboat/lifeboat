@@ -93,3 +93,20 @@ jobs:
         with:
           name: saved-password-${{ matrix.os }}-${{ matrix.browser }}
           path: work/pictures/*
+
+  homebrew:
+    name: Install with Homebrew
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the published release the way the README says, and open it
+        run: |
+          git checkout -q -B main
+          brew tap cad-lifeboat/lifeboat "$PWD"
+          brew style cad-lifeboat/lifeboat
+          brew audit --cask cad-lifeboat/lifeboat/cad-lifeboat
+          brew install --cask cad-lifeboat/lifeboat/cad-lifeboat
+          test -d "/Applications/CAD Lifeboat.app"
+          brew uninstall --cask cad-lifeboat
+          test ! -e "/Applications/CAD Lifeboat.app"

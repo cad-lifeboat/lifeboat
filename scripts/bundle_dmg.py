@@ -15,7 +15,8 @@ NAME = "CAD Lifeboat"
 APP = NAME + ".app"
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ART = ROOT / "app" / "installer" / "art"
-PICTURE = (660, 440)
+# The lowest 40 points stay empty: Finder's path bar covers them when it is on.
+PICTURE = (660, 460)
 TITLE_BAR = 28
 
 

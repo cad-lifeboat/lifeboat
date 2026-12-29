@@ -13,8 +13,8 @@ from PIL import Image
 ART = pathlib.Path(__file__).resolve().parent.parent / "app" / "installer" / "art"
 # Name, size, scale, file.
 PICTURES = [
-    ("dmg", (660, 440), 1, "dmg.png"),
-    ("dmg", (660, 440), 2, "dmg@2x.png"),
+    ("dmg", (660, 460), 1, "dmg.png"),
+    ("dmg", (660, 460), 2, "dmg@2x.png"),
     ("sidebar", (164, 314), 1, "sidebar.bmp"),
     ("header", (150, 57), 1, "header.bmp"),
 ]
