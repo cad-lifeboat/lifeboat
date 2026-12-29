@@ -3383,7 +3383,7 @@ pub fn end_mark_text(step: usize, steps: usize) -> String {
 }
 fn tell_end_mark(
     events: &dyn Fn(Event),
-    report: &RefCell<overview::Report>,
+    report: &std::cell::RefCell<overview::Report>,
     [document, tab, link]: [&str; 3],
     end_mark: Option<[usize; 2]>,
 ) {

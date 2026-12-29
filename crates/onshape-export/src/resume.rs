@@ -690,6 +690,11 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
             .and_then(|_| m["document"]["wvid"].as_str())
             .map(str::to_owned);
         let host = m["document"]["host"].as_str().unwrap_or("cad.onshape.com");
+        let mark = &m["elements"][0]["end_mark"];
+        let part = |name: &str| usize::try_from(mark[name].as_u64()?).ok();
+        let end_mark = part("after_step")
+            .zip(part("steps"))
+            .map(<[usize; 2]>::from);
         if !saved_host(state, host, document, element, mid) {
             state.push(HostedRecord {
                 host: host.into(),
@@ -701,6 +706,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
                     step_path: None,
                     uploaded: false,
                     workspace,
+                    end_mark,
                 },
             });
         }
