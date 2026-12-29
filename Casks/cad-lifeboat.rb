@@ -1,6 +1,6 @@
 cask "cad-lifeboat" do
-  version "0.2.0"
-  sha256 "fb051a8e7afacd48fe12aa78f1b48fabf60add7f7c033f2181a51bacf7859f55"
+  version "0.2.1"
+  sha256 "2ab4f50dc2f069aee85a28602a5c4960b209886a57fcc0722eb54c0a3b66667e"
 
   url "https://github.com/cad-lifeboat/lifeboat/releases/download/v#{version}/CAD.Lifeboat_#{version}_universal.dmg"
   name "CAD Lifeboat"
@@ -12,7 +12,7 @@ cask "cad-lifeboat" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :big_sur"
+  depends_on :macos
 
   app "CAD Lifeboat.app"
 
