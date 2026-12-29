@@ -1,1 +1,0 @@
-- **AppImage updates:** the Linux AppImage now says where its updates are, so tools such as AppImageUpdate can load only what changed.

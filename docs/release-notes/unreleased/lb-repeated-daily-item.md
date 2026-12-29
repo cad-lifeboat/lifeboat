@@ -1,1 +1,0 @@
-- **One item no longer stops its whole kind**: If the same item reports a daily limit on two different days while others of its kind succeed in between, the others go first. The export reports the unsaved item with its reason without asking for it again.

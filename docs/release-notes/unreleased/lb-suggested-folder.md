@@ -1,1 +1,0 @@
-- **The suggested backup folder works without setting it up first.** CAD Lifeboat makes the folder it suggests when the export starts. Before, a new user who kept it was told that the folder was "no longer available". A folder you chose yourself that is gone is still refused: the message names it, and the button to choose another one is right there.

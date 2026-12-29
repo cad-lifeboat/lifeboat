@@ -1,1 +1,0 @@
-- **The export page has one folder button.** **Save into** comes first and shows the folder's name and full path, and the folder is named again beside **Start export**. **Check a saved backup** has a page of its own. The time left now says what it will show and when.

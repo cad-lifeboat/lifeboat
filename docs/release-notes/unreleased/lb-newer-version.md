@@ -1,1 +1,0 @@
-- **CAD Lifeboat tells you when a newer version is out.** It asks GitHub once when it opens, and one button on the first page opens the download. The window also comes back at the size and place you left it, and **About CAD Lifeboat** on the first page has the version, license, and privacy sentence.

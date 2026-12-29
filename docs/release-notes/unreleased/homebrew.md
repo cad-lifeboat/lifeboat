@@ -1,1 +1,0 @@
-- **Homebrew:** on a Mac you can also install CAD Lifeboat with Homebrew. The two commands are in the [README](https://github.com/cad-lifeboat/lifeboat#install).

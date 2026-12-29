@@ -1,1 +1,0 @@
-- **A design whose end mark is up no longer looks finished**: Onshape's STEP file holds only the steps before the end mark. New exports now say "Saved as far as step 2 of 4" in the window and on the overview page. Tabs saved without their history, and histories saved by earlier versions, are not checked for this yet.

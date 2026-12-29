@@ -1,1 +1,0 @@
-- **More dependable finish dates**: After a daily refusal, the dates use the same daily file count as the export. Existing waits and the extra 10 minutes are kept.

@@ -1,1 +1,0 @@
-- **A second backup folder knows Onshape's daily limits**: What an export had already used of the day was remembered only in its own folder. An export into another folder now counts it too, so it no longer asks for more than Onshape gives out.
