@@ -683,7 +683,7 @@ function renderRun(view) {
   $('r-plan-dates').hidden = !dates;
 
   renderList(view);
-  setText('r-folder', view.folder || '');
+  setText('r-folder', plainFolder(view.folder || ''));
   $('r-folder-row').hidden = !ended;
   $('r-foot').hidden = ended;
   // Nobody should leave while the export needs them.

@@ -376,7 +376,7 @@ test('Escape in a text field preserves the page and draft', () => {
 test('installer metadata is shared across desktop bundles', () => {
   const { bundle } = JSON.parse(fs.readFileSync(__dirname + '/../app/tauri.conf.json', 'utf8'));
   assert.equal(bundle.publisher, 'CAD Lifeboat contributors');
-  assert.equal(bundle.copyright, '(c) 2026 contributors');
+  assert.equal(bundle.copyright, '(c) 2026 The CAD Lifeboat contributors');
   assert.equal(bundle.macOS.minimumSystemVersion, '11.0');
   assert.ok(bundle.targets.includes('deb'));
   assert.ok(bundle.targets.includes('appimage'));
@@ -2838,6 +2838,15 @@ test('another account than at the start is named as the reason', async () => {
   assert.equal(text('r-headline'), 'Another account is signed in');
   assert.match(text('r-why'), /sign in with the one you used at the start/);
   assert.ok(shown('r-browser'));
+});
+
+test('a Windows folder is shown the way the person chose it', async () => {
+  const { a, send, text } = await running();
+  a.context.folder = '\\\\?\\C:\\Exports\\Onshape';
+  a.run('runFolder = folder');
+  send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 312, failed: 0 });
+  send({ type: 'ended', state: 'done', message: '' });
+  assert.equal(text('r-folder'), 'C:\\Exports\\Onshape');
 });
 
 test('the end lists what is missing and why, and Try again starts the same export', async () => {

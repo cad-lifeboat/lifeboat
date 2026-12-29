@@ -324,6 +324,15 @@ fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
     window.set_zoom(scale).map_err(failed)
 }
 
+/// The window is made hidden, so that nobody looks at an empty one while the page loads.
+fn show_window(window: &tauri::WebviewWindow) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = window.show();
+        let _ = window.set_focus();
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -378,7 +387,22 @@ fn main() {
             backup::backup_off,
             backup::backup_now,
         ])
+        .on_page_load(|webview, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Finished {
+                if let Some(window) = webview.get_webview_window("main") {
+                    show_window(&window);
+                }
+            }
+        })
         .setup(|app| {
+            // Also when the page never says that it has loaded.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                if let Some(window) = handle.get_webview_window("main") {
+                    show_window(&window);
+                }
+            });
             onshape::start_job_watcher(app.handle().clone());
             backup::start_timer(app.handle().clone());
             Ok(())
