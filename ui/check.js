@@ -114,7 +114,7 @@ function pagesWords(result) {
   if (stopped) words.push('Stopped.');
   if (made) words.push(plural(made, 'page') + (made === 1 ? ' was' : ' were') + ' made. Each is beside its history, with a name that ends in .history.html. Open it in a web browser.');
   else if (!histories && !stopped) words.push('No saved histories were found.');
-  else if (!failed.length && !stopped) words.push('Every history has its page already.');
+  else if (!failed.length && !stopped) words.push(result.folders_not_opened ? 'Every history that was found has its page already.' : 'Every history has its page already.');
   if (made && there) words.push(there + (there === 1 ? ' was' : ' were') + ' there already.');
   if (kept) words.push(plural(kept, 'page') + ' of your own ' + (kept === 1 ? 'was' : 'were') + ' left as ' + (kept === 1 ? 'it is.' : 'they are.'));
   if (failed.length) words.push(plural(failed.length, 'page') + ' could not be made.');
@@ -209,7 +209,7 @@ async function makePages(folder) {
     (checked, total) => 'Looked at ' + checked + ' of ' + total + (total === 1 ? ' history.' : ' histories.'),
     result => {
       const failed = result.not_made;
-      message($('c-pages-text'), pagesWords(result), failed.length ? 'error' : result.stopped ? undefined : 'ok');
+      message($('c-pages-text'), pagesWords(result), failed.length ? 'error' : result.stopped || result.folders_not_opened ? undefined : 'ok');
       for (const page of failed.slice(0, CHECK_LIST_MAX)) $('c-list').appendChild(resultRow(page.file + ': ' + page.reason));
       if (failed.length > CHECK_LIST_MAX) $('c-list').appendChild(resultRow('And ' + (failed.length - CHECK_LIST_MAX) + ' more pages.'));
       if (failed.length) $('c-list').hidden = false;

@@ -495,7 +495,8 @@ fn member(history: &Path, name: &str) -> Result<Option<Value>, Trouble> {
 }
 
 /// A part of the archive that can be missing, damaged, or too large: then the page says so. The
-/// outer error is one of the disk. No page is made then: it would say for good what is only true now.
+/// outer error is one of the disk. No page is made then: it would say for good what is only true
+/// now.
 fn optional(
     history: &Path,
     files: &Value,

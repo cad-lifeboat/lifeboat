@@ -3609,6 +3609,13 @@ test('a short history without a page gets both offers', async () => {
   assert.equal(a.el('c-again').hidden, false);
 });
 
+test('a folder that could not be opened keeps the pages from being called complete', async () => {
+  const { a } = await checked(found({ without_page: 1 }), undefined, { ...PAGES, made: 0, already_there: 3, folders_not_opened: 1 });
+  await a.el('c-pages').click();
+  assert.equal(a.el('c-pages-text').textContent, 'Every history that was found has its page already. 1 folder inside could not be opened.');
+  assert.equal(a.el('c-pages-text').classList.contains('ok'), false);
+});
+
 test('pages that could not be made are named, and work that ended early is offered again', async () => {
   const bad = { ...PAGES, made: 0, already_there: 0, kept: 1, overview_waits: true,
     not_made: [{ file: 'Bad.onshape-bundle', reason: 'The saved history is damaged, so it cannot be read.' }] };

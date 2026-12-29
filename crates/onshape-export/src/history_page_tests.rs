@@ -349,6 +349,98 @@ fn a_configuration_shows_the_names_people_know_and_the_short_ones() {
 }
 
 #[test]
+fn a_number_typed_as_a_formula_without_a_unit_is_marked() {
+    let typed = |expression: &str| {
+        let parameter = json!({"btType": "BTMParameterQuantity-147", "parameterId": "x",
+            "expression": expression, "isInteger": false});
+        let fields = parameter.as_object().unwrap();
+        without_unit(fields, "expression", &fields["expression"])
+    };
+    for plain in ["sqrt(2)", "PI / 4", "1e3", "atan2(1, 2)", "max(3, 4)"] {
+        assert!(typed(plain), "{plain}");
+    }
+    for other in ["sqrt(2) * in", "#wall * 2", "45°", "3\"", "0", ""] {
+        assert!(!typed(other), "{other}");
+    }
+}
+
+#[test]
+fn a_number_option_shows_its_default_and_no_odd_form_is_dropped() {
+    let answer = json!({
+        "configurationParameters": [
+            {"btType": "BTMConfigurationParameterQuantity-1826", "parameterId": "Width",
+                "rangeAndDefault": {"minValue": 1.5, "defaultValue": 27.5, "units": "millimeter"}},
+            {"message": {"btType": "BTMConfigurationParameterEnum-105", "parameterId": "kind",
+                "parameterName": 61, "options": {"odd": "list-form"}}},
+            {"btType": "BTMConfigurationParameterEnum-105", "parameterId": "size",
+                "options": [{"message": {"option": 62, "optionName": "Big", "message": "inner"}}]},
+        ],
+        "currentConfiguration": [{"parameterId": 63, "parameterValue": "on"}],
+    });
+    let variables = json!([{"variables": [{"name": 64, "expression": "2 mm"}]}]);
+    let parts = [
+        ("features", json!({"features": []})),
+        ("configuration", answer),
+        ("variables", variables),
+    ];
+    let page = page_with("history-page-odd-forms", &parts);
+    holds(
+        &page,
+        "<bdi>Width</bdi></th><td>Number</td><td>27.5 <bdi>millimeter</bdi></td>",
+    );
+    // The limits stay with the other fields.
+    holds(&page, "<bdi>Width › rangeAndDefault</bdi></th>");
+    holds(&page, "<bdi>minValue</bdi></span>: 1.5");
+    holds(&page, "<bdi>kind</bdi></th><td>List</td>");
+    holds(&page, "<bdi>kind › parameterName</bdi></th><td>61</td>");
+    holds(&page, "<bdi>list-form</bdi>");
+    holds(&page, "<bdi>size › Big › option</bdi></th><td>62</td>");
+    holds(
+        &page,
+        "<bdi>size › Big › message</bdi></th><td><bdi>inner</bdi></td>",
+    );
+    holds(&page, "<bdi>(no name) › parameterId</bdi></th><td>63</td>");
+    holds(&page, "<bdi>(no name) › name</bdi></th><td>64</td>");
+}
+
+/// A disk error is made with permissions, which only Unix has in this form.
+#[cfg(unix)]
+#[test]
+fn a_history_that_cannot_be_opened_gets_no_page_and_one_later() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp_dir("history-page-not-read");
+    let history = simple(&dir, "a");
+    let mode = |mode: u32| {
+        std::fs::set_permissions(&history, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0);
+    // The administrator can open every file, so there is nothing to see then.
+    if std::fs::File::open(&history).is_err() {
+        assert!(lacks_page(&history));
+        let report = make_all(&dir, &dir.join("state.json")).unwrap();
+        assert_eq!((report.made, report.not_made.len()), (0, 1));
+        let reason = &report.not_made[0].reason;
+        assert!(reason.contains("could not be opened"), "{reason}");
+        assert!(!beside(&history).exists());
+    }
+    mode(0o600);
+    assert_eq!(make(&history, NOBODY), Ok(Made::Written));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_full_disk_is_named_without_an_export() {
+    let full = Trouble::NotWritten("No space left on device (os error 28)".into());
+    assert_eq!(
+        full.to_string(),
+        "The page could not be written, because the disk is full."
+    );
+    let other = Trouble::NotWritten("Permission denied (os error 13)".into()).to_string();
+    assert!(other.contains("os error 13"), "{other}");
+    assert!(!other.contains("export"), "{other}");
+}
+
+#[test]
 fn names_and_values_are_only_ever_text() {
     let dir = tmp_dir("history-page-hostile");
     let hostile = "</style></bdi><script>alert(1)</script><img src=x onerror='a'>\"&\u{202e}";
