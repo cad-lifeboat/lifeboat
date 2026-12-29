@@ -70,17 +70,19 @@ def check(root, tag=None):
         raise ValueError('Expected a stable x.y.z version')
     if version != app or version != export:
         raise ValueError('The three release versions must agree')
-    if tag is not None:
-        if tag != f'v{version}':
-            raise ValueError('Tag must match the release version')
-        notes = root / 'docs/release-notes' / f'{tag}.md'
-        if not notes.is_file() or not notes.read_text().strip():
-            raise ValueError(f'Missing or empty release notes: {notes}')
+    # Pull requests check this too: the tag's own check would find it only after the merge.
+    notes = root / 'docs/release-notes' / f'v{version}.md'
+    if notes.is_file():
         text = notes.read_text(encoding='utf-8')
         if re.search(r'\bTODO\b', text, re.IGNORECASE):
             raise ValueError('Release notes contain a TODO')
-        if len(text.splitlines()[0]) > 200:
+        if len(text.split('\n', 1)[0]) > 200:
             raise ValueError('Release notes first line exceeds 200 characters')
+    if tag is not None:
+        if tag != f'v{version}':
+            raise ValueError('Tag must match the release version')
+        if not notes.is_file() or not notes.read_text().strip():
+            raise ValueError(f'Missing or empty release notes: {notes}')
         fusion_versions = re.findall(r'Fusion Bulk Export\s+v?([0-9]+\.[0-9]+\.[0-9]+)', text)
         fusion_versions += re.findall(r'fusion-bulk-export/releases/(?:tag|download)/v([0-9]+\.[0-9]+\.[0-9]+)', text)
         if fusion_versions:
