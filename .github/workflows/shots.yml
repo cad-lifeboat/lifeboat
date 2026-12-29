@@ -31,9 +31,14 @@ jobs:
         # Tauri passes its own browser arguments, so the environment variable alone is not enough.
         run: |
           cat > shots.conf.json <<'JSON'
-          {"app": {"windows": [{"title": "CAD Lifeboat", "width": 760, "height": 720, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
+          {"app": {"windows": [{"title": "CAD Lifeboat", "width": 1200, "height": 700, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
           JSON
           npx -y ${{ env.TAURI_CLI }} build --bundles nsis --config shots.conf.json
+      - name: Go through the installer's pages, in light and dark mode
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          ./scripts/shots/windows_installer.ps1 -Setup $setup.FullName -Out shots
       - name: Install it (per user, silent)
         shell: pwsh
         run: |
