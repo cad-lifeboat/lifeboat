@@ -121,9 +121,9 @@ impl Tab {
         };
         let same = state.of_tab(host, document, &self.element, &self.revision);
         !same.iter().any(|(record, _)| record.path == file)
-            && state.iter().any(|record| {
-                record.tab.is_some() && record.path.as_os_str() == file.as_os_str()
-            })
+            && state
+                .iter()
+                .any(|record| record.tab.is_some() && record.path.as_os_str() == file.as_os_str())
     }
 }
 

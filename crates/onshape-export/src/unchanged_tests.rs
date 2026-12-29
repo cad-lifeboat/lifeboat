@@ -211,6 +211,15 @@ impl Transport for Account {
 }
 
 fn run_with(dir: &Path, account: &mut Account, change: impl Fn(&mut Options)) -> Summary {
+    run_watched(dir, account, change, &|_| {})
+}
+
+fn run_watched(
+    dir: &Path,
+    account: &mut Account,
+    change: impl Fn(&mut Options),
+    events: &dyn Fn(Event),
+) -> Summary {
     let mut opts = Options::new(dir.join("profile"), dir.join("out"));
     opts.min_interval = Duration::ZERO;
     opts.state_file = Some(dir.join("out/state.json"));
@@ -223,7 +232,7 @@ fn run_with(dir: &Path, account: &mut Account, change: impl Fn(&mut Options)) ->
     }
     account.asked.clear();
     let clock = TestClock::new();
-    export_all_with_transport(&opts, &|_| {}, cancel, account, &clock, &|_| true).unwrap()
+    export_all_with_transport(&opts, events, cancel, account, &clock, &|_| true).unwrap()
 }
 
 fn run(dir: &Path, account: &mut Account) -> Summary {
@@ -513,6 +522,68 @@ fn a_named_version_shares_the_files_that_are_the_same() {
     account.edit(0, "gear");
     run_with(&dir, &mut account, versions);
     assert_eq!(account.fetched(), (0, 0));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_that_two_workspaces_share_is_checked_and_saved_again_once() {
+    let dir = tmp_dir("unchanged-shared-gone");
+    let mut account = Account::new(1);
+    account.copy(3, "B", false);
+    account.edit(1, "gear");
+    let file = dir.join("out/f0.txt");
+    // Somebody removes the file right before the check at the end.
+    let events = |event: Event| {
+        if matches!(&event, Event::Step { text } if text == "Checking the saved files…") {
+            std::fs::remove_file(&file).unwrap();
+        }
+    };
+    let all = |opts: &mut Options| opts.all_workspaces = true;
+    let summary = run_watched(&dir, &mut account, all, &events);
+    assert_eq!(summary.failed, 0);
+    let mut listed = HashSet::new();
+    for row in rows(&dir) {
+        for path in ["path", "step_path"] {
+            listed.extend(row[path].as_str().map(str::to_owned));
+        }
+    }
+    assert_eq!((summary.checked, summary.not_right), (listed.len(), 1));
+    // The first download, and the one after the check. "B" takes that file too.
+    assert_eq!(account.fetched(), (2, 1));
+    let shared = rows(&dir).into_iter().filter(|row| row["element"] == "f0");
+    let places: Vec<(Value, Value)> = shared
+        .map(|row| (row["microversion"].clone(), row["path"].clone()))
+        .collect();
+    assert_eq!(places.len(), 2, "{places:?}");
+    assert_ne!(places[0].0, places[1].0);
+    assert_eq!(places[0].1, places[1].1);
+    assert_eq!(files(&dir)["f0.txt"], "content of f0-000\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_version_never_takes_a_later_file_that_got_the_name_of_its_own() {
+    let dir = tmp_dir("unchanged-version-name");
+    let versions = |opts: &mut Options| opts.named_versions = NamedVersions::All;
+    let mut account = Account::new(1);
+    account.copy(4, "V1", true);
+    assert_eq!(run_with(&dir, &mut account, versions).failed, 0);
+    // The version is what the document is now, so it has no files of its own.
+    assert_eq!(account.fetched(), (1, 1));
+    // The file is removed, and the next revision, of the same size, gets its name.
+    std::fs::remove_file(dir.join("out/f0.txt")).unwrap();
+    account.edit(0, "f0");
+    assert_eq!(run_with(&dir, &mut account, versions).failed, 0);
+    assert_eq!(account.fetched(), (2, 0));
+    let saved = files(&dir);
+    assert_eq!(saved["f0.txt"], "content of f0-001\n");
+    assert_eq!(saved["Doc - V1 - f0.txt"], "content of f0-000\n");
+    assert_eq!(saved.len(), 3, "{saved:?}");
+    assert!(verify(&dir.join("out/state.json")).unwrap().ok());
+    // From now on each has its own.
+    run_with(&dir, &mut account, versions);
+    assert_eq!(account.fetched(), (0, 0));
+    assert_eq!(files(&dir), saved);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
