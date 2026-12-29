@@ -581,10 +581,22 @@ fn collect<'v>(value: &'v Value, depth: usize, found: &mut Vec<&'v str>) -> bool
     whole
 }
 
-/// Whether what was typed is a plain number (`12`, `3 / 4`) for a value that is not a
+/// What a number can have in it that is no unit: functions, constants, and the `e` of `1e3`.
+const NO_UNITS: [&str; 19] = [
+    "abs", "acos", "asin", "atan", "ceil", "cos", "e", "exp", "floor", "log", "max", "min", "mod",
+    "pi", "pow", "round", "sin", "sqrt", "tan",
+];
+
+/// Whether what was typed is a plain number (`12`, `3 / 4`, `sqrt(2)`) for a value that is not a
 /// count. A length or an angle then has the unit that is set in the document.
 fn without_unit(fields: &Fields, set: &str, value: &Value) -> bool {
-    let plain = |text: &str| !text.contains(|c: char| c.is_alphabetic() || "#°\"'".contains(c));
+    let plain = |text: &str| {
+        !text.contains(['#', '°', '"', '\''])
+            && text
+                .split(|c: char| !c.is_alphabetic())
+                .filter(|word| !word.is_empty())
+                .all(|word| NO_UNITS.contains(&word.to_lowercase().as_str()))
+    };
     set == "expression" && value.as_str().is_some_and(plain) && !history_savings::has_units(fields)
 }
 
@@ -1137,7 +1149,11 @@ impl Page {
                 }
                 self.end_row();
                 for (key, value) in variable.as_object().into_iter().flatten() {
-                    let shown = matches!(key.as_str(), "name" | "expression" | "value");
+                    let shown = match key.as_str() {
+                        "name" => value.is_string(),
+                        "expression" | "value" => true,
+                        _ => false,
+                    };
                     if !shown && !nothing(value) {
                         more.push((format!("{name} › {key}"), value));
                     }
@@ -1233,7 +1249,11 @@ impl Page {
                     .flatten()
                     .filter(|(key, _)| *key != "message");
                 for (key, value) in set.as_object().into_iter().flatten().chain(outer) {
-                    let shown = matches!(key.as_str(), "parameterId" | "parameterValue");
+                    let shown = match key.as_str() {
+                        "parameterId" => value.is_string(),
+                        "parameterValue" => true,
+                        _ => false,
+                    };
                     if !shown && !nothing(value) {
                         more.push((format!("{name} › {key}"), value));
                     }
@@ -1256,15 +1276,26 @@ impl Page {
         if !body.is_object() && !nothing(parameter) {
             more.push((name.clone(), parameter));
         }
+        // `shown`: the texts that have a place in the row. In another form they are listed too.
         let mut others = |of: &str, value: &'v Value, shown: &[&str]| {
             for (key, value) in value.as_object().into_iter().flatten() {
-                if !shown.contains(&key.as_str()) && !nothing(value) {
+                let placed = match key.as_str() {
+                    // Shown in any form, or a record that is looked into by itself.
+                    "defaultValue" | "message" => true,
+                    "options" => value.is_array(),
+                    _ => value.is_string(),
+                };
+                if !(placed && shown.contains(&key.as_str())) && !nothing(value) {
                     more.push((format!("{of} › {key}"), value));
                 }
             }
         };
         self.row_with_id(&name, text(body, "parameterId"));
-        let kind = text(parameter, "btType").or_else(|| text(parameter, "typeName"));
+        let kind = [parameter, body]
+            .into_iter()
+            .flat_map(|of| [text(of, "btType"), text(of, "typeName")])
+            .flatten()
+            .next();
         match kind {
             Some(kind) if kind.contains("Enum") => self.raw("List"),
             Some(kind) if kind.contains("Boolean") => self.raw("Checkbox"),
@@ -1284,7 +1315,19 @@ impl Page {
         });
         match named {
             Some(shown) => self.name(shown),
-            None if nothing(default) => {}
+            None if nothing(default) => {
+                // A number has its default beside its limits, with the unit.
+                let range = &body["rangeAndDefault"];
+                let range = range.get("message").unwrap_or(range);
+                let default = &range["defaultValue"];
+                if !nothing(default) {
+                    self.value(default, DEPTH);
+                    if let Some(units) = text(range, "units") {
+                        self.raw(" ");
+                        self.name(units);
+                    }
+                }
+            }
             None => self.value(default, DEPTH),
         }
         self.raw("</td><td>");
@@ -1311,7 +1354,7 @@ impl Page {
                 self.raw("</li>");
                 if let Some(shown) = shown {
                     let of = format!("{name} › {shown}");
-                    others(&of, choice, &["option", "optionName", "message"]);
+                    others(&of, choice, &["option", "optionName"]);
                     if option.get("message").is_some() {
                         others(&of, option, &["message"]);
                     }
@@ -1321,7 +1364,7 @@ impl Page {
         }
         self.end_row();
         let known = ["parameterId", "parameterName", "defaultValue"];
-        let known = [&known[..], &["options", "message", "btType", "typeName"]].concat();
+        let known = [&known[..], &["options", "btType", "typeName"]].concat();
         others(&name, body, &known);
         // The names of the record around it.
         if parameter.get("message").is_some() {
