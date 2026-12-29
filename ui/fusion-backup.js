@@ -25,7 +25,7 @@ function fusionBackupNext(view, now) {
   switch (view.phase) {
     case 'running': return 'It is running now. You cannot use Fusion until it ends.';
     case 'later': return 'Next backup: CAD Lifeboat asks again at ' + waitUntil(view.later * 1000) + '.';
-    case 'no_folder': return 'That folder is empty, is not there, or does not answer. The backup runs when it is back.';
+    case 'no_folder': return 'That folder is empty, is not there, or does not answer. The backup goes on when it is back.';
     case 'closed': return 'The backup is due. Open Fusion with the FusionBulkExport add-in on. CAD Lifeboat tells you before the backup starts.';
     case 'too_old': return 'The backup is due. Update the add-in on the Fusion page first.';
     case 'busy': return 'The backup is due. It waits until Fusion has finished its export.';

@@ -287,6 +287,17 @@ pub fn has_ended(home: &Path, id: &str) -> bool {
         .is_ok_and(|status| is_final(&status))
 }
 
+/// Whether only the result file in the output folder tells if this job saved everything
+/// (`left_unread`). Like [`has_ended`], it reads nothing there. A job that failed, was stopped, or
+/// has no result file needs no folder.
+pub fn end_is_in_folder(home: &Path, id: &str) -> bool {
+    jobs::read_job(&jobs_dir(home).join(format!("{id}.status.json"))).is_ok_and(|status| {
+        status["state"] == "done"
+            && status["counts"]["failed"].as_u64().unwrap_or(0) == 0
+            && status["result"].is_string()
+    })
+}
+
 /// What became of one job. `id` is one that [`start`] gave.
 pub fn job_at(home: &Path, id: &str, now: SystemTime, alive: &dyn Fn(u32) -> bool) -> JobState {
     let dir = jobs_dir(home);
@@ -342,14 +353,14 @@ pub fn running_into(
         .map(|job| job.id)
 }
 
-/// The newest export of everything that ended, if its folder `answers`: how it ended is partly told
-/// by a file there.
-pub fn last_finished(home: &Path, answers: &dyn Fn(&Path) -> bool) -> Option<Finished> {
+/// The newest export of everything that ended, if its folder `is_there`: a file in it tells a part of
+/// how it ended.
+pub fn last_finished(home: &Path, is_there: &dyn Fn(&Path) -> bool) -> Option<Finished> {
     let job = ours(home)
         .into_iter()
         .filter(|job| job.everything && job.is_final())
         .max_by(|a, b| (a.finished(), &a.id).cmp(&(b.finished(), &b.id)))
-        .filter(|job| answers(&job.output_dir))?;
+        .filter(|job| is_there(&job.output_dir))?;
     let ended = ended(job.status.as_ref()?);
     Some(Finished {
         id: job.id,

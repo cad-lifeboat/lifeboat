@@ -232,6 +232,7 @@ fn a_finished_export_is_offered_and_counts_as_the_first_backup() {
     // An export into another folder can replace it. One that was stopped cannot.
     test.now += HOUR;
     let other = test.root.path().join("other");
+    test.write(&other.join("manifest.json"), &json!({}));
     test.export("second", &other);
     test.end("second", "done", Value::Null, 2);
     assert_eq!(test.view().offer.as_deref(), Some("second"));
@@ -398,6 +399,10 @@ fn a_folder_that_does_not_answer_is_waited_for() {
     assert_eq!(test.look(), None);
     assert_eq!(test.view().offer, None);
     assert!(test.started());
+    // Fusion can be used again, so it is not shown as running.
+    assert_eq!(test.phase(), Phase::NoFolder);
+    let error = test.answer(Answer::Start).unwrap_err();
+    assert!(error.starts_with("The folder does not answer."), "{error}");
     test.silent = false;
     assert!(matches!(test.look(), Some(Event::Ended { .. })));
     let last = test.backup().last.unwrap();
@@ -407,6 +412,62 @@ fn a_folder_that_does_not_answer_is_waited_for() {
     test.silent = true;
     test.with(switch_off).unwrap();
     assert_eq!(test.view().state, "off");
+}
+
+#[test]
+fn a_backup_whose_drive_is_gone_at_its_end_is_not_called_complete() {
+    let mut test = Test::due(false);
+    test.answer(Answer::Start).unwrap();
+    let id = test.job();
+    test.run(&id);
+    let started = jobs::iso(time(test.now));
+    test.now += HOUR;
+    // It ends while the app is closed, and the drive is unplugged before the app opens again.
+    let ended = test.now;
+    let finished = jobs::iso(time(ended));
+    let file = test.out().join("autorun-result.json");
+    test.write(&file, &json!({"finished": finished, "discovery_errors": 1}));
+    test.status(
+        &id,
+        &json!({"state": "done", "started": started, "finished": finished, "updated": finished,
+            "counts": {"exported": 3, "failed": 0}, "result": file}),
+    );
+    test.fusion = Fusion::Ready;
+    let away = test.root.path().join("away");
+    fs::rename(test.out(), &away).unwrap();
+    test.now += HOUR;
+    assert_eq!(test.look(), None);
+    let view = test.view();
+    assert_eq!((view.phase, view.offer), (Some(Phase::NoFolder), None));
+    assert_eq!(view.last.unwrap().at, MONDAY, "not noted yet");
+    let error = test.answer(Answer::Start).unwrap_err();
+    assert!(error.contains("is not there."), "{error}");
+    // Nobody would hear about it otherwise, but once a day is enough.
+    test.now += DAY;
+    assert_eq!(test.pass(HOUR), [Event::Remind(Phase::NoFolder)]);
+    fs::rename(&away, test.out()).unwrap();
+    assert!(matches!(test.look(), Some(Event::Ended { last, .. }) if last.at == ended));
+    let last = test.backup().last.unwrap();
+    assert_eq!(last.outcome, Outcome::Failed);
+    assert_eq!(last.reason.as_deref(), Some(fusion_export::UNREAD));
+}
+
+#[test]
+fn a_backup_that_failed_is_told_without_its_folder() {
+    for silent in [true, false] {
+        let mut test = Test::due(false);
+        test.answer(Answer::Start).unwrap();
+        let id = test.job();
+        test.run(&id);
+        test.now += HOUR;
+        test.end(&id, "failed", json!("output_missing"), 0);
+        test.fusion = Fusion::Ready;
+        test.silent = silent;
+        fs::remove_dir_all(test.out()).unwrap();
+        assert!(matches!(test.look(), Some(Event::Ended { .. })));
+        let last = test.backup().last.unwrap();
+        assert_eq!(last.reason.as_deref(), Some("output_missing"));
+    }
 }
 
 #[test]
@@ -771,6 +832,27 @@ fn nothing_starts_by_itself_while_the_settings_cannot_be_saved() {
     unlock();
     assert!(!test.started());
     assert_eq!(test.pass(30), [TOLD]);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ten_minutes_begin_once_the_settings_can_be_saved_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut test = Test::due(true);
+    let dir = test.dir();
+    let allow = |mode| fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    if fs::write(dir.join("probe"), b"").is_ok() {
+        // An administrator may write anywhere.
+        return;
+    }
+    assert_eq!(test.pass(5 * MINUTE), [ASKED]);
+    allow(0o700);
+    // The message is still on the screen, and now it names the time.
+    assert_eq!(test.pass(30), [TOLD]);
+    assert_eq!(test.view().starts, Some(test.now + 10 * MINUTE));
+    assert_eq!(test.pass(10 * MINUTE - 30), []);
+    assert_eq!(test.pass(30), [Event::Started]);
 }
 
 #[test]

@@ -105,8 +105,9 @@ impl Place<'_> {
             .as_secs()
     }
 
-    fn answers(&self, folder: &Path) -> bool {
-        (self.folder)(folder).is_some()
+    /// Whether the folder is there and answers, so that a file in it can be read.
+    fn is_there(&self, folder: &Path) -> bool {
+        matches!((self.folder)(folder), Some(Ok(())))
     }
 
     fn readiness(&self) -> Readiness {
@@ -122,7 +123,8 @@ pub enum Phase {
     NotDue,
     /// Due, and the person chose "In an hour".
     Later,
-    /// Due, but the folder is empty, is not there, or does not answer.
+    /// The folder is empty, is not there, or does not answer. The backup is due, or it has ended and
+    /// a file in the folder tells how.
     NoFolder,
     /// Due, but Fusion is closed, or the add-in is off.
     Closed,
@@ -248,7 +250,7 @@ pub fn switch_on(
     every: Every,
     start_by_itself: bool,
 ) -> Result<(), String> {
-    let finished = fusion_export::last_finished(place.home, &|folder| place.answers(folder))
+    let finished = fusion_export::last_finished(place.home, &|folder| place.is_there(folder))
         .filter(|finished| finished.ended.is_whole() && finished.output_dir.is_absolute())
         .ok_or("Finish a Fusion export that you started here first.")?;
     let now = place.seconds();
@@ -391,7 +393,7 @@ pub fn view(place: &Place, asking: &Option<Ask>) -> View {
         }
     }
     let running = matches!(place.readiness(), Readiness::Busy | Readiness::Ours);
-    let offer = fusion_export::last_finished(place.home, &|folder| place.answers(folder))
+    let offer = fusion_export::last_finished(place.home, &|folder| place.is_there(folder))
         .filter(|finished| {
             !running
                 && finished.ended.is_whole()
@@ -451,7 +453,11 @@ impl FusionBackup {
     fn phase(&self, place: &Place) -> Phase {
         let now = place.seconds();
         if self.job.is_some() {
-            return Phase::Running;
+            return if self.waits_for_folder(place) {
+                Phase::NoFolder
+            } else {
+                Phase::Running
+            };
         }
         if !self.due(now) {
             return Phase::NotDue;
@@ -459,7 +465,7 @@ impl FusionBackup {
         if self.later.is_some_and(|later| now < later) {
             return Phase::Later;
         }
-        if !matches!((place.folder)(&self.output_dir), Some(Ok(()))) {
+        if !place.is_there(&self.output_dir) {
             return Phase::NoFolder;
         }
         match place.readiness() {
@@ -469,6 +475,15 @@ impl FusionBackup {
             Readiness::Unclear => Phase::Unclear,
             Readiness::TooOld => Phase::TooOld,
         }
+    }
+
+    /// Fusion has ended the export, but whether it could read everything is in a file in the
+    /// folder, which cannot be read now.
+    fn waits_for_folder(&self, place: &Place) -> bool {
+        self.job
+            .as_ref()
+            .is_some_and(|job| fusion_export::end_is_in_folder(place.home, &job.id))
+            && !place.is_there(&self.output_dir)
     }
 
     fn look(&mut self, place: &Place, asking: &mut Option<Ask>) -> Option<Event> {
@@ -485,7 +500,13 @@ impl FusionBackup {
             Phase::Unclear => return None,
             _ => *asking = None,
         }
+        // A backup that has just ended is not due again: the window shows what it waits for.
+        let due = self
+            .job
+            .as_ref()
+            .is_none_or(|job| self.due(now) && now.abs_diff(job.since) >= DAY);
         let remind = matches!(phase, Phase::Closed | Phase::TooOld | Phase::NoFolder)
+            && due
             && self.reminded.is_none_or(|at| now.abs_diff(at) >= DAY);
         if !remind {
             return None;
@@ -512,8 +533,9 @@ impl FusionBackup {
             });
         }
         // Settings that cannot be saved would forget the start and its end, and Fusion would be
-        // taken again and again. So nothing starts by itself then.
-        let new_minutes = self.start_by_itself && shown.is_none() && save(place.dir, self).is_ok();
+        // taken again and again. So nothing starts by itself then. Once they can be saved again,
+        // the ten minutes begin.
+        let new_minutes = self.start_by_itself && starts.is_none() && save(place.dir, self).is_ok();
         let starts = starts.or(new_minutes.then_some(now + NOTICE));
         // One notification for a message, and one more for each day that it waits. Ten new minutes
         // before a start are always told.
@@ -529,6 +551,9 @@ impl FusionBackup {
     }
 
     fn answer(&mut self, place: &Place, answer: Answer) -> Result<(), String> {
+        if self.waits_for_folder(place) {
+            (place.folder)(&self.output_dir).ok_or(NO_ANSWER)??;
+        }
         if self.job.is_some() {
             return Err(RUNNING.into());
         }
@@ -583,9 +608,9 @@ impl FusionBackup {
             self.begin(id, now);
             return None;
         };
-        // A file in the folder tells whether everything was read. A folder that does not answer is
-        // asked again at the next look, so that no backup counts as complete without it.
-        if fusion_export::has_ended(place.home, &job.id) && !place.answers(&self.output_dir) {
+        // The folder is asked again at the next look, so that no backup counts as complete without
+        // it.
+        if self.waits_for_folder(place) {
             return None;
         }
         let nothing_saved = Ended {
