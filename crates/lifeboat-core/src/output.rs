@@ -77,7 +77,9 @@ mod tests {
         let missing = root.path().join("unplugged").join("export");
         let error = require_output_folder(&missing).unwrap_err();
         assert!(error.contains(&missing.display().to_string()), "{error}");
-        assert!(error.ends_with("is not there. Choose another folder."));
+        // The folder for temporary files can be on a drive of its own.
+        assert!(error.contains("is not there. "), "{error}");
+        assert!(error.ends_with("hoose another folder."), "{error}");
         assert!(!missing.parent().unwrap().exists());
         assert!(require_output_folder(Path::new("relative")).is_err());
         assert!(require_output_folder(Path::new("")).is_err());
