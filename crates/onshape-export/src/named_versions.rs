@@ -117,7 +117,7 @@ fn has_size(file: &Path, size: u64) -> bool {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Row {
+pub(super) struct Row {
     host: String,
     document: String,
     document_name: String,

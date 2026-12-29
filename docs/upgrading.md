@@ -2,8 +2,9 @@
 
 Stop exports and quit CAD Lifeboat before replacing it. Download the newer
 release from the [release page](https://github.com/cad-lifeboat/lifeboat/releases/latest).
-There is no automatic CAD Lifeboat updater configured. Checking for a Fusion
-add-in release does not update CAD Lifeboat itself.
+When the app opens, it asks GitHub once whether a newer version is out. If so, the first
+page says so, and **Get the new version** opens its download page. Nothing is installed by itself.
+Checking for a Fusion add-in release does not update CAD Lifeboat itself.
 
 Use the same computer account and installer type as before. Keep a backup of
 your export folder, including hidden files, before upgrading.
@@ -34,6 +35,8 @@ and options. The app then opens with a line that gives the time it last ran. Cli
 **Resume** to carry on, or **Dismiss** to forget it. If that
 line is missing, choose the previous output folder. Then paste the links again.
 
+The window opens at the size and place it had when you last quit the app.
+
 The form itself starts fresh each time: the link box is empty, the folder is
 `Documents/Lifeboat/Onshape` under your home folder, and STEP is enabled.
 
@@ -63,8 +66,8 @@ skipping it. Changed revisions or missing or damaged files may be exported again
 Older records without a host default to `cad.onshape.com`; records without
 file sizes are still read and validated. An unreadable state file produces a
 notice and keeps saved designs, but some items may be saved again under new
-names. Do not move the folder expecting automatic path migration: records
-contain file paths. Upgrading does not resume an export automatically: click
+names. A folder that was moved or copied together with its state file goes on
+from where it was when you export into it at its new place. Upgrading does not resume an export automatically: click
 **Resume** when the app opens.
 
 ## Fusion is a separate update

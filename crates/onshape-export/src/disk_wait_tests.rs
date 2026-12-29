@@ -317,7 +317,10 @@ fn shapes_first(dir: &Path) -> Options {
 fn progress(dir: &Path) -> Vec<String> {
     let text = std::fs::read_to_string(dir.join("out/state.json")).unwrap();
     let root = std::fs::canonicalize(dir).unwrap();
-    let text = text.replace(root.to_str().unwrap(), "");
+    // On a Mac the temporary folder is a link, and the progress keeps the name it was given.
+    let text = text
+        .replace(root.to_str().unwrap(), "")
+        .replace(dir.to_str().unwrap(), "");
     let mut rows: Vec<Value> = serde_json::from_str(&text).unwrap();
     // The time inside a history changes its compressed size by a byte. The size of each file is
     // checked where the export reads its progress.
@@ -788,6 +791,86 @@ fn an_answer_that_comes_too_late_is_dropped() {
     assert_eq!(std::fs::read(out.join("state.json")).unwrap(), b"[1,2]");
     drop(watching);
     assert!(!out.join(disk::MARKER).exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn lists_left_out_at_the_end_are_said_also_when_the_folder_answers_again() {
+    let dir = tmp_dir("disk-left-out");
+    let opts = shapes_first(&dir);
+    std::fs::create_dir(&opts.out_dir).unwrap();
+    let watching = disk::watch(&opts, None, &|_| {}, &Arc::default()).unwrap();
+    disk::started();
+    assert!(disk::answers() && !disk::unwritten());
+
+    Folder::begin(SHORT).hang();
+    assert!(!disk::answers());
+    slow::end();
+    answered(&opts.out_dir);
+    // The page can be written now, but the lists before it were not.
+    assert!(disk::answers() && !disk::silent());
+    assert!(disk::unwritten());
+    drop(watching);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The disk is full, and then a look at it hangs while the person presses Stop. That look was
+/// ended, so nobody is asked to connect a disk.
+#[test]
+fn a_look_that_stop_ends_does_not_change_what_the_export_waits_for() {
+    /// The free space of a full disk. At the second look during the wait, the folder goes silent.
+    struct Person {
+        looks: Cell<usize>,
+        cancel: Arc<AtomicBool>,
+    }
+    impl Person {
+        fn free(&self) -> std::io::Result<u64> {
+            let full = fault::FULL.with(Cell::get);
+            if full {
+                self.looks.set(self.looks.get() + 1);
+                if self.looks.get() == 2 {
+                    // Longer than this test may take, so only Stop ends the next look.
+                    Folder::begin(10 * MINUTE).hang();
+                    let cancel = self.cancel.clone();
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(300));
+                        cancel.store(true, Ordering::Relaxed);
+                    });
+                }
+            }
+            Ok(if full { 4096 } else { PLENTY })
+        }
+    }
+    let dir = tmp_dir("disk-full-stop");
+    let world = World::new(&dir, 100_000 * MINUTE);
+    let person = Person {
+        looks: Cell::new(0),
+        cancel: world.cancel.borrow().clone(),
+    };
+    let mut account = Faulty {
+        inner: Account::new(&world.clock),
+        world: &world,
+        planned: vec![("/externaldata/step", 2, Fault::Full)],
+    };
+    let opts = shapes_first(&dir);
+    let events = |event: Event| {
+        if let Event::Overview(view) = event {
+            world.sees(&view);
+        }
+    };
+    let confirm = |_: usize| true;
+    let source = Source::Owned(&confirm);
+    let free = |_: &Path| person.free();
+    let cancel = person.cancel.clone();
+    let began = Instant::now();
+    let s = export_source(source, &opts, &events, cancel, &mut account, &world, &free).unwrap();
+    assert!(began.elapsed() < MINUTE);
+    assert!(s.stopped && s.failed == 0);
+    assert!(person.looks.get() >= 2);
+    assert_eq!(*world.waits.borrow(), ["disk_full"]);
+    slow::end();
+    answered(&opts.out_dir);
+    world.repair();
     std::fs::remove_dir_all(dir).unwrap();
 }
 

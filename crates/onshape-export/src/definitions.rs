@@ -17,7 +17,7 @@ const GIVE_UP_AFTER: usize = 5;
 type Key = [String; 4];
 
 #[derive(Serialize, Deserialize)]
-struct Row {
+pub(super) struct Row {
     tab: Key,
     /// The saved file and its size. None: Onshape does not give this one.
     file: Option<(PathBuf, u64)>,

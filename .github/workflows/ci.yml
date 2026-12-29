@@ -29,6 +29,9 @@ jobs:
           python-version: "3.12"
       - name: Serial comma check
         run: python scripts/check_serial_commas.py
+      - name: No console window on Windows
+        shell: bash
+        run: python scripts/check_no_console.py
       - name: Release note fragments
         run: python scripts/check_release_notes.py
       - run: python scripts/release.py check
@@ -108,6 +111,23 @@ jobs:
         run: |
           test -f "$LIFEBOAT_TEST_BROWSER"
           cargo test --locked -p onshape-export -- --ignored real_browser_stream real_browser_restart real_browser_stays_open browser_profile_reuse_and_origin_guard --test-threads=1 --nocapture
+      - name: Sign in again with a saved password (Chrome, and Edge on Windows)
+        shell: bash
+        timeout-minutes: 12
+        run: |
+          cargo build --locked -p onshape-export
+          run=(node scripts/test_saved_sign_in.mjs)
+          case "$RUNNER_OS" in
+            Linux)
+              sudo apt-get install -y -q xdotool imagemagick > apt.txt || { cat apt.txt; exit 1; }
+              xvfb-run -a -s "-screen 0 1280x1024x24" "${run[@]}" target/debug/onshape-export "$(command -v google-chrome)"
+              ;;
+            macOS) "${run[@]}" target/debug/onshape-export "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            Windows)
+              "${run[@]}" target/debug/onshape-export.exe "C:/Program Files/Google/Chrome/Application/chrome.exe"
+              "${run[@]}" target/debug/onshape-export.exe "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
+              ;;
+          esac
 
   long-tests:
     name: Long tests (windows-latest)

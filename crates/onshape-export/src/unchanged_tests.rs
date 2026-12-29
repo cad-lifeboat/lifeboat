@@ -35,7 +35,9 @@ fn tab(id: &str, name: &str, kind: &str) -> Value {
 
 fn content(tab: &Value) -> String {
     let revision = tab["microversionId"].as_str().unwrap_or("none");
-    format!("content of {revision}\n")
+    // What a file of a known type begins with.
+    let start = tab["start"].as_str().unwrap_or("");
+    format!("{start}content of {revision}\n")
 }
 
 impl Account {
@@ -189,8 +191,11 @@ impl Transport for Account {
             json!({"contents": self.content(path)})
         } else if path.starts_with("/variables/") {
             json!([{"variables": [{"name": "width", "expression": "4 mm"}]}])
+        } else if path.ends_with("/bodydetails") {
+            json!({"bodies": ["after the last step"]})
         } else if path.ends_with("/features") {
-            json!({"features": [{"featureType": "extrude", "featureId": "e"}]})
+            json!({"features": [{"featureType": "extrude", "featureId": "e",
+                "parameters": [{"parameterId": "operationType", "value": "NEW"}]}]})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else {
@@ -682,4 +687,135 @@ fn a_power_cut_at_any_file_leaves_nothing_to_save_twice() {
         }
     }
     assert!(step >= 4, "only {step} steps");
+}
+
+const LAST: &str = "partstudios/gear/bodydetails/1.json";
+
+/// The histories of the Part Studio, the oldest record first, without repeats.
+fn histories(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for row in rows(dir).iter().filter(|row| row["element"] == "gear") {
+        let path = PathBuf::from(row["path"].as_str().unwrap());
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn member(path: &Path, name: &str) -> Value {
+    serde_json::from_slice(&bundle::read_member(path, name).unwrap().unwrap()).unwrap()
+}
+
+/// Makes the one history and its record what version 0.2.0 wrote: its last snapshot is not known
+/// to be the one after the last step.
+fn with_short_history(dir: &Path) -> PathBuf {
+    let path = histories(dir).remove(0);
+    let last = json!({"bodies": []}).to_string().into_bytes();
+    let mut manifest = member(&path, "manifest.json");
+    manifest["fetcher"] = json!("onshape-export 0.2.0");
+    let source = &mut manifest["file_sources"][LAST];
+    source["size"] = json!(last.len());
+    source["crc32"] = json!(bundle::crc32(&last));
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let replaced = [
+        ("manifest.json".to_owned(), manifest),
+        (LAST.to_owned(), last),
+    ];
+    let mut out = Vec::new();
+    bundle::rewrite(&path, &replaced, &mut out, &|| Ok(())).unwrap();
+    std::fs::write(&path, &out).unwrap();
+    let mut rows = rows(dir);
+    let row = rows.iter_mut().find(|row| row["element"] == "gear");
+    let row = row.unwrap().as_object_mut().unwrap();
+    assert_eq!(row.remove("end_checked"), Some(json!(true)));
+    row.insert("file_size".into(), json!(out.len()));
+    resume::store(Some(&dir.join("out/state.json")), &rows).unwrap();
+    path
+}
+
+#[test]
+fn a_short_history_is_completed_beside_files_that_did_not_change() {
+    let whole = json!({"bodies": ["after the last step"]});
+    let short = |dir: &Path| {
+        let report = verify(&dir.join("out/state.json")).unwrap();
+        assert!(report.ok());
+        (report.short_histories, report.short_older_histories)
+    };
+    // Nothing changed. The history still counts as not up to date, and only it is asked for.
+    let dir = tmp_dir("unchanged-short");
+    let mut account = Account::new(2);
+    run(&dir, &mut account);
+    let path = with_short_history(&dir);
+    let before = files(&dir);
+    assert_eq!(short(&dir), (1, 0));
+    let summary = run(&dir, &mut account);
+    assert_eq!((summary.saved, summary.skipped), (1, 4));
+    assert_eq!(account.fetched(), (0, 0));
+    let snapshots = |account: &Account| {
+        let asked = account.asked.iter();
+        asked.filter(|path| path.ends_with("/bodydetails")).count()
+    };
+    assert_eq!(snapshots(&account), 1);
+    assert_eq!(histories(&dir), [path.clone()]);
+    assert_eq!(member(&path, LAST), whole);
+    assert_eq!(short(&dir), (0, 0));
+    assert_eq!(files(&dir), before);
+    // Once is enough, and the files keep what was noted with them.
+    assert_eq!(run(&dir, &mut account).skipped, 5);
+    assert_eq!((snapshots(&account), account.fetched()), (0, (0, 0)));
+    account.edit(0, "gear");
+    run(&dir, &mut account);
+    assert_eq!(account.fetched(), (0, 0));
+    assert_eq!(files(&dir), before);
+    std::fs::remove_dir_all(dir).unwrap();
+
+    // Only an uploaded file was edited. The Part Studio kept its own revision, but its short
+    // history never stands for the new one: that is saved as a whole.
+    let dir = tmp_dir("unchanged-short-edited");
+    let mut account = Account::new(2);
+    run(&dir, &mut account);
+    let path = with_short_history(&dir);
+    account.edit(0, "f0");
+    run(&dir, &mut account);
+    assert_eq!(account.fetched(), (1, 0));
+    let all = histories(&dir);
+    assert_eq!((all.len(), &all[0]), (2, &path));
+    assert_eq!(member(&all[1], LAST), whole);
+    assert_eq!(short(&dir), (0, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_that_got_its_type_back_is_known_again() {
+    for typed in [true, false] {
+        let dir = tmp_dir(&format!("unchanged-type-{typed}"));
+        let mut account = Account::new(1);
+        account.tab_mut(0, "f0")["name"] = json!("LEAFLET");
+        account.tab_mut(0, "f0")["start"] = json!("%PDF-1.5 ");
+        run(&dir, &mut account);
+        let (named, bare) = (dir.join("out/LEAFLET.pdf"), dir.join("out/LEAFLET"));
+        let bytes = std::fs::read(&named).unwrap();
+        as_older_version(&dir);
+        if !typed {
+            // Up to version 0.2.0 the file was saved without its type.
+            std::fs::rename(&named, &bare).unwrap();
+            let mut rows = rows(&dir);
+            let row = rows.iter_mut().find(|row| row["element"] == "f0");
+            row.unwrap()["path"] = json!(bare);
+            resume::store(Some(&dir.join("out/state.json")), &rows).unwrap();
+        }
+        // Nothing changed, so nothing is asked for in either case.
+        run(&dir, &mut account);
+        assert_eq!(account.fetched(), (0, 0));
+        account.edit(0, "gear");
+        run(&dir, &mut account);
+        assert_eq!(account.fetched(), (usize::from(!typed), 0));
+        assert_eq!(std::fs::read(&named).unwrap(), bytes);
+        assert_eq!(bare.exists(), !typed);
+        account.edit(0, "gear");
+        run(&dir, &mut account);
+        assert_eq!(account.fetched(), (0, 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

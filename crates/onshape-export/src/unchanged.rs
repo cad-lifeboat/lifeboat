@@ -143,10 +143,23 @@ fn is_called(
     };
     let name = tab["name"].as_str().unwrap_or("");
     let (stem, extension) = if tab["elementType"] == "BLOB" {
-        match workspace {
+        let (stem, extension) = match workspace {
             Some(workspace) => files::file_name_in(workspace, name),
             None => files::file_name(name),
-        }
+        };
+        let extension = match extension {
+            // A name without a file type gets the one that the file shows. A file that an earlier
+            // version saved without it is saved once more, with its type, when the document changes.
+            None => {
+                let open = std::fs::File::open(&record.path);
+                match open.and_then(|mut file| files::found_type(&mut file)) {
+                    Ok(found) => found.map(str::to_owned),
+                    Err(_) => return false,
+                }
+            }
+            named => named,
+        };
+        (stem, extension)
     } else {
         let in_folder = layout.holds(&record.host, &record.document, &record.path);
         let stem = folders::stem(in_folder, seen.name, workspace, name);

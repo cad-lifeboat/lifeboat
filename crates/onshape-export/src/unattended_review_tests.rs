@@ -109,10 +109,10 @@ fn a_paused_export_shows_its_page() {
     assert!(shown.get(), "no overview while the export was paused");
 }
 
-/// Onshape refuses one kind of request to an account that stays signed in. The person is asked to
-/// sign in once, not for every item.
+/// Onshape refuses one kind of request to an account that stays signed in. Nobody is
+/// asked to sign in: the person already is.
 #[test]
-fn a_kind_that_is_refused_for_good_asks_to_sign_in_only_once() {
+fn a_kind_that_is_refused_for_good_asks_nobody_to_sign_in() {
     struct Refusing;
     impl Transport for Refusing {
         fn call(
@@ -156,5 +156,5 @@ fn a_kind_that_is_refused_for_good_asks_to_sign_in_only_once() {
         let e = f.text("GET", &path, "", None).unwrap_err();
         assert!(e.contains("refused access"), "{e}");
     }
-    assert_eq!(asked.get(), 1);
+    assert_eq!(asked.get(), 0);
 }
