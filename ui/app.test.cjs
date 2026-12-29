@@ -1001,6 +1001,30 @@ test('folders that could not be opened are named once at the end, whatever the r
   assert.doesNotMatch(end('documents:4, folders:5, folders_not_opened:0', 'done'), /folder[s]? could not/);
 });
 
+test('a link from the address bar saves the whole document unless only its tab is asked for', async () => {
+  const sent = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') sent.push(plain(args)); return {}; });
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  a.el('o-folder').value = '/out';
+  assert.equal(a.el('o-one-tab-field').hidden, true);
+  a.el('o-links').value = 'https://cad.onshape.com/documents/a/w/b/e/c';
+  a.el('o-links').input();
+  assert.equal(a.el('o-one-tab-field').hidden, false);
+  assert.equal(a.run('formRequest(false)').wholeDocuments, true);
+  assert.equal('wholeDocuments' in a.run('formRequest(true)'), false);
+  await a.run('eventsReady');
+  await a.run('startOnshape(formRequest(false))');
+  assert.equal(sent[0].wholeDocuments, true);
+  // Going on later keeps the links the export was started with.
+  assert.equal(a.run("'wholeDocuments' in lastRequest"), false);
+  a.el('o-one-tab').checked = true;
+  assert.equal('wholeDocuments' in a.run('formRequest(false)'), false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-one-tab-field').hidden, true);
+});
+
 test('links box preserves blank lines and spaces for backend line numbers', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(args); return {}; });
@@ -2287,7 +2311,7 @@ test('a running export says where it is, how much is left, and what comes next',
   assert.equal(text('r-document'), 'Vise');
   assert.equal(text('r-part'), 'Tab 3 of 5: Jaw');
   // One number, also when an earlier run saved a part of it.
-  assert.equal(text('r-saved'), '13 of 312 saved');
+  assert.equal(text('r-saved'), '13 of 312 documents');
   assert.ok(!shown('r-shapes-row') && !shown('r-history-time') && !shown('r-history-note'));
   // The row of the failed ones is there from the start, so nothing moves with the first one.
   assert.ok(shown('r-failed-row') && text('r-failed') === '0' && !a.el('r-failed-row').className);
@@ -2316,7 +2340,7 @@ test('shapes and histories have their own counts, times, and places in the plan'
     documents: [{ name: 'Lamp', state: 'shape' }, { name: 'Vise', state: 'now' }] });
   assert.equal(text('r-headline'), 'Saving the shapes first');
   assert.match(text('r-why'), /only so many of them at a time, so a large account takes days/);
-  assert.deepEqual(['r-shapes', 'r-saved-name', 'r-saved'].map(text), ['40 of 312 saved', 'History', '13 of 312 saved']);
+  assert.deepEqual(['r-shapes', 'r-saved-name', 'r-saved'].map(text), ['40 of 312 documents', 'History', '13 of 312 documents']);
   assert.equal(text('r-shapes-time') + ' ' + text('r-shapes-note'), 'Time left: shown after the first 10 shapes');
   assert.equal(text('r-history-time') + ' ' + text('r-history-note'), 'Time left: shown after Onshape’s first break');
   assert.ok(shown('r-shapes-row') && !shown('r-time'));
@@ -3867,7 +3891,7 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.match(form.slice(start), /^<details id="o-more" class="more">\s*<summary>More options</);
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
-  assert.deepEqual(ids(form.slice(0, start)), ['o-start', 'o-choose', 'o-folder', 'o-all', 'o-pick', 'o-links']);
+  assert.deepEqual(ids(form.slice(0, start)), ['o-start', 'o-choose', 'o-folder', 'o-all', 'o-pick', 'o-links', 'o-one-tab']);
   assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-versions']);
   // The other cards stand beside the first one only while More options is open.
   const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
@@ -4288,9 +4312,9 @@ test('a snapshot of the same work is drawn at most once a second, a new state at
   const { a, text } = await running();
   const take = (view, ms) => { a.context.sent = { ...VIEW, ...view }; a.run(`takeView(sent, ${T + ms})`); return text('r-saved'); };
   a.run(`runDrawn = ${T}`);
-  assert.equal(take({ saved: 12 }, 400), '13 of 312 saved');
-  assert.equal(take({ saved: 13 }, 1000), '15 of 312 saved');
-  assert.equal(take({ saved: 14, state: 'waiting', wait: { kind: 'network' } }, 1100), '16 of 312 saved');
+  assert.equal(take({ saved: 12 }, 400), '13 of 312 documents');
+  assert.equal(take({ saved: 13 }, 1000), '15 of 312 documents');
+  assert.equal(take({ saved: 14, state: 'waiting', wait: { kind: 'network' } }, 1100), '16 of 312 documents');
 });
 
 test('a long name stands on one line, cut in the middle, with the whole name to read', async () => {

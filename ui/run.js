@@ -161,6 +161,8 @@ function runWords(view) {
   // After the first round, a wait costs no shape any more.
   const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
   const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '');
+  const saved = onshapeSummary ? onshapeSummary.saved + onshapeSummary.skipped : 0;
+  const tabs = saved ? ' In it: ' + plural(saved, 'tab') + '.' : '';
   switch (view.state) {
     case 'sign_in':
       if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
@@ -183,7 +185,7 @@ function runWords(view) {
       if (view.failed) return [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are in the list below; “Try again” tries only those.' + leftOut];
       if (view.message) return ['Not everything was saved', view.message];
       if (!total) return ['Nothing to save', onshapeListed ? listedText(onshapeListed) : 'No documents were found.'];
-      return ['All ' + plural(total, 'document') + ' saved', 'You can open the folder now.' + leftOut];
+      return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
       if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
       if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
@@ -619,7 +621,9 @@ function renderRun(view) {
     setProgress($('r-all'), shapes.saved, total, 'Shapes ' + percent(shapes.saved));
     setProgress($('r-all-history'), saved, total, 'Histories ' + percent(saved));
   } else if (total) setProgress($('r-all'), saved, total, percent(saved) + ' saved');
-  const count = n => n + ' of ' + total + ' saved';
+  // One document can take days, so its tabs are counted.
+  const oneOf = total === 1 && at.n && view.part?.total ? 'Tab ' + view.part.n + ' of ' + view.part.total : '';
+  const count = n => oneOf && !n ? oneOf : n + ' of ' + plural(total, 'document');
   setText('r-saved', count(saved));
   setText('r-saved-name', shapes ? 'History' : 'Complete');
   setText('r-failed', String(view.failed));

@@ -226,12 +226,16 @@
             <label class="check"><input id="o-all" type="checkbox" aria-describedby="o-all-hint"> All documents I own</label>
             <button id="o-pick" type="button">Choose documents</button>
           </div>
-          <p id="o-all-hint" class="hint" hidden>Pick fewer with Choose documents, or uncheck this to paste links. Company documents and other workspaces (branches) are under More options.</p>
+          <p id="o-all-hint" class="hint" hidden>For documents of other people, public ones too, uncheck this to paste links. Company documents and other workspaces (branches) are under More options.</p>
           <label id="o-links-field" class="field">
             <span class="label">Document links</span>
             <textarea id="o-links" aria-describedby="o-links-hint" rows="4" spellcheck="false" placeholder="https://cad.onshape.com/documents/…"></textarea>
-            <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape, and CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in them.</span>
+            <span id="o-links-hint" class="hint">Paste one or more document links from the address bar of Onshape. CAD Lifeboat saves every Part Studio, assembly, drawing, Feature Studio, Variable Studio, and uploaded file in each document, also those in folders of tabs.</span>
           </label>
+          <div id="o-one-tab-field" hidden>
+            <label class="check"><input id="o-one-tab" type="checkbox" aria-describedby="o-one-tab-hint"> Save only the tab that each link opens</label>
+            <p id="o-one-tab-hint" class="hint">Leave this unchecked to save the whole document.</p>
+          </div>
           <details id="o-more" class="more">
             <summary>More options<span id="o-more-changed" class="changed"></span></summary>
             <div class="group">

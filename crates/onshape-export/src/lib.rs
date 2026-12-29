@@ -68,7 +68,7 @@ pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
 pub use helper::look_into;
 use kinds::{Aside, Kind};
-pub use links::{parse_link, parse_pasted_links, valid_host, Link};
+pub use links::{parse_link, parse_pasted_links, valid_host, whole_documents, Link};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;

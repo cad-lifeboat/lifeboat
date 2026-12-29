@@ -765,9 +765,16 @@ $('o-versions').value = '';
 function updateScope() {
   $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
+  showOneTab();
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
   refreshOptions();
+}
+// The address bar of Onshape always names the open tab, so such a link means the whole document
+// unless the person asks for that tab alone.
+$('o-one-tab').checked = false;
+function showOneTab() {
+  $('o-one-tab-field').hidden = $('o-all').checked || !/\/e\/[0-9a-f]/i.test($('o-links').value);
 }
 // options.js loads after this script.
 function refreshOptions() {
@@ -852,7 +859,7 @@ function startMessage(text) {
 }
 
 // An error about the links goes away as soon as they are edited.
-$('o-links').addEventListener('input', () => { message($('o-message'), ''); refreshOptions(); });
+$('o-links').addEventListener('input', () => { message($('o-message'), ''); showOneTab(); refreshOptions(); });
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -863,6 +870,7 @@ $('o-form').addEventListener('submit', (e) => {
 function formRequest(all) {
   return {
     links: all ? [] : $('o-links').value.split(/\r?\n/),
+    ...(all || $('o-one-tab').checked ? {} : { wholeDocuments: true }),
     outputDir: $('o-folder').value,
     ...(suggestedFolder && $('o-folder').value === suggestedFolder ? { createFolder: true } : {}),
     step: $('o-step').checked,
@@ -900,7 +908,8 @@ async function startOnshape(request, fromLine = false, automatic = false) {
   const pending = { stopped: false, sent: false, accepted: false };
   pendingStart = pending;
   // Going on later needs the folder with what was saved in it, so it is not made again then.
-  const { createFolder, ...kept } = request;
+  // The links kept for it are the ones the export was started with, so they stay as they are.
+  const { createFolder, wholeDocuments, ...kept } = request;
   lastRequest = kept;
   runFolder = request.outputDir;
   beginRun(null);
