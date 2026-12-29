@@ -78,8 +78,12 @@ try {
             if ([DateTime]::UtcNow -ge $deadline) { throw 'Uninstall left the program directory behind' }
             Start-Sleep -Milliseconds 500
         }
+        # The entry goes after the directory, so it gets the same time.
+        while (Test-Path $uninstallKey) {
+            if ([DateTime]::UtcNow -ge $deadline) { throw 'Uninstall left its entry in Installed apps' }
+            Start-Sleep -Milliseconds 500
+        }
         if (-not (Test-Path $setting)) { throw 'Uninstall removed the settings' }
-        if (Test-Path $uninstallKey) { throw 'Uninstall left its entry in Installed apps' }
         Remove-Item $setting
         Write-Host 'Silent uninstall removed the installed program directory'
     } elseif (Test-Path $installDir) {
