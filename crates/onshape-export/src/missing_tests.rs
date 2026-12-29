@@ -433,6 +433,16 @@ fn saved(
     end: saved_sign_in::SignInTry,
     answers: &[(u16, &'static str)],
 ) -> (usize, Vec<String>) {
+    saved_while(profile, end, answers, |f| {
+        f.wait_for_sign_in(false).unwrap()
+    })
+}
+fn saved_while(
+    profile: &Path,
+    end: saved_sign_in::SignInTry,
+    answers: &[(u16, &'static str)],
+    ask: impl FnOnce(&mut Fetcher),
+) -> (usize, Vec<String>) {
     let mut transport = Saved(Answers(answers.to_vec(), Vec::new()), 0, end);
     let clock = TestClock::new();
     let said = RefCell::new(Vec::new());
@@ -449,7 +459,7 @@ fn saved(
         Duration::ZERO,
     );
     f.saved_sign_in = Some(saved_sign_in::Tried::of(profile));
-    f.wait_for_sign_in(false).unwrap();
+    ask(&mut f);
     drop(f);
     assert!(transport.0 .0.is_empty());
     (transport.1, said.into_inner())
@@ -467,6 +477,25 @@ fn a_saved_password_brings_the_export_back_without_a_word() {
     assert!(said.is_empty(), "{said:?}");
     // The next sign-out gets its own try.
     assert!(!saved_sign_in::Tried::of(&dir).noted());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_sign_out_in_the_middle_of_an_export_uses_the_saved_password_too() {
+    let dir = tmp_dir("saved-sign-in-middle");
+    let (tries, said) = saved_while(
+        &dir,
+        saved_sign_in::SignInTry::Done,
+        &[(401, ""), (204, ""), (200, ME), (200, "the answer")],
+        |f| {
+            assert_eq!(
+                f.text("GET", "/documents/d", "", None).unwrap(),
+                "the answer"
+            )
+        },
+    );
+    assert_eq!(tries, 1);
+    assert!(!said.contains(&"asked".to_owned()), "{said:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

@@ -133,12 +133,12 @@ that tag's installer workflow dependencies and pinned Tauri CLI version. Install
 both Rust targets (`aarch64-apple-darwin` and `x86_64-apple-darwin`). From `app/`,
 build with `npx -y @tauri-apps/cli@2.12.5 build --target universal-apple-darwin --bundles app`
 and bundle with
-`python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle/dmg npx -y @tauri-apps/cli@2.12.5 bundle --target universal-apple-darwin --bundles dmg`.
+`python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle`
+(it needs `python3 -m pip install -r ../scripts/dmg-requirements.txt`, and checks the finished image itself).
 Use the CLI version in the tag's workflow if it differs.
 
-A plain `hdiutil` UDIF image containing the built app and an Applications link
-is also accepted when Finder window layout was skipped. Name it
-`CAD Lifeboat_X.Y.Z_universal.dmg`. On the Mac run `hdiutil verify` on the image. Follow the macOS smoke checks below to check the app itself. From the checkout
+The image is `bundle/dmg/CAD Lifeboat_X.Y.Z_universal.dmg`. Never upload one without
+its window layout. On the Mac run `hdiutil verify` on the image. Follow the macOS smoke checks below to check the app itself. From the checkout
 root, run `python3 scripts/release.py check --tag vX.Y.Z` and the Python tests:
 `python3 -m unittest discover -s scripts -p "test_*.py"`.
 

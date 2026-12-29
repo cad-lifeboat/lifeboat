@@ -1016,8 +1016,11 @@ test('a link from the address bar saves the whole document unless only its tab i
   await a.run('eventsReady');
   await a.run('startOnshape(formRequest(false))');
   assert.equal(sent[0].wholeDocuments, true);
-  // Going on later keeps the links the export was started with.
-  assert.equal(a.run("'wholeDocuments' in lastRequest"), false);
+  // Resume, Try again, and the export after a check bring all tabs too.
+  assert.equal(a.run('lastRequest.wholeDocuments'), true);
+  assert.equal(a.run("checkedRequest({ step: true, drawings: true, slow: false, waitForAllowance: true, links: ['x'], outputDir: '/out', wholeDocuments: true }).wholeDocuments"), true);
+  await a.run('onshapeRunning = false; startOnshape(lastRequest)');
+  assert.equal(sent[1].wholeDocuments, true);
   a.el('o-one-tab').checked = true;
   assert.equal('wholeDocuments' in a.run('formRequest(false)'), false);
   a.el('o-all').checked = true;
@@ -1948,6 +1951,17 @@ test('tabs of types that are not saved are counted in the end message', () => {
     a.run("handleEvent({type:'ended',state:'done'})");
     assert.equal(a.el('o-step-text').textContent, '0 saved, 0 failed, 0 already saved.' + expected + ' Open the folder to see your files or choose Export more.');
   }
+});
+
+test('the end says how many of a document’s tabs are saved, and names the others', () => {
+  const words = not_saved => {
+    const a = app();
+    a.run('beginRun(null)');
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 48, failed: 0, skipped: 2, not_saved }) + ')');
+    return a.run("runWords({state:'finished',document:{total:1},documents:[],saved:1,skipped:0,failed:0})").join(' ');
+  };
+  assert.match(words({ billofmaterials: 1, publication: 1 }), /In it: 50 of 52 tabs\. Not saved: 1 billofmaterials tab and 1 publication tab\./);
+  assert.match(words({}), /In it: 50 tabs\.$/);
 });
 
 test('a halt code in the finished event gives one plain sentence', async t => {

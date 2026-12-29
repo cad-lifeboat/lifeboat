@@ -648,7 +648,7 @@ function checkedRequest(r) {
     ...extraFormats(r.drawingFormats),
     ...(r.configurations === true ? { configurations: true } : {}),
     ...extraShapes(r.shapeFormats),
-    ...(all ? { allDocuments: true } : {}),
+    ...(all ? { allDocuments: true } : r.wholeDocuments === true ? { wholeDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
@@ -929,8 +929,8 @@ async function startOnshape(request, fromLine = false, automatic = false) {
   const pending = { stopped: false, sent: false, accepted: false };
   pendingStart = pending;
   // Going on later needs the folder with what was saved in it, so it is not made again then.
-  // The links kept for it are the ones the export was started with, so they stay as they are.
-  const { createFolder, wholeDocuments, ...kept } = request;
+  // A link to one tab stands for its whole document then too.
+  const { createFolder, ...kept } = request;
   lastRequest = kept;
   runFolder = request.outputDir;
   beginRun(null);
@@ -1227,7 +1227,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), notSavedTabs: Object.values(ev.not_saved || {}).reduce((sum, n) => sum + n, 0), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
       break;
     case 'overview':
       takeView(ev);

@@ -690,11 +690,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
             .and_then(|_| m["document"]["wvid"].as_str())
             .map(str::to_owned);
         let host = m["document"]["host"].as_str().unwrap_or("cad.onshape.com");
-        let mark = &m["elements"][0]["end_mark"];
-        let part = |name: &str| usize::try_from(mark[name].as_u64()?).ok();
-        let end_mark = part("after_step")
-            .zip(part("steps"))
-            .map(<[usize; 2]>::from);
+        let end_mark = end_mark_in(&m);
         if !saved_host(state, host, document, element, mid) {
             state.push(HostedRecord {
                 host: host.into(),
@@ -711,6 +707,24 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
             });
         }
     }
+}
+
+/// Where the end mark stood when this manifest was written, if it stood before the end.
+fn end_mark_in(manifest: &Value) -> Option<[usize; 2]> {
+    let mark = &manifest["elements"][0]["end_mark"];
+    let part = |name: &str| usize::try_from(mark[name].as_u64()?).ok();
+    part("after_step")
+        .zip(part("steps"))
+        .map(<[usize; 2]>::from)
+}
+
+/// The same for a saved file. Only a history says it.
+pub(crate) fn end_mark_of(path: &Path) -> Option<[usize; 2]> {
+    if path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle") {
+        return None;
+    }
+    let manifest = bundle::read_member(path, "manifest.json").ok()??;
+    end_mark_in(&serde_json::from_slice(&manifest).ok()?)
 }
 
 #[cfg(test)]

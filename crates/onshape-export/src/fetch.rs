@@ -1591,13 +1591,9 @@ impl<'a> Fetcher<'a> {
                     self.no_access.insert(group);
                     return Err(refused_message(&self.account));
                 }
-                if self.no_access.contains(&group) {
-                    // Refused before while signed in: ask to sign in only when nobody is.
-                    self.wait_for_sign_in(false)?;
-                } else {
-                    self.announce_sign_in();
-                    self.wait_for_sign_in(true)?;
-                }
+                // The person is asked only when nobody is signed in, and when the browser cannot
+                // sign in again with what it has saved.
+                self.wait_for_sign_in(false)?;
                 (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
             }

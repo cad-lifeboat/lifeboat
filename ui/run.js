@@ -162,10 +162,12 @@ function runWords(view) {
   const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
   const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '');
   const saved = onshapeSummary ? onshapeSummary.saved + onshapeSummary.skipped : 0;
-  const tabs = saved ? ' In it: ' + plural(saved, 'tab') + '.' : '';
+  // Tabs of a kind that cannot be saved count too: the text after this names them.
+  const others = onshapeSummary?.notSavedTabs || 0;
+  const tabs = saved ? ' In it: ' + (others ? saved + ' of ' : '') + plural(saved + others, 'tab') + '.' : '';
   switch (view.state) {
     case 'sign_in':
-      if (view.step === 'sign_in' && !['not_taken', 'elsewhere'].includes(view.sign_in_note)) return ['Please sign in to Onshape', 'Sign in once in the browser window that CAD Lifeboat opened. When it asks to save the password, choose Save. CAD Lifeboat can then sign in again by itself when Onshape signs you out, so a long export doesn’t stop. The password stays in that browser, and CAD Lifeboat never reads it.'];
+      if (view.step === 'sign_in' && !['not_taken', 'elsewhere'].includes(view.sign_in_note)) return ['Please sign in to Onshape', !$('o-sign-in').checked ? 'Sign in in the browser window that CAD Lifeboat opened. The export goes on by itself when you have.' : 'Sign in once in the browser window that CAD Lifeboat opened. When it asks to save the password, choose Save. CAD Lifeboat can then sign in again by itself when Onshape signs you out, so a long export doesn’t stop. The password stays in that browser, and CAD Lifeboat never reads it.'];
       if (view.other_account) return ['Another account is signed in', 'This export began with another Onshape account. Sign out in the browser window that CAD Lifeboat opened, and sign in with the one you used at the start. The export then goes on by itself. Everything saved so far stays.'];
       return ['Sign in to Onshape again', 'The export waits here and loses nothing. ' + (SIGN_IN_NOTES[view.sign_in_note] || 'Onshape has ended your sign-in, as it does about once a day. Sign in again in the browser window that CAD Lifeboat opened.') + ' Everything saved so far stays. The export then goes on by itself.'];
     case 'paused':
@@ -191,7 +193,7 @@ function runWords(view) {
       }
       return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
-      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there. When the browser asks to save the password, choose Save.'];
+      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.' + ($('o-sign-in').checked ? ' When the browser asks to save the password, choose Save.' : '')];
       if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       if (view.shapes) {
@@ -633,15 +635,16 @@ function renderRun(view) {
   } else if (total) setProgress($('r-all'), saved, total, percent(saved) + ' saved');
   // One document can take days, so its tabs are counted.
   const oneOf = total === 1 && at.n && view.part?.total ? 'Tab ' + view.part.n + ' of ' + view.part.total : '';
-  const count = n => oneOf && !n ? oneOf : n + ' of ' + plural(total, 'document');
-  setText('r-saved', count(saved));
-  setText('r-saved-name', shapes ? 'History' : 'Complete');
+  // Only the round at work is at that tab.
+  const count = (n, atWork) => atWork && oneOf && !n ? oneOf : n + ' of ' + plural(total, 'document');
+  setText('r-saved', count(saved, !shapes || shapes.done));
+  setText('r-saved-name', shapes ? 'History' : oneOf && !saved ? 'Working on' : 'Complete');
   setText('r-failed', String(view.failed));
   $('r-failed-row').className = view.failed ? 'bad' : '';
   $('r-shapes-row').hidden = !shapes;
   $('r-history-time').hidden = $('r-history-note').hidden = !shapes || view.step === 'check';
   if (shapes) {
-    setText('r-shapes', count(shapes.saved));
+    setText('r-shapes', count(shapes.saved, !shapes.done));
     setTime('r-shapes-time', 'r-shapes-note', shapeRows(shapes, total));
     setTime('r-history-time', 'r-history-note', timeRows(view));
   }

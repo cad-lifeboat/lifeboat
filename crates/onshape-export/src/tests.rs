@@ -1994,6 +1994,12 @@ fn a_design_with_its_end_mark_up_never_looks_whole() {
         let page = std::fs::read_to_string(p.join("index.html")).unwrap();
         assert!(page.contains("step 2 of 3"));
     }
+    // A file that was named just before a crash is taken over with its end mark.
+    let marks: Vec<_> = std::fs::read_dir(&p)
+        .unwrap()
+        .filter_map(|entry| resume::end_mark_of(&entry.unwrap().path()))
+        .collect();
+    assert_eq!(marks, [[2, 3]]);
     std::fs::remove_dir_all(p).unwrap();
 }
 
