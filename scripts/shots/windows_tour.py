@@ -125,7 +125,7 @@ def main(exe, out):
         page = Page()
         wait('the home screen', lambda: page.visible('go-fusion'))
         time.sleep(1.0)
-        shot(out, '04-home.png', '760x720')
+        shot(out, '04-home.png', '1200x700')
 
         page.click('go-fusion')
         wait('the Fusion status', lambda: 'Checking' not in page.text('f-offer'), timeout=90)
@@ -149,6 +149,8 @@ def main(exe, out):
         wait('the folder', lambda: page.eval("document.getElementById('o-folder').value"))
         time.sleep(0.5)
         shot(out, '09-onshape-form.png')
+        if page.eval("document.getElementById('o-all').checked"):
+            page.click('o-all')  # links, not the whole account
         page.click('o-start')
         wait('the empty-links message', lambda: page.text('o-message'))
         shot(out, '10-onshape-empty-error.png')
@@ -158,8 +160,8 @@ def main(exe, out):
         wait('the running screen', lambda: page.visible('o-run'))
         time.sleep(6.0)  # the browser opens on Onshape's sign-in page
         shot(out, '12-onshape-running.png')
-        page.click('o-stop')
-        wait('the stopped screen', lambda: page.visible('o-open'), timeout=60)
+        page.click('r-stop')
+        wait('the stopped screen', lambda: not page.visible('r-stop') and page.visible('r-open'), timeout=60)
         time.sleep(0.5)
         shot(out, '13-onshape-stopped.png')
 

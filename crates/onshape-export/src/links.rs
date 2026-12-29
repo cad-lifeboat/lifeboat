@@ -110,6 +110,18 @@ pub fn parse_pasted_links(input: &str) -> Result<Vec<String>, String> {
     Ok(documents)
 }
 
+/// The documents that checked links point to, each once: a link to a tab stands for its document.
+pub fn whole_documents(links: &[String]) -> Vec<String> {
+    let mut documents: Vec<String> = Vec::new();
+    for link in links {
+        let document = link.split("/e/").next().unwrap_or(link);
+        if !documents.iter().any(|known| known == document) {
+            documents.push(document.to_owned());
+        }
+    }
+    documents
+}
+
 /// One sentence for all lines without a usable link; at most five are named.
 fn bad_lines(lines: &[usize]) -> String {
     let named: Vec<String> = lines.iter().take(5).map(ToString::to_string).collect();
@@ -153,6 +165,18 @@ pub fn valid_host(host: &str) -> Option<String> {
 mod tests {
     use super::*;
     const IDS: &str = "/documents/0123456789abcdef01234567/w/0123456789abcdef01234567";
+    #[test]
+    fn a_link_to_a_tab_stands_for_its_document_once() {
+        let document =
+            "https://cad.onshape.com/documents/abcdef0123456789abcdef01/w/abcdef0123456789abcdef02";
+        let pasted = format!(
+            "{document}/e/abcdef0123456789abcdef03\n{document}\n{document}/e/abcdef0123456789abcdef04?renderMode=0"
+        );
+        let links = parse_pasted_links(&pasted).unwrap();
+        assert_eq!(links.len(), 3);
+        assert_eq!(whole_documents(&links), [document]);
+    }
+
     #[test]
     fn pasted_text_extracts_unique_addresses() {
         let base = format!("https://cad.onshape.com{IDS}");

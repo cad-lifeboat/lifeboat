@@ -233,7 +233,7 @@ class DocsDriftTests(unittest.TestCase):
         readme = (ROOT / 'README.md').read_text()
         html = (ROOT / 'ui/index.html').read_text()
         js = (ROOT / 'ui/app.js').read_text()
-        for label in ('Fusion', 'Onshape', 'Install', 'Save into', 'Change…',
+        for label in ('Fusion', 'Onshape', 'Install', 'Save into', 'Choose where to save…',
                       'Start export', 'Stop', 'Resume', 'Open the folder',
                       'Forget my Onshape sign-in'):
             with self.subTest(label=label):

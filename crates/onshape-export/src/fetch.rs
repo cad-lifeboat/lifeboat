@@ -1,4 +1,5 @@
 use super::*;
+use saved_sign_in::{SignInTry, Tried};
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
@@ -125,6 +126,15 @@ pub trait Transport {
     }
 
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
+    /// One try to sign in with what the browser has saved: see [`saved_sign_in`].
+    /// `press` is asked right before "Sign in" is pressed, and can say no.
+    fn sign_in_again(
+        &mut self,
+        _origin: &str,
+        _press: &mut dyn FnMut() -> bool,
+    ) -> Result<SignInTry, String> {
+        Ok(SignInTry::LeftAlone)
+    }
     /// Whether the browser window is still open. Must not send anything to Onshape.
     fn alive(&mut self) -> bool {
         true
@@ -223,6 +233,12 @@ pub struct Fetcher<'a> {
     /// Now and then during a long wait: look whether Onshape has ended the sign-in: the person
     /// then hears of it at once, not after the wait.
     pub(crate) watch_sign_in: bool,
+    /// Sign in again with what the browser has saved: where a try is noted. None: the person does.
+    pub(crate) saved_sign_in: Option<Tried>,
+    /// When this run tried last (monotonic).
+    tried_sign_in: Option<Duration>,
+    /// What the window is told while the sign-in is missing: `sign_in`, or why the try did not do.
+    sign_in_cause: &'static str,
     pub pause_request: Option<Arc<AtomicBool>>,
     pub(crate) hold_file: Option<std::path::PathBuf>,
     now: overview::Now,
@@ -263,6 +279,8 @@ pub struct Fetcher<'a> {
     /// The last item of each kind whose limit was taken for its own, until a file of that kind is
     /// made.
     own_limit: HashMap<String, String>,
+    /// Repeated daily refusals of one item. A later pass reports the reason without another request.
+    item_limits: HashMap<(String, String), String>,
     /// What is done now was put aside for such a limit, so it has been waited for once.
     pub(crate) waited_before: bool,
     /// Kinds of request whose wait was not sat out: their numbers are unknown after it.
@@ -313,6 +331,9 @@ impl<'a> Fetcher<'a> {
             interval,
             live_interval: None,
             watch_sign_in: false,
+            saved_sign_in: None,
+            tried_sign_in: None,
+            sign_in_cause: "sign_in",
             pause_request: None,
             hold_file: None,
             now: Default::default(),
@@ -336,6 +357,7 @@ impl<'a> Fetcher<'a> {
             aside_for_step: false,
             made: None,
             own_limit: HashMap::new(),
+            item_limits: HashMap::new(),
             waited_before: false,
             put_off: Default::default(),
             short_waits: Default::default(),
@@ -348,7 +370,8 @@ impl<'a> Fetcher<'a> {
     /// noted as a refusal of its kind.
     ///
     /// The text decides where it can. A size is the item's. A day or a number of requests is the
-    /// account's. Otherwise the others decide. It is the account's when Onshape also refuses to say
+    /// account's, unless the same item failed on different days with others made in between.
+    /// Otherwise the others decide. It is the account's when Onshape also refuses to say
     /// who is signed in, or when another item of the same kind failed like this and none was made
     /// since. After a wait it is the item's.
     pub(crate) fn only_this_limit(&mut self, error: &str, waited: bool) -> Result<bool, String> {
@@ -356,7 +379,9 @@ impl<'a> Fetcher<'a> {
         let (group, path) = self.made.clone().unwrap_or_default();
         let only_this = match text {
             LimitText::Item => true,
-            LimitText::Day => false,
+            LimitText::Day => self
+                .limits
+                .repeated_daily_item(&group, &path, self.clock.now()),
             LimitText::Shorter | LimitText::Unclear => {
                 let another = self.own_limit.get(&group).is_some_and(|last| *last != path);
                 self.session_works()? && (waited || !another)
@@ -367,6 +392,12 @@ impl<'a> Fetcher<'a> {
             self.limits
                 .refused_later(&group, self.clock.now(), for_a_day);
             self.tell_limits();
+        } else if text == LimitText::Day {
+            // The accepted job was no file, but this evidence gives no new wait for its kind.
+            self.limits.refused_later(&group, self.clock.now(), false);
+            self.tell_limits();
+            self.item_limits
+                .insert((group, path), item_limit(error, true));
         } else if text != LimitText::Item {
             self.own_limit.insert(group, path);
         }
@@ -648,6 +679,8 @@ impl<'a> Fetcher<'a> {
                     asked = self.clock.monotonic();
                 }
                 looked = self.clock.monotonic();
+                // The wait of another kind can end before this one.
+                self.tell_limits();
             }
         }
         self.waiting("", None);
@@ -783,8 +816,14 @@ impl<'a> Fetcher<'a> {
                 asked = self.clock.monotonic();
                 match sign_in(&self.ask_session_now()?) {
                     SignIn::Out if !signed_out => {
-                        self.announce_sign_in();
-                        signed_out = true;
+                        if self.sign_in_again()?
+                            && matches!(sign_in(&self.ask_session_now()?), SignIn::In(_))
+                        {
+                            self.signed_in_again();
+                        } else {
+                            self.announce_sign_in();
+                            signed_out = true;
+                        }
                     }
                     SignIn::In(id) if signed_out && !self.other_account(&id) => {
                         // The window notes the sign-in, and shows the hold again.
@@ -796,6 +835,7 @@ impl<'a> Fetcher<'a> {
                 }
             }
             self.sleep(Duration::from_millis(200))?;
+            self.tell_limits();
         }
         // The list of documents may have changed meanwhile.
         self.pauses += usize::from(self.clock.monotonic().saturating_sub(since) >= MINUTE);
@@ -864,7 +904,11 @@ impl<'a> Fetcher<'a> {
             match disk::look(free) {
                 Ok(()) if self.clock.monotonic().saturating_sub(began) >= least => break,
                 Ok(()) => {}
-                Err(now) => reason = now,
+                Err(now) => {
+                    // Stop ends a look too, and then it says nothing about the folder.
+                    self.check()?;
+                    reason = now;
+                }
             }
         }
         disk::back();
@@ -1100,10 +1144,64 @@ impl<'a> Fetcher<'a> {
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
-        self.waiting("sign_in", None);
+        self.waiting(self.sign_in_cause, None);
+        let why = match self.sign_in_cause {
+            "sign_in_not_saved" => " The browser has no saved password for Onshape yet. Choose Save when it asks, then the next time works by itself.",
+            "sign_in_not_taken" => " The saved password did not get through, so it is not tried again.",
+            "sign_in_elsewhere" => " This account signs in on another page, so it cannot be done by itself.",
+            _ => "",
+        };
         (self.events)(Event::Step {
-            text: format!("Sign in to {} in the browser window.", self.host),
+            text: format!("Sign in to {} in the browser window.{why}", self.host),
         });
+    }
+    /// Onshape has ended the sign-in: one try with what the browser has saved, before the person is
+    /// asked. True: look again whether somebody is signed in. The browser is asked for nothing
+    /// twice: a password that Onshape refused stays noted until a sign-in works.
+    fn sign_in_again(&mut self) -> Result<bool, String> {
+        let Some(tried) = &self.saved_sign_in else {
+            return Ok(false);
+        };
+        let now = self.clock.monotonic();
+        if self
+            .tried_sign_in
+            .is_some_and(|last| now.saturating_sub(last) < HOUR)
+        {
+            return Ok(false);
+        }
+        if tried.noted() {
+            self.sign_in_cause = "sign_in_not_taken";
+            return Ok(false);
+        }
+        self.tried_sign_in = Some(now);
+        (self.events)(Event::Step {
+            text: "Signing in to Onshape again with the password saved in this browser…".into(),
+        });
+        let origin = format!("https://{}", self.host);
+        let result = self.transport.sign_in_again(&origin, &mut || tried.note());
+        self.check()?;
+        // A browser that went away is looked after by the next request.
+        let result = result.unwrap_or(SignInTry::LeftAlone);
+        self.sign_in_cause = match result {
+            SignInTry::NotSaved => "sign_in_not_saved",
+            SignInTry::Elsewhere => "sign_in_elsewhere",
+            SignInTry::Done | SignInTry::NeedsPerson => "sign_in_not_taken",
+            SignInTry::LeftAlone => "sign_in",
+        };
+        Ok(result == SignInTry::Done)
+    }
+    /// Somebody is signed in, so the next sign-out may be answered with a try again.
+    fn signed_in_again(&mut self) {
+        self.sign_in_cause = "sign_in";
+        if let Some(tried) = &self.saved_sign_in {
+            tried.clear();
+        }
+    }
+    /// Whether every file in a saved archive has the checksum written beside it.
+    pub(crate) fn members_match(&self, path: &Path) -> Result<bool, String> {
+        let whole = bundle::members_match(path, &self.cancel);
+        self.check()?;
+        Ok(whole.unwrap_or(false))
     }
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) {
@@ -1145,8 +1243,9 @@ impl<'a> Fetcher<'a> {
             worked += answered.min(MINUTE);
         }
         if job["requestState"] == "DONE" {
-            if let Some((group, _)) = &self.made {
+            if let Some((group, path)) = &self.made {
                 self.own_limit.remove(group);
+                self.limits.made_file(group, path);
             }
         }
         Ok(job)
@@ -1157,6 +1256,7 @@ impl<'a> Fetcher<'a> {
         while self.wait_for_allowance && left > MINUTE {
             self.sleep(MINUTE)?;
             self.look_after_browser()?;
+            self.tell_limits();
             left -= MINUTE;
         }
         self.sleep(left)
@@ -1191,6 +1291,12 @@ impl<'a> Fetcher<'a> {
         let (mut sign_ins, mut signed_in) = (0, UNIX_EPOCH);
         let mut asked_again = false;
         let group = format!("{}{}", self.host, endpoint_group(path));
+        self.check()?;
+        if method == "POST" {
+            if let Some(reason) = self.item_limits.get(&(group.clone(), path.to_owned())) {
+                return Err(reason.clone());
+            }
+        }
         loop {
             self.check()?;
             self.may_ask(path)?;
@@ -1491,13 +1597,9 @@ impl<'a> Fetcher<'a> {
                     self.no_access.insert(group);
                     return Err(refused_message(&self.account));
                 }
-                if self.no_access.contains(&group) {
-                    // Refused before while signed in: ask to sign in only when nobody is.
-                    self.wait_for_sign_in(false)?;
-                } else {
-                    self.announce_sign_in();
-                    self.wait_for_sign_in(true)?;
-                }
+                // The person is asked only when nobody is signed in, and when the browser cannot
+                // sign in again with what it has saved.
+                self.wait_for_sign_in(false)?;
                 (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
             }
@@ -1631,18 +1733,26 @@ impl<'a> Fetcher<'a> {
                 // A wait like any other: the list of documents may have changed meanwhile.
                 let waited = self.clock.now().duration_since(began).unwrap_or_default();
                 self.pauses += usize::from(waited >= MINUTE);
+                self.signed_in_again();
                 if announced {
                     self.waiting("", None);
                 }
                 return Ok(());
             }
             if !announced {
+                if !other && self.sign_in_again()? {
+                    continue;
+                }
                 self.announce_sign_in();
                 announced = true;
             }
             // Another account came or went, or an outage or a wait for the disk in between is over and
             // the sign-in is still missing.
-            let cause = if other { "other_account" } else { "sign_in" };
+            let cause = if other {
+                "other_account"
+            } else {
+                self.sign_in_cause
+            };
             if self.waits_for.get() != cause {
                 self.waiting(cause, None);
             }
@@ -1957,7 +2067,7 @@ enum LimitText {
     /// This item is too large or takes too long.
     Item,
     /// The account's, for a day. Also when it names only a number of requests: Onshape's limits on
-    /// files are those of a day.
+    /// files are those of a day. One of a month or a year is looked at again once a day.
     Day,
     /// It names a shorter time.
     Shorter,
@@ -1979,7 +2089,11 @@ impl LimitText {
                 .windows(2)
                 .any(|two| two[0] == first && two[1].starts_with(second))
         };
-        if has(&["daily", "day", "days", "today", "tomorrow", "24h"]) || pair("24", "hour") {
+        let day = ["daily", "day", "days", "today", "tomorrow", "24h"];
+        let longer = [
+            "weekly", "week", "monthly", "month", "yearly", "year", "annual",
+        ];
+        if has(&day) || has(&longer) || pair("24", "hour") {
             Self::Day
         } else if pair("time", "limit")
             || has(&[
@@ -2212,6 +2326,8 @@ mod carry_on_tests {
             ),
             ("Limit of 100 a day exceeded", LimitText::Day),
             ("Too many requests for this part", LimitText::Day),
+            ("Annual limit reached", LimitText::Day),
+            ("The limit of this month is reached", LimitText::Day),
             ("Rate limit exceeded", LimitText::Day),
             ("Size limit reached", LimitText::Item),
             ("Request size limit exceeded", LimitText::Item),
@@ -2254,6 +2370,42 @@ mod carry_on_tests {
         drop(f);
         assert!(transport.times[1] >= UNIX_EPOCH + Duration::from_secs(60));
         assert!(transport.times[1] < UNIX_EPOCH + Duration::from_secs(120));
+    }
+
+    #[test]
+    fn a_limit_that_is_back_during_a_longer_wait_is_told() {
+        const STEP: &str = "cad.onshape.com/partstudios/d/*/w/*/e/*/export/step";
+        let clock = clock(None, None);
+        let mut transport = Replies {
+            clock: clock.clone(),
+            times: vec![],
+            replies: Default::default(),
+        };
+        let told = RefCell::new(Vec::new());
+        let events = |event| {
+            if let Event::Limits(limits) = event {
+                told.borrow_mut().push((clock.now(), limits[0].used_up));
+            }
+        };
+        let mut f = Fetcher::new(
+            &mut transport,
+            clock.as_ref(),
+            &events,
+            Arc::new(AtomicBool::new(false)),
+            Duration::ZERO,
+        );
+        f.limits.answered(STEP, UNIX_EPOCH, (0, 10), true, 0);
+        f.limits.told(STEP, UNIX_EPOCH, HOUR);
+        f.tell_limits();
+        // Something else has to wait for 3 hours. The STEP files are back after 1 hour and the 10
+        // minutes that are added to each wait, and the page is told within the next minute.
+        f.wait_until(UNIX_EPOCH + 3 * HOUR, "").unwrap();
+        let told = told.borrow();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0], (UNIX_EPOCH, true));
+        assert!(!told[1].1);
+        let back = UNIX_EPOCH + HOUR + 10 * MINUTE;
+        assert!(told[1].0 >= back && told[1].0 <= back + 2 * MINUTE);
     }
 
     /// Numbers from a real export that were full again within about a minute.
@@ -2633,6 +2785,7 @@ mod carry_on_tests {
         for _ in 0..5 {
             responses.extend([
                 reply(429, Some("1000")),
+                reply(401, None),
                 reply(401, None),
                 reply(200, None),
                 reply(200, None),

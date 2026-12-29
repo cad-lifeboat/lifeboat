@@ -9,8 +9,26 @@ import subprocess
 import sys
 from unittest.mock import patch
 
-from release import add_mac, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, MAC_UNAVAILABLE, new_notes
+from release import add_mac, cask, fetch_draft, LATEST_URL, check, installer_names, prepare, verify, release_notes, update_data, MAC_UNAVAILABLE, new_notes
 from check_serial_commas import findings
+
+
+class CaskTests(unittest.TestCase):
+    def test_takes_the_version_and_checksum_of_the_mac_installer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'Casks').mkdir()
+            path = root / 'Casks/cad-lifeboat.rb'
+            before = (Path(__file__).resolve().parents[1] / 'Casks/cad-lifeboat.rb').read_text()
+            path.write_text(before)
+            sums = ''.join(f'{str(n) * 64}  {name}\n' for n, name in enumerate(installer_names('9.8.7')))
+            cask(root, 'v9.8.7', lambda url: sums.encode())
+            text = path.read_text()
+            self.assertIn('  version "9.8.7"\n  sha256 "' + '0' * 64 + '"\n', text)
+            self.assertEqual(text.splitlines()[3:], before.splitlines()[3:])
+            with self.assertRaises(ValueError):
+                cask(root, 'v9.8.6', lambda url: sums.encode())
+            self.assertEqual(path.read_text(), text)
 
 
 class NewNotesTests(unittest.TestCase):
@@ -206,6 +224,10 @@ class ReleaseTests(unittest.TestCase):
                 notes.write_text(text)
                 with self.assertRaisesRegex(ValueError, error):
                     check(self.root, 'v1.2.3')
+        # Without a tag, as on a pull request.
+        notes.write_text('x' * 201 + '\n' + valid)
+        with self.assertRaisesRegex(ValueError, '200 characters'):
+            check(self.root)
 
     def test_five_dotted_installers_and_sha256sums(self):
         source = self.installers()
@@ -270,11 +292,13 @@ class ReleaseTests(unittest.TestCase):
 class VerifyTests(unittest.TestCase):
     setUp = ReleaseTests.setUp
 
-    def canned(self, tag='v1.2.3', names=None, body='Release notes\nmore', sums=None, draft=False):
+    def canned(self, tag='v1.2.3', names=None, body='Release notes\nmore', sums=None, draft=False, updates=True):
         names = installer_names('1.2.3') if names is None else names
         files = {n: n.encode() for n in names}
         if sums is None:
             sums = ''.join(f'{hashlib.sha256(c).hexdigest()}  {n}\n' for n, c in files.items())
+        if updates:
+            files[update_data('1.2.3')] = b'update data'
         base = 'https://example.test/'
         assets = [{'name': n, 'browser_download_url': base + n,
                    'url': f'https://api.github.com/repos/test/repo/releases/assets/{i}'}
@@ -384,6 +408,11 @@ class VerifyTests(unittest.TestCase):
 
     def test_missing_asset(self):
         self.assertTrue(self.failed(self.canned(names=installer_names('1.2.3')[:4])))
+
+    def test_the_appimage_needs_its_update_data(self):
+        failures = self.failed(self.canned(updates=False))
+        self.assertEqual(len(failures), 1, failures)
+        self.assertIn('.AppImage.zsync', failures[0])
 
     def test_undotted_name(self):
         names = installer_names('1.2.3')

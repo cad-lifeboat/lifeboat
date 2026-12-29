@@ -77,6 +77,8 @@ fn record(path: &Path, uploaded: bool) -> resume::HostedRecord {
             step_path: None,
             uploaded,
             workspace: None,
+            end_mark: None,
+            end_checked: false,
         },
     }
 }
@@ -288,6 +290,28 @@ fn what_is_not_whole_or_not_known_is_said() {
     let page = page_with("history-page-is-whole", &parts);
     assert!(!page.contains("not complete"));
     holds(&page, "This Part Studio has no configuration options.");
+}
+
+#[test]
+fn a_shape_that_ends_at_the_end_mark_is_not_called_the_whole_design() {
+    let dir = tmp_dir("history-page-end-mark");
+    let steps = json!([{"featureType": "extrude"}, {"featureType": "fillet"}]);
+    let words = "only as far as step 1 of 2, because the end mark in Onshape stood there.";
+    for (stem, bar, shape, said) in [
+        ("up", 1, true, true),
+        ("end", 2, true, false),
+        ("no-shape", 1, false, false),
+    ] {
+        let list = json!({"rollbackIndex": bar, "features": steps});
+        let history = save(&dir, stem, "Doc", &[("features", list)]);
+        if shape {
+            std::fs::write(history.with_extension("step"), b"ISO-10303-21;").unwrap();
+        }
+        let page = page_of(&history);
+        assert_eq!(page.contains(words), said, "{stem}");
+        holds(&page, "<bdi>2 features</bdi>");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -527,6 +551,19 @@ fn a_page_is_written_once_and_again_only_when_it_is_old() {
     std::fs::write(&page, old).unwrap();
     assert_eq!(make(&history, NOBODY), Ok(Made::Written));
     assert_eq!(std::fs::read_to_string(&page).unwrap(), first);
+
+    // A history that was completed where it is, at a time when the clock was behind.
+    let first = std::fs::read_to_string(&page).unwrap();
+    let parts = [("features", json!({"features": []}))];
+    assert_eq!(save(&dir, "v1.2 Gear", "Doc", &parts), history);
+    let file = std::fs::File::options().write(true).open(&history).unwrap();
+    file.set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+    drop(file);
+    assert!(lacks_page(&history));
+    assert_eq!(make(&history, NOBODY), Ok(Made::Written));
+    assert_ne!(std::fs::read_to_string(&page).unwrap(), first);
+    assert_eq!(make(&history, NOBODY), Ok(Made::Current));
 
     // Nothing but the history and its page is left behind.
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);

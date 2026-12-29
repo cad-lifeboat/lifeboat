@@ -185,6 +185,38 @@
       ]
     },
     {
+      "title": "end_mark",
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "end_mark"
+        },
+        "document": {
+          "type": "string"
+        },
+        "tab": {
+          "type": "string"
+        },
+        "step": {
+          "type": "integer"
+        },
+        "steps": {
+          "type": "integer"
+        },
+        "link": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "document",
+        "tab",
+        "step",
+        "steps",
+        "link"
+      ]
+    },
+    {
       "title": "checked",
       "type": "object",
       "properties": {

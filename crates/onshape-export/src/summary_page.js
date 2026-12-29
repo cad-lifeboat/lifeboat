@@ -3,7 +3,7 @@
   const data = JSON.parse(document.getElementById('data').textContent);
   const PAGE = 200;
   const STATES = {
-    complete: 'Complete', shape: 'Shape only', failed: 'Failed', waiting: 'Not saved yet',
+    complete: 'Complete', end_mark: 'Saved up to the end mark', unchecked: 'Not checked yet', shape: 'Shape only', failed: 'Failed', waiting: 'Not saved yet',
     older: 'Changed since it was saved', empty: 'Complete (empty, so no file)',
     not_saved: 'This kind is not saved', none: 'No tabs',
   };

@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CAD Lifeboat",
   "mainBinaryName": "lifeboat",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "io.github.cad-lifeboat.lifeboat",
   "build": {
     "frontendDist": "../ui"
@@ -16,9 +16,12 @@
         "height": 700,
         "minWidth": 560,
         "minHeight": 480,
+        "backgroundColor": "#0f3d5e",
+        "visible": false,
         "resizable": true,
         "zoomHotkeysEnabled": true,
-        "center": true
+        "center": true,
+        "preventOverflow": true
       }
     ],
     "security": {
@@ -31,8 +34,10 @@
     "category": "Utility",
     "shortDescription": "Get your designs out of your cloud CAD, onto your own disk.",
     "longDescription": "CAD Lifeboat installs the Fusion Bulk Export add-in into Fusion, and exports your Onshape documents through your own browser. It only reads from your accounts.",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
     "publisher": "CAD Lifeboat contributors",
-    "copyright": "(c) 2026 contributors",
+    "copyright": "(c) 2026 The CAD Lifeboat contributors",
     "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.icns", "icons/icon.ico"],
     "homepage": "https://github.com/cad-lifeboat/lifeboat",
     "linux": {
@@ -40,11 +45,14 @@
         "depends": ["libwebkit2gtk-4.1-0", "libgtk-3-0"]
       }
     },
-    "macOS": { "minimumSystemVersion": "11.0" },
+    "macOS": { "minimumSystemVersion": "11.0", "signingIdentity": "-", "hardenedRuntime": false },
     "windows": {
       "nsis": {
         "installMode": "currentUser",
         "languages": ["English"],
+        "installerIcon": "icons/icon.ico",
+        "headerImage": "installer/art/header.bmp",
+        "sidebarImage": "installer/art/sidebar.bmp",
         "installerHooks": "installer/hooks.nsh"
       }
     }

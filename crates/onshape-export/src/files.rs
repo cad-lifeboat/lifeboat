@@ -102,7 +102,7 @@ pub(crate) fn save_as(
     )?;
     let own = own_names(opts);
     f.keep_names(&opts.out_dir, own)?;
-    let path = f.output_file(&opts.out_dir, stem, extension)?;
+    let mut path = f.output_file(&opts.out_dir, stem, extension)?;
     let mut pending = PendingFile::new(&path).map_err(bundle::save_error)?;
     f.download(
         &format!(
@@ -120,11 +120,37 @@ pub(crate) fn save_as(
         }
     })?;
     let size = pending.file().metadata().map_err(bundle::save_error)?.len();
+    if extension.is_none() {
+        // A tab that was renamed in Onshape has no file type left in its name.
+        if let Some(found) = found_type(pending.file()).map_err(bundle::save_error)? {
+            path = f.output_file(&opts.out_dir, stem, Some(found))?;
+        }
+    }
     bundle::still_at(f, link, mid)?;
     f.check()?;
     f.publish(vec![(pending, path.clone())])
         .map_err(bundle::save_error)?;
     Ok((path, size))
+}
+
+/// The type of a file whose first bytes leave no doubt.
+fn found_type(file: &mut std::fs::File) -> std::io::Result<Option<&'static str>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut start = Vec::new();
+    file.seek(SeekFrom::Start(0))?;
+    file.by_ref().take(16).read_to_end(&mut start)?;
+    file.seek(SeekFrom::End(0))?;
+    Ok([
+        (&b"%PDF-"[..], "pdf"),
+        (b"ISO-10303-21;", "step"),
+        (b"\x89PNG\r\n\x1a\n", "png"),
+        (b"\xff\xd8\xff", "jpg"),
+        (b"GIF89a", "gif"),
+        (b"GIF87a", "gif"),
+    ]
+    .into_iter()
+    .find(|(first, _)| start.starts_with(first))
+    .map(|(_, extension)| extension))
 }
 
 /// A short fixed-form word for a tab's type, safe for the log.
@@ -216,6 +242,76 @@ mod own_names_tests {
         for suffix in std::iter::once("").chain(suffixes) {
             let name = name_key::key(&format!("state.json{suffix}"));
             assert!(own.contains(&name), "{suffix}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod found_type_tests {
+    use super::*;
+    use std::io::Write;
+
+    struct Files(&'static [u8]);
+    impl Transport for Files {
+        fn call(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Option<Value>,
+            _: bool,
+        ) -> Result<Response, String> {
+            Err("unexpected request".into())
+        }
+        fn download_origin(
+            &mut self,
+            _: &str,
+            _: &str,
+            output: &mut dyn Sink,
+        ) -> Result<Response, String> {
+            output.write_all(self.0).unwrap();
+            Ok(Response {
+                status: 200,
+                text: String::new(),
+                retry_after: None,
+                remaining: None,
+            })
+        }
+    }
+
+    #[test]
+    fn a_renamed_tab_gets_its_file_type_back() {
+        let link = parse_link(
+            "https://cad.onshape.com/documents/0123456789abcdef01234567/v/0123456789abcdef0123456a",
+        )
+        .unwrap();
+        for (name, bytes, wanted) in [
+            ("LEAFLET", &b"%PDF-1.5 more"[..], "LEAFLET.pdf"),
+            ("Part", b"ISO-10303-21;\nHEADER;", "Part.step"),
+            ("Photo", b"\xff\xd8\xff\xe0rest", "Photo.jpg"),
+            ("LICENSE", b"MIT License", "LICENSE"),
+            ("empty", b"", "empty"),
+            // The type in the name always stays.
+            ("odd.bin", b"%PDF-1.5 more", "odd.bin"),
+        ] {
+            let dir = crate::test_support::tmp_dir("found-type");
+            let mut transport = Files(bytes);
+            let clock = waiting_tests::TestClock::new();
+            let events = |_: Event| {};
+            let mut f = Fetcher::new(
+                &mut transport,
+                &clock,
+                &events,
+                Arc::default(),
+                Duration::ZERO,
+            );
+            let opts = Options::new(dir.join("profile"), dir.clone());
+            let tab = serde_json::json!({"id": "e", "name": name});
+            let (path, size) = save(&mut f, &link, "m", None, &tab, &opts).unwrap();
+            assert_eq!(path.file_name().unwrap(), wanted);
+            assert_eq!(size, bytes.len() as u64);
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+            std::fs::remove_dir_all(dir).unwrap();
         }
     }
 }

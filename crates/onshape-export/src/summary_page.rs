@@ -2,6 +2,7 @@
 //! the run saw and from the progress file. Names are not in the progress file, so they are kept in a
 //! list beside it, `<state>.names`. A page that cannot be written costs the export nothing.
 use super::*;
+use std::borrow::Cow;
 
 /// In the first lines of every page written here. Only a page with it is ever replaced.
 const MARKER: &str = "<!-- cad-lifeboat export overview -->";
@@ -43,6 +44,9 @@ struct Tab {
     left_out: bool,
     #[serde(default)]
     failed: Option<String>,
+    /// Steps before the end mark and steps in all, when the files hold the design only up to it.
+    #[serde(default)]
+    end_mark: Option<[usize; 2]>,
     /// No longer in the document. It is shown only while it has saved files.
     #[serde(default)]
     gone: bool,
@@ -55,7 +59,7 @@ struct Row<'a> {
     t: String,
     k: &'a str,
     s: &'static str,
-    r: Option<&'a str>,
+    r: Option<Cow<'a, str>>,
     b: u64,
     m: String,
     f: Vec<FileLink>,
@@ -241,6 +245,7 @@ impl Summaries {
                     || (is_drawing && !opts.save_drawings)
                     || (tab["elementType"] == "ASSEMBLY" && !opts.save_step),
                 failed: None,
+                end_mark: None,
                 gone: false,
             };
             let key = [
@@ -257,7 +262,12 @@ impl Summaries {
                 // A failure stays until the tab is tried again: after an edit in the middle of a
                 // run, a document is listed again.
                 let failed = doc.tabs[n].failed.take();
-                doc.tabs[n] = Tab { failed, ..entry };
+                let end_mark = doc.tabs[n].end_mark.take();
+                doc.tabs[n] = Tab {
+                    failed,
+                    end_mark,
+                    ..entry
+                };
             }
         }
     }
@@ -273,6 +283,7 @@ impl Summaries {
         let at = &link.workspace_or_version_id;
         if let Some(tab) = self.tab(&link.host, &link.document_id, at, element) {
             tab.failed = None;
+            tab.end_mark = None;
             tab.revision = revision.into();
         }
     }
@@ -287,6 +298,17 @@ impl Summaries {
 
     /// Takes over what was not saved, from the event that names it.
     pub(crate) fn note(&mut self, event: &Event) {
+        if let Event::EndMark {
+            link, step, steps, ..
+        } = event
+        {
+            if let Some((host, id, Some(at), Some(element))) = parts(link) {
+                if let Some(tab) = self.tab(host, id, at, element) {
+                    tab.end_mark = Some([*step, *steps]);
+                }
+            }
+            return;
+        }
         let Event::FailedItem {
             document,
             reason,
@@ -469,8 +491,14 @@ impl Summaries {
                 let mut links = Vec::new();
                 let (mut bytes, mut date) = (0, String::new());
                 let (mut newest, mut earlier) = (false, false);
+                let (mut unchecked, mut checked) = (false, false);
                 for (record, old) in current.map(|r| (r, false)).chain(older.map(|r| (r, true))) {
                     used.insert(&record.path);
+                    // Its last snapshot can be one at the end mark: see `old_histories`.
+                    if !old && old_histories::is_history(record) {
+                        checked |= record.end_checked;
+                        unchecked |= !record.end_checked;
+                    }
                     for path in std::iter::once(&record.path).chain(&record.step_path) {
                         if let Some(found) = files.add(path, old, &mut links) {
                             bytes += found.0;
@@ -547,6 +575,10 @@ impl Summaries {
                     "not_saved"
                 } else if tab.failed.is_some() {
                     "failed"
+                } else if newest && tab.end_mark.is_some() {
+                    "end_mark"
+                } else if newest && unchecked && !checked {
+                    "unchecked"
                 } else if newest {
                     "complete"
                 } else if empties.contains(&doc.host, &doc.id, &tab.element, &tab.revision) {
@@ -570,7 +602,13 @@ impl Summaries {
                     t: tab_name,
                     k: &tab.kind,
                     s: status,
-                    r: tab.failed.as_deref(),
+                    r: match (&tab.failed, tab.end_mark) {
+                        (Some(reason), _) => Some(reason.into()),
+                        (None, Some([step, steps])) if newest => {
+                            Some(crate::end_mark_text(step, steps).into())
+                        }
+                        _ => None,
+                    },
                     b: bytes,
                     m: date,
                     f: links,
@@ -588,7 +626,7 @@ impl Summaries {
                     t: String::new(),
                     k: "",
                     s: status,
-                    r: doc.failed.as_deref(),
+                    r: doc.failed.as_deref().map(Cow::from),
                     b: 0,
                     m: String::new(),
                     f: Vec::new(),

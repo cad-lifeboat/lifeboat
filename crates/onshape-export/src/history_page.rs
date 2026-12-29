@@ -9,8 +9,9 @@ use std::collections::BTreeSet;
 
 const START: &str = "<!DOCTYPE html>\n";
 /// Follows [`START`] in every page written here, with the format, the size, and the checksum of
-/// the rest: `<!-- cad-lifeboat history page 1 SIZE CRC -->`. So a page that a person changed is
-/// told from one that is still as it was written. Only the latter is ever replaced.
+/// the rest, and the size of the history: `<!-- cad-lifeboat history page 1 SIZE CRC HISTORY -->`.
+/// So a page that a person changed is told from one that is still as it was written. Only the
+/// latter is ever replaced.
 const MARKER: &str = "<!-- cad-lifeboat history page ";
 /// Raise it when the page changes, so that pages of an earlier version are made again.
 const FORMAT: u32 = 1;
@@ -99,6 +100,8 @@ struct Head {
     /// Of what follows the first lines.
     size: u64,
     crc: u32,
+    /// The size of the history it was made from.
+    history: Option<u64>,
     start: u64,
 }
 
@@ -120,6 +123,10 @@ fn head(page: &Path) -> Option<Head> {
         format: numbers_in.next()?.parse().ok()?,
         size: numbers_in.next()?.parse().ok()?,
         crc: u32::from_str_radix(numbers_in.next()?, 16).ok()?,
+        history: match numbers_in.next() {
+            Some(size) => Some(size.parse().ok()?),
+            None => None,
+        },
         start: (START.len() + MARKER.len() + numbers.len() + " -->\n".len()) as u64,
     };
     numbers_in.next().is_none().then_some(head)
@@ -154,7 +161,8 @@ fn modified(path: &Path) -> Option<SystemTime> {
 enum Found {
     Missing,
     Current,
-    /// Ours. It is older than its history, or an earlier version of this module wrote it.
+    /// Ours. It is older than its history, was made before that was completed, or an earlier
+    /// version of this module wrote it.
     Old,
     /// A person put it there or changed it.
     Theirs,
@@ -173,7 +181,11 @@ fn look(history: &Path, page: &Path) -> Found {
         (modified(page), modified(history)),
         (Some(page), Some(history)) if page < history
     );
-    if head.format >= FORMAT && !older {
+    // Dates alone do not tell when a history was completed where it is (see `old_histories`): both
+    // can have the same one, or the clock was set back. A completed one has another size.
+    let saved = std::fs::metadata(history).ok().map(|meta| meta.len());
+    let another = saved.is_some() && head.history != saved;
+    if head.format >= FORMAT && !older && !another {
         Found::Current
     } else if unchanged(page, &head) {
         Found::Old
@@ -1302,7 +1314,8 @@ fn html(history: &Path) -> Result<String, Trouble> {
         html: String::new(),
         end: usize::MAX,
     };
-    front(&mut page, &manifest, features, history);
+    let end_mark = history_savings::end_mark(answer["rollbackIndex"].as_u64(), features.len());
+    front(&mut page, &manifest, features, end_mark, history);
 
     let sketches = optional(history, files, "sketches");
     let ids: HashSet<&str> = features
@@ -1378,15 +1391,24 @@ fn html(history: &Path) -> Result<String, Trouble> {
     page.raw(FOOT);
     let rest = page.html;
     let crc = bundle::crc32(rest.as_bytes());
-    let first = format!("{START}{MARKER}{FORMAT} {} {crc:08x} -->\n", rest.len());
+    let saved = std::fs::metadata(history).map_err(|_| Trouble::Damaged)?;
+    let (size, saved) = (rest.len(), saved.len());
+    let first = format!("{START}{MARKER}{FORMAT} {size} {crc:08x} {saved} -->\n");
     Ok(first + &rest)
 }
 
 /// Writes one part of the archive into the page.
 type Show = fn(&mut Page, &Value);
 
-/// Everything above the features.
-fn front(page: &mut Page, manifest: &Value, features: &[Value], history: &Path) {
+/// Everything above the features. `end_mark`: the steps before it and all steps, when it was before
+/// the end.
+fn front(
+    page: &mut Page,
+    manifest: &Value,
+    features: &[Value],
+    end_mark: Option<[usize; 2]>,
+    history: &Path,
+) {
     let document = &manifest["document"];
     let tab = &manifest["elements"][0];
     let text = |value: &Value, other: &str| {
@@ -1440,6 +1462,12 @@ fn front(page: &mut Page, manifest: &Value, features: &[Value], history: &Path) 
     } else {
         "No shape was saved with this history, so there is no STEP file for it."
     });
+    let shape = beside || tab["files"]["step"].is_string();
+    if let Some([step, steps]) = end_mark.filter(|_| shape) {
+        page.raw(&format!(
+            " It has the design only as far as step {step} of {steps}, because the end mark in Onshape stood there. This page lists all steps."
+        ));
+    }
     page.raw("</p>\n<p>The archive is the .onshape-bundle file with the same name. It is a ZIP file with everything that was saved, so a copy renamed to .zip can be looked into.</p>\n</div>\n");
     page.raw("<nav aria-label=\"On this page\"><a href=\"#features\">Features</a><a href=\"#variables\">Variables</a><a href=\"#configuration\">Configuration options</a></nav>\n");
 }

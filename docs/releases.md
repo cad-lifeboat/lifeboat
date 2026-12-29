@@ -50,6 +50,8 @@ The maintainer's steps after tagging are:
 4. Publish the reviewed draft manually and mark it latest.
 5. Run the same review command again to verify the published downloads. The
    existing `verify --download` command also checks that it is latest.
+6. Run `python3 scripts/release.py cask --tag vX.Y.Z` and open a pull request with
+   the changed `Casks/cad-lifeboat.rb`, so that Homebrew installs the new version.
 
 The check never cancels or dispatches workflows, edits notes, publishes releases,
 or changes the latest marker. Human review still decides whether to publish.
@@ -69,7 +71,7 @@ five installers. If the GitHub-hosted macOS job has not acquired a runner within
    The tagged revision must contain this workflow support, and the workflow must
    also be available on the default branch. This is a new run, not “Re-run jobs”:
    it rebuilds Windows and Linux and never queues a Mac job.
-4. Review the draft: exactly `.exe`, `.msi`, `.AppImage`, `.deb`, and `SHA256SUMS`
+4. Review the draft: exactly `.exe`, `.msi`, `.AppImage`, `.AppImage.zsync`, `.deb`, and `SHA256SUMS`
    must be present. The workflow generates notes from `docs/release-notes/vX.Y.Z.md`,
    replacing the Mac Download row with
    "Not in this release yet; use vA.B.C's .dmg". Choose vA.B.C as the
@@ -131,12 +133,12 @@ that tag's installer workflow dependencies and pinned Tauri CLI version. Install
 both Rust targets (`aarch64-apple-darwin` and `x86_64-apple-darwin`). From `app/`,
 build with `npx -y @tauri-apps/cli@2.12.5 build --target universal-apple-darwin --bundles app`
 and bundle with
-`python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle/dmg npx -y @tauri-apps/cli@2.12.5 bundle --target universal-apple-darwin --bundles dmg`.
+`python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle`
+(it needs `python3 -m pip install -r ../scripts/dmg-requirements.txt`, and checks the finished image itself).
 Use the CLI version in the tag's workflow if it differs.
 
-A plain `hdiutil` UDIF image containing the built app and an Applications link
-is also accepted when Finder window layout was skipped. Name it
-`CAD Lifeboat_X.Y.Z_universal.dmg`. On the Mac run `hdiutil verify` on the image. Follow the macOS smoke checks below to check the app itself. From the checkout
+The image is `bundle/dmg/CAD Lifeboat_X.Y.Z_universal.dmg`. Never upload one without
+its window layout. On the Mac run `hdiutil verify` on the image. Follow the macOS smoke checks below to check the app itself. From the checkout
 root, run `python3 scripts/release.py check --tag vX.Y.Z` and the Python tests:
 `python3 -m unittest discover -s scripts -p "test_*.py"`.
 
@@ -172,4 +174,4 @@ unchanged files. Confirm that Fusion offers the new add-in without replacing
 it until Update is clicked. Check EXE and MSI separately, plus DEB, AppImage,
 and the Mac app replacement. Record the old and new versions and results.
 
-On headless Macs, an AppleScript layout failure falls back to an `hdiutil` DMG with the app and an Applications link, preserving the installer filename while skipping Finder window layout.
+`scripts/bundle_dmg.py` makes the Mac disk image with dmgbuild, which writes the window layout without Finder. A missing layout, picture, icon, or app seal fails the build. To change the pictures, edit the `.svg` files in `app/installer/art` and run `scripts/installer_art.py`.

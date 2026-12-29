@@ -81,7 +81,7 @@ impl Tree {
 
 /// What is kept beside the progress file. Folders are relative to the output folder, with `/`.
 #[derive(Default, Serialize, Deserialize)]
-struct Stored {
+pub(super) struct Stored {
     sorted: bool,
     /// By `host/document`.
     #[serde(default)]

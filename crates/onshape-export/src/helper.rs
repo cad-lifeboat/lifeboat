@@ -5,6 +5,7 @@
 //! Each folder has one such thread. While a look hangs there, nothing else is asked of the folder,
 //! so there is never a second thread that hangs in it. An answer that comes too late is dropped.
 use std::{
+    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU8, AtomicUsize, Ordering},
@@ -36,6 +37,31 @@ pub(crate) struct Helper {
 
 /// The helpers of the folders in use, and of those that do not answer.
 static HELPERS: Mutex<Vec<(PathBuf, Arc<Helper>)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    /// When the look on this thread last got something from the disk, for whoever waits for it.
+    static HEARD: std::cell::RefCell<Option<Arc<Mutex<Option<Instant>>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A long look got something from the disk, so it does not hang. Says nothing outside `ask_heard`.
+pub(crate) fn heard() {
+    HEARD.with_borrow(|heard| {
+        if let Some(heard) = heard {
+            *heard.lock().unwrap() = Some(Instant::now());
+        }
+    });
+}
+
+/// A reader that tells of every piece it gets.
+pub(crate) struct Heard<R>(pub(crate) R);
+impl<R: std::io::Read> std::io::Read for Heard<R> {
+    fn read(&mut self, piece: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.0.read(piece)?;
+        heard();
+        Ok(read)
+    }
+}
 
 impl Helper {
     /// The helper of this folder. An export that begins in a folder in which an earlier one hangs
@@ -88,6 +114,17 @@ impl Helper {
         stopped: &dyn Fn() -> bool,
         look: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
+        self.ask_active(limit, stopped, &|| None, look)
+    }
+
+    /// Like `ask`, but data from a long read renews its time to answer.
+    pub(crate) fn ask_active<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        stopped: &dyn Fn() -> bool,
+        active: &dyn Fn() -> Option<Instant>,
+        look: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
         if self.stuck() {
             return None;
         }
@@ -96,14 +133,17 @@ impl Helper {
         let (seen, late) = (state.clone(), self.late.clone());
         self.give(Box::new(move || {
             if seen.load(Ordering::SeqCst) == ASKED {
-                // Nobody may listen any more: then the answer is dropped here.
-                let _ = answer.send(look());
+                // A look that breaks off gives no answer, but it hangs no longer.
+                if let Ok(found) = catch_unwind(AssertUnwindSafe(look)) {
+                    // Nobody may listen any more: then the answer is dropped here.
+                    let _ = answer.send(found);
+                }
             }
             if seen.swap(DONE, Ordering::SeqCst) == GIVEN_UP {
                 late.fetch_sub(1, Ordering::SeqCst);
             }
         }));
-        if let Some(found) = in_time(&answers, limit, stopped) {
+        if let Some(found) = in_time_active(&answers, limit, stopped, active) {
             return Some(found);
         }
         // Counted before it is given up, so that the other side never takes away what is not there.
@@ -116,11 +156,41 @@ impl Helper {
         None
     }
 
+    /// Like `ask`, for a look that can take long and calls `heard` while the disk delivers: only
+    /// `limit` without anything from the disk counts as no answer.
+    pub(crate) fn ask_heard<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        stopped: &dyn Fn() -> bool,
+        look: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let last = Arc::new(Mutex::new(None));
+        let told = last.clone();
+        self.ask_active(limit, stopped, &|| *last.lock().unwrap(), move || {
+            HEARD.set(Some(told));
+            // Also after a look that breaks off: the next one has its own.
+            let found = catch_unwind(AssertUnwindSafe(look));
+            HEARD.set(None);
+            found.unwrap_or_else(|broken| std::panic::resume_unwind(broken))
+        })
+    }
+
     /// The same for a folder in which an earlier look hangs: it gets the time to come back first.
     pub(crate) fn ask_again<T: Send + 'static>(
         &self,
         limit: Duration,
         stopped: &dyn Fn() -> bool,
+        look: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        self.ask_again_active(limit, stopped, &|| None, look)
+    }
+
+    /// The same for a read that reports arriving data.
+    pub(crate) fn ask_again_active<T: Send + 'static>(
+        &self,
+        limit: Duration,
+        stopped: &dyn Fn() -> bool,
+        active: &dyn Fn() -> Option<Instant>,
         look: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {
         let until = Instant::now() + limit;
@@ -130,7 +200,7 @@ impl Helper {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        self.ask(limit, stopped, look)
+        self.ask_active(limit, stopped, active, look)
     }
 
     /// Work that has to be done at some time, such as the removal of a file of our own. It is done
@@ -139,12 +209,13 @@ impl Helper {
         let late = self.late.clone();
         late.fetch_add(1, Ordering::SeqCst);
         self.give(Box::new(move || {
-            work();
+            let _ = catch_unwind(AssertUnwindSafe(work));
             late.fetch_sub(1, Ordering::SeqCst);
         }));
     }
 
-    /// The same, but it is waited for while the folder answers.
+    /// The same, but it is waited for while the folder answers. It counts as something that hangs
+    /// only when it takes too long: the window may ask for this folder at the same time.
     pub(crate) fn last(
         &self,
         limit: Duration,
@@ -152,17 +223,23 @@ impl Helper {
         work: impl FnOnce() + Send + 'static,
     ) {
         let hangs = self.stuck();
+        let state = Arc::new(AtomicU8::new(ASKED));
         let (done, over) = mpsc::channel();
-        let late = self.late.clone();
-        late.fetch_add(1, Ordering::SeqCst);
+        let (seen, late) = (state.clone(), self.late.clone());
         self.give(Box::new(move || {
-            work();
-            // Before the word that it is done: the one who waits may ask for more at once.
-            late.fetch_sub(1, Ordering::SeqCst);
+            let _ = catch_unwind(AssertUnwindSafe(work));
+            if seen.swap(DONE, Ordering::SeqCst) == GIVEN_UP {
+                late.fetch_sub(1, Ordering::SeqCst);
+            }
             let _ = done.send(());
         }));
-        if !hangs {
-            in_time(&over, limit, stopped);
+        if !hangs && in_time(&over, limit, stopped).is_some() {
+            return;
+        }
+        // Counted first, as in `ask`.
+        self.late.fetch_add(1, Ordering::SeqCst);
+        if state.swap(GIVEN_UP, Ordering::SeqCst) == DONE {
+            self.late.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -174,10 +251,24 @@ fn in_time<T>(
     limit: Duration,
     stopped: &dyn Fn() -> bool,
 ) -> Option<T> {
+    in_time_active(answers, limit, stopped, &|| None)
+}
+
+fn in_time_active<T>(
+    answers: &mpsc::Receiver<T>,
+    limit: Duration,
+    stopped: &dyn Fn() -> bool,
+    active: &dyn Fn() -> Option<Instant>,
+) -> Option<T> {
     let mut until = Instant::now() + limit;
     let mut heard = stopped();
+    let mut stop_by: Option<Instant> = None;
     loop {
-        let left = until.saturating_duration_since(Instant::now());
+        if let Some(at) = active() {
+            until = until.max(at + limit);
+        }
+        let deadline = stop_by.map_or(until, |by| until.min(by));
+        let left = deadline.saturating_duration_since(Instant::now());
         match answers.recv_timeout(left.min(TICK)) {
             Ok(found) => return Some(found),
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
@@ -186,14 +277,14 @@ fn in_time<T>(
         }
         if !heard && stopped() {
             heard = true;
-            until = until.min(Instant::now() + AFTER_STOP);
+            stop_by = Some(Instant::now() + AFTER_STOP);
         }
     }
 }
 
-/// What `look` finds in this folder, or None when the folder does not answer within
-/// [`ANSWERS_WITHIN`], or soon after `stopped` says so. For a window that must not hang with a
-/// network folder. At most one look hangs in a folder, also beside an export into it.
+/// What `look` finds in this folder, or None when the folder does not answer within 20 seconds, or
+/// soon after `stopped` says so. For a window that must not hang with a network folder. At most one
+/// look hangs in a folder, also beside an export into it.
 pub fn look_into<T: Send + 'static>(
     folder: &Path,
     stopped: &dyn Fn() -> bool,
@@ -207,6 +298,27 @@ pub fn look_into<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_look_that_hears_from_the_disk_may_take_longer_than_one_limit() {
+        let helper = Helper::new();
+        let limit = Duration::from_millis(400);
+        let began = Instant::now();
+        let found = helper.ask_heard(limit, &|| false, || {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(50));
+                heard();
+            }
+            7
+        });
+        assert_eq!(found, Some(7));
+        assert!(began.elapsed() > limit * 2);
+        // The next look has to be heard from itself.
+        let (release, held) = mpsc::channel::<()>();
+        let silent = helper.ask_heard(limit, &|| false, move || held.recv().is_ok());
+        assert_eq!(silent, None);
+        drop(release);
+    }
     use std::sync::atomic::AtomicBool;
 
     const SHORT: Duration = Duration::from_millis(50);
@@ -309,6 +421,60 @@ mod tests {
             theirs.fetch_add(1, Ordering::SeqCst);
         });
         assert_eq!(done.load(Ordering::SeqCst), 3);
+        assert!(!helper.stuck());
+    }
+
+    #[test]
+    fn the_last_work_of_an_export_does_not_make_a_good_folder_look_silent() {
+        let helper = Helper::new();
+        let (go, hold) = mpsc::channel::<()>();
+        let (begun, begins) = mpsc::channel();
+        std::thread::scope(|threads| {
+            let last = threads.spawn(|| {
+                helper.last(LONG, &never, move || {
+                    let _ = begun.send(());
+                    let _ = hold.recv();
+                });
+            });
+            begins.recv().unwrap();
+            // The window asks in this moment, and is not told that the folder is away.
+            assert!(!helper.stuck());
+            drop(go);
+            assert_eq!(helper.ask(LONG, &never, || 4), Some(4));
+            last.join().unwrap();
+        });
+        assert!(!helper.stuck());
+    }
+
+    #[test]
+    fn last_work_that_takes_too_long_counts_until_it_is_done() {
+        let helper = Helper::new();
+        let (go, hold) = mpsc::channel::<()>();
+        helper.last(SHORT, &never, move || {
+            let _ = hold.recv();
+        });
+        assert!(helper.stuck());
+        assert_eq!(helper.ask(LONG, &never, || 5), None);
+        drop(go);
+        wait_for(|| !helper.stuck());
+        assert_eq!(helper.ask(LONG, &never, || 5), Some(5));
+    }
+
+    #[test]
+    fn a_look_that_breaks_off_does_not_make_the_folder_silent_for_good() {
+        fn breaks() -> usize {
+            // Without the usual lines about it in the output of the tests.
+            std::panic::resume_unwind(Box::new(()))
+        }
+        let helper = Helper::new();
+        assert_eq!(helper.ask(LONG, &never, breaks), None);
+        helper.last(LONG, &never, || {
+            breaks();
+        });
+        helper.later(|| {
+            breaks();
+        });
+        assert_eq!(helper.ask_again(LONG, &never, || 6), Some(6));
         assert!(!helper.stuck());
     }
 
