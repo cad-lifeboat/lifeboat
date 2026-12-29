@@ -1773,6 +1773,7 @@ fn export_source(
                         });
                     }
                     let mut looked_at = HashSet::new();
+                    let mut uploads = HashSet::new();
                     let mut take_out = HashSet::new();
                     let mut wrong = Vec::new();
                     for (checking, saved) in batch.into_iter().enumerate() {
@@ -1809,7 +1810,14 @@ fn export_source(
                         if tab.not_right > 0 && !disk::watched() && !opts.out_dir.is_dir() {
                             return Err(disk::UNAVAILABLE.into());
                         }
-                        if first_look {
+                        // One uploaded file can stand for several revisions of its document. It
+                        // counts once, but each tab that needs it is saved again without it.
+                        let new_uploads = tab
+                            .uploaded
+                            .iter()
+                            .filter(|path| uploads.insert((*path).clone()))
+                            .count();
+                        if first_look && (tab.uploaded.is_empty() || new_uploads > 0) {
                             summary.checked += tab.files;
                             summary.not_right += tab.not_right;
                         }
@@ -2034,13 +2042,16 @@ fn export_source(
                     queue.push_front(Item { document, tab });
                     continue;
                 }
-                if unchanged::carry_tab(&mut state, &link, &mid, workspace, &tab) {
-                    resume::store(opts.state_file.as_deref(), &state)?;
-                }
                 page.borrow_mut().trying(&link, eid, &mid);
+                // Together, so that a disk that goes away in this moment hides no unchanged file.
+                let mut carried = false;
                 let saved_before = f.with_disk(|| {
+                    carried |= unchanged::carry_tab(&mut state, &link, &mid, workspace, &tab);
                     resume::saved_host(&state, &link.host, &link.document_id, eid, &mid)
                 })?;
+                if carried {
+                    resume::store(opts.state_file.as_deref(), &state)?;
+                }
                 // A history that ends at the end mark is completed where it is, in the round of the
                 // histories.
                 let mut short = if saved_before && tab["elementType"] == "PARTSTUDIO" {
