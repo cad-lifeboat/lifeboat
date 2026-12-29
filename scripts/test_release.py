@@ -224,6 +224,10 @@ class ReleaseTests(unittest.TestCase):
                 notes.write_text(text)
                 with self.assertRaisesRegex(ValueError, error):
                     check(self.root, 'v1.2.3')
+        # Without a tag, as on a pull request.
+        notes.write_text('x' * 201 + '\n' + valid)
+        with self.assertRaisesRegex(ValueError, '200 characters'):
+            check(self.root)
 
     def test_five_dotted_installers_and_sha256sums(self):
         source = self.installers()
