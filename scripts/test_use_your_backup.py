@@ -43,7 +43,7 @@ class UseYourBackup(unittest.TestCase):
 
     def test_buttons_and_choices_are_in_the_window(self):
         window = read('ui/index.html')
-        for words in ('Check a saved backup', 'Choose a folder…', 'Save into', 'All documents I own',
+        for words in ('Check a saved backup', 'Choose the backup to check…', 'Save into', 'All documents I own',
                       'Every configuration', 'Named versions', 'Keep this backup up to date'):
             with self.subTest(words=words):
                 self.assertIn('**' + words + '**', self.guide)

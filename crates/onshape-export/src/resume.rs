@@ -14,6 +14,10 @@ pub(crate) struct Record {
     /// The id of the workspace the file is named after, when that is not the default one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
+    /// Steps before the end mark and steps in all, when the mark was before the last step: the
+    /// STEP file holds the design only up to there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_mark: Option<[usize; 2]>,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -686,6 +690,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
             .and_then(|_| m["document"]["wvid"].as_str())
             .map(str::to_owned);
         let host = m["document"]["host"].as_str().unwrap_or("cad.onshape.com");
+        let end_mark = end_mark_in(&m);
         if !saved_host(state, host, document, element, mid) {
             state.push(HostedRecord {
                 host: host.into(),
@@ -697,10 +702,29 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
                     step_path: None,
                     uploaded: false,
                     workspace,
+                    end_mark,
                 },
             });
         }
     }
+}
+
+/// Where the end mark stood when this manifest was written, if it stood before the end.
+fn end_mark_in(manifest: &Value) -> Option<[usize; 2]> {
+    let mark = &manifest["elements"][0]["end_mark"];
+    let part = |name: &str| usize::try_from(mark[name].as_u64()?).ok();
+    part("after_step")
+        .zip(part("steps"))
+        .map(<[usize; 2]>::from)
+}
+
+/// The same for a saved file. Only a history says it.
+pub(crate) fn end_mark_of(path: &Path) -> Option<[usize; 2]> {
+    if path.extension().and_then(|s| s.to_str()) != Some("onshape-bundle") {
+        return None;
+    }
+    let manifest = bundle::read_member(path, "manifest.json").ok()??;
+    end_mark_in(&serde_json::from_slice(&manifest).ok()?)
 }
 
 #[cfg(test)]
@@ -728,6 +752,7 @@ mod unit_tests {
                 step_path: None,
                 uploaded: false,
                 workspace: None,
+                end_mark: None,
             },
         }
     }
@@ -1201,6 +1226,7 @@ mod rename_tests {
                 step_path: None,
                 uploaded: false,
                 workspace: None,
+                end_mark: None,
             },
         });
         store(Some(&progress), &state).unwrap();
@@ -1272,6 +1298,7 @@ mod rename_tests {
                     step_path: Some(old_step.clone()),
                     uploaded: false,
                     workspace: None,
+                    end_mark: None,
                 },
             });
             store(Some(&progress), &state).unwrap();

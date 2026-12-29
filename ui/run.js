@@ -12,23 +12,19 @@ const RUN_STEPS = [
 
 function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
-// A range from the run's own speed. Never a number before there is enough to go on.
-function timeLeft(view) {
-  if (view.eta) return range(view.eta) + (view.eta.rough ? ' for everything; more exact after the next break' : view.eta.mostly_waiting ? ', most of it waiting for Onshape' : '');
-  if (view.eta_after_break || view.shapes) return 'I’ll know after Onshape’s first break.';
-  return 'I’ll know after the first ' + (view.eta_after || 25) + ' documents.';
-}
-
-// The same in two short rows: [the time, what to know about it].
+// The time left in two short rows that read as one sentence, in the same place before and after there is a number.
+// It comes from the run's own speed. Never a number before there is enough to go on.
 function timeRows(view) {
-  if (!view.eta) return ['I’ll know after', view.eta_after_break || view.shapes ? 'Onshape’s first break' : 'the first ' + (view.eta_after || 25) + ' documents'];
-  return [range(view.eta), view.eta.rough ? 'a rough guess for now' : view.eta.mostly_waiting ? 'most of it waiting for Onshape' : ''];
+  if (!view.eta) return ['Time left: shown after', view.eta_after_break || view.shapes ? 'Onshape’s first break' : 'the first ' + (view.eta_after || 25) + ' documents'];
+  return [leftWords(view.eta), view.eta.rough ? 'This is a rough guess for now' : view.eta.mostly_waiting ? 'Most of it is waiting for Onshape' : ''];
 }
 
 function shapeRows(shapes, total) {
-  if (!shapes.done) return shapes.eta ? [range(shapes.eta), ''] : ['I’ll know after', 'the first 10 shapes'];
-  return shapes.saved === total ? ['This round is done', ''] : ['The rest is tried again', 'with the history'];
+  if (!shapes.done) return shapes.eta ? [leftWords(shapes.eta), ''] : ['Time left: shown after', 'the first 10 shapes'];
+  return shapes.saved === total ? ['All shapes are saved', ''] : ['Missing shapes are tried', 'again with the history'];
 }
+
+function leftWords(eta) { return 'Time left: a' + range(eta).slice(1); }
 
 function range(eta) {
   // One unit for both ends, chosen by the longer one.
@@ -85,7 +81,7 @@ function dayWords(view, now = Date.now()) {
   }
   const known = limits.filter(l => l.per_day && !(l.kind === 'assembly' && limits.some(s => s.kind === 'step' && s.per_day))).map(l => 'about ' + l.per_day + ' ' + limitName(l.kind));
   const allows = known.length ? ' Onshape allows ' + known.join(' and ') + ' a day, and CAD Lifeboat stops at nine tenths of that.' : '';
-  return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is here around ' : ' Everything should be here around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
+  return allows + (ends ? (view.eta.rough ? ' As a rough guess, everything is saved around ' : ' Everything should be saved around ') + ends.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '.' : '');
 }
 
 // In an export of days: first when every document has something, then when everything is there.
@@ -97,7 +93,7 @@ function planDates(view, now = Date.now()) {
   const today = whenOver(view, each, now).toDateString() === new Date(now).toDateString();
   const first = each.high_hours > 24 ? 'around ' + day(each) : today ? 'by the end of today' : 'by ' + day(each);
   const text = each.rough || eta?.rough ? 'As a rough guess: ' + first : first[0].toUpperCase() + first.slice(1);
-  return text + ', every document has at least one shape and one history.' + (eta ? ' Everything is here around ' + day(eta) + '.' : '');
+  return text + ', every document has at least one shape and one history.' + (eta ? ' Everything is saved around ' + day(eta) + '.' : '');
 }
 
 // Which limit a wait is for, and only what was measured about it.
@@ -165,16 +161,20 @@ function runWords(view) {
   // After the first round, a wait costs no shape any more.
   const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
   const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '');
+  const saved = onshapeSummary ? onshapeSummary.saved + onshapeSummary.skipped : 0;
+  // Tabs of a kind that cannot be saved count too: the text after this names them.
+  const others = onshapeSummary?.notSavedTabs || 0;
+  const tabs = saved ? ' In it: ' + (others ? saved + ' of ' : '') + plural(saved + others, 'tab') + '.' : '';
   switch (view.state) {
     case 'sign_in':
-      if (view.step === 'sign_in') return ['Please sign in to Onshape', 'Sign in to Onshape in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
+      if (view.step === 'sign_in' && !['not_taken', 'elsewhere'].includes(view.sign_in_note)) return ['Please sign in to Onshape', !$('o-sign-in').checked ? 'Sign in in the browser window that CAD Lifeboat opened. The export goes on by itself when you have.' : 'Sign in once in the browser window that CAD Lifeboat opened. When it asks to save the password, choose Save. CAD Lifeboat can then sign in again by itself when Onshape signs you out, so a long export doesn’t stop. The password stays in that browser, and CAD Lifeboat never reads it.'];
       if (view.other_account) return ['Another account is signed in', 'This export began with another Onshape account. Sign out in the browser window that CAD Lifeboat opened, and sign in with the one you used at the start. The export then goes on by itself. Everything saved so far stays.'];
-      return ['Sign in to Onshape again', 'The export waits here and loses nothing. Onshape has ended your sign-in, as it does about once a day. Everything saved so far stays. Sign in again in the browser window that CAD Lifeboat opened. The export then goes on by itself.'];
+      return ['Sign in to Onshape again', 'The export waits here and loses nothing. ' + (SIGN_IN_NOTES[view.sign_in_note] || 'Onshape has ended your sign-in, as it does about once a day. Sign in again in the browser window that CAD Lifeboat opened.') + ' Everything saved so far stays. The export then goes on by itself.'];
     case 'paused':
       return ['Paused', 'Nothing new starts until you choose Resume. Everything saved so far stays. After a long pause, Onshape may ask you to sign in again.'];
     case 'waiting':
       if (view.wait.kind === 'held') return [view.wait.reason || 'Paused by another program on this computer', 'Nothing is wrong: everything saved so far stays. The export goes on by itself after this pause.'];
-      if (view.wait.kind === 'disk_gone') return ['Connect your backup disk again to go on', 'CAD Lifeboat cannot find the folder it saves into, or the folder does not answer. Everything saved so far stays on that disk. Connect the disk or the network folder again. The export then goes on by itself.'];
+      if (view.wait.kind === 'disk_gone') return ['The backup folder cannot be reached', 'CAD Lifeboat saves into ' + (view.folder ? '“' + folderName(view.folder) + '”' : 'a folder') + '. It is not there now, or it does not answer. Everything saved so far stays in it. If it is on another disk or a network, connect that again. If it was moved, move it back. The export then goes on by itself.'];
       if (view.wait.kind === 'disk_full') return ['Free some space to go on', 'The disk with your backup is full. Everything saved so far stays. Delete or move files you do not need, so that at least 512 MB are free, or more for very large files. The export then goes on by itself.'];
       if (view.wait.kind === 'disk_unwritable') return ['Your backup folder takes no files', 'The folder is there, but nothing can be saved into it. Everything saved so far stays. Check that the disk is not locked, and that you may save files there. The export then goes on by itself.'];
       if (view.wait.kind === 'network') return ['Waiting for the internet', 'Onshape cannot be reached right now. CAD Lifeboat keeps trying and goes on by itself.'];
@@ -187,13 +187,17 @@ function runWords(view) {
       if (view.failed) return [view.saved + view.skipped + ' of ' + plural(total, 'document') + ' saved', plural(view.failed, 'document') + ' could not be saved completely. The reasons are in the list below; “Try again” tries only those.' + leftOut];
       if (view.message) return ['Not everything was saved', view.message];
       if (!total) return ['Nothing to save', onshapeListed ? listedText(onshapeListed) : 'No documents were found.'];
-      return ['All ' + plural(total, 'document') + ' saved', 'You can open the folder now.' + leftOut];
+      if (view.documents?.some(d => d.end_mark)) {
+        const partly = view.documents.filter(d => d.end_mark).length;
+        return ['Saved, but ' + plural(partly, 'document') + ' only in part', 'The end mark in Onshape stands before the last step there. The list below names each one and says what to do.' + tabs + leftOut];
+      }
+      return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
-      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.'];
+      if (view.step === 'sign_in') return ['Opening Onshape', 'CAD Lifeboat opens its own browser window. The first time, you sign in to Onshape there.' + ($('o-sign-in').checked ? ' When the browser asks to save the password, choose Save.' : '')];
       if (view.step === 'check') return ['Checking the saved files', 'CAD Lifeboat looks at every file it saved, on your computer only. A missing or damaged file is saved once more.'];
       if (view.step === 'count') return ['Finding your documents', 'CAD Lifeboat reads the list of your documents, to know how much there is to save.'];
       if (view.shapes) {
-        const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape may ask you to sign in again about once a day.';
+        const slow = 'Onshape allows only so many of them at a time, so a large account takes days. Onshape ends your sign-in about once a day.';
         if (view.shapes.done) return ['Saving the histories', (safe || ' Shapes that are missing are tried again now.').trim() + ' Now come the histories: ' + slow + dayWords(view) + ' CAD Lifeboat goes on by itself.'];
         const closed = closedNow(view);
         const used = 'Today’s STEP files are used up. The next ones come at about ' + waitUntil(closed.steps);
@@ -289,6 +293,12 @@ function rightNow(view, now, at) {
 }
 
 // What it does, in one of a few words that stay the same: "Opening", "Saving", "Checking", or "Waiting".
+// Why the export did not sign in again by itself.
+const SIGN_IN_NOTES = {
+  not_saved: 'The browser has no saved password for Onshape yet. Sign in in the browser window that CAD Lifeboat opened, and choose Save when it asks. The next time works by itself.',
+  not_taken: 'Onshape did not take the saved password, or asks for something more, so CAD Lifeboat won’t try it again. Sign in in the browser window that CAD Lifeboat opened.',
+  elsewhere: 'Your account signs in through a page other than Onshape’s own, so CAD Lifeboat leaves it to you. Sign in in the browser window that CAD Lifeboat opened.',
+};
 const STEP_WORDS = { sign_in: 'Checking', connect: 'Checking', list: 'Opening', document: 'Opening', tabs: 'Opening', make_step: 'Waiting', make_assembly: 'Waiting', make_drawing: 'Waiting' };
 const WAITS_FOR = { onshape: 'Onshape', refused: 'Onshape', network: 'The internet', list: 'Your list of documents', held: 'Another program', disk_gone: 'Your backup disk', disk_full: 'Free space on the disk', disk_unwritable: 'Your backup folder' };
 
@@ -456,7 +466,7 @@ function foundWords(view) {
 }
 
 const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'file' };
-const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'] };
+const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'], partly: ['◐', 'partly saved'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
 function updateRows(list, rows, items, build) {
@@ -533,7 +543,7 @@ function renderList(view) {
   setText('r-show-failed', 'Not complete: ' + failed);
   $('r-show-all').setAttribute('aria-pressed', String(!only));
   $('r-show-failed').setAttribute('aria-pressed', String(!!only));
-  updateRows($('r-list'), listRows, documents.map(d => d.state === 'failed' && !d.reason ? { ...d, reason: 'The reason is not known.' } : d.state === 'now' && word ? { ...d, word } : d), (d, state) => runNode('span', 'when', d.word || state));
+  updateRows($('r-list'), listRows, documents.map(d => d.end_mark && (d.state === 'saved' || d.state === 'skipped') ? { ...d, state: 'partly', reason: d.end_mark } : d.state === 'failed' && !d.reason ? { ...d, reason: 'The reason is not known.' } : d.state === 'now' && word ? { ...d, word } : d), (d, state) => runNode('span', 'when', d.word || state));
   for (const r of listRows) {
     const hide = !!only && r.state !== 'failed';
     if (r.row.hidden !== hide) r.row.hidden = hide;
@@ -573,7 +583,7 @@ function renderRun(view) {
   const ended = finished || view.state === 'stopped';
   const signIn = view.state === 'sign_in';
   const failed = (view.documents || []).some(d => d.state === 'failed') || view.failed > 0;
-  $('r-now').className = 'r-now is-' + view.state + (finished && (view.failed || view.message) ? ' some-failed' : '');
+  $('r-now').className = 'r-now is-' + view.state + (finished && (view.failed || view.message || view.documents?.some(d => d.end_mark)) ? ' some-failed' : '');
   setText('r-headline', headline);
   setText('r-why', why);
   $('r-why').title = why;
@@ -623,15 +633,18 @@ function renderRun(view) {
     setProgress($('r-all'), shapes.saved, total, 'Shapes ' + percent(shapes.saved));
     setProgress($('r-all-history'), saved, total, 'Histories ' + percent(saved));
   } else if (total) setProgress($('r-all'), saved, total, percent(saved) + ' saved');
-  const count = n => n + ' of ' + total + ' saved';
-  setText('r-saved', count(saved));
-  setText('r-saved-name', shapes ? 'History' : 'Complete');
+  // One document can take days, so its tabs are counted.
+  const oneOf = total === 1 && at.n && view.part?.total ? 'Tab ' + view.part.n + ' of ' + view.part.total : '';
+  // Only the round at work is at that tab.
+  const count = (n, atWork) => atWork && oneOf && !n ? oneOf : n + ' of ' + plural(total, 'document');
+  setText('r-saved', count(saved, !shapes || shapes.done));
+  setText('r-saved-name', shapes ? 'History' : oneOf && !saved ? 'Working on' : 'Complete');
   setText('r-failed', String(view.failed));
   $('r-failed-row').className = view.failed ? 'bad' : '';
   $('r-shapes-row').hidden = !shapes;
   $('r-history-time').hidden = $('r-history-note').hidden = !shapes || view.step === 'check';
   if (shapes) {
-    setText('r-shapes', count(shapes.saved));
+    setText('r-shapes', count(shapes.saved, !shapes.done));
     setTime('r-shapes-time', 'r-shapes-note', shapeRows(shapes, total));
     setTime('r-history-time', 'r-history-note', timeRows(view));
   }
@@ -670,12 +683,12 @@ function renderRun(view) {
   $('r-plan-dates').hidden = !dates;
 
   renderList(view);
-  setText('r-folder', view.folder || '');
+  setText('r-folder', plainFolder(view.folder || ''));
   $('r-folder-row').hidden = !ended;
   $('r-foot').hidden = ended;
   // Nobody should leave while the export needs them.
   $('r-leave').hidden = signIn;
-  setText('r-leave-line', diskWait(view) ? 'It goes on by itself when the disk is ready.' : view.state === 'paused' ? 'You can lock the screen or leave. It stays paused.' : 'You can lock the screen or leave. It goes on by itself.');
+  setText('r-leave-line', diskWait(view) ? 'The export goes on by itself when the disk is ready.' : view.state === 'paused' ? 'You can lock the screen or leave. The export stays paused.' : 'You can lock the screen or leave. The export goes on by itself.');
 }
 
 // The window's own export. The last snapshot, whether the person paused, and what the end was.
@@ -779,7 +792,7 @@ $('r-pause').addEventListener('click', async () => {
   } catch (e) {
     setPaused(!paused);
     showRun();
-    $('r-pause-hint').textContent = 'That did not work. ' + (e?.message || String(e));
+    $('r-pause-hint').textContent = (paused ? 'Pausing' : 'Resuming') + ' did not work. ' + (e?.message || String(e));
   }
 });
 // A folder that stops answering in the middle of a file can hold up Stop. Closing the app always works.
@@ -799,7 +812,7 @@ $('r-stop').addEventListener('click', async () => {
   try { await stopOnshape(); } catch (e) {
     clearTimeout(stopSlow);
     $('r-stop').disabled = false;
-    $('r-stop-hint').textContent = 'That did not work. ' + (e?.message || String(e));
+    $('r-stop-hint').textContent = 'Stopping did not work. ' + (e?.message || String(e));
   }
 });
 $('r-open').addEventListener('click', () => invoke('open_folder', { path: runFolder || $('o-folder').value }));
@@ -808,7 +821,7 @@ $('r-overview').addEventListener('click', async () => {
   hint.hidden = true;
   try { await invoke('open_overview', { path: overviewFolder }); } catch (e) {
     hint.hidden = false;
-    hint.textContent = 'That did not work. ' + (e?.message || String(e));
+    hint.textContent = 'The overview did not open. ' + (e?.message || String(e));
   }
 });
 $('r-browser').addEventListener('click', async () => {
@@ -852,10 +865,11 @@ async function resumeUnfinished(tries = 60, generation = resumeGeneration) {
   showBasics(request);
   updateScope();
   $('o-folder').value = request.outputDir;
+  updateFolderText();
   if (tries === 60) show('onshape');
   showFolders();
   // No folder, or an empty one where the disk belongs: nothing may be saved into it.
-  if (away) message($('o-message'), 'Connect your backup disk again. What your unfinished export saved is not in its folder now. The export goes on by itself when the disk is back.', true);
+  if (away) message($('o-message'), 'What your unfinished export saved is not in its folder now. If the folder is on another disk or a network, connect that again. The export goes on by itself when the folder is back.', true);
   else await startOnshape(request, false, true);
   if (paused && onshapeRunning) {
     setPaused(true);

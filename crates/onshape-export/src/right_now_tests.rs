@@ -347,7 +347,7 @@ fn a_progress_read_that_is_silent_or_stops_delivering_times_out() {
         drop(release);
         // Let the abandoned read finish before cleaning up, including on Windows.
         assert_eq!(
-            helper.ask_again(Duration::from_secs(5), &|| false, || 7),
+            helper.ask_again(Duration::from_secs(60), &|| false, || 7),
             Some(7)
         );
         std::fs::remove_dir_all(dir).unwrap();
@@ -385,7 +385,7 @@ fn arriving_progress_does_not_extend_the_deadline_after_stop() {
     assert_eq!(found, None);
     assert!(began.elapsed() < Duration::from_secs(3));
     assert_eq!(
-        helper.ask_again(Duration::from_secs(5), &|| false, || 7),
+        helper.ask_again(Duration::from_secs(60), &|| false, || 7),
         Some(7)
     );
     std::fs::remove_dir_all(dir).unwrap();

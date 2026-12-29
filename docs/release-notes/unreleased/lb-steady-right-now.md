@@ -1,1 +1,0 @@
-- Onshape export: the page of a running export stands still. "Right now" has the same rows in the same places all the time, one line each. It changes at most once a second and leaves out steps that are over sooner. "What happened" has one line for each entry, and "Onshape’s limits" keeps its size. Long names are cut in the middle; point at one to read all of it.

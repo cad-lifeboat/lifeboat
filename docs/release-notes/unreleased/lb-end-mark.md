@@ -1,1 +1,0 @@
-- **The finished bodies are saved wherever the end mark is**: In an Onshape design whose end mark was left before the last step, the last body snapshot in the history file showed the design only up to that mark. It now shows the finished design.

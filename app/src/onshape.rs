@@ -10,7 +10,7 @@ use lifeboat_core::schedule::Outcome;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -256,6 +256,7 @@ impl Exporter for Library {
         options.browser_cleanup = Some(self.browser.clone());
         // Closed only by the person, or when the app quits: closing it can end the sign-in.
         options.keep_browser_open = true;
+        options.saved_sign_in = signs_in_by_itself(&self.profile_dir);
         options.pause = Some(self.pause.clone());
         // Only the window's own export: a job has its own requester.
         if self.pace.is_some() {
@@ -393,8 +394,8 @@ impl Exporter for Library {
 fn disk_message(kind: &str) -> Option<(&'static str, &'static str)> {
     match kind {
         "disk_gone" => Some((
-            "Connect your backup disk again",
-            "CAD Lifeboat cannot find the backup folder, or the folder does not answer. The export waits, and goes on by itself when the disk is back.",
+            "The backup folder cannot be reached",
+            "The folder CAD Lifeboat saves into is not there now, or it does not answer. The export waits, and goes on by itself when the folder is back.",
         )),
         "disk_full" => Some((
             "Your backup disk is full",
@@ -589,7 +590,10 @@ impl History {
         self.sequence += 1;
         event.sequence = self.sequence;
         let kind = event.event["type"].as_str().unwrap_or("").to_owned();
-        if matches!(kind.as_str(), "saved" | "no_step" | "failed_item") {
+        if matches!(
+            kind.as_str(),
+            "saved" | "no_step" | "end_mark" | "failed_item"
+        ) {
             self.saved.push(event.clone());
         } else {
             self.latest.insert(kind.clone(), event.clone());
@@ -692,7 +696,9 @@ pub async fn onshape_folders(output_dir: String) -> bool {
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces,
 /// skip_documents (the ids of documents left unchecked), newest_first, company_documents, and
-/// address count only with it.
+/// address count only with it. create_folder: the window's own suggested folder is still in the
+/// form, so it is made if nobody made it yet. whole_documents: a link to a tab stands for its
+/// document. A resumed export and a backup never send these two.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub async fn onshape_start(
@@ -715,10 +721,14 @@ pub async fn onshape_start(
     company_documents: Option<bool>,
     address: Option<String>,
     versions: Option<String>,
+    create_folder: Option<bool>,
+    whole_documents: Option<bool>,
 ) -> Result<(), String> {
     let all_documents = all_documents.unwrap_or(false);
     let documents = if all_documents {
         Vec::new()
+    } else if whole_documents.unwrap_or(false) {
+        onshape_export::whole_documents(&clean_links(&links)?)
     } else {
         clean_links(&links)?
     };
@@ -758,7 +768,23 @@ pub async fn onshape_start(
         address,
         versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
+    if create_folder.unwrap_or(false) {
+        let folder = request.output_dir.clone();
+        crate::in_folder(folder.clone(), move || make_suggested(&folder))
+            .await
+            .ok_or(crate::NO_ANSWER)??;
+    }
     start_aside(app, request, quiet.unwrap_or(false), false).await
+}
+
+/// The folder of the form, when it is the one the window suggests.
+fn make_suggested(folder: &std::path::Path) -> Result<(), String> {
+    make_suggested_in(&crate::home()?, folder)
+}
+
+fn make_suggested_in(home: &std::path::Path, folder: &std::path::Path) -> Result<(), String> {
+    let suggested = onshape_export::output_folder(&crate::suggested_folder(home, "Onshape"))?;
+    lifeboat_core::output::make_suggested(folder, &suggested)
 }
 
 /// [`start_export`] for the window, which stays usable while the folder is looked at.
@@ -1037,6 +1063,34 @@ fn sign_in_delete_error(in_use: bool) -> &'static str {
     } else {
         "CAD Lifeboat could not delete its browser profile. Close the browser window CAD Lifeboat opened, then try again."
     }
+}
+
+/// Beside the browser profile, not in it: "Forget my Onshape sign-in" keeps the choice.
+fn sign_in_by_hand(profile: &Path) -> PathBuf {
+    profile.with_file_name("onshape-sign-in-by-hand")
+}
+/// Whether an export, a list, or a backup may sign in again with the password that CAD Lifeboat's
+/// own browser has saved. On, unless the person turned it off.
+fn signs_in_by_itself(profile: &Path) -> bool {
+    !sign_in_by_hand(profile).exists()
+}
+/// The checkbox "Sign in again by itself": `on` changes it. The answer is how it stands. A running
+/// export goes on as it began.
+#[tauri::command]
+pub fn onshape_sign_in_again(app: AppHandle, on: Option<bool>) -> Result<bool, String> {
+    let profile = profile_dir(&app)?;
+    let note = sign_in_by_hand(&profile);
+    match on {
+        Some(false) => {
+            if let Some(dir) = note.parent() {
+                std::fs::create_dir_all(dir).map_err(crate::failed)?;
+            }
+            std::fs::write(&note, "").map_err(crate::failed)?;
+        }
+        Some(true) if note.exists() => std::fs::remove_file(&note).map_err(crate::failed)?,
+        _ => {}
+    }
+    Ok(signs_in_by_itself(&profile))
 }
 
 /// Delete Lifeboat's own browser profile: Onshape asks to sign in again next time.
@@ -1402,6 +1456,28 @@ mod tests {
         // The clock was set back: the running time still counts.
         assert!(due(&mut asked, at(7300, 0), REMIND));
         assert!(!due(&mut asked, at(7301, 1), REMIND));
+    }
+
+    #[test]
+    fn a_new_user_who_keeps_the_suggested_folder_can_export() {
+        // The window gets the folder as text and sends it back; so does this test.
+        let home = std::env::temp_dir().join(format!("lifeboat-new-user-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        let shown = crate::suggested_folder(&home, "Onshape")
+            .display()
+            .to_string();
+        let sent = onshape_export::output_folder(&PathBuf::from(shown)).unwrap();
+        assert!(sent.is_absolute() && !sent.exists());
+        make_suggested_in(&home, &sent).unwrap();
+        assert_eq!(lifeboat_core::require_output_folder(&sent), Ok(()));
+        std::fs::write(sent.join("design.step"), b"saved").unwrap();
+        // A folder the person chose, on a drive that is not connected now, is not made.
+        let chosen = home.join("drive").join("Designs");
+        make_suggested_in(&home, &chosen).unwrap();
+        assert!(!chosen.exists());
+        assert!(lifeboat_core::require_output_folder(&chosen).is_err());
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

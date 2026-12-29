@@ -16,7 +16,7 @@ const commandLabels = {
   has_overview: 'Looking for the overview', open_overview: 'Opening the overview',
   onshape_pace: 'Changing the export speed', onshape_unfinished: 'Looking for an unfinished export', onshape_forget_unfinished: 'Dismissing the unfinished export',
   onshape_pause: 'Pausing or resuming the export', onshape_show_browser: 'Showing the browser window',
-  onshape_forget_sign_in: 'Removing saved Onshape sign-in',
+  onshape_forget_sign_in: 'Removing saved Onshape sign-in', onshape_sign_in_again: 'Saving your choice',
   onshape_check_stop: 'Stopping the check',
   backup_on: 'Switching the backup on', backup_off: 'Switching the backup off', backup_now: 'Starting the backup',
 };
@@ -92,9 +92,18 @@ document.addEventListener('keydown', (e) => {
 
 $('go-fusion').addEventListener('click', () => show('fusion'));
 $('go-onshape').addEventListener('click', () => show('onshape'));
+for (const id of ['go-check', 'o-check']) $(id).addEventListener('click', () => show('check'));
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => show('home'));
 
-invoke('app_info').then((info) => { $('version').textContent = 'Version ' + info.version + '.'; });
+invoke('app_info').then((info) => { $('version').textContent = info.version; });
+for (const b of document.querySelectorAll('[data-link]')) b.addEventListener('click', () => invoke('open_link', { url: b.dataset.link }).catch(console.error));
+// Asked once per start, straight from tauri: a slow GitHub must not put a waiting line above the page.
+Promise.resolve(tauri.core.invoke('newer_version')).then((newer) => {
+  if (!newer?.version) return;
+  $('newer-text').textContent = `CAD Lifeboat ${newer.version} is out. Install it over this one: your settings and backups stay.`;
+  $('newer-open').addEventListener('click', () => invoke('open_link', { url: newer.page }).catch(console.error));
+  $('newer').hidden = false;
+}).catch(() => {});
 
 function setProgress(root, done, total, text) {
   const bar = root.querySelector('.bar');
@@ -445,7 +454,7 @@ $('f-copy-diagnostics').addEventListener('click', async () => {
 const fusionGuidance = {
   disk_full: ['The export stopped because the disk is full.', 'Free space on the output disk, then export again.'],
   failing: ['The export stopped after several designs failed in a row.', 'Check that Fusion is online and signed in, then export again.'],
-  output_missing: ['The output folder is no longer available.', 'Reconnect the output drive, then export again.'],
+  output_missing: ['The output folder is no longer there.', 'Choose another folder, or bring this one back (reconnect its drive if it has one), then export again.'],
   output_unwritable: ['Fusion cannot write to the output folder.', 'Choose a writable output folder, then export again.'],
   output_unusable: ['Fusion cannot create or use the output folder.', 'Choose another output folder, then export again.'],
   memory: ['The export stopped because Fusion is using too much memory.', 'Restart Fusion, then export again to carry on.'],
@@ -551,6 +560,19 @@ try { $('o-wait').checked = localStorage.getItem('onshape-wait') !== 'false'; } 
 $('o-wait').addEventListener('change', () => {
   try { localStorage.setItem('onshape-wait', String($('o-wait').checked)); } catch (_) {}
 });
+// Kept by the app and not by the page: a backup or an export that goes on by itself follows it too.
+$('o-sign-in').checked = true;
+invoke('onshape_sign_in_again', {}).then(on => { $('o-sign-in').checked = on !== false; updateOptions(); }).catch(() => {});
+$('o-sign-in').addEventListener('change', async () => {
+  const on = $('o-sign-in').checked;
+  try {
+    await invoke('onshape_sign_in_again', { on });
+  } catch (e) {
+    $('o-sign-in').checked = !on;
+    message($('o-message'), String(e), true);
+  }
+  updateOptions();
+});
 let paceNoticeShown = false;
 function paceNotice(text) {
   if (paceNoticeShown) return;
@@ -626,7 +648,7 @@ function checkedRequest(r) {
     ...extraFormats(r.drawingFormats),
     ...(r.configurations === true ? { configurations: true } : {}),
     ...extraShapes(r.shapeFormats),
-    ...(all ? { allDocuments: true } : {}),
+    ...(all ? { allDocuments: true } : r.wholeDocuments === true ? { wholeDocuments: true } : {}),
     ...(all && r.allWorkspaces === true ? { allWorkspaces: true } : {}),
     ...(all && Array.isArray(r.skipDocuments) && r.skipDocuments.length && r.skipDocuments.every(id => typeof id === 'string') ? { skipDocuments: [...r.skipDocuments] } : {}),
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
@@ -708,6 +730,7 @@ function renderUnfinished() {
   shownUnfinished = saved;
   $('unfinished').hidden = !saved;
   message($('unfinished-message'), '');
+  $('unfinished-choose').hidden = true;
   if (!saved) return;
   const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, address } = saved.request;
   const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
@@ -733,6 +756,13 @@ $('unfinished-resume').addEventListener('click', () => {
   const saved = unfinishedAsShown();
   if (saved) return startOnshape(saved.request, true);
 });
+// The folder was moved or renamed, or its drive has another name now.
+$('unfinished-choose').addEventListener('click', async () => {
+  const saved = unfinishedAsShown();
+  if (!saved) return;
+  const outputDir = await invoke('choose_folder', { start: null, title: 'Choose the folder this export goes on in' });
+  if (outputDir) return startOnshape({ ...saved.request, outputDir }, true);
+});
 $('unfinished-dismiss').addEventListener('click', async () => {
   if (!unfinishedAsShown()) return;
   // Also what would start it by itself at the next login.
@@ -756,9 +786,16 @@ $('o-versions').value = '';
 function updateScope() {
   $('o-company-field').hidden = !$('o-all').checked;
   $('o-links-field').hidden = $('o-all').checked;
+  showOneTab();
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
   refreshOptions();
+}
+// The address bar of Onshape always names the open tab, so such a link means the whole document
+// unless the person asks for that tab alone.
+$('o-one-tab').checked = false;
+function showOneTab() {
+  $('o-one-tab-field').hidden = $('o-all').checked || !/\/e\/[0-9a-f]/i.test($('o-links').value);
 }
 // options.js loads after this script.
 function refreshOptions() {
@@ -794,29 +831,65 @@ async function onshapeOpen() {
   $('o-start').disabled = !available || onshapeRunning;
   $('o-pick').disabled = !available || onshapeRunning;
   if (!$('o-folder').value) {
-    $('o-folder').value = await invoke('default_folder', { name: 'Onshape' });
+    suggestedFolder = await invoke('default_folder', { name: 'Onshape' });
+    if (!$('o-folder').value) $('o-folder').value = rememberedFolder() || suggestedFolder;
     updateFolderText();
   }
   await showFolders();
 }
 
-function updateFolderText() {
-  $('o-folder').title = $('o-folder').value;
-  $('o-folder-full').textContent = $('o-folder').value;
+// The folder this window suggested. The export makes it; any other folder must be there already.
+let suggestedFolder = null;
+
+// The folder chosen last, also after the app was closed. Version 0.2.0 kept only the folders it exported into.
+const FOLDER_KEY = 'onshape-folder';
+function rememberedFolder() {
+  let folder = '';
+  try { folder = localStorage.getItem(FOLDER_KEY) || ''; } catch (_) {}
+  return folder || storedRequests().pop()?.outputDir || '';
 }
 
-$('o-choose').addEventListener('click', async () => {
+// The folder's own name, or the whole path of a drive or a disk's top folder.
+const folderName = path => path.split(/[\\/]/).filter(Boolean).pop()?.replace(/^([a-z]:)$/i, '$1\\') || path;
+
+// Names the folder at "Save into" and beside Start, on the page of Onshape (o) or Fusion (f).
+function showFolder(page) {
+  const path = $(page + '-folder').value;
+  $(page + '-folder-name').textContent = path ? folderName(path) : 'No folder chosen yet';
+  $(page + '-folder-full').textContent = path;
+  $(page + '-into').textContent = path ? 'Saves into ' + folderName(path) : '';
+  $(page + '-into').title = path;
+}
+const updateFolderText = () => showFolder('o');
+
+// Errors about the folder also stand at "Save into", beside the button that chooses another one.
+const aboutFolder = text => /choose another folder|the folder does not answer/i.test(text);
+function folderMessage(page, text) {
+  const shown = aboutFolder(text);
+  $(page + '-folder-message').textContent = shown ? text : '';
+  $(page + '-folder-message').hidden = !shown;
+  return shown;
+}
+
+async function chooseFolder() {
   const folder = await invoke('choose_folder', { start: $('o-folder').value });
-  if (folder) {
-    $('o-folder').value = folder;
-    updateFolderText();
-    foldersChosen = false;
-    await showFolders();
-  }
-});
+  if (!folder) return;
+  $('o-folder').value = folder;
+  try { localStorage.setItem(FOLDER_KEY, folder); } catch (_) {}
+  updateFolderText();
+  startMessage('');
+  foldersChosen = false;
+  await showFolders();
+}
+$('o-choose').addEventListener('click', chooseFolder);
+
+function startMessage(text) {
+  message($('o-message'), text, !!text);
+  return folderMessage('o', text);
+}
 
 // An error about the links goes away as soon as they are edited.
-$('o-links').addEventListener('input', () => { message($('o-message'), ''); refreshOptions(); });
+$('o-links').addEventListener('input', () => { message($('o-message'), ''); showOneTab(); refreshOptions(); });
 
 $('o-form').addEventListener('submit', (e) => {
   e.preventDefault();
@@ -827,7 +900,9 @@ $('o-form').addEventListener('submit', (e) => {
 function formRequest(all) {
   return {
     links: all ? [] : $('o-links').value.split(/\r?\n/),
+    ...(all || $('o-one-tab').checked ? {} : { wholeDocuments: true }),
     outputDir: $('o-folder').value,
+    ...(suggestedFolder && $('o-folder').value === suggestedFolder ? { createFolder: true } : {}),
     step: $('o-step').checked,
     drawings: $('o-drawings').checked,
     ...($('o-drawings').checked ? extraFormats($('o-drawing-formats').value) : {}),
@@ -862,10 +937,13 @@ async function startOnshape(request, fromLine = false, automatic = false) {
   if (!automatic) resumeGeneration++;
   const pending = { stopped: false, sent: false, accepted: false };
   pendingStart = pending;
-  lastRequest = request;
+  // Going on later needs the folder with what was saved in it, so it is not made again then.
+  // A link to one tab stands for its whole document then too.
+  const { createFolder, ...kept } = request;
+  lastRequest = kept;
   runFolder = request.outputDir;
   beginRun(null);
-  message($('o-message'), '');
+  startMessage('');
   try {
     await eventsReady;
     if (pending.stopped) {
@@ -884,12 +962,14 @@ async function startOnshape(request, fromLine = false, automatic = false) {
     showStart(true);
     renderUnfinished();
     if (fromLine && shownUnfinished) {
-      message($('unfinished-message'), e?.message || String(e), true);
+      const text = e?.message || String(e);
+      message($('unfinished-message'), text, true);
+      $('unfinished-choose').hidden = !aboutFolder(text);
       $('unfinished-resume').focus();
       return;
     }
-    message($('o-message'), e?.message || String(e), true);
-    if (!$('onshape').hidden) $(request.allDocuments ? 'o-all' : 'o-links').focus();
+    const folder = startMessage(e?.message || String(e));
+    if (!$('onshape').hidden) $(folder ? 'o-choose' : request.allDocuments ? 'o-all' : 'o-links').focus();
   } finally {
     if (pendingStart === pending) pendingStart = null;
   }
@@ -899,6 +979,18 @@ async function startOnshape(request, fromLine = false, automatic = false) {
 function clearFailedItems() {
   $('o-failed').hidden = true;
   $('o-failed-list').textContent = '';
+  $('o-marks').hidden = true;
+  $('o-marks-list').textContent = '';
+  marked = new Set();
+}
+// Designs whose end mark stands before the last step: Onshape's STEP file holds only the steps before it.
+let marked = new Set();
+function showEndMark(ev) {
+  const name = [ev.document, ev.tab].filter(Boolean).join(', ');
+  if (marked.has(ev.link || name)) return;
+  marked.add(ev.link || name);
+  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.', ev.link || name));
+  $('o-marks').hidden = false;
 }
 function showFailedItem(ev) {
   const name = [ev.document, ev.tab].filter(Boolean).join(', ');
@@ -1127,6 +1219,9 @@ function handleEvent(ev) {
       if (isBundle(name)) onshapeSaved += 1;
       break;
     }
+    case 'end_mark':
+      showEndMark(ev);
+      break;
     case 'no_step': {
       const li = resultRow(ev.part_studio + ': only sketches, so no STEP file');
       li.className = 'skip';
@@ -1141,7 +1236,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), notSavedTabs: Object.values(ev.not_saved || {}).reduce((sum, n) => sum + n, 0), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
       break;
     case 'overview':
       takeView(ev);

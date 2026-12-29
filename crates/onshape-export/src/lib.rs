@@ -43,6 +43,7 @@ mod named_versions;
 pub mod overview;
 mod parts;
 mod run_log;
+mod saved_sign_in;
 mod shape_formats;
 mod studios;
 mod summary_page;
@@ -68,7 +69,7 @@ pub use files::not_saved_text;
 pub use folders::{sorts_into_folders, Folders};
 pub use helper::look_into;
 use kinds::{Aside, Kind};
-pub use links::{parse_link, parse_pasted_links, valid_host, Link};
+pub use links::{parse_link, parse_pasted_links, valid_host, whole_documents, Link};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
@@ -167,6 +168,17 @@ pub enum Event {
     NoStep {
         part_studio: String,
     },
+    /// A Part Studio whose history has its end mark before the last step. Onshape's STEP file, and
+    /// so the saved one, holds only the steps before it.
+    EndMark {
+        document: String,
+        tab: String,
+        /// Steps before the end mark.
+        step: usize,
+        /// Steps in all.
+        steps: usize,
+        link: String,
+    },
     Error {
         plain: String,
     },
@@ -243,6 +255,9 @@ pub struct Options {
     /// Leave the browser open, with its sign-in, when the export ends for whatever reason.
     /// `browser_cleanup` closes it when the app quits.
     pub keep_browser_open: bool,
+    /// When Onshape asks to sign in, try once with the password that this browser has saved. It is
+    /// never read. Off here; the window has it on.
+    pub saved_sign_in: bool,
     /// While this is true, nothing is asked of Onshape. The browser stays as it is.
     pub pause: Option<Arc<AtomicBool>>,
     /// Another program on this computer holds the export with this file: see `docs/hold.md`.
@@ -306,6 +321,7 @@ impl Options {
             wait_for_allowance: false,
             headless: false,
             keep_browser_open: false,
+            saved_sign_in: false,
             pause: None,
             hold_file: None,
             window_geometry: None,
@@ -327,6 +343,11 @@ impl Options {
             named_versions: NamedVersions::None,
             browser_cleanup: None,
         }
+    }
+    /// Where a try to sign in is noted, when one is wanted.
+    fn tried_sign_in(&self) -> Option<saved_sign_in::Tried> {
+        self.saved_sign_in
+            .then(|| saved_sign_in::Tried::of(&self.profile_dir))
     }
 }
 #[derive(Default, Debug)]
@@ -711,6 +732,7 @@ fn export_source(
         wait_for_allowance: opts.wait_for_allowance,
         headless: opts.headless,
         keep_browser_open: opts.keep_browser_open,
+        saved_sign_in: opts.saved_sign_in,
         pause: opts.pause.clone(),
         hold_file: opts.hold_file.clone(),
         window_geometry: opts.window_geometry,
@@ -891,10 +913,11 @@ fn export_source(
     );
     f.wait_for_allowance = opts.wait_for_allowance;
     f.free_space = Some(free_space);
-    f.limits = limits::Limits::load(opts.state_file.as_deref());
+    f.limits = limits::Limits::load_shared(opts.state_file.as_deref(), &opts.profile_dir);
     f.break_length = Some(&break_length);
     f.live_interval = opts.live_interval.clone();
     f.watch_sign_in = opts.keep_browser_open && opts.wait_for_allowance;
+    f.saved_sign_in = opts.tried_sign_in();
     f.pause_request = opts.pause.clone();
     f.hold_file = opts.hold_file.clone();
     f.own_list = matches!(source, Source::Owned(_));
@@ -920,7 +943,7 @@ fn export_source(
         if f.disk_ready()? {
             about = document_info::Documents::new(opts);
             lists = parts::Lists::new(opts);
-            f.limits = limits::Limits::load(opts.state_file.as_deref());
+            f.limits = limits::Limits::load_shared(opts.state_file.as_deref(), &opts.profile_dir);
             *page.borrow_mut() = summary_page::Summaries::load(opts.state_file.as_deref());
         }
         (state, empties, shapes) = loop {
@@ -2294,7 +2317,12 @@ fn export_source(
                         counted = Some(Counted::Skipped);
                     }
                     refused_items.clear();
+                    let end_mark = state
+                        .saved_record_mut(&link.host, &link.document_id, eid, &mid)
+                        .and_then(|record| record.end_mark);
+                    // Said again by every export: what is saved is still not the whole part.
                     report.borrow_mut().item_done(Ok(false), clock.monotonic());
+                    tell_end_mark(events, &report, names, end_mark);
                 } else if empties.contains(&link.host, &link.document_id, eid, &mid) {
                     found.settle(&link, eid, &listed_mid, Some(&mid));
                     item_log(
@@ -2334,6 +2362,7 @@ fn export_source(
                     waited_for_limit |=
                         history && found.refused_step.remove(&shown_tab(&link, eid));
                     let mut holds_nothing = false;
+                    let mut end_mark = None;
                     let mut new_shape = false;
                     let result = loop {
                         let waits = f.waits;
@@ -2402,6 +2431,7 @@ fn export_source(
                                 shape.as_ref(),
                                 &old_bundles,
                                 &mut holds_nothing,
+                                &mut end_mark,
                             )
                             .map(Some)
                         };
@@ -2532,6 +2562,7 @@ fn export_source(
                                         uploaded,
                                         workspace: workspace
                                             .map(|_| link.workspace_or_version_id.clone()),
+                                        end_mark,
                                     },
                                 },
                                 file_size,
@@ -2591,6 +2622,7 @@ fn export_source(
                                 events(Event::Step { text: format!("{part_studio} has only sketches, so there is no STEP file for it.") });
                                 events(Event::NoStep { part_studio });
                             }
+                            tell_end_mark(events, &report, names, end_mark);
                         }
                         Err(e) => {
                             f.check()?;
@@ -3353,6 +3385,30 @@ fn name_failure(
         reason: reason.to_owned(),
         link: link.to_owned(),
     });
+}
+/// The words for a design that is saved only up to its end mark.
+pub fn end_mark_text(step: usize, steps: usize) -> String {
+    format!(
+        "Saved as far as step {step} of {steps}, because the end mark in Onshape stands there. \
+         Drag it to the end and export again for the whole part."
+    )
+}
+fn tell_end_mark(
+    events: &dyn Fn(Event),
+    report: &std::cell::RefCell<overview::Report>,
+    [document, tab, link]: [&str; 3],
+    end_mark: Option<[usize; 2]>,
+) {
+    if let Some([step, steps]) = end_mark {
+        report.borrow_mut().end_mark(tab, step, steps);
+        events(Event::EndMark {
+            document: document.to_owned(),
+            tab: tab.to_owned(),
+            step,
+            steps,
+            link: link.to_owned(),
+        });
+    }
 }
 fn item_log(
     log: &mut run_log::RunLog<'_>,

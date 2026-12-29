@@ -257,6 +257,7 @@ fn note(
         } => {
             let mut state = resume::load(Some(state_file))?;
             if !resume::saved_host(&state, &host, &document, &element, &microversion) {
+                let end_mark = resume::end_mark_of(&path);
                 state.push_written(
                     resume::HostedRecord {
                         host,
@@ -268,6 +269,7 @@ fn note(
                             step_path: None,
                             uploaded,
                             workspace,
+                            end_mark,
                         },
                     },
                     size,

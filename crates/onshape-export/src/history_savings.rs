@@ -117,6 +117,13 @@ pub(crate) fn rollback_bar(index: usize, features: usize) -> String {
     index.min(features).to_string()
 }
 
+/// Where the end mark stands: the steps before it, then all steps, when it is before the end:
+/// Onshape's STEP file then holds only the steps before it.
+pub(crate) fn end_mark(rollback: Option<u64>, features: usize) -> Option<[usize; 2]> {
+    let at = usize::try_from(rollback?).ok()?;
+    (at < features).then_some([at, features])
+}
+
 pub(crate) fn bodydetails_query(bar: &str) -> String {
     format!("rollbackBarIndex={bar}&includeGeometricData=true")
 }

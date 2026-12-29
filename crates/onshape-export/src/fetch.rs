@@ -1,4 +1,5 @@
 use super::*;
+use saved_sign_in::{SignInTry, Tried};
 #[derive(Debug)]
 pub struct Response {
     pub status: u16,
@@ -125,6 +126,15 @@ pub trait Transport {
     }
 
     fn set_cancel(&mut self, _cancel: Arc<AtomicBool>) {}
+    /// One try to sign in with what the browser has saved: see [`saved_sign_in`].
+    /// `press` is asked right before "Sign in" is pressed, and can say no.
+    fn sign_in_again(
+        &mut self,
+        _origin: &str,
+        _press: &mut dyn FnMut() -> bool,
+    ) -> Result<SignInTry, String> {
+        Ok(SignInTry::LeftAlone)
+    }
     /// Whether the browser window is still open. Must not send anything to Onshape.
     fn alive(&mut self) -> bool {
         true
@@ -223,6 +233,12 @@ pub struct Fetcher<'a> {
     /// Now and then during a long wait: look whether Onshape has ended the sign-in: the person
     /// then hears of it at once, not after the wait.
     pub(crate) watch_sign_in: bool,
+    /// Sign in again with what the browser has saved: where a try is noted. None: the person does.
+    pub(crate) saved_sign_in: Option<Tried>,
+    /// When this run tried last (monotonic).
+    tried_sign_in: Option<Duration>,
+    /// What the window is told while the sign-in is missing: `sign_in`, or why the try did not do.
+    sign_in_cause: &'static str,
     pub pause_request: Option<Arc<AtomicBool>>,
     pub(crate) hold_file: Option<std::path::PathBuf>,
     now: overview::Now,
@@ -315,6 +331,9 @@ impl<'a> Fetcher<'a> {
             interval,
             live_interval: None,
             watch_sign_in: false,
+            saved_sign_in: None,
+            tried_sign_in: None,
+            sign_in_cause: "sign_in",
             pause_request: None,
             hold_file: None,
             now: Default::default(),
@@ -797,8 +816,14 @@ impl<'a> Fetcher<'a> {
                 asked = self.clock.monotonic();
                 match sign_in(&self.ask_session_now()?) {
                     SignIn::Out if !signed_out => {
-                        self.announce_sign_in();
-                        signed_out = true;
+                        if self.sign_in_again()?
+                            && matches!(sign_in(&self.ask_session_now()?), SignIn::In(_))
+                        {
+                            self.signed_in_again();
+                        } else {
+                            self.announce_sign_in();
+                            signed_out = true;
+                        }
                     }
                     SignIn::In(id) if signed_out && !self.other_account(&id) => {
                         // The window notes the sign-in, and shows the hold again.
@@ -1119,10 +1144,58 @@ impl<'a> Fetcher<'a> {
     }
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
-        self.waiting("sign_in", None);
+        self.waiting(self.sign_in_cause, None);
+        let why = match self.sign_in_cause {
+            "sign_in_not_saved" => " The browser has no saved password for Onshape yet. Choose Save when it asks, then the next time works by itself.",
+            "sign_in_not_taken" => " The saved password did not get through, so it is not tried again.",
+            "sign_in_elsewhere" => " This account signs in on another page, so it cannot be done by itself.",
+            _ => "",
+        };
         (self.events)(Event::Step {
-            text: format!("Sign in to {} in the browser window.", self.host),
+            text: format!("Sign in to {} in the browser window.{why}", self.host),
         });
+    }
+    /// Onshape has ended the sign-in: one try with what the browser has saved, before the person is
+    /// asked. True: look again whether somebody is signed in. The browser is asked for nothing
+    /// twice: a password that Onshape refused stays noted until a sign-in works.
+    fn sign_in_again(&mut self) -> Result<bool, String> {
+        let Some(tried) = &self.saved_sign_in else {
+            return Ok(false);
+        };
+        let now = self.clock.monotonic();
+        if self
+            .tried_sign_in
+            .is_some_and(|last| now.saturating_sub(last) < HOUR)
+        {
+            return Ok(false);
+        }
+        if tried.noted() {
+            self.sign_in_cause = "sign_in_not_taken";
+            return Ok(false);
+        }
+        self.tried_sign_in = Some(now);
+        (self.events)(Event::Step {
+            text: "Signing in to Onshape again with the password saved in this browser…".into(),
+        });
+        let origin = format!("https://{}", self.host);
+        let result = self.transport.sign_in_again(&origin, &mut || tried.note());
+        self.check()?;
+        // A browser that went away is looked after by the next request.
+        let result = result.unwrap_or(SignInTry::LeftAlone);
+        self.sign_in_cause = match result {
+            SignInTry::NotSaved => "sign_in_not_saved",
+            SignInTry::Elsewhere => "sign_in_elsewhere",
+            SignInTry::Done | SignInTry::NeedsPerson => "sign_in_not_taken",
+            SignInTry::LeftAlone => "sign_in",
+        };
+        Ok(result == SignInTry::Done)
+    }
+    /// Somebody is signed in, so the next sign-out may be answered with a try again.
+    fn signed_in_again(&mut self) {
+        self.sign_in_cause = "sign_in";
+        if let Some(tried) = &self.saved_sign_in {
+            tried.clear();
+        }
     }
     pub(crate) fn check(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Relaxed) {
@@ -1518,13 +1591,9 @@ impl<'a> Fetcher<'a> {
                     self.no_access.insert(group);
                     return Err(refused_message(&self.account));
                 }
-                if self.no_access.contains(&group) {
-                    // Refused before while signed in: ask to sign in only when nobody is.
-                    self.wait_for_sign_in(false)?;
-                } else {
-                    self.announce_sign_in();
-                    self.wait_for_sign_in(true)?;
-                }
+                // The person is asked only when nobody is signed in, and when the browser cannot
+                // sign in again with what it has saved.
+                self.wait_for_sign_in(false)?;
                 (sign_ins, signed_in) = (sign_ins + 1, self.clock.now());
                 continue;
             }
@@ -1658,18 +1727,26 @@ impl<'a> Fetcher<'a> {
                 // A wait like any other: the list of documents may have changed meanwhile.
                 let waited = self.clock.now().duration_since(began).unwrap_or_default();
                 self.pauses += usize::from(waited >= MINUTE);
+                self.signed_in_again();
                 if announced {
                     self.waiting("", None);
                 }
                 return Ok(());
             }
             if !announced {
+                if !other && self.sign_in_again()? {
+                    continue;
+                }
                 self.announce_sign_in();
                 announced = true;
             }
             // Another account came or went, or an outage or a wait for the disk in between is over and
             // the sign-in is still missing.
-            let cause = if other { "other_account" } else { "sign_in" };
+            let cause = if other {
+                "other_account"
+            } else {
+                self.sign_in_cause
+            };
             if self.waits_for.get() != cause {
                 self.waiting(cause, None);
             }
@@ -2702,6 +2779,7 @@ mod carry_on_tests {
         for _ in 0..5 {
             responses.extend([
                 reply(429, Some("1000")),
+                reply(401, None),
                 reply(401, None),
                 reply(200, None),
                 reply(200, None),

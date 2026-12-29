@@ -2,8 +2,9 @@
 
 Stop exports and quit CAD Lifeboat before replacing it. Download the newer
 release from the [release page](https://github.com/cad-lifeboat/lifeboat/releases/latest).
-There is no automatic CAD Lifeboat updater configured. Checking for a Fusion
-add-in release does not update CAD Lifeboat itself.
+When the app opens, it asks GitHub once whether a newer version is out. If so, the first
+page says so, and **Get the new version** opens its download page. Nothing is installed by itself.
+Checking for a Fusion add-in release does not update CAD Lifeboat itself.
 
 Use the same computer account and installer type as before. Keep a backup of
 your export folder, including hidden files, before upgrading.
@@ -33,6 +34,8 @@ An Onshape export that was not finished is kept there too: its links, folder,
 and options. The app then opens with a line that gives the time it last ran. Click
 **Resume** to carry on, or **Dismiss** to forget it. If that
 line is missing, choose the previous output folder. Then paste the links again.
+
+The window opens at the size and place it had when you last quit the app.
 
 The form itself starts fresh each time: the link box is empty, the folder is
 `Documents/Lifeboat/Onshape` under your home folder, and STEP is enabled.

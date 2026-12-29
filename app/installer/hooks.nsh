@@ -2,6 +2,7 @@
 ; uninstall logic, changing the page text and shortcut default.
 !define MUI_WELCOMEPAGE_TEXT "This installs CAD Lifeboat for your Windows account.$\r$\n$\r$\nYour designs stay on your own disk. Nothing exports until you start it.$\r$\n$\r$\nClick Next to continue."
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
+!define MUI_FINISHPAGE_RUN_TEXT "Open CAD Lifeboat now"
 
 ; The location page is the last one before the install starts (the Start menu page after
 ; it is always skipped), so it says Install, not Next.

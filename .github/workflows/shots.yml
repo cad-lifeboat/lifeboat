@@ -31,9 +31,14 @@ jobs:
         # Tauri passes its own browser arguments, so the environment variable alone is not enough.
         run: |
           cat > shots.conf.json <<'JSON'
-          {"app": {"windows": [{"title": "CAD Lifeboat", "width": 760, "height": 720, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
+          {"app": {"windows": [{"title": "CAD Lifeboat", "width": 1200, "height": 700, "minWidth": 560, "minHeight": 480, "resizable": true, "center": true, "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --remote-debugging-port=9233"}]}}
           JSON
           npx -y ${{ env.TAURI_CLI }} build --bundles nsis --config shots.conf.json
+      - name: Go through the installer's pages, in light and dark mode
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          ./scripts/shots/windows_installer.ps1 -Setup $setup.FullName -Out shots
       - name: Install it (per user, silent)
         shell: pwsh
         run: |
@@ -52,3 +57,56 @@ jobs:
         with:
           name: Lifeboat-windows-shots
           path: shots/*
+
+  # The password is saved the way a person does it: in a fresh profile, with the browser's own Save
+  # button. Then the sign-in has to work by itself, with another window in front.
+  saved-password:
+    name: Saved password (${{ matrix.os }}, ${{ matrix.browser }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, browser: chrome }
+          - { os: windows-latest, browser: chrome }
+          - { os: windows-latest, browser: msedge }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: cargo build --locked -p onshape-export
+      - name: Save the password with the browser's own button, then sign in with it
+        shell: bash
+        run: |
+          case "${{ runner.os }} ${{ matrix.browser }}" in
+            "macOS chrome") b="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            "Windows chrome") b="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
+            "Windows msedge") b="C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ;;
+          esac
+          node scripts/test_saved_sign_in.mjs target/debug/onshape-export "$b" work
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: saved-password-${{ matrix.os }}-${{ matrix.browser }}
+          path: work/pictures/*
+
+  homebrew:
+    name: Install with Homebrew
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install the published release the way the README says, and open it
+        run: |
+          git checkout -q -B main
+          brew tap cad-lifeboat/lifeboat "$PWD"
+          brew style cad-lifeboat/lifeboat
+          brew audit --cask cad-lifeboat/lifeboat/cad-lifeboat
+          brew install --cask cad-lifeboat/lifeboat/cad-lifeboat
+          test -d "/Applications/CAD Lifeboat.app"
+          brew uninstall --cask cad-lifeboat
+          test ! -e "/Applications/CAD Lifeboat.app"

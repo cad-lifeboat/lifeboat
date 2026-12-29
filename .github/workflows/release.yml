@@ -59,6 +59,10 @@ jobs:
           if [[ "$ALLOW_MISSING_MAC" == "true" ]]; then flags+=(--allow-missing-mac); fi
           if [[ -n "$MAC_FALLBACK_TAG" ]]; then flags+=(--mac-fallback-tag "$MAC_FALLBACK_TAG"); fi
           python scripts/release.py prepare --tag "$RELEASE_TAG" --source installers --output release --notes-output release-notes.md "${flags[@]}"
+          # With this file, an AppImage update loads only what changed.
+          sudo apt-get install -y -q zsync
+          image="CAD.Lifeboat_${RELEASE_TAG#v}_amd64.AppImage"
+          (cd release && zsyncmake -u "$image" -o "$image.zsync" "$image")
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           ALLOW_MISSING_MAC: ${{ inputs.allow_missing_mac }}

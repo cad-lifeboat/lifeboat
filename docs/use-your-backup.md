@@ -110,7 +110,7 @@ The whole backup folder can be moved or copied. The new place can be on another 
 1. Wait until no export uses the folder.
 2. Copy the folder itself, not the files in it one by one. Some names begin with a dot, and your computer may hide those files.
 3. Open `index.html` in the copy, and click a file. The links lead to the files in the copy.
-4. For an Onshape backup, open the **Onshape** page in CAD Lifeboat. Pick the copy with **Choose a folder…** under **Check a saved backup**.
+4. For an Onshape backup, click **Check a saved backup** on the first page of CAD Lifeboat. Pick the copy with **Choose the backup to check…**.
    If something is missing or damaged, copy the folder again.
 
 **What belongs together.** `.onshape-export-state.json` and the files whose names begin like that are the list of what is saved. A later

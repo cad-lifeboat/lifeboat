@@ -110,6 +110,13 @@ fn every_event_matches_the_documented_schema() {
         Event::NoStep {
             part_studio: "Part Studio 1".into(),
         },
+        Event::EndMark {
+            document: "Document 1".into(),
+            tab: "Part Studio 1".into(),
+            step: 2,
+            steps: 4,
+            link: "https://cad.onshape.com/documents/x".into(),
+        },
         Event::Checked {
             checked: 5,
             not_right: 1,
