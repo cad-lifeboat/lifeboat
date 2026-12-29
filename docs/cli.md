@@ -237,7 +237,8 @@ can be printed.
 - A page that is missing, or older than its history, is made again by the next export. So is the page of a history that an
   export completes (`short_histories`, see [Checking a folder](#checking-a-folder)). A page that you changed or put there
   yourself is never replaced.
-- A page that cannot be made does not fail the export. `lifeboat-onshape.log` then has one line for it.
+- A page that cannot be made does not fail the export. `lifeboat-onshape.log` then has one line for it. When the disk did
+  not give the history, that says nothing about the history itself: the next export tries again.
 - Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them.
 - A length or an angle that was typed without a unit is marked. Onshape uses the unit set in the document for it, which the
   page cannot tell.
