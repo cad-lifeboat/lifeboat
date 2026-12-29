@@ -26,7 +26,7 @@ def settings(app):
         "filesystem": "HFS+",
         "files": [str(app)],
         "symlinks": {"Applications": "/Applications"},
-        "hide_extensions": [APP],
+        # No hide_extensions: it writes Finder information onto the app, which breaks its seal.
         "icon": str(ROOT / "app" / "icons" / "icon.icns"),
         # dmgbuild puts dmg@2x.png beside it into the same picture, for sharp screens.
         "background": str(ART / "dmg.png"),

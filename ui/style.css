@@ -98,7 +98,7 @@ h3 { margin: 0 0 8px; font-size: 16px; }
 .message.ok { color: var(--ok); font-weight: 550; }
 
 button { font: inherit; }
-.actions button, .save-into button {
+.actions button, .save-into button, #newer button {
   padding: 9px 16px; border-radius: 8px; border: 1px solid var(--line);
   background: var(--panel); color: var(--text); cursor: pointer;
 }
@@ -194,7 +194,7 @@ textarea { resize: vertical; }
 h1:focus-visible, h2:focus-visible, h3:focus-visible { outline: none; }
 
 /* Control boundaries remain visible in both themes. */
-.actions button, .save-into button, input[type=text], textarea, select { border-color: var(--control-border); }
+.actions button, .save-into button, #newer button, input[type=text], textarea, select { border-color: var(--control-border); }
 select { background: var(--bg); color: var(--text); border: 1px solid var(--control-border); border-radius: 8px; font: inherit; padding: 8px 34px 8px 10px; appearance: none; -webkit-appearance: none;
   background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%); background-size: 6px 6px; background-position: right 17px center, right 11px center; background-repeat: no-repeat; }
 input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
