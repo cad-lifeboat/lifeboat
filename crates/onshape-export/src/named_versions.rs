@@ -110,6 +110,21 @@ impl Tab {
             .as_deref()
             .is_some_and(|file| has_size(file, self.size))
     }
+
+    /// Whether the file of the current state that this tab names holds another revision by now: a
+    /// person removed it, and a later one got its free name. The size alone does not tell. Without
+    /// a revision in the progress file, as an older version leaves it, the size has to do.
+    fn holds_another(&self, state: &resume::State, [host, document]: [&str; 2]) -> bool {
+        let own = self.current && unchanged::own_content(&self.kind) && !self.revision.is_empty();
+        let Some(file) = self.file.as_deref().filter(|_| own) else {
+            return false;
+        };
+        let same = state.of_tab(host, document, &self.element, &self.revision);
+        !same.iter().any(|(record, _)| record.path == file)
+            && state.iter().any(|record| {
+                record.tab.is_some() && record.path.as_os_str() == file.as_os_str()
+            })
+    }
 }
 
 fn has_size(file: &Path, size: u64) -> bool {
@@ -563,8 +578,19 @@ impl Saver {
         let model = tab.kind == "PARTSTUDIO" || tab.kind == "ASSEMBLY";
         let turned_off = (model && !run.opts.save_step)
             || (drawing::is_drawing(&listing) && !run.opts.save_drawings);
-        if turned_off || tab.empty || run.f.with_disk(|| tab.there())? {
+        if turned_off || tab.empty {
             return Ok(());
+        }
+        let state = &*run.state;
+        let at = [host.as_str(), document.as_str()];
+        let (there, another) = run
+            .f
+            .with_disk(|| (tab.there(), tab.holds_another(state, at)))?;
+        if there && !another {
+            return Ok(());
+        }
+        if another {
+            self.let_go(row, index);
         }
         let before = loop {
             let before = self.saved_before(run, row, index);
@@ -774,6 +800,27 @@ impl Saver {
         if !tab.current {
             self.at_revision
                 .insert(key(&saved_row.version.microversion), saved);
+        }
+    }
+
+    /// Forgets the file of a tab that holds another revision by now. No file is removed.
+    fn let_go(&mut self, row: usize, index: usize) {
+        let saved_row = &mut self.rows[row];
+        let tab = &mut saved_row.tabs[index];
+        tab.current = false;
+        let Some(file) = tab.file.take() else {
+            return;
+        };
+        let key = [
+            saved_row.host.as_str(),
+            &saved_row.document,
+            &tab.element,
+            &tab.revision,
+        ]
+        .map(str::to_owned);
+        let known = self.uploads.get(&key);
+        if known.is_some_and(|(path, _)| *path == file) {
+            self.uploads.remove(&key);
         }
     }
 

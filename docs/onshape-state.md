@@ -98,15 +98,15 @@ The file is rewritten whole by writing a temporary file and renaming it over the
 
 ## Files that did not change
 
-<!-- Code: `carry_over`, `carry_tab`, `learn`, `is_called`, `own_content` (unchanged.rs); `found_type` (files.rs); `short_history` (lib.rs); `State::of_tab` (resume.rs); `saved_before` (named_versions.rs) -->
+<!-- Code: `carry_over`, `carry_tab`, `learn`, `is_called`, `own_content` (unchanged.rs); `found_type` (files.rs); `short_history` (lib.rs); `State::of_tab` (resume.rs); `saved_before`, `holds_another` (named_versions.rs) -->
 
-Each edit gives the whole document a new version id, but each tab also has a revision of its own. The export looks up the uploaded files and Feature Studios of a listed document by that revision. When it and the name are those in `tab`, and the file is there with its `file_size`, the tab gets one more record with the new `microversion` and the same `path`. Nothing is fetched, and the tab counts as unchanged. Several records can therefore name one file. It is checked and shown once.
+Each edit gives the whole document a new version id, but each tab also has a revision of its own. The export looks up the uploaded files and Feature Studios of a listed document by that revision. When it and the name are those in `tab`, and the file is there with its `file_size`, the tab gets one more record with the new `microversion` and the same `path`. Nothing is fetched, and the tab counts as unchanged. Several records can therefore name one file. It is checked, counted, and shown once. When it is missing or damaged at the end of an export, one download serves all of them.
 
 The same lookup is made again when the turn of a tab comes, because another workspace can have saved the same content since then. When a document turns out to have been edited during the export, its tabs are listed again before the next uploaded file or Feature Studio is fetched.
 
 - This is never done for a Part Studio, an assembly, or a drawing, since these can change through another tab. It is not done for a Variable Studio either: nothing shows that its variables cannot depend on another tab.
 - A file named after a workspace beside the default one stands for that workspace only. A file with a plain name can stand for all workspaces.
-- A named version uses a file of the current state in the same way, whatever the tab was called then.
+- A named version uses a file of the current state in the same way, whatever the tab was called then. When a person removed that file and a later revision got its name, the version lets go of it and gets a file of its own.
 - A record of an older version has no `tab`. It gets one, without a request, only while its document is still at `microversion` and the file has the name that the tab gives it today. Otherwise the file is saved once more, also when the size is the same.
 - A tab whose name has no file type gives a PDF, STEP, or picture file the ending of its type. A file that version 0.2.0 or earlier saved without that ending is saved once more, with it, when its document changes.
 - A history whose last snapshot is missing (`end_checked` in [Saved state](saved-state.md)) never counts as unchanged. It is completed also when nothing in its document changed.
