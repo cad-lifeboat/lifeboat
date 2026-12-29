@@ -29,6 +29,9 @@ jobs:
           python-version: "3.12"
       - name: Serial comma check
         run: python scripts/check_serial_commas.py
+      - name: No console window on Windows
+        shell: bash
+        run: python scripts/check_no_console.py
       - name: Release note fragments
         run: python scripts/check_release_notes.py
       - run: python scripts/release.py check

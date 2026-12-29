@@ -7,6 +7,7 @@ pub mod fusion_progress;
 pub mod jobs;
 pub mod output;
 pub mod schedule;
+pub mod update;
 pub mod version;
 
 pub use output::require_output_folder;

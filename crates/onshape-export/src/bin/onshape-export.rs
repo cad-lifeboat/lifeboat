@@ -1879,6 +1879,7 @@ mod tests {
             "paused",
             "saved",
             "no_step",
+            "end_mark",
             "error",
             "failed_item",
             "finished",

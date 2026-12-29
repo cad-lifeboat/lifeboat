@@ -1,6 +1,7 @@
 # Opening CAD Lifeboat the first time
 
-CAD Lifeboat’s builds are not signed yet. Your system may block them when you first open them.
+CAD Lifeboat is not registered with Apple or Microsoft, so your system may ask before it opens the first time.
+You do this once.
 The warning and button names can vary by system version and security settings.
 
 ## macOS
@@ -11,12 +12,12 @@ The warning and button names can vary by system version and security settings.
 
    ![macOS: "CAD Lifeboat" Not Opened, with Done](first-run/macos-not-opened.png)
 
-3. Open **System Settings → Privacy & Security**, scroll down to the message about CAD Lifeboat, and
-   click **Open Anyway**. Enter your Mac's password if it asks.
+3. Open **System Settings → Privacy & Security**, scroll down to **Security**, and
+   click **Open Anyway** beside the message about CAD Lifeboat. The button is there for about an hour after step 2.
 
    ![macOS: Open Anyway in Privacy & Security](first-run/macos-open-anyway.png)
 
-4. Open CAD Lifeboat again and click **Open**.
+4. Click **Open Anyway** (or **Open**) in the box that appears, and enter your Mac's password if it asks.
 
    On older macOS versions, use **System Preferences → Security & Privacy → General** to find
    **Open Anyway**. If your computer’s policy blocks this, ask its administrator.
@@ -25,7 +26,8 @@ The warning and button names can vary by system version and security settings.
 
 1. Double-click `CAD.Lifeboat_<version>_x64-setup.exe`.
 2. If a blue **Windows protected your PC** box appears, click **More info**, then **Run anyway**.
-3. The `.exe` installer installs for your user and adds CAD Lifeboat to the Start menu.
+3. Follow the installer. On its last page, **Open CAD Lifeboat now** starts the app.
+   The `.exe` installer installs for your user and adds CAD Lifeboat to the Start menu.
    A desktop shortcut is optional and starts unchecked. Apps lists the publisher as CAD Lifeboat contributors.
    It normally needs no administrator rights. If **Run anyway** is unavailable, your computer’s
    policy may require an administrator’s help.

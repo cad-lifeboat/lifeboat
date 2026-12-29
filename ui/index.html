@@ -65,8 +65,19 @@
           <span class="card-go">Export from Onshape →</span>
         </button>
       </div>
-      <p class="fine">CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them. <span id="version"></span></p>
+      <p id="newer" class="panel info" role="status" hidden><span id="newer-text"></span> <button id="newer-open" type="button">Get the new version</button></p>
+      <p class="fine">CAD Lifeboat only reads from your accounts. It never changes or deletes anything in them.</p>
       <p class="fine"><button id="go-check" class="link" type="button">Check a saved backup</button></p>
+      <details id="about" class="fine">
+        <summary>About CAD Lifeboat <span id="version"></span></summary>
+        <p>Your designs stay on this computer. CAD Lifeboat has no account, no server, and no analytics. It asks GitHub for newer versions, and opens Onshape in its own browser window.</p>
+        <p>Free and open source under the MIT license, © 2026 the CAD Lifeboat contributors.</p>
+        <p class="links"><button id="about-source" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat">Source code</button>
+          <button id="about-license" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat/blob/main/LICENSE">License</button>
+          <button id="about-privacy" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat#privacy">Privacy</button>
+          <button id="about-credits" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat/graphs/contributors">Contributors</button>
+          <button id="about-report" class="link" type="button" data-link="https://github.com/cad-lifeboat/lifeboat/issues">Report a problem</button></p>
+      </details>
     </section>
 
     <!-- Fusion -->

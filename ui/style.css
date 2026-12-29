@@ -469,3 +469,9 @@ button { max-width: 100%; overflow-wrap: anywhere; }
   .o-band.scrolled .r-controls { grid-column: auto; max-width: 220px; }
   .o-band.scrolled .r-buttons { margin: 0; }
 }
+#newer { display: flex; align-items: center; gap: 12px; margin-top: 16px; }
+#newer[hidden] { display: none; }
+#newer span { flex: 1; }
+#about summary { cursor: pointer; }
+#about p { margin: 8px 0 0; max-width: 640px; }
+#about .links { display: flex; flex-wrap: wrap; gap: 4px 16px; }

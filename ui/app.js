@@ -95,7 +95,15 @@ $('go-onshape').addEventListener('click', () => show('onshape'));
 for (const id of ['go-check', 'o-check']) $(id).addEventListener('click', () => show('check'));
 for (const b of document.querySelectorAll('[data-back]')) b.addEventListener('click', () => show('home'));
 
-invoke('app_info').then((info) => { $('version').textContent = 'Version ' + info.version + '.'; });
+invoke('app_info').then((info) => { $('version').textContent = info.version; });
+for (const b of document.querySelectorAll('[data-link]')) b.addEventListener('click', () => invoke('open_link', { url: b.dataset.link }).catch(console.error));
+// Asked once per start, straight from tauri: a slow GitHub must not put a waiting line above the page.
+Promise.resolve(tauri.core.invoke('newer_version')).then((newer) => {
+  if (!newer?.version) return;
+  $('newer-text').textContent = `CAD Lifeboat ${newer.version} is out. Install it over this one: your settings and backups stay.`;
+  $('newer-open').addEventListener('click', () => invoke('open_link', { url: newer.page }).catch(console.error));
+  $('newer').hidden = false;
+}).catch(() => {});
 
 function setProgress(root, done, total, text) {
   const bar = root.querySelector('.bar');

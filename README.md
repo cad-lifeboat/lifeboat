@@ -30,8 +30,12 @@ Download the installer for your computer from the [latest release](https://githu
 | Windows | `CAD.Lifeboat_<version>_x64-setup.exe` (or the `.msi`) |
 | Linux | `CAD.Lifeboat_<version>_amd64.AppImage` (or the `.deb`) |
 
-The builds are not signed yet, so your computer may block the first launch. The
-steps for each system are in [docs/first-run.md](docs/first-run.md).
+Your computer may ask before it opens CAD Lifeboat the first time:
+
+- **Mac:** click **Done**, then open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Windows:** click **More info**, then **Run anyway**.
+
+The steps with pictures are in [docs/first-run.md](docs/first-run.md).
 
 ## Upgrading
 
@@ -211,7 +215,7 @@ from where it stopped.
 ## Privacy
 
 - Saved designs stay on your computer. CAD Lifeboat has no account, no server, and no analytics.
-- It connects to GitHub (to check releases and download the Fusion add-in and its checksum) and, for Onshape,
+- It connects to GitHub (to look for a newer CAD Lifeboat when it opens, and to download the Fusion add-in with its checksum) and, for Onshape,
   to Onshape through the browser window it opens. Company sign-in can visit other sites,
   and the browser may make its own background connections.
 - Your Onshape sign-in lives in CAD Lifeboat's own browser profile on your computer. Stop any export and close the browser window it opened, then click

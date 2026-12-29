@@ -1,0 +1,1 @@
+- **Proper installers.** The Mac disk image opens as a designed window that says what to do, and the app in it is sealed, so macOS has no reason to call the download damaged. The Windows installer has its own pictures and icon, closes a running CAD Lifeboat before it updates, and offers **Open CAD Lifeboat now** at the end.

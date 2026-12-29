@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_window_state::StateFlags;
 
 #[derive(Default)]
 struct AppState {
@@ -54,6 +55,19 @@ fn app_info() -> AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         os: std::env::consts::OS,
     }
+}
+
+/// A newer CAD Lifeboat on GitHub, asked once when the app opens. Offline is no error for the person.
+#[tauri::command]
+async fn newer_version() -> Option<lifeboat_core::update::Newer> {
+    tauri::async_runtime::spawn_blocking(|| {
+        lifeboat_core::update::newer(&fusion::NetHttp::new(), env!("CARGO_PKG_VERSION"))
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[derive(Serialize)]
@@ -315,11 +329,18 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // The window opens where and as large as it was left.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .build(),
+        )
         .manage(AppState::default())
         .manage(onshape::OnshapeState::default())
         .manage(check::CheckState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            newer_version,
             set_zoom,
             fusion_status,
             fusion_agent,

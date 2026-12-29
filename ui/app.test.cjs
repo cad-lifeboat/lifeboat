@@ -1710,7 +1710,7 @@ test('Fusion call line follows the optional agent field for every call kind', as
 // Native Tab navigation follows source order; no custom Tab handler is needed.
 test('every screen has a heading focus target and buttons in reading order', () => {
   const expected = {
-    home: ['go-fusion', 'go-onshape', 'go-check'],
+    home: ['go-fusion', 'go-onshape', 'newer-open', 'go-check', 'about-source', 'about-license', 'about-privacy', 'about-credits', 'about-report'],
     fusion: ['back', 'f-choose', 'f-start', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'fv-report', 'fv-folder', 'fv-back', 'fv-stop', 'fv-copy'],
     onshape: ['back', 'o-start', 'o-choose', 'o-pick', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-check', 'o-forget'],
     check: ['back', 'c-choose', 'c-stop', 'c-again'],
@@ -3045,6 +3045,27 @@ test('Dismiss forgets the export and moves focus to the heading', async () => {
   assert.equal(b.el('unfinished-message').textContent, 'Error: This could not be dismissed. Try again.');
 });
 
+test('Home names a newer version once, and stays quiet without one', async () => {
+  const page = 'https://github.com/cad-lifeboat/lifeboat/releases/tag/v9.0.0';
+  const opened = [];
+  const a = app(async (cmd, args) => {
+    if (cmd === 'open_link') opened.push(args.url);
+    return cmd === 'newer_version' ? { version: '9.0.0', page } : {};
+  });
+  a.el('newer').hidden = true;
+  await new Promise(setImmediate);
+  assert.equal(a.el('newer').hidden, false);
+  assert.match(a.el('newer-text').textContent, /^CAD Lifeboat 9\.0\.0 is out\./);
+  a.el('newer-open').click();
+  assert.deepEqual(opened, [page]);
+  for (const answer of [async () => null, async () => { throw 'offline'; }]) {
+    const b = app(async cmd => cmd === 'newer_version' ? answer() : {});
+    b.el('newer').hidden = true;
+    await new Promise(setImmediate);
+    assert.equal(b.el('newer').hidden, true);
+  }
+});
+
 test('a refused Resume says why, keeps the line, and creates nothing', async () => {
   const reasons = ['The folder "/Volumes/Backup/Designs" is not there. Reconnect its drive, or choose another folder.',
     'An export is already running for this folder. Wait for it to finish, or stop it.', 'Line 1 is not an Onshape document link.'];
@@ -3059,7 +3080,7 @@ test('a refused Resume says why, keeps the line, and creates nothing', async () 
     assert.equal(a.active(), 'unfinished-resume');
     assert.equal(storage.get(UNFINISHED), record());
     assert.equal(a.run('onshapeRunning'), false);
-    assert.deepEqual([...used], ['app_info', 'onshape_sign_in_again', 'onshape_unfinished', 'onshape_start']);
+    assert.deepEqual([...used], ['app_info', 'newer_version', 'onshape_sign_in_again', 'onshape_unfinished', 'onshape_start']);
   }
 });
 
