@@ -2780,6 +2780,7 @@ mod carry_on_tests {
             responses.extend([
                 reply(429, Some("1000")),
                 reply(401, None),
+                reply(401, None),
                 reply(200, None),
                 reply(200, None),
             ]);

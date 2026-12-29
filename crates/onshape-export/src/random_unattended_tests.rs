@@ -742,6 +742,7 @@ fn a_sign_in_that_ends_twice_in_one_request_is_asked_for_twice() {
         signed_in,
         (429, "", Some(2 * HOUR)),
         (401, "", None),
+        signed_out,
         signed_in,
         (200, "done", None),
     ]);

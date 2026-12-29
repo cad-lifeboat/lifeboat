@@ -60,7 +60,8 @@ fn a_deleted_tab_is_asked_for_once_and_nobody_is_asked_to_sign_in() {
 #[test]
 fn the_same_answer_to_somebody_signed_out_asks_to_sign_in() {
     for signed_out in [(401, ""), (204, ""), (200, "")] {
-        let answers = [(403, GONE), signed_out, (200, ME), (200, "{}")];
+        // Looked at once for the tab, and once more before the person is asked.
+        let answers = [(403, GONE), signed_out, signed_out, (200, ME), (200, "{}")];
         let (result, asked, sign_ins) = ask(&answers);
         assert_eq!(result.unwrap(), "{}");
         assert_eq!(asked.iter().filter(|path| *path == TAB).count(), 2);
@@ -79,7 +80,8 @@ fn another_text_is_never_taken_for_a_deleted_tab() {
         let (result, asked, sign_ins) = ask(&[(403, text), (200, ME), (403, text)]);
         assert!(result.unwrap_err().contains("refused access"), "{text}");
         assert_eq!(asked, [TAB, "/users/sessioninfo", TAB]);
-        assert_eq!(sign_ins, 1);
+        // Still signed in, so there is nothing to ask the person for.
+        assert_eq!(sign_ins, 0);
     }
 }
 

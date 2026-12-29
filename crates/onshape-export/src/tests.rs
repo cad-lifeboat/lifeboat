@@ -686,7 +686,10 @@ fn required_404_keeps_status_and_sign_in_is_cancellable() {
         .text("GET", "/document", "", None)
         .unwrap_err()
         .ends_with(" (Onshape answered 404)"));
-    let mut transport = Scripted(std::collections::VecDeque::from([("/document", 401, "")]));
+    let mut transport = Scripted(std::collections::VecDeque::from([
+        ("/document", 401, ""),
+        ("/users/sessioninfo", 401, ""),
+    ]));
     let sink = |e| {
         if matches!(e, Event::SignInNeeded) {
             cancel.store(true, Ordering::Relaxed);
