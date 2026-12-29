@@ -59,6 +59,11 @@ function checkWords(result, known) {
   }
 
   const notes = [];
+  const older = result.short_older_histories || 0;
+  if (older) {
+    notes.push(older + (older === 1 ? ' history of an earlier revision lacks' : ' histories of earlier revisions lack')
+      + ' how the design looks after its last step. A later history of the same design is in this folder.');
+  }
   if (listed) {
     notes.push('Checked against the export’s list of saved files. Files that are not on it are not checked.');
   } else {

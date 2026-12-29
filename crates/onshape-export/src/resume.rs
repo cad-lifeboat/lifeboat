@@ -282,10 +282,19 @@ pub(crate) fn hold_for_reading(lock_file: &Path) -> Result<Option<std::fs::File>
     let Ok(file) = std::fs::File::open(lock_file) else {
         return Ok(None);
     };
-    match file.try_lock_shared() {
-        Err(std::fs::TryLockError::WouldBlock) => Err(()),
-        // Some drives cannot lock. The check only reads, so it goes on.
-        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(file)),
+    // As in `lock`: a program that is just being started can hold a copy for a moment.
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Some drives cannot lock. The check only reads, so it goes on.
+            Ok(()) | Err(std::fs::TryLockError::Error(_)) => return Ok(Some(file)),
+        }
     }
 }
 /// The lock, when nobody holds it at this moment.

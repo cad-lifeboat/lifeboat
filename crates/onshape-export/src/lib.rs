@@ -2029,6 +2029,9 @@ fn export_source(
                     found.histories.push_back(Item { document, tab });
                     continue;
                 }
+                // One that cannot be read at all is no longer in the progress file: saved anew.
+                let saved_before = saved_before
+                    && resume::saved_host(&state, &link.host, &link.document_id, eid, &mid);
                 let shape_only = opts.shapes_first
                     && !history
                     && tab["elementType"] == "PARTSTUDIO"
@@ -2429,6 +2432,12 @@ fn export_source(
                                 Some(old) => old.workspace.clone(),
                                 None => workspace.map(|_| link.workspace_or_version_id.clone()),
                             },
+                            step: short.as_ref().and_then(|old| {
+                                let step = old.step_path.as_ref()?;
+                                (step.parent() == old.path.parent())
+                                    .then(|| file_name_of(step))
+                                    .flatten()
+                            }),
                         });
                         let single = match &place {
                             Err(e) => Some(Err(e.clone())),
@@ -3481,6 +3490,9 @@ pub fn end_mark_text(step: usize, steps: usize) -> String {
          Drag it to the end and export again for the whole part."
     )
 }
+fn file_name_of(path: &Path) -> Option<String> {
+    Some(path.file_name()?.to_str()?.to_owned())
+}
 /// A history saved up to version 0.2.0 that ends at the end mark.
 struct ShortHistory {
     mid: String,
@@ -3520,8 +3532,12 @@ fn short_history(
                     short,
                 }))
             }
-            // The check at the end of the export finds it.
-            Ok(Look::Damaged) => return Ok(None),
+            // The file stays, and its tab is saved anew.
+            Ok(Look::Damaged) => {
+                let path = record.path.clone();
+                state.take_out(&HashSet::from([path]));
+                resume::store(progress, state)?;
+            }
             Err(e) if f.disk_again(&e)? => {}
             Err(_) => return Ok(None),
         }

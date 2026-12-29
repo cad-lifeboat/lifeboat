@@ -3602,6 +3602,9 @@ test('a history that ends at the end mark is never shown as all right', async ()
     assert.match(a.el('c-advice').textContent, /Export again into this folder with this version/);
     assert.match(a.el('c-advice').textContent, /Start an export of the same documents into this folder/);
   }
+  const old = await checked(found({ short_older_histories: 2 }));
+  assert.ok(old.a.el('c-text').classList.contains('ok'));
+  assert.match(old.a.el('c-notes').textContent, /2 histories of earlier revisions lack/);
   const { a } = await checked(found({ list: 'none', short_histories: 1 }));
   assert.match(a.el('c-advice').textContent, /export the same documents into a new folder/);
 });

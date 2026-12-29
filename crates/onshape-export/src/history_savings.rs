@@ -327,7 +327,15 @@ pub(crate) fn prepare(
         let old = tab_revision(&item.tab, &item.document.mid)
             .and_then(|revision| earlier(&before, link, element, revision));
         // The body details are still asked for, and can turn out to differ.
-        let free = old.is_some_and(|old| old.featurescript.is_some());
+        // A saved one is only completed: one request.
+        let saved = resume::saved_host(
+            state,
+            &link.host,
+            &link.document_id,
+            element,
+            &item.document.mid,
+        );
+        let free = saved || old.is_some_and(|old| old.featurescript.is_some());
         let need = needs.entry(document(item)).or_insert((true, 0));
         need.0 &= before.is_empty();
         if free {

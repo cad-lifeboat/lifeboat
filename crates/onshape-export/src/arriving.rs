@@ -16,6 +16,9 @@ pub(crate) enum Note {
         microversion: String,
         uploaded: bool,
         workspace: Option<String>,
+        /// The STEP file beside a history that is completed where it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
     },
     /// The list of parts and mates of an assembly.
     Definition { tab: [String; 4] },
@@ -259,13 +262,14 @@ fn note(
             microversion,
             uploaded,
             workspace,
+            step,
         } => {
             let mut state = resume::load(Some(state_file))?;
             if !resume::saved_host(&state, &host, &document, &element, &microversion) {
                 let end_mark = resume::end_mark_of(&path);
                 // A history that was completed where it is keeps its STEP file, and has one record.
-                let before = state.iter().find(|record| record.path == path);
-                let step_path = before.and_then(|record| record.step_path.clone());
+                let step_path = step.map(|name| path.with_file_name(name));
+                let step_path = step_path.filter(|step| step.is_file());
                 state.take_out(&HashSet::from([path.clone()]));
                 state.push_written(
                     resume::HostedRecord {

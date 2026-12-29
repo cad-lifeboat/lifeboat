@@ -483,11 +483,14 @@ impl Summaries {
                 let mut links = Vec::new();
                 let (mut bytes, mut date) = (0, String::new());
                 let (mut newest, mut earlier) = (false, false);
-                let mut unchecked = false;
+                let (mut unchecked, mut checked) = (false, false);
                 for (record, old) in current.map(|r| (r, false)).chain(older.map(|r| (r, true))) {
                     used.insert(&record.path);
                     // Its last snapshot can be one at the end mark: see `old_histories`.
-                    unchecked |= !old && !record.end_checked && old_histories::is_history(record);
+                    if !old && old_histories::is_history(record) {
+                        checked |= record.end_checked;
+                        unchecked |= !record.end_checked;
+                    }
                     for path in std::iter::once(&record.path).chain(&record.step_path) {
                         if let Some(found) = files.add(path, old, &mut links) {
                             bytes += found.0;
@@ -566,7 +569,7 @@ impl Summaries {
                     "failed"
                 } else if newest && tab.end_mark.is_some() {
                     "end_mark"
-                } else if newest && unchecked {
+                } else if newest && unchecked && !checked {
                     "unchecked"
                 } else if newest {
                     "complete"

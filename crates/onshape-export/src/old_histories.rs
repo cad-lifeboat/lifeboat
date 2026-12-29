@@ -77,6 +77,11 @@ fn look_in(path: &Path) -> Result<Look, bundle::MemberError> {
     if !has_last || (bar.is_some() && end_mark.is_none()) {
         return Ok(Look::Whole(end_mark));
     }
+    // Without this entry the snapshot cannot be replaced.
+    let last = format!("partstudios/{element}/bodydetails/{steps}.json");
+    if !manifest["file_sources"][&last].is_object() {
+        return Err(damaged());
+    }
     Ok(Look::Short(Short { steps, end_mark }))
 }
 
@@ -102,7 +107,7 @@ pub(crate) fn repair(
         None => {
             let address = format!("/partstudios/d/{did}/m/{mid}/e/{eid}/bodydetails");
             let text = f.text("GET", &address, &query, None)?;
-            if !serde_json::from_str::<Value>(&text).is_ok_and(|v| v.is_object()) {
+            if !serde_json::from_str::<Value>(&text).is_ok_and(|v| v["bodies"].is_array()) {
                 return Err("Onshape sent a snapshot this app cannot read. Update CAD Lifeboat and try again.".into());
             }
             answer.insert(text).clone()

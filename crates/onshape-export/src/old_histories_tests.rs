@@ -1,6 +1,6 @@
 //! Histories saved by version 0.2.0 while the end mark was up, of designs that never change again.
 use super::old_histories::{look, Look, Short};
-use super::waiting_tests::{answer, id, write_download, TestClock};
+use super::waiting_tests::{answer, id, limit, write_download, TestClock};
 use super::*;
 use crate::test_support::tmp_dir;
 
@@ -11,6 +11,10 @@ struct Account {
     bar: Option<usize>,
     revision: &'static str,
     refuse: bool,
+    /// Answered instead of the next snapshot.
+    instead: Option<Response>,
+    /// The revision after the first answer that asks to wait.
+    then: Option<&'static str>,
     asked: Vec<String>,
 }
 impl Account {
@@ -19,6 +23,8 @@ impl Account {
             bar,
             revision: "one",
             refuse: false,
+            instead: None,
+            then: None,
             asked: Vec::new(),
         }
     }
@@ -77,6 +83,10 @@ impl Transport for Account {
         } else if path.ends_with("/bodydetails") {
             if self.refuse {
                 return answer(404, "{}".into(), None).unwrap();
+            }
+            if let Some(answer) = self.instead.take() {
+                self.revision = self.then.take().unwrap_or(self.revision);
+                return Ok(answer);
             }
             let bar = query.split('&').next().unwrap();
             let bar = bar.strip_prefix("rollbackBarIndex=").unwrap();
@@ -261,6 +271,54 @@ fn a_history_that_cannot_be_completed_never_looks_complete_and_is_tried_again() 
 }
 
 #[test]
+fn an_answer_without_bodies_is_no_snapshot() {
+    for text in ["{}", "[]", r#"{"message": "no"}"#, "<html>"] {
+        let dir = tmp_dir("short-no-bodies");
+        let opts = options(&dir, true);
+        let mut account = Account::new(Some(1));
+        run(&opts, &mut account);
+        let path = as_saved_by_0_2_0(&dir, Some(1));
+        let before = std::fs::read(&path).unwrap();
+        account.instead = Some(answer(200, text.into(), None).unwrap().unwrap());
+        run(&opts, &mut account);
+        // Either tried again with the right answer, or left as it was.
+        if record(&dir)["end_checked"] == true {
+            assert_eq!(member(&path, LAST), snapshot(STEPS), "{text}");
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{text}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_wait_for_a_limit_holds_a_repair_up_and_no_more() {
+    for then in [None, Some("two")] {
+        let dir = tmp_dir(&format!("short-waits-{}", then.is_some()));
+        let opts = options(&dir, true);
+        let mut account = Account::new(Some(1));
+        run(&opts, &mut account);
+        let path = as_saved_by_0_2_0(&dir, Some(1));
+        let before = std::fs::read(&path).unwrap();
+        account.instead = Some(limit(60).unwrap().unwrap());
+        account.then = then;
+        let summary = run(&opts, &mut account);
+        assert_eq!((summary.saved, summary.failed), (1, 0));
+        let all = histories(&dir);
+        if then.is_some() && all.len() == 2 {
+            // The design changed meanwhile: that revision is saved as a whole.
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            let new = all.iter().find(|file| **file != path).unwrap();
+            assert_eq!(member(new, LAST), snapshot(STEPS));
+        } else {
+            assert_eq!(all, [path.clone()]);
+            assert_eq!(member(&path, LAST), snapshot(STEPS));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn a_changed_design_is_saved_as_a_whole_beside_its_short_history() {
     let dir = tmp_dir("short-changed");
     let opts = options(&dir, true);
@@ -276,6 +334,11 @@ fn a_changed_design_is_saved_as_a_whole_beside_its_short_history() {
     let new = all.iter().find(|path| **path != old).unwrap();
     assert_eq!(member(new, LAST), snapshot(STEPS));
     assert_eq!(look(new), Ok(Look::Whole(Some([1, STEPS]))));
+    // Nothing can complete the old one, and the later one has everything.
+    let report = verify::verify(&dir.join("out/state.json")).unwrap();
+    assert!(report.ok());
+    let short = (report.short_histories, report.short_older_histories);
+    assert_eq!(short, (0, 1));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -309,10 +372,12 @@ fn a_kill_while_a_history_is_completed_leaves_one_right_file() {
     let mut step = 0;
     loop {
         let dir = tmp_dir(&format!("short-killed-{step}"));
-        let opts = options(&dir, true);
+        let mut opts = options(&dir, true);
         let mut account = Account::new(Some(1));
         run(&opts, &mut account);
         let path = as_saved_by_0_2_0(&dir, Some(1));
+        // So nothing but the list of arriving files can bring the STEP file back into the record.
+        opts.save_step = false;
         fault::DIE.with(|die| die.set(Some(step)));
         let killed =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&opts, &mut account)));
@@ -356,7 +421,8 @@ fn versions_that_ask_for_the_end_are_told_apart() {
         let files = [
             part(
                 "manifest.json",
-                json!({"fetcher": fetcher, "root_element": "e"}),
+                json!({"fetcher": fetcher, "root_element": "e",
+                    "file_sources": {"partstudios/e/bodydetails/1.json": {}}}),
             ),
             part("partstudios/e/features.json", json!({"features": [{}]})),
             part("partstudios/e/bodydetails/index.json", json!([0, 1])),
@@ -365,6 +431,18 @@ fn versions_that_ask_for_the_end_are_told_apart() {
         let found = look(&path).unwrap();
         assert_eq!(matches!(found, Look::Short(_)), short, "{fetcher}");
     }
+    // Nothing but sketches or suppressed steps: there is no snapshot, and none is missing.
+    let part = |name: &str, value: Value| (name.to_owned(), value.to_string().into_bytes());
+    let mut files = vec![
+        part("manifest.json", json!({"root_element": "e"})),
+        part("partstudios/e/features.json", json!({"features": [{}]})),
+    ];
+    std::fs::write(&path, bundle::zip(&files)).unwrap();
+    assert_eq!(look(&path), Ok(Look::Whole(None)));
+    // A last snapshot that the manifest does not know cannot be replaced.
+    files.push(part("partstudios/e/bodydetails/index.json", json!([1])));
+    std::fs::write(&path, bundle::zip(&files)).unwrap();
+    assert_eq!(look(&path), Ok(Look::Damaged));
     std::fs::write(&path, b"not an archive").unwrap();
     assert_eq!(look(&path), Ok(Look::Damaged));
     std::fs::remove_dir_all(dir).unwrap();
