@@ -209,6 +209,11 @@ impl Lists {
         self.append(&Line::Assembly { key, bom })
     }
 
+    /// The last refusal was about a document of somebody else, which says nothing about others.
+    pub(crate) fn uncount(&mut self) {
+        self.failures_in_a_row = self.failures_in_a_row.saturating_sub(1);
+    }
+
     fn may_ask(&self) -> bool {
         self.failures_in_a_row < GIVE_UP_AFTER
     }

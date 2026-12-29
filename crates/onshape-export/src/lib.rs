@@ -1663,6 +1663,9 @@ fn export_source(
                             events(Event::Step { text });
                         }
                         let eid = item.tab["id"].as_str().unwrap_or("");
+                        if done.result == "no parts list" && linked.holds(link, eid) {
+                            lists.uncount();
+                        }
                         item_log(
                             &mut log.borrow_mut(),
                             clock,

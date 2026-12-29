@@ -32,6 +32,10 @@ struct Account {
     marks: HashMap<usize, usize>,
     /// Documents whose histories this account may not read.
     no_history: HashSet<usize>,
+    /// The export also saves part properties.
+    properties: bool,
+    /// Documents whose part properties this account may not read.
+    no_properties: HashSet<usize>,
     /// Requests whose path has this in it are refused, such as those about a deleted version.
     refused_at: Option<String>,
     /// The person stops the export when this is asked for.
@@ -119,6 +123,7 @@ impl Transport for Account {
         let gone = self.refused_at.as_deref();
         if gone.is_some_and(|gone| path.contains(gone))
             || path.ends_with("/features") && self.no_history.contains(&n)
+            || path.starts_with("/metadata/") && self.no_properties.contains(&n)
         {
             return answer(404, String::new(), None).unwrap();
         }
@@ -147,6 +152,8 @@ impl Transport for Account {
                 .map(|(document, tab, at)| json!({"documentId": id(*document), "elementId": tab, "documentMicroversion": at}))
                 .collect();
             json!({"rootAssembly": {"instances": instances}, "subAssemblies": []})
+        } else if path.starts_with("/metadata/") {
+            json!({"items": []})
         } else if path.starts_with("/parts/") {
             json!([{"partId": "a", "name": "Part", "bodyType": "solid"}])
         } else if path.ends_with("/features") {
@@ -187,6 +194,7 @@ fn run(dir: &Path, account: &mut Account, on: bool) -> (Summary, Vec<Event>) {
     opts.shapes_first = true;
     opts.assembly_definitions = true;
     opts.linked_documents = on;
+    opts.part_properties = account.properties;
     let events = RefCell::new(Vec::new());
     let cancel = account.cancel.clone();
     let summary = export_all_with_transport(
@@ -621,6 +629,23 @@ fn tabs_that_may_only_be_viewed_are_a_note_and_end_nothing() {
         .iter()
         .any(|event| matches!(event, Event::FailedItem { .. })));
     assert!(others_on_page(&dir).iter().all(|other| other["a"] == true));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn refused_part_properties_of_other_documents_do_not_end_the_asking() {
+    let dir = tmp_dir("linked-no-properties");
+    let uses: Vec<Use> = (10..17).map(|n| (n, "gear", "r")).collect();
+    let mut account = Account::new(1, &[(0, &uses)]);
+    account.properties = true;
+    account.no_properties = (10..17).collect();
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    // Seven refusals in a row, and each of them was asked for.
+    for n in 10..17 {
+        assert_eq!(account.count(n, "/p"), 1, "{n}");
+    }
+    assert_eq!(steps(&events, "no more are asked for in this run"), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
