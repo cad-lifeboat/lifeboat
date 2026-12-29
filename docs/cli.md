@@ -258,7 +258,7 @@ This finds cut-off STEP files. No size is recorded for a STEP file beside a bund
 
 It prints counts only, never names: `Verified: N checked, M missing, C changed, B bad bundles, S bad STEP, P bad PDF, X bad Parasolid`.
 With `--json` it prints one `finished` object with `checked`, `missing`, `changed`, `bad_bundles`,
-`bad_step`, `bad_pdf`, `bad_parasolid`, `rename_pending`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
+`bad_step`, `bad_pdf`, `bad_parasolid`, `rename_pending`, `lists_unreadable`, `short_histories`, `short_older_histories`, and `exit_code`. Exit 0 means no problems; 1 means at least one; 2 means the state file
 could not be read (reason `state_unreadable`) or the options were wrong.
 
 If an export was interrupted while renaming a saved pair, a `.rename` plan sits beside the state file.
@@ -270,6 +270,11 @@ The files are looked up in `DIR` and in the folders that `<state>.folders` lists
 moved or copied to another drive or computer too. A file outside of `DIR` is never taken for one of the backup: not a path
 that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
 compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
+
+`short_histories` counts the histories saved by version 0.2.0 or earlier that lack the picture of the design after its last
+step, because its end mark was further up. In plain mode one sentence on stderr says so. The files are not damaged, so
+the exit code stays the same. An export into the folder completes those of designs that did not change since.
+`short_older_histories` counts the same for earlier revisions, where the folder has a later history of the same tab.
 
 The app's check also works without a state file. The command does not.
 

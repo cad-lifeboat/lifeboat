@@ -30,6 +30,10 @@ responses, not normalized records. Bodydetails snapshots are selected around
 features needing topology and certain body-creating operations. An index equal
 to the feature count means after the last feature, wherever the user left the end
 mark. Up to version 0.2.0 that snapshot shows the design at the end mark instead.
+A later export into the same folder replaces that snapshot and the manifest in
+such a file, if the design did not change since, and keeps everything else. The
+manifest's `fetcher` still names the version that saved the file, and
+`repaired_by` names the one that completed it.
 The index can be empty.
 The final topology response is linked by `elements[].files.featurescript`.
 

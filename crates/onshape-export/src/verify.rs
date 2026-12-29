@@ -27,6 +27,11 @@ pub struct VerifyReport {
     pub rename_pending: bool,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
+    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
+    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    pub short_histories: usize,
+    /// The same of earlier revisions, with a later history of the same tab in the folder.
+    pub short_older_histories: usize,
 }
 impl VerifyReport {
     /// True when no recorded file has a problem.
@@ -329,7 +334,9 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
         };
         report.checked += 1;
         match found {
-            None => {}
+            None if !is_short(&target) => {}
+            None if target.older => report.short_older_histories += 1,
+            None => report.short_histories += 1,
             Some((Problem::Missing, _)) => report.missing += 1,
             Some((Problem::Changed, _)) => report.changed += 1,
             Some((Problem::Bundle, _)) => report.bad_bundles += 1,
@@ -340,6 +347,19 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
         }
     }
     Ok(report)
+}
+
+/// Whether this is a right file with a history that ends at the end mark.
+fn is_short(target: &Target) -> bool {
+    !target.uploaded
+        && target
+            .path
+            .extension()
+            .is_some_and(|e| e == "onshape-bundle")
+        && matches!(
+            old_histories::look(&target.path),
+            Ok(old_histories::Look::Short(_))
+        )
 }
 
 /// [`verify_folder`] of the folder that holds the progress file.
@@ -400,6 +420,11 @@ pub struct FolderCheck {
     pub folders_not_opened: usize,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
+    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
+    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    pub short_histories: usize,
+    /// The same of earlier revisions, with a later history of the same tab in the folder.
+    pub short_older_histories: usize,
 }
 
 const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
@@ -414,6 +439,8 @@ struct Target {
     uploaded: bool,
     /// Only the shape of a Part Studio so far: an export takes a file of the right size as it is.
     shape: bool,
+    /// A history of an earlier revision: the progress file has a later one of the same tab.
+    older: bool,
 }
 
 /// The file name of a recorded path, also of one written on another system.
@@ -575,8 +602,21 @@ fn listed_targets(
             documents.extend(path.map(|path| (path, key.clone())));
         }
     }
+    // The progress file is in the order of saving.
+    let mut newest = HashSet::new();
+    let mut older = HashSet::new();
+    for row in rows.iter().rev() {
+        let path = text(row, "path").unwrap_or_default();
+        if has_extension(Path::new(&path), "onshape-bundle") {
+            let tab = ["document", "element", "workspace"].map(|key| text(row, key));
+            if !newest.insert((host(row), tab)) {
+                older.insert(path);
+            }
+        }
+    }
     for file in listed(rows)? {
         helper::heard();
+        let earlier = older.contains(&*file.path.to_string_lossy());
         let document = documents.get(&*file.path.to_string_lossy());
         let own = document.and_then(|key| sorted.get(key));
         let (inner, moved) = below(&file.path, folder, own.map(String::as_str));
@@ -588,6 +628,7 @@ fn listed_targets(
                 size: file.size,
                 uploaded: file.uploaded,
                 shape: false,
+                older: earlier,
             });
         }
     }
@@ -623,6 +664,7 @@ fn listed_targets(
                 size: Some(step.size),
                 uploaded: false,
                 shape: true,
+                older: false,
             });
         }
     }
@@ -640,6 +682,7 @@ fn listed_targets(
                 size: Some(file.size),
                 uploaded: file.uploaded,
                 shape: false,
+                older: false,
             });
         }
     }
@@ -654,6 +697,7 @@ fn listed_targets(
                 size: None,
                 uploaded: false,
                 shape: false,
+                older: false,
             });
         }
     }
@@ -714,6 +758,7 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
             size: None,
             uploaded: false,
             shape: false,
+            older: false,
         })
         .collect()
 }
@@ -870,10 +915,20 @@ pub fn check_folder(
         }
         let file = target.clone();
         let place = folder.clone();
-        let Some(found) = reader.ask(move |cancel| fault(&file, &place, &cancel))? else {
+        let looked = reader.ask(move |cancel| {
+            let found = fault(&file, &place, &cancel)?;
+            let short = found.is_none() && is_short(&file);
+            Some((found, short))
+        })?;
+        let Some((found, short)) = looked else {
             break;
         };
         check.checked += 1;
+        if short && target.older {
+            check.short_older_histories += 1;
+        } else if short {
+            check.short_histories += 1;
+        }
         if let Some((found, replaced)) = found {
             let fault = match found {
                 Problem::Missing => Fault::Missing,

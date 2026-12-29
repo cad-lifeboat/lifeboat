@@ -398,7 +398,7 @@ button { max-width: 100%; overflow-wrap: anywhere; }
 /* "Choose documents": a list that stays fast with thousands of rows. */
 .check-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
 .check-row .check { margin: 0; }
-.check-row button { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
+.check-row button, .status > button:not(.primary, .link) { padding: 7px 14px; border-radius: 8px; border: 1px solid var(--control-border); background: var(--panel); color: var(--text); cursor: pointer; }
 #o-docs h3:focus { outline: none; }
 #o-docs .field { display: block; }
 #o-docs input[type=search] { width: 100%; padding: 8px 10px; border: 1px solid var(--control-border); border-radius: 8px; background: var(--bg); color: var(--text); font: inherit; }

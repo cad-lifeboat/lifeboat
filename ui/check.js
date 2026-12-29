@@ -31,6 +31,7 @@ function checkWords(result, known) {
   const listed = list === 'read';
   const right = checked - bad.length;
   const missing = bad.filter(file => file.fault === 'missing').length;
+  const short = result.short_histories || 0;
   const found = [];
   const unreadable = list === 'unreadable' || result.lists_unreadable;
   if (unreadable) found.push('A list of saved files could not be read. Not everything could be checked.');
@@ -39,6 +40,8 @@ function checkWords(result, known) {
     if (unreadable) found.push('Checked 0 files.');
     else found.push(listed ? 'The list of saved files in this folder is empty.'
       : 'No saved files that can be checked were found. Choose the folder that the export saved into.');
+  } else if (checked && !bad.length && short) {
+    found.push('Checked ' + plural(checked, 'file') + '. None is missing or damaged.');
   } else if (checked && !bad.length) {
     found.push(checkComplete(result)
       ? (checked === 1 ? 'The file is right.' : 'All ' + checked + ' files are right.')
@@ -50,7 +53,17 @@ function checkWords(result, known) {
     if (damaged) found.push(damaged + (damaged === 1 ? ' is' : ' are') + ' damaged.');
   }
 
+  if (short) {
+    found.push(short + (short === 1 ? ' design history is' : ' design histories are')
+      + ' incomplete: an earlier version of CAD Lifeboat left out how the design looks after its last step.');
+  }
+
   const notes = [];
+  const older = result.short_older_histories || 0;
+  if (older) {
+    notes.push(older + (older === 1 ? ' history of an earlier revision lacks' : ' histories of earlier revisions lack')
+      + ' how the design looks after its last step. A later history of the same design is in this folder.');
+  }
   if (listed) {
     notes.push('Checked against the export’s list of saved files. Files that are not on it are not checked.');
   } else {
@@ -79,6 +92,13 @@ function checkWords(result, known) {
   } else if (bad.length) {
     advice.push('To get good copies, export the same documents into a new folder.');
   }
+  if (short && listed) {
+    again = !!known;
+    advice.push('Export again into this folder with this version completes the histories of designs that did not change since.');
+    if (!known && !advice.some(text => text.startsWith('Start an export'))) advice.push('Start an export of the same documents into this folder.');
+  } else if (short && !bad.length) {
+    advice.push('To get complete ones, export the same documents into a new folder.');
+  }
   return { found: found.join(' '), notes: notes.join('\n'), advice: advice.join(' '), again };
 }
 
@@ -92,7 +112,7 @@ function clearCheck() {
 function showCheck(folder, result) {
   const request = knownRequest(folder);
   const words = checkWords(result, request);
-  message($('c-text'), words.found, result.bad.length ? 'error' : !checkComplete(result) || !result.checked ? undefined : 'ok');
+  message($('c-text'), words.found, result.bad.length ? 'error' : !checkComplete(result) || !result.checked || result.short_histories ? undefined : 'ok');
   for (const [id, text] of [['c-notes', words.notes], ['c-advice', words.advice]]) {
     $(id).textContent = text;
     $(id).hidden = !text;

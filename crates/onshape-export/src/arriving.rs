@@ -16,6 +16,9 @@ pub(crate) enum Note {
         microversion: String,
         uploaded: bool,
         workspace: Option<String>,
+        /// The STEP file beside a history that is completed where it is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<String>,
     },
     /// The list of parts and mates of an assembly.
     Definition { tab: [String; 4] },
@@ -155,9 +158,14 @@ impl Fetcher<'_> {
     /// The same for a file of our own that is written again where it is.
     pub(crate) fn publish_over(&mut self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
-        let note = self.expected.take();
         let mut pending = PendingFile::new(path)?;
         pending.file().write_all(bytes)?;
+        self.replace(pending, path)
+    }
+
+    /// The same for one that is written already.
+    pub(crate) fn replace(&mut self, pending: PendingFile, path: &Path) -> std::io::Result<()> {
+        let note = self.expected.take();
         let files = [(pending, path.to_path_buf())];
         if let (Some(list), Some(note)) = (&self.arriving, note) {
             let _ = list.write(note, &files);
@@ -254,10 +262,15 @@ fn note(
             microversion,
             uploaded,
             workspace,
+            step,
         } => {
             let mut state = resume::load(Some(state_file))?;
             if !resume::saved_host(&state, &host, &document, &element, &microversion) {
                 let end_mark = resume::end_mark_of(&path);
+                // A history that was completed where it is keeps its STEP file, and has one record.
+                let step_path = step.map(|name| path.with_file_name(name));
+                let step_path = step_path.filter(|step| step.is_file());
+                state.take_out(&HashSet::from([path.clone()]));
                 state.push_written(
                     resume::HostedRecord {
                         host,
@@ -266,10 +279,11 @@ fn note(
                             element,
                             microversion,
                             path,
-                            step_path: None,
+                            step_path,
                             uploaded,
                             workspace,
                             end_mark,
+                            end_checked: false,
                         },
                     },
                     size,

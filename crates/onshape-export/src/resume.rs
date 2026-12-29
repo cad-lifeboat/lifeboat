@@ -18,6 +18,10 @@ pub(crate) struct Record {
     /// STEP file holds the design only up to there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_mark: Option<[usize; 2]>,
+    /// The last snapshot of this history is known to hold every step, or it has none. Up to
+    /// version 0.2.0 that snapshot was taken at the end mark: see `old_histories`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_checked: bool,
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -278,10 +282,19 @@ pub(crate) fn hold_for_reading(lock_file: &Path) -> Result<Option<std::fs::File>
     let Ok(file) = std::fs::File::open(lock_file) else {
         return Ok(None);
     };
-    match file.try_lock_shared() {
-        Err(std::fs::TryLockError::WouldBlock) => Err(()),
-        // Some drives cannot lock. The check only reads, so it goes on.
-        Ok(()) | Err(std::fs::TryLockError::Error(_)) => Ok(Some(file)),
+    // As in `lock`: a program that is just being started can hold a copy for a moment.
+    let deadline = std::time::Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock_shared() {
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            // Some drives cannot lock. The check only reads, so it goes on.
+            Ok(()) | Err(std::fs::TryLockError::Error(_)) => return Ok(Some(file)),
+        }
     }
 }
 /// The lock, when nobody holds it at this moment.
@@ -703,6 +716,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
                     uploaded: false,
                     workspace,
                     end_mark,
+                    end_checked: false,
                 },
             });
         }
@@ -710,7 +724,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
 }
 
 /// Where the end mark stood when this manifest was written, if it stood before the end.
-fn end_mark_in(manifest: &Value) -> Option<[usize; 2]> {
+pub(crate) fn end_mark_in(manifest: &Value) -> Option<[usize; 2]> {
     let mark = &manifest["elements"][0]["end_mark"];
     let part = |name: &str| usize::try_from(mark[name].as_u64()?).ok();
     part("after_step")
@@ -753,6 +767,7 @@ mod unit_tests {
                 uploaded: false,
                 workspace: None,
                 end_mark: None,
+                end_checked: false,
             },
         }
     }
@@ -1227,6 +1242,7 @@ mod rename_tests {
                 uploaded: false,
                 workspace: None,
                 end_mark: None,
+                end_checked: false,
             },
         });
         store(Some(&progress), &state).unwrap();
@@ -1299,6 +1315,7 @@ mod rename_tests {
                     uploaded: false,
                     workspace: None,
                     end_mark: None,
+                    end_checked: false,
                 },
             });
             store(Some(&progress), &state).unwrap();
