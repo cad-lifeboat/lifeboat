@@ -141,7 +141,8 @@ old place. Export **All documents I own** into the new folder, and then choose i
 - Tabs of other kinds, such as a bill of materials tab. The overview page says **This kind is not saved**. It says the same of
   assemblies and drawings, if you turned them off.
 - Documents that others own, and documents in the trash, when you exported **All documents I own**. Company documents are there if you chose them.
-- The history of parts that come from other documents. Save those documents too.
+- The history of parts that come from other documents, if you did not choose **Also save documents my designs use**. The
+  overview page lists those documents.
 - Configurations with other numbers or texts than the default, and more than 50 for each tab.
 - Comments, and the list of people a document is shared with.
 

@@ -284,6 +284,62 @@ fn a_design_that_uses_a_document_does_not_hide_why_that_document_failed() {
 }
 
 #[test]
+fn a_design_whose_file_cannot_be_read_keeps_its_links_or_counts_as_not_checked() {
+    let out = dir();
+    let document = Document {
+        link: link(),
+        mid: "mid".into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Box", "elementType": "ASSEMBLY"});
+    let opts = Options::new(out.join("profile"), out.clone());
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("Box.step"));
+    let list = out.join("Box.assembly.json");
+    let begun = || {
+        let mut summaries = Summaries::default();
+        let tabs = (vec![tab.clone()], Vec::new());
+        summaries.listed(&document, &tabs, &opts);
+        let item = Item {
+            document: document.clone(),
+            tab: tab.clone(),
+        };
+        summaries.parts_list(&item, Some(&list));
+        summaries
+    };
+    // How many other documents the page names, and how many designs it could not check.
+    let said = |summaries: &Summaries| {
+        write(summaries, &out, &state);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let data = html.split("type=\"application/json\">").nth(1).unwrap();
+        let data = data.split("</script>").next().unwrap();
+        let data: Value = serde_json::from_str(data).unwrap();
+        let others = data["others"].as_array().map_or(0, Vec::len);
+        (others, data["unread"].as_u64().unwrap_or(0))
+    };
+    let part = json!({"documentId": "other", "elementId": "gear", "documentMicroversion": "r"});
+    let file = json!({"document": {"id": DOC},
+        "definition": {"rootAssembly": {"instances": [part]}}});
+    std::fs::write(&list, file.to_string()).unwrap();
+    let known = begun();
+    assert_eq!(said(&known), (1, 0));
+
+    // It is there and cannot be read.
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    assert_eq!(said(&known), (1, 0));
+    let new = begun();
+    assert_eq!(said(&new), (0, 1));
+
+    // It can be read again, in the same run.
+    std::fs::remove_dir(&list).unwrap();
+    std::fs::write(&list, file.to_string()).unwrap();
+    assert_eq!(said(&new), (1, 0));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
 fn the_page_counts_designs_whose_files_do_not_say_what_they_use() {
     let out = dir();
     let unread = |path: &Path| {

@@ -2399,8 +2399,16 @@ test('a design saved only up to its end mark never looks finished', async () => 
   assert.ok(row.children[1].children.some(part => part.textContent === end_mark));
   assert.equal(row.children[2].textContent, 'partly saved');
   const mark = { type: 'end_mark', document: 'Vise', tab: 'Part 1', step: 2, steps: 4, link: 'x' };
+  const rows = [];
+  a.el('o-marks-list').appendChild = row => rows.push(row.textContent);
   send(mark);
   assert.equal(a.el('o-marks').hidden, false);
+  // Dragging the end mark does nothing for a revision that another design uses.
+  send({ ...mark, tab: 'Part 2', link: 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear' });
+  const [own, used] = rows;
+  assert.match(own, /Part 1: Saved as far as step 2 of 4, .*Drag it to the end/);
+  assert.match(used, /Part 2: Saved as far as step 2 of 4, .*A version never changes/);
+  assert.doesNotMatch(used, /Drag it/);
 });
 
 test('the time left is a range in one unit, and never a number before it is known', () => {
@@ -3985,7 +3993,7 @@ test('the overview page names other documents as text and links only to Onshape'
   assert.equal(overview([pageRow('Doc', 'Top')]).el('others').children.length, 0);
   // Designs that say nothing yet are named too, also when no other document is known.
   const unread = overview([pageRow('Doc', 'Top')], undefined, 2);
-  assert.match(unread.text(unread.el('others')), /2 designs could not be checked for parts from other documents/);
+  assert.match(unread.text(unread.el('others')), /2 designs could not be checked for parts from other documents: no history or list of parts is saved, or it can’t be read\./);
 });
 
 test('the overview page searches, filters, sorts, and pages through many rows', () => {

@@ -144,7 +144,7 @@ the exit code stays the same.
 - The STEP file of an assembly already has the shape of these parts. Only their own history is missing.
 - The backup can also have a document only in part, or at another revision than the one that is used. That is counted apart.
 - An assembly without its `.assembly.json` file, or a Part Studio whose history isn't saved yet, doesn't say what it uses.
-  The overview page says how many of these there are. They aren't in the counts.
+  The overview page says how many of these there are. They aren't in the counts. The same goes for one whose file can't be read.
 
 `--linked-documents` also saves them:
 

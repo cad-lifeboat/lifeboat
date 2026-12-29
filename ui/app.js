@@ -993,7 +993,9 @@ function showEndMark(ev) {
   const name = [ev.document, ev.tab].filter(Boolean).join(', ');
   if (marked.has(ev.link || name)) return;
   marked.add(ev.link || name);
-  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.', ev.link || name));
+  // A version or a revision, such as one that another design uses.
+  const fixed = /\/[vm]\//.test(ev.link || '');
+  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape ' + (fixed ? 'stood there in this version of the design. A version never changes, so another export saves the same.' : 'stands there. Drag it to the end and export again for the whole part.'), ev.link || name));
   $('o-marks').hidden = false;
 }
 function showFailedItem(ev) {

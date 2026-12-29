@@ -90,7 +90,7 @@ struct Page<'a> {
     /// Documents that saved designs use and that the backup lacks.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     others: Vec<OtherRow>,
-    /// Saved assemblies and Part Studios whose files do not say yet what they use.
+    /// Saved assemblies and Part Studios whose files do not say what they use.
     #[serde(skip_serializing_if = "is_zero")]
     unread: usize,
 }
@@ -601,7 +601,7 @@ impl Summaries {
         designs: &[linked::Design],
         out_dir: &Path,
         local: &document_info::Local<'_>,
-    ) -> Vec<linked::Other> {
+    ) -> (Vec<linked::Other>, usize) {
         let state_file = self.state_file.as_deref();
         linked::others(
             designs,
@@ -620,17 +620,19 @@ impl Summaries {
         out_dir: &Path,
         local: &document_info::Local<'_>,
     ) -> Option<linked::LinkedDocuments> {
-        linked::count(&self.others(&self.designs(local.state), out_dir, local))
+        let (others, _) = self.others(&self.designs(local.state), out_dir, local);
+        linked::count(&others)
     }
 
+    /// Also how many designs have a file that cannot be read.
     fn other_rows(
         &self,
         out_dir: &Path,
         local: &document_info::Local<'_>,
         files: &mut Files<'_>,
-    ) -> Vec<OtherRow> {
+    ) -> (Vec<OtherRow>, usize) {
         let designs = self.designs(local.state);
-        let others = self.others(&designs, out_dir, local);
+        let (others, unread) = self.others(&designs, out_dir, local);
         let mut rows: Vec<OtherRow> = others
             .into_iter()
             .map(|other| {
@@ -664,7 +666,7 @@ impl Summaries {
             .collect();
         // Those with a name first.
         rows.sort_by(|a, b| (a.n.is_empty(), &a.n, &a.u).cmp(&(b.n.is_empty(), &b.n, &b.u)));
-        rows
+        (rows, unread)
     }
 
     fn page<'a>(
@@ -897,7 +899,9 @@ impl Summaries {
                     r: match (&tab.failed, tab.end_mark) {
                         (Some(reason), _) => Some(reason.into()),
                         (None, Some([step, steps])) if newest => {
-                            Some(crate::end_mark_text(step, steps).into())
+                            // Also so for a tab that another design uses.
+                            let fixed = tab.at == tab.revision;
+                            Some(crate::end_mark_text(step, steps, fixed).into())
                         }
                         _ => None,
                     },
@@ -1035,7 +1039,7 @@ impl Summaries {
             shapes,
             empties,
         };
-        let others = self.other_rows(out_dir, &local, &mut files);
+        let (others, not_read) = self.other_rows(out_dir, &local, &mut files);
         let sizes = files.seen.values().flatten();
         Page {
             written: time::iso(now),
@@ -1044,7 +1048,7 @@ impl Summaries {
             bytes: sizes.map(|found| found.0).sum(),
             rows,
             others,
-            unread,
+            unread: unread + not_read,
         }
     }
 }

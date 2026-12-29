@@ -28,6 +28,8 @@ struct Account {
     view_only: HashSet<usize>,
     /// After so many STEP files, the next one is refused once for 12 hours.
     limit_after: Option<usize>,
+    /// Where the end mark of a document's Part Studio is.
+    marks: HashMap<usize, usize>,
     /// Documents whose histories this account may not read.
     no_history: HashSet<usize>,
     /// Requests whose path has this in it are refused, such as those about a deleted version.
@@ -148,13 +150,19 @@ impl Transport for Account {
         } else if path.starts_with("/parts/") {
             json!([{"partId": "a", "name": "Part", "bodyType": "solid"}])
         } else if path.ends_with("/features") {
-            match self.derived.get(&n) {
+            let mut list = match self.derived.get(&n) {
                 Some(namespace) => json!({"features": [{
                     "featureType": "derived", "featureId": "d",
                     "parameters": [{"btType": "BTMParameterDerived-864", "namespace": namespace}],
                 }]}),
                 None => json!({"features": [{"featureType": "extrude", "featureId": "e"}]}),
+            };
+            if let Some(mark) = self.marks.get(&n) {
+                list["rollbackIndex"] = json!(mark);
             }
+            list
+        } else if path.ends_with("/bodydetails") {
+            json!({"bodies": []})
         } else if document.is_some_and(|n| path == format!("/documents/{}", id(n))) {
             json!({"name": self.name(n)})
         } else {
@@ -333,6 +341,124 @@ fn a_derived_part_in_a_part_studio_counts_and_is_followed_after_its_history() {
     assert_eq!((summary.failed, summary.linked_documents), (0, None));
     assert_eq!(account.count(5, "/v/release/currentmicroversion"), 1);
     assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Makes the only saved history what version 0.2.0 wrote: it ends at the end mark, and nobody
+/// looked at that yet.
+fn as_saved_by_0_2_0(dir: &Path) {
+    let path = dir.join("out/Doc 0 - Gear.onshape-bundle");
+    let manifest = bundle::read_member(&path, "manifest.json");
+    let mut manifest: Value = serde_json::from_slice(&manifest.unwrap().unwrap()).unwrap();
+    manifest["fetcher"] = json!("onshape-export 0.2.0");
+    let tab = manifest["elements"][0].as_object_mut().unwrap();
+    assert!(tab.remove("end_mark").is_some());
+    let replaced = [(
+        "manifest.json".to_owned(),
+        serde_json::to_vec(&manifest).unwrap(),
+    )];
+    let mut bytes = Vec::new();
+    bundle::rewrite(&path, &replaced, &mut bytes, &|| Ok(())).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let state = dir.join("out/state.json");
+    let rows = std::fs::read(&state).unwrap();
+    let mut rows: Vec<Value> = serde_json::from_slice(&rows).unwrap();
+    let is_it = |row: &&mut Value| {
+        let path = row["path"].as_str();
+        path.is_some_and(|path| path.ends_with(".onshape-bundle"))
+    };
+    let row = rows.iter_mut().find(is_it).unwrap();
+    let row = row.as_object_mut().unwrap();
+    assert_eq!(row.remove("end_checked"), Some(json!(true)));
+    row.remove("end_mark");
+    row.insert("file_size".into(), json!(bytes.len()));
+    std::fs::write(&state, json!(rows).to_string()).unwrap();
+}
+
+#[test]
+fn a_short_history_is_completed_and_what_its_design_uses_is_saved_first() {
+    let dir = tmp_dir("linked-short");
+    let mut account = Account::new(1, &[]);
+    let namespace = format!("d{}::vrelease::egear::mtab", id(5));
+    account.derived.insert(0, namespace);
+    account.marks = HashMap::from([(0, 0), (5, 0)]);
+    let (summary, _) = run(&dir, &mut account, false);
+    assert_eq!((summary.failed, summary.saved), (0, 2));
+    as_saved_by_0_2_0(&dir);
+
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.linked_documents), (0, None));
+    // The history that was completed, and the part from the other document.
+    assert_eq!(summary.saved, 2);
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
+    assert_eq!(account.count(0, "/bodydetails"), 1);
+    assert_eq!(account.count(0, "/features"), 0);
+    // The saved file says what the design uses before it is completed.
+    assert!(account.position(5, "/export/step") < account.position(0, "/bodydetails"));
+    // Only in the person's own document does it help to drag the end mark.
+    let marks = events.iter().filter_map(|event| match event {
+        Event::EndMark { link, .. } => Some((number(link), never_changes(link))),
+        _ => None,
+    });
+    let marks: BTreeSet<_> = marks.collect();
+    assert_eq!(marks, BTreeSet::from([(Some(0), false), (Some(5), true)]));
+    let html = std::fs::read_to_string(dir.join("out/index.html")).unwrap();
+    assert_eq!(html.matches("Drag it to the end").count(), 1);
+    assert_eq!(html.matches("A version never changes").count(), 1);
+
+    // Nothing changed, so nothing of either is asked for again.
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.saved), (0, 0));
+    assert_eq!(account.count(0, "/bodydetails"), 0);
+    let again = account.asked.iter().filter(|path| number(path) == Some(5));
+    assert_eq!(again.count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_not_known_and_keeps_what_it_said_before() {
+    let dir = tmp_dir("linked-unreadable");
+    let list = dir.join("Box.assembly.json");
+    let part = json!({"documentId": id(5), "elementId": "gear", "documentMicroversion": "r"});
+    let file = json!({"document": {"id": "own"},
+        "definition": {"rootAssembly": {"instances": [part]}}});
+    let file = file.to_string().into_bytes();
+    let history = dir.join("Gear.onshape-bundle");
+    let namespace = format!("d{}::vrelease::egear::mtab", id(5));
+    let features = json!({"features": [{"featureType": "derived", "featureId": "d",
+        "parameters": [{"btType": "BTMParameterDerived-864", "namespace": namespace}]}]});
+    let bundle = bundle::zip(&[(
+        "partstudios/gear/features.json".to_owned(),
+        features.to_string().into_bytes(),
+    )]);
+    for (path, bytes) in [(&list, &file), (&history, &bundle)] {
+        let known = Reader::default();
+        let uses = |reader: &Reader| reader.uses(path, "own", "gear");
+        assert_eq!(uses(&known), None);
+        std::fs::write(path, bytes).unwrap();
+        let said = uses(&known);
+        assert_eq!(said.as_ref().map(BTreeSet::len), Some(1));
+
+        // Cut short, then something that opens but cannot be read, then away.
+        std::fs::write(path, &bytes[..bytes.len() / 2]).unwrap();
+        assert_eq!(uses(&known), said);
+        assert_eq!(uses(&Reader::default()), None);
+        std::fs::remove_file(path).unwrap();
+        std::fs::create_dir(path).unwrap();
+        assert_eq!(uses(&known), said);
+        let unknown = Reader::default();
+        assert_eq!(uses(&unknown), None);
+        std::fs::remove_dir(path).unwrap();
+        assert_eq!(uses(&known), said);
+
+        // It was not taken for one that uses nothing.
+        std::fs::write(path, bytes).unwrap();
+        assert_eq!(uses(&unknown), said);
+    }
+    // A file without any other document is known to use none.
+    std::fs::write(&list, "{}").unwrap();
+    let none = Reader::default().uses(&list, "own", "asm");
+    assert_eq!(none, Some(BTreeSet::new()));
     std::fs::remove_dir_all(dir).unwrap();
 }
 

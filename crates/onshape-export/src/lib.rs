@@ -1733,10 +1733,8 @@ fn export_source(
                     }
                     show(true);
                     continue;
-                } else if let Some(wanted) = found
-                    .first_round_done()
-                    .then(|| linked.next(&found, &page, events))
-                    .flatten()
+                } else if let Some(wanted) =
+                    linked.next_after_reading(&mut f, &found, &page, events)?
                 {
                     if wanted.host != current_host {
                         f.use_host(&wanted.host)?;
@@ -2140,6 +2138,8 @@ fn export_source(
                     );
                     show(true);
                     done -= 1;
+                    // Only its last snapshot is missing: it says already what the design uses.
+                    linked.source(&link, eid, short.map(|short| short.path));
                     let workspace = workspace.map(str::to_owned);
                     let document = Document {
                         link,
@@ -3125,7 +3125,9 @@ fn export_source(
             shapes: &shapes,
             empties: &empties,
         };
-        summary.linked_documents = page.linked(&opts.out_dir, &local);
+        let linked = page.linked(&opts.out_dir, &local);
+        // In a folder that went away, everything looks as if it is not in the backup.
+        summary.linked_documents = linked.filter(|_| !disk::missing(&opts.out_dir));
     }
     if disk::finish(free_space) {
         log.borrow_mut().reopen();
@@ -3344,8 +3346,8 @@ impl Found {
 
     /// The next history. With `shaped`, first those whose shape is saved: the others also ask for
     /// STEP files, and a limit on those would then hold up every history. One that is saved and
-    /// only short needs none.
-    /// Those of documents that are only here because a design uses them (`used`) come after them.
+    /// only short needs none. Those of documents that are only here because a design uses them
+    /// (`used`) come after them.
     fn next_history(
         &mut self,
         shaped: Option<(&resume::Shapes, &resume::State)>,
@@ -3657,12 +3659,23 @@ fn name_failure(
         link: link.to_owned(),
     });
 }
-/// The words for a design that is saved only up to its end mark.
-pub fn end_mark_text(step: usize, steps: usize) -> String {
+/// The words for a design that is saved only up to its end mark. `fixed`: see [`never_changes`].
+pub fn end_mark_text(step: usize, steps: usize, fixed: bool) -> String {
+    if fixed {
+        return format!(
+            "Saved as far as step {step} of {steps}, because the end mark in Onshape stood there in \
+             this version of the design. A version never changes, so another export saves the same."
+        );
+    }
     format!(
         "Saved as far as step {step} of {steps}, because the end mark in Onshape stands there. \
          Drag it to the end and export again for the whole part."
     )
+}
+/// Whether this address is of a version or a revision, such as one that another design uses.
+/// Moving the end mark now does not change what is saved of it.
+pub fn never_changes(link: &str) -> bool {
+    link.contains("/v/") || link.contains("/m/")
 }
 fn file_name_of(path: &Path) -> Option<String> {
     Some(path.file_name()?.to_str()?.to_owned())
@@ -3724,7 +3737,8 @@ fn tell_end_mark(
     end_mark: Option<[usize; 2]>,
 ) {
     if let Some([step, steps]) = end_mark {
-        report.borrow_mut().end_mark(tab, step, steps);
+        let text = end_mark_text(step, steps, never_changes(link));
+        report.borrow_mut().end_mark(tab, &text);
         events(Event::EndMark {
             document: document.to_owned(),
             tab: tab.to_owned(),

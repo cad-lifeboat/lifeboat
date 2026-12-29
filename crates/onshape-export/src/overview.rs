@@ -611,9 +611,9 @@ impl<'a> Report<'a> {
     }
 
     /// The current item, just done, is saved only up to its end mark.
-    pub fn end_mark(&mut self, tab: &str, step: usize, steps: usize) {
+    pub fn end_mark(&mut self, tab: &str, text: &str) {
         let document = &mut self.view.documents[self.current];
-        let line = format!("{tab}: {}", crate::end_mark_text(step, steps));
+        let line = format!("{tab}: {text}");
         match &mut document.end_mark {
             Some(lines) if lines.contains(&line) => {}
             Some(lines) => {

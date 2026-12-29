@@ -120,38 +120,49 @@ fn in_path(path: &str) -> Option<Reference> {
     }
 }
 
-/// Reads what saved files use, each file once in a run.
+/// Reads what saved files use, each file once in a run. The key is the file, and the first value
+/// its size when it was read.
 #[derive(Default)]
-pub(crate) struct Reader(RefCell<HashMap<(PathBuf, u64), BTreeSet<Reference>>>);
+pub(crate) struct Reader(RefCell<HashMap<PathBuf, (u64, BTreeSet<Reference>)>>);
 
 impl Reader {
     /// What the saved file of the tab `element` of the document `own` uses: an `.assembly.json`
-    /// file, or a bundle. A file that cannot be read says nothing.
-    pub(crate) fn uses(&self, path: &Path, own: &str, element: &str) -> BTreeSet<Reference> {
-        let Ok(meta) = std::fs::metadata(path) else {
-            return BTreeSet::new();
-        };
-        let key = (path.to_path_buf(), meta.len());
-        if let Some(known) = self.0.borrow().get(&key) {
-            return known.clone();
+    /// file, or a bundle. A file that cannot be read now, such as one on a disk that is away, still
+    /// uses what it said before. None: it is not known, which is not the same as nothing.
+    pub(crate) fn uses(
+        &self,
+        path: &Path,
+        own: &str,
+        element: &str,
+    ) -> Option<BTreeSet<Reference>> {
+        let size = std::fs::metadata(path).ok().map(|meta| meta.len());
+        let known = self.0.borrow().get(path).cloned();
+        if let Some((_, uses)) = known.as_ref().filter(|(read, _)| size == Some(*read)) {
+            return Some(uses.clone());
         }
-        let json = path
-            .extension()
-            .is_some_and(|extension| extension == "json");
-        let bytes = if json {
-            std::fs::read(path).ok()
-        } else {
-            let member = format!("partstudios/{element}/features.json");
-            bundle::read_member(path, &member).ok().flatten()
-        };
-        let answer: Option<Value> = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        let uses = match &answer {
-            Some(answer) if json => of_assembly(answer),
-            Some(answer) => of_history(answer, own),
-            None => BTreeSet::new(),
-        };
-        self.0.borrow_mut().insert(key, uses.clone());
-        uses
+        let found = size.and_then(|size| Some((size, read(path, own, element)?)));
+        if let Some(found) = &found {
+            let mut read = self.0.borrow_mut();
+            read.insert(path.to_path_buf(), found.clone());
+        }
+        found.or(known).map(|(_, uses)| uses)
+    }
+}
+
+/// None when the file cannot be read, or is damaged.
+fn read(path: &Path, own: &str, element: &str) -> Option<BTreeSet<Reference>> {
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "json")
+    {
+        let bytes = std::fs::read(path).ok()?;
+        return Some(of_assembly(&serde_json::from_slice(&bytes).ok()?));
+    }
+    let member = format!("partstudios/{element}/features.json");
+    match bundle::read_member_checked(path, &member) {
+        Ok(Some(bytes)) => Some(of_history(&serde_json::from_slice(&bytes).ok()?, own)),
+        Ok(None) => Some(BTreeSet::new()),
+        Err(_) => None,
     }
 }
 
@@ -412,8 +423,8 @@ fn address_of(host: &str, reference: &Reference) -> String {
     }
 }
 
-/// The documents that these designs use and that the backup lacks at that state, by name. Only
-/// reads local files.
+/// The documents that these designs use and that the backup lacks at that state, by name, and how
+/// many of the designs could not be read. Only reads local files.
 pub(crate) fn others(
     designs: &[Design],
     reader: &Reader,
@@ -421,16 +432,21 @@ pub(crate) fn others(
     out_dir: &Path,
     state_file: Option<&Path>,
     refused: &Refused,
-) -> Vec<Other> {
+) -> (Vec<Other>, usize) {
+    let mut unread = 0;
     let mut used: BTreeMap<(&str, Reference), BTreeSet<usize>> = BTreeMap::new();
     for (n, design) in designs.iter().enumerate() {
-        for reference in reader.uses(&design.source, &design.document, &design.element) {
+        let Some(uses) = reader.uses(&design.source, &design.document, &design.element) else {
+            unread += 1;
+            continue;
+        };
+        for reference in uses {
             let key = (design.host.as_str(), reference);
             used.entry(key).or_default().insert(n);
         }
     }
     if used.is_empty() {
-        return Vec::new();
+        return (Vec::new(), unread);
     }
     let backup = Backup::open(local, out_dir, state_file, refused);
     let mut others: BTreeMap<(&str, String), (Other, BTreeSet<At>)> = BTreeMap::new();
@@ -460,7 +476,8 @@ pub(crate) fn others(
             other.links.push(address_of(host, &reference));
         }
     }
-    others.into_values().map(|(other, _)| other).collect()
+    let others = others.into_values().map(|(other, _)| other).collect();
+    (others, unread)
 }
 
 /// A saved file whose other documents are to be followed.
@@ -559,7 +576,33 @@ impl Follow {
         self.wanted.clear();
     }
 
-    /// The next document to look at. No requests.
+    /// The next document to look at, once the first round is done. What the saved files use is read
+    /// here, and once more when the disk went away meanwhile. No requests.
+    pub(crate) fn next_after_reading(
+        &mut self,
+        f: &mut Fetcher<'_>,
+        found: &Found,
+        page: &RefCell<summary_page::Summaries>,
+        events: &dyn Fn(Event),
+    ) -> Result<Option<Wanted>, String> {
+        if !found.first_round_done() {
+            return Ok(None);
+        }
+        if !self.sources.is_empty() {
+            // The reader keeps what it reads, for `next`.
+            f.with_disk(|| {
+                let page = page.borrow();
+                let reader = &page.reader;
+                for source in &self.sources {
+                    reader.uses(&source.path, &source.document, &source.element);
+                }
+            })?;
+        }
+        Ok(self.next(found, page, events))
+    }
+
+    /// The next document to look at. A file that cannot be read is left to the next export; the
+    /// overview page counts it.
     pub(crate) fn next(
         &mut self,
         found: &Found,
@@ -571,7 +614,7 @@ impl Follow {
                 .borrow()
                 .reader
                 .uses(&source.path, &source.document, &source.element);
-            for reference in uses {
+            for reference in uses.into_iter().flatten() {
                 self.want(&source, reference, found, events);
             }
         }

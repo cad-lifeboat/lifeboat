@@ -616,10 +616,10 @@ fn plain_event(e: &Event) -> String {
             tab,
             step,
             steps,
-            ..
+            link,
         } => format!(
             "{document}, {tab}: {}",
-            onshape_export::end_mark_text(*step, *steps)
+            onshape_export::end_mark_text(*step, *steps, onshape_export::never_changes(link))
         ),
         Event::Error { plain } => plain.clone(),
         // The reason follows in the error.

@@ -145,7 +145,7 @@
     );
   }
   if (data.unread) {
-    byId('others').append(make('p', plural(data.unread, 'design') + ' could not be checked for parts from other documents: no history or list of parts is saved.'));
+    byId('others').append(make('p', plural(data.unread, 'design') + ' could not be checked for parts from other documents: no history or list of parts is saved, or it can’t be read.'));
   }
 
   const headers = COLUMNS.map(([key, label]) => {
