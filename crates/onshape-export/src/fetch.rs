@@ -1153,7 +1153,6 @@ impl<'a> Fetcher<'a> {
     /// asked. True: look again whether somebody is signed in. The browser is asked for nothing
     /// twice: a password that Onshape refused stays noted until a sign-in works.
     fn sign_in_again(&mut self) -> Result<bool, String> {
-        self.sign_in_cause = "sign_in";
         let Some(tried) = &self.saved_sign_in else {
             return Ok(false);
         };
@@ -1186,7 +1185,8 @@ impl<'a> Fetcher<'a> {
         Ok(result == SignInTry::Done)
     }
     /// Somebody is signed in, so the next sign-out may be answered with a try again.
-    fn signed_in_again(&self) {
+    fn signed_in_again(&mut self) {
+        self.sign_in_cause = "sign_in";
         if let Some(tried) = &self.saved_sign_in {
             tried.clear();
         }

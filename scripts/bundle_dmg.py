@@ -1,80 +1,94 @@
-"""Retry busy disk images and package without Finder on headless Macs."""
+"""Make the Mac disk image with its designed window, and check it: python3 scripts/bundle_dmg.py BUNDLE_DIR
+
+dmgbuild writes the window's layout itself, so this works on a Mac without a screen. There is no plain
+window to fall back to: an image without its layout is an error.
+"""
 
 import pathlib
 import plistlib
 import subprocess
-import shutil
-import tempfile
 import sys
+import tempfile
+import time
+
+NAME = "CAD Lifeboat"
+APP = NAME + ".app"
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+ART = ROOT / "app" / "installer" / "art"
+PICTURE = (660, 440)
+TITLE_BAR = 28
 
 
-def detach_leftovers(bundle_dir):
-    result = subprocess.run(
-        ["hdiutil", "info", "-plist"], capture_output=True, check=True
-    )
-    for image in plistlib.loads(result.stdout).get("images", []):
-        image_path = image.get("image-path")
-        if not image_path:
-            continue
+def settings(app):
+    """The window: one app, an arrow, and the Applications folder."""
+    return {
+        "format": "UDZO",
+        "filesystem": "HFS+",
+        "files": [str(app)],
+        "symlinks": {"Applications": "/Applications"},
+        "hide_extensions": [APP],
+        "icon": str(ROOT / "app" / "icons" / "icon.icns"),
+        # dmgbuild puts dmg@2x.png beside it into the same picture, for sharp screens.
+        "background": str(ART / "dmg.png"),
+        "window_rect": ((200, 160), (PICTURE[0], PICTURE[1] + TITLE_BAR)),
+        "icon_size": 128,
+        "text_size": 15,
+        "icon_locations": {APP: (165, 190), "Applications": (495, 190)},
+    }
+
+
+def run(*command):
+    return subprocess.run(command, check=True, capture_output=True).stdout
+
+
+def check(image):
+    """Fail unless the image has its layout, one sealed app for both kinds of Mac, and its icon."""
+    run("hdiutil", "verify", str(image))
+    with tempfile.TemporaryDirectory(prefix="lifeboat-dmg-") as mount:
+        run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, str(image))
         try:
-            pathlib.Path(image_path).resolve().relative_to(bundle_dir.resolve())
-        except ValueError:
-            continue
-        for entity in image.get("system-entities", []):
-            mount = entity.get("mount-point")
-            if mount:
-                print(f"Detaching leftover disk image at {mount}", flush=True)
-                subprocess.run(["hdiutil", "detach", "-force", mount], check=True)
+            top = pathlib.Path(mount)
+            missing = [name for name in (".DS_Store", ".VolumeIcon.icns", ".background.tiff") if not (top / name).is_file()]
+            if missing:
+                raise RuntimeError(f"The disk image has no {', '.join(missing)}")
+            shown = sorted(entry.name for entry in top.iterdir() if not entry.name.startswith("."))
+            if shown != ["Applications", APP]:
+                raise RuntimeError(f"The disk image shows {shown}")
+            if (top / "Applications").readlink() != pathlib.Path("/Applications"):
+                raise RuntimeError("Applications does not lead to /Applications")
+            run("codesign", "--verify", "--deep", "--strict", str(top / APP))
+            kinds = run("lipo", "-archs", str(top / APP / "Contents" / "MacOS" / "lifeboat")).split()
+            if sorted(kinds) != [b"arm64", b"x86_64"]:
+                raise RuntimeError(f"The app is built for {kinds}")
+        finally:
+            run("hdiutil", "detach", "-force", mount)
 
 
-def headless_dmg(bundle_dir):
-    app = bundle_dir.parent / "macos" / "CAD Lifeboat.app"
+def build(bundle_dir):
+    import dmgbuild
+
+    app = bundle_dir / "macos" / APP
     with (app / "Contents" / "Info.plist").open("rb") as source:
         version = plistlib.load(source)["CFBundleShortVersionString"]
-    target = bundle_dir.parent.parent.parent.name
-    arch = target.split("-")[0]
-    arch = {"x86_64": "x64"}.get(arch, arch)
-    if arch not in {"universal", "aarch64", "x64"}:
-        raise ValueError(f"Unsupported macOS bundle target: {target}")
-    destination = bundle_dir / f"CAD Lifeboat_{version}_{arch}.dmg"
-    detach_leftovers(bundle_dir)
-    # Tauri leaves its read-write images beside the app as well as in the dmg folder.
-    for folder in (bundle_dir, bundle_dir.parent / "macos"):
-        for leftover in folder.glob("rw.*.dmg"):
-            leftover.unlink()
-    print("DMG window layout was skipped because AppleScript failed.", flush=True)
-    with tempfile.TemporaryDirectory(prefix="lifeboat-dmg-") as temporary:
-        stage = pathlib.Path(temporary)
-        shutil.copytree(app, stage / app.name, symlinks=True)
-        (stage / "Applications").symlink_to("/Applications")
-        result = subprocess.run([
-            "hdiutil", "create", "-volname", "CAD Lifeboat",
-            "-srcfolder", str(stage), "-fs", "HFS+", "-format", "UDZO",
-            "-ov", str(destination),
-        ])
-        return result.returncode
-
-
-def bundle(command, bundle_dir):
+    image = bundle_dir / "dmg" / f"{NAME}_{version}_universal.dmg"
+    image.parent.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, 4):
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        output = result.stdout.decode(errors="replace")
-        print(output, end="", flush=True)
-        if result.returncode == 0:
-            return 0
-        if "-10810" in output or "Failed running AppleScript" in output:
-            return headless_dmg(bundle_dir)
-        # Require both the DMG bundler and its specific disk-image failure.
-        retryable = "bundle_dmg.sh" in output and (
-            "Searching for mounted interstitial disk image" in output
-            or ("hdiutil" in output and "resource busy" in output.lower())
-        )
-        if not retryable or attempt == 3:
-            return result.returncode
-        print(f"DMG attempt {attempt} failed with a busy disk image; cleaning up and retrying.", flush=True)
-        detach_leftovers(bundle_dir)
-    return 1
+        try:
+            dmgbuild.build_dmg(str(image), f"{NAME} {version}", settings=settings(app))
+            break
+        except dmgbuild.DMGError as error:
+            # A busy Mac sometimes keeps the new disk open for a moment. Anything else fails again.
+            if attempt == 3:
+                raise
+            print(f"Attempt {attempt} to make the disk image failed: {error}", flush=True)
+            image.unlink(missing_ok=True)
+            time.sleep(10)
+    check(image)
+    print(f"Made {image.name}, with its window layout, icon, and sealed app", flush=True)
 
 
 if __name__ == "__main__":
-    sys.exit(bundle(sys.argv[2:], pathlib.Path(sys.argv[1])))
+    try:
+        build(pathlib.Path(sys.argv[1]))
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"{error.cmd[0]} failed: {(error.stderr or b'').decode(errors='replace')}")

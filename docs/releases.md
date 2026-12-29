@@ -172,4 +172,4 @@ unchanged files. Confirm that Fusion offers the new add-in without replacing
 it until Update is clicked. Check EXE and MSI separately, plus DEB, AppImage,
 and the Mac app replacement. Record the old and new versions and results.
 
-On headless Macs, an AppleScript layout failure falls back to an `hdiutil` DMG with the app and an Applications link, preserving the installer filename while skipping Finder window layout.
+`scripts/bundle_dmg.py` makes the Mac disk image with dmgbuild, which writes the window layout without Finder. A missing layout, picture, icon, or app seal fails the build. To change the pictures, edit the `.svg` files in `app/installer/art` and run `scripts/installer_art.py`.

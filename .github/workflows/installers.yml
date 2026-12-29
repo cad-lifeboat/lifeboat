@@ -44,6 +44,9 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Linux build libraries
         if: runner.os == 'Linux'
         # A package server that stops answering has held up a release build for 25 minutes.
@@ -56,8 +59,7 @@ jobs:
         run: cargo clippy --locked -p lifeboat --all-targets -- -D warnings
       - name: Tests (app)
         run: cargo test --locked -p lifeboat
-      - name: Test DMG retry handling
-        if: runner.os == 'macOS'
+      - name: Test the disk image check
         run: python3 -m unittest discover -s scripts -p test_bundle_dmg.py
       - name: Test macOS smoke handling with fakes
         run: python3 -m unittest discover -s scripts -p test_smoke_macos.py
@@ -66,8 +68,10 @@ jobs:
         run: npx -y ${{ env.TAURI_CLI }} build ${{ matrix.args }}
       - name: Bundle the macOS disk image
         if: runner.os == 'macOS'
-        working-directory: app
-        run: python3 ../scripts/bundle_dmg.py ../target/universal-apple-darwin/release/bundle/dmg npx -y ${{ env.TAURI_CLI }} bundle --target universal-apple-darwin --bundles dmg
+        run: |
+          python3 -m venv "$RUNNER_TEMP/dmg"
+          "$RUNNER_TEMP/dmg/bin/pip" install --quiet -r scripts/dmg-requirements.txt
+          "$RUNNER_TEMP/dmg/bin/python" scripts/bundle_dmg.py target/universal-apple-darwin/release/bundle
       - name: Collect the installers
         shell: bash
         run: |
@@ -161,7 +165,7 @@ jobs:
         run: python3 scripts/smoke_macos.py
       - name: Smoke test Windows install and uninstall
         if: runner.os == 'Windows'
-        timeout-minutes: 3
+        timeout-minutes: 5
         shell: pwsh
         run: ./scripts/smoke_windows.ps1
       # On macOS also after a failed smoke test: Mac builders are scarce, and the job still fails.

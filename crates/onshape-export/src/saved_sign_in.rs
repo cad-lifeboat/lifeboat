@@ -223,18 +223,24 @@ impl Try<'_> {
         self.now()
     }
 
-    /// Clicks once the thing is there and has stopped moving: the page shifts while it loads, and
-    /// its button is off until the field is filled.
+    /// Clicks once the thing has stood still for a second: the page shifts up to a second after its
+    /// fields appear, and its button is off until the field is filled.
     fn click(&mut self, what: &str) -> Result<bool, String> {
         let mut last = Value::Null;
         let mut place = None;
-        for _ in 0..24 {
+        let mut still = 0;
+        for _ in 0..40 {
             let state = self.now()?;
             if stopped(&state).is_some() {
                 return Ok(false);
             }
             let now = json!([state[what][0], state[what][1]]);
-            if at(&state, what) && now == last {
+            still = if at(&state, what) && now == last {
+                still + 1
+            } else {
+                0
+            };
+            if still == 4 {
                 place = now[0].as_f64().zip(now[1].as_f64());
                 break;
             }
