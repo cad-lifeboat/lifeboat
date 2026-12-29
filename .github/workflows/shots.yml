@@ -79,29 +79,17 @@ jobs:
         with:
           node-version: 22
       - run: cargo build --locked -p onshape-export
-      - name: Save the password by hand, then sign in with it
+      - name: Save the password with the browser's own button, then sign in with it
         shell: bash
-        env:
-          SAVE_BY_HAND: "1"
         run: |
-          mkdir -p shots work
-          if [ "$RUNNER_OS" = macOS ]; then
-            bash scripts/shots/press_save.sh shots work/saved > shots/press.txt 2>&1 &
-            node scripts/test_saved_sign_in.mjs target/debug/onshape-export "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" work
-          else
-            powershell -NoProfile -ExecutionPolicy Bypass -File scripts/shots/press_save.ps1 -Browser ${{ matrix.browser }} -Out shots -Done work/saved > shots/press.txt 2>&1 &
-            case ${{ matrix.browser }} in
-              chrome) b="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
-              msedge) b="C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ;;
-            esac
-            node scripts/test_saved_sign_in.mjs target/debug/onshape-export.exe "$b" work
-          fi
-      - name: What the Save button did
-        if: always()
-        shell: bash
-        run: cat shots/press.txt
+          case "${{ runner.os }} ${{ matrix.browser }}" in
+            "macOS chrome") b="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+            "Windows chrome") b="C:/Program Files/Google/Chrome/Application/chrome.exe" ;;
+            "Windows msedge") b="C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ;;
+          esac
+          node scripts/test_saved_sign_in.mjs target/debug/onshape-export "$b" work
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: saved-password-${{ matrix.os }}-${{ matrix.browser }}
-          path: shots/*
+          path: work/pictures/*

@@ -1,6 +1,6 @@
 # Presses Save in the browser's own "Save password?" prompt, like a person, and photographs it first.
-#   press_save.ps1 -Browser chrome|msedge -Out <folder> -Done <file to write afterwards>
-param([Parameter(Mandatory)][string]$Browser, [Parameter(Mandatory)][string]$Out, [Parameter(Mandatory)][string]$Done)
+#   press_save.ps1 -Browser chrome|msedge -Out <folder>
+param([Parameter(Mandatory)][string]$Browser, [Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -13,7 +13,7 @@ function Save-Screen($name) {
 }
 $A = [System.Windows.Automation.AutomationElement]
 $isButton = New-Object System.Windows.Automation.PropertyCondition $A::ControlTypeProperty, ([System.Windows.Automation.ControlType]::Button)
-$end = (Get-Date).AddSeconds(150); $names = @()
+$end = (Get-Date).AddSeconds(60); $names = @()
 while ((Get-Date) -lt $end) {
   $ids = @(Get-Process $Browser -ErrorAction SilentlyContinue | ForEach-Object Id)
   foreach ($w in $A::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)) {
@@ -27,7 +27,6 @@ while ((Get-Date) -lt $end) {
       $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
       Start-Sleep 2
       Save-Screen "save-prompt-$Browser-after.png"
-      Set-Content $Done 'pressed'
       exit 0
     }
   }

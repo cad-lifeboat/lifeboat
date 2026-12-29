@@ -1145,8 +1145,14 @@ impl<'a> Fetcher<'a> {
     fn announce_sign_in(&self) {
         (self.events)(Event::SignInNeeded);
         self.waiting(self.sign_in_cause, None);
+        let why = match self.sign_in_cause {
+            "sign_in_not_saved" => " The browser has no saved password for Onshape yet. Choose Save when it asks, then the next time works by itself.",
+            "sign_in_not_taken" => " The saved password did not get through, so it is not tried again.",
+            "sign_in_elsewhere" => " This account signs in on another page, so it cannot be done by itself.",
+            _ => "",
+        };
         (self.events)(Event::Step {
-            text: format!("Sign in to {} in the browser window.", self.host),
+            text: format!("Sign in to {} in the browser window.{why}", self.host),
         });
     }
     /// Onshape has ended the sign-in: one try with what the browser has saved, before the person is

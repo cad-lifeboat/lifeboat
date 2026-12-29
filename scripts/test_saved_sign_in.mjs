@@ -1,6 +1,8 @@
 // Signs in again with a password that a real browser has saved, on a page like Onshape's own, while
 // another window is in front. Everything is on this computer: the browser is told that
 // cad.onshape.com is here, and the account is made up.
+// The password is saved the way a person does it: with the browser's own Save button, which needs a
+// desktop (on Linux xvfb-run and xdotool). Pictures of that go to WORK_DIR/pictures.
 //   node scripts/test_saved_sign_in.mjs ONSHAPE_EXPORT BROWSER [WORK_DIR]
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash, X509Certificate } from 'node:crypto';
@@ -8,10 +10,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { createServer } from 'node:https';
 import { createServer as plainServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const [tool, browser, where] = process.argv.slice(2);
-const work = where || mkdtempSync(join(tmpdir(), 'sign-in-'));
+const work = where ? resolve(where) : mkdtempSync(join(tmpdir(), 'sign-in-'));
 mkdirSync(work, { recursive: true });
 const NAME = 'someone@example.com', PASSWORD = 'made-up-Horse-9';
 const wait = ms => new Promise(done => setTimeout(done, ms));
@@ -104,9 +107,42 @@ async function connect(profile) {
   return { call, value, click, type, close: async () => { await Promise.race([call('Browser.close'), wait(2000)]); socket.close(); } };
 }
 
+// Presses Save in the browser's "Save password?" prompt. On Windows and macOS the system's own
+// accessibility interface finds the button by its name; on Linux it is the blue one.
+async function pressSave() {
+  const here = join(dirname(fileURLToPath(import.meta.url)), 'shots'), pictures = join(work, 'pictures');
+  mkdirSync(pictures, { recursive: true });
+  if (process.platform === 'darwin') execFileSync('bash', [join(here, 'press_save.sh'), pictures], { stdio: 'inherit' });
+  else if (process.platform === 'win32') {
+    execFileSync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(here, 'press_save.ps1'),
+      '-Browser', basename(browser, '.exe'), '-Out', pictures], { stdio: 'inherit' });
+  } else {
+    const [x, y] = await until('the Save button', () => {
+      execFileSync('import', ['-window', 'root', join(pictures, 'save-prompt.png')]);
+      return blueButton(join(pictures, 'save-prompt.png'));
+    }, 30);
+    execFileSync('xdotool', ['mousemove', String(x), String(y), 'sleep', '1', 'click', '1']);
+    await wait(1500);
+    execFileSync('import', ['-window', 'root', join(pictures, 'save-prompt-after.png')]);
+  }
+}
+// The middle of the first solid blue area of at least 40 x 20 pixels.
+function blueButton(picture) {
+  const width = +execFileSync('identify', ['-format', '%w', picture]);
+  const data = execFileSync('convert', [picture, '-depth', '8', 'rgb:-'], { maxBuffer: 1 << 26 });
+  const blue = (x, y) => { const i = 3 * (y * width + x); return data[i] < 40 && data[i + 1] > 60 && data[i + 1] < 120 && data[i + 2] > 180; };
+  for (let y = 0; (y + 20) * width * 3 < data.length; y += 4) {
+    for (let x = 0, run = 0; x < width; x += 1) {
+      run = blue(x, y) ? run + 1 : 0;
+      if (run === 40 && blue(x - 39, y + 19) && blue(x, y + 19)) return [x - 20, y + 10];
+    }
+  }
+  return null;
+}
+
 // Somebody signs in once, and the browser saves the password.
 async function save(profile) {
-  const child = open(profile, 'https://cad.onshape.com/signin', process.env.SAVE_BY_HAND ? [] : ['--enable-automatic-password-saving']);
+  const child = open(profile, 'https://cad.onshape.com/signin');
   const page = await connect(profile);
   await until('the sign-in page', () => page.value("location.pathname === '/signin' && !!document.querySelector('[name=username]')"));
   await wait(1500);
@@ -118,10 +154,8 @@ async function save(profile) {
   await page.type(PASSWORD);
   await page.click('#b');
   await until('the documents', () => page.value("location.pathname === '/documents'"));
-  if (process.env.SAVE_BY_HAND) {
-    console.log('Press Save in the browser now.');
-    await until('the Save button', () => existsSync(join(work, 'saved')), 600);
-  }
+  await wait(2000);
+  await pressSave();
   await wait(3000);
   await page.close();
   await Promise.race([child.gone, wait(8000)]);
@@ -163,11 +197,11 @@ try {
   await run(saved, 'works', () => seen.signedIn);
   check(seen.sent === 1 && !seen.wrong, 'the saved password signs in, with one press');
   seen.refuse = true;
-  await run(saved, 'refused', said => said.includes('"sign_in_note":"not_taken"'));
+  await run(saved, 'refused', said => said.includes('did not get through'));
   check(seen.sent === 1, 'a refused password is sent once');
-  await run(saved, 'restarted', said => said.includes('"sign_in_note":"not_taken"'));
+  await run(saved, 'restarted', said => said.includes('did not get through'));
   check(seen.sent === 0, 'it is not sent again after a restart');
-  await run(empty, 'nothing saved', said => said.includes('"sign_in_note":"not_saved"'));
+  await run(empty, 'nothing saved', said => said.includes('no saved password'));
   check(seen.sent === 0, 'without a saved password nothing is sent');
 } catch (e) {
   failed = true;

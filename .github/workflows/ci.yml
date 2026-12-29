@@ -118,7 +118,10 @@ jobs:
           cargo build --locked -p onshape-export
           run=(node scripts/test_saved_sign_in.mjs)
           case "$RUNNER_OS" in
-            Linux) xvfb-run -a "${run[@]}" target/debug/onshape-export "$(command -v google-chrome)" ;;
+            Linux)
+              sudo apt-get install -y -q xdotool imagemagick > apt.txt || { cat apt.txt; exit 1; }
+              xvfb-run -a -s "-screen 0 1280x1024x24" "${run[@]}" target/debug/onshape-export "$(command -v google-chrome)"
+              ;;
             macOS) "${run[@]}" target/debug/onshape-export "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
             Windows)
               "${run[@]}" target/debug/onshape-export.exe "C:/Program Files/Google/Chrome/Application/chrome.exe"

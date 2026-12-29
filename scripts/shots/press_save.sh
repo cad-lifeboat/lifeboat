@@ -1,9 +1,9 @@
 #!/bin/bash
 # Presses Save in Chrome's own "Save password?" prompt on a Mac, like a person, and photographs it first.
-#   press_save.sh <folder> <file to write afterwards>
+#   press_save.sh <folder>
 set -u
 mkdir -p "$1"
-for i in $(seq 60); do
+for i in $(seq 20); do
   said=$(osascript -l JavaScript - 2>&1 <<'JS'
 function run() {
   const chrome = Application('System Events').processes.whose({ name: 'Google Chrome' });
@@ -36,7 +36,7 @@ function run() {
 JS
 )
   echo "$said"
-  if [ "$said" = pressed ]; then sleep 2; screencapture -x "$1/save-prompt-mac-after.png"; echo pressed > "$2"; exit 0; fi
+  if [ "$said" = pressed ]; then sleep 2; screencapture -x "$1/save-prompt-mac-after.png"; exit 0; fi
   screencapture -x "$1/save-prompt-mac.png"
   sleep 2
 done
