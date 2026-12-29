@@ -513,8 +513,14 @@ fn a_named_version_with_only_the_shape_of_a_part_does_not_have_its_history() {
         };
         let reader = Reader::default();
         let refused = Refused::default();
-        let (others, unread) =
-            others(&[design], &reader, &local, &dir, Some(&state_file), &refused);
+        let (others, unread) = others(
+            &[design],
+            &reader,
+            &local,
+            &dir,
+            Some(&state_file),
+            &refused,
+        );
         assert_eq!(unread, 0);
         count(&others)
     };

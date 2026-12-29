@@ -608,7 +608,8 @@ impl Summaries {
         for doc in &self.docs {
             let given_up = doc.tabs.iter().filter(|tab| tab.used && tab.gone);
             refused.extend(given_up.map(|tab| {
-                [&doc.host, &doc.id, &tab.revision, &tab.element].map(String::clone)
+                let key = [&doc.host, &doc.id, &tab.revision, &tab.element];
+                key.map(String::clone)
             }));
         }
         refused
