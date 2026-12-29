@@ -42,6 +42,8 @@ pub(crate) enum Trouble {
     /// Whole, but not a history as this version knows it.
     Unknown,
     TooLarge,
+    /// The disk did not give the file. That says nothing about the history itself.
+    NotRead(String),
     NotWritten(String),
 }
 impl Trouble {
@@ -52,14 +54,16 @@ impl Trouble {
             Self::Unknown => 1,
             Self::TooLarge => 2,
             Self::NotWritten(_) => 3,
+            Self::NotRead(_) => 4,
         }]
     }
 }
-pub(crate) const OUTCOMES: [&str; 4] = [
+pub(crate) const OUTCOMES: [&str; 5] = [
     "no history page: damaged",
     "no history page: not known",
     "no history page: too large",
     "no history page: not written",
+    "no history page: not read",
 ];
 impl std::fmt::Display for Trouble {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -69,7 +73,17 @@ impl std::fmt::Display for Trouble {
                 "This file is not a history that this version of CAD Lifeboat can read.",
             ),
             Self::TooLarge => f.write_str("The saved history is too large for a page."),
-            Self::NotWritten(reason) => write!(f, "The page could not be written. {reason}"),
+            Self::NotRead(error) => write!(
+                f,
+                "The saved history could not be opened. Check the disk and the permissions of the folder, then try again. ({error})"
+            ),
+            Self::NotWritten(error) if disk::is_full(error) => {
+                f.write_str("The page could not be written, because the disk is full.")
+            }
+            Self::NotWritten(error) => write!(
+                f,
+                "The page could not be written. Check the disk and the permissions of the folder, then try again. ({error})"
+            ),
         }
     }
 }
@@ -194,8 +208,13 @@ fn look(history: &Path, page: &Path) -> Found {
     }
 }
 
-/// Whether a history has no page, or an old one that can be made again.
+/// Whether a history has no page, or an old one that can be made again. A history that is gone
+/// needs none.
 pub(crate) fn lacks_page(history: &Path) -> bool {
+    let gone = |e: std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    if std::fs::metadata(history).is_err_and(gone) {
+        return false;
+    }
     matches!(look(history, &beside(history)), Found::Missing | Found::Old)
 }
 
@@ -211,8 +230,7 @@ pub(crate) fn make(history: &Path, uploaded: &dyn Fn(&Path) -> bool) -> Result<M
         Found::Missing => false,
     };
     let html = html(history)?;
-    write(&page, &html, replace, history)
-        .map_err(|e| Trouble::NotWritten(bundle::save_error(e)))?;
+    write(&page, &html, replace, history).map_err(|e| Trouble::NotWritten(e.to_string()))?;
     Ok(Made::Written)
 }
 
@@ -282,7 +300,7 @@ pub(crate) fn make_missing(
         if let Err(trouble) = make(&record.path, &|page| uploads.contains(page)) {
             failed(record, &trouble);
             // The next ones would fail in the same way.
-            let full = matches!(&trouble, Trouble::NotWritten(reason) if disk::is_full(reason));
+            let full = matches!(&trouble, Trouble::NotWritten(error) if disk::is_full(error));
             if full || disk::missing(out_dir) {
                 return;
             }
@@ -301,7 +319,7 @@ pub struct HistoryPages {
     /// Pages that a person changed or put there.
     pub kept: usize,
     pub not_made: Vec<NotMade>,
-    /// Folders inside that could not be opened.
+    /// Folders inside that could not be opened, or not be read to the end.
     pub folders_not_opened: usize,
     /// There is an overview page, and only the next export links the new pages in it.
     pub overview_waits: bool,
@@ -371,11 +389,14 @@ pub fn make_history_pages(
             report.folders_not_opened += 1;
             continue;
         };
-        for entry in entries.flatten() {
-            // Links are not followed.
-            let Ok(kind) = entry.file_type() else {
+        for entry in entries {
+            // What the folder does not say can be a history too.
+            let known = entry.and_then(|entry| Ok((entry.file_type()?, entry)));
+            let Ok((kind, entry)) = known else {
+                report.folders_not_opened += 1;
                 continue;
             };
+            // Links are not followed.
             if entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
@@ -456,8 +477,13 @@ fn member(history: &Path, name: &str) -> Result<Option<Value>, Trouble> {
     let bytes = match bundle::read_member_within(history, name, MOST_JSON) {
         Ok(Some(bytes)) => bytes,
         Ok(None) => return Ok(None),
-        Err(e) if e == bundle::TOO_LARGE => return Err(Trouble::TooLarge),
-        Err(_) => return Err(Trouble::Damaged),
+        Err(bundle::WithinError::TooLarge) => return Err(Trouble::TooLarge),
+        Err(bundle::WithinError::Member(bundle::MemberError::Damaged)) => {
+            return Err(Trouble::Damaged)
+        }
+        Err(bundle::WithinError::Member(bundle::MemberError::Io(e))) => {
+            return Err(Trouble::NotRead(e.to_string()))
+        }
     };
     if memory(&bytes) > MOST_MEMORY {
         return Err(Trouble::TooLarge);
@@ -468,11 +494,20 @@ fn member(history: &Path, name: &str) -> Result<Option<Value>, Trouble> {
         .map_err(|_| Trouble::Damaged)
 }
 
-/// A part of the archive that can be missing: then the page says so.
-fn optional(history: &Path, files: &Value, part: &str) -> Result<Option<Value>, Trouble> {
-    match files[part].as_str() {
-        Some(name) => member(history, name)?.ok_or(Trouble::Damaged).map(Some),
-        None => Ok(None),
+/// A part of the archive that can be missing, damaged, or too large: then the page says so. The
+/// outer error is one of the disk. No page is made then: it would say for good what is only true now.
+fn optional(
+    history: &Path,
+    files: &Value,
+    part: &str,
+) -> Result<Result<Option<Value>, Trouble>, Trouble> {
+    let Some(name) = files[part].as_str() else {
+        return Ok(Ok(None));
+    };
+    match member(history, name) {
+        Err(Trouble::NotRead(e)) => Err(Trouble::NotRead(e)),
+        Ok(None) => Ok(Err(Trouble::Damaged)),
+        other => Ok(other),
     }
 }
 
@@ -1297,10 +1332,12 @@ impl Page {
 
 /// The page of a history, from the archive alone.
 fn html(history: &Path) -> Result<String, Trouble> {
+    // Read first: it tells a file that the disk does not give from a damaged one.
+    let manifest = member(history, "manifest.json")?;
     if !bundle::valid_tail(history) {
         return Err(Trouble::Damaged);
     }
-    let manifest = member(history, "manifest.json")?.ok_or(Trouble::Unknown)?;
+    let manifest = manifest.ok_or(Trouble::Unknown)?;
     if manifest["schema"] != BUNDLE_SCHEMA {
         return Err(Trouble::Unknown);
     }
@@ -1317,7 +1354,7 @@ fn html(history: &Path) -> Result<String, Trouble> {
     let end_mark = history_savings::end_mark(answer["rollbackIndex"].as_u64(), features.len());
     front(&mut page, &manifest, features, end_mark, history);
 
-    let sketches = optional(history, files, "sketches");
+    let sketches = optional(history, files, "sketches")?;
     let ids: HashSet<&str> = features
         .iter()
         .filter(|feature| is_sketch(feature))
@@ -1383,7 +1420,7 @@ fn html(history: &Path) -> Result<String, Trouble> {
     for (part, title, show) in parts {
         page.raw(&format!("<h2 id=\"{part}\">{title}</h2>\n"));
         page.room(MOST_SECTION);
-        match optional(history, files, part) {
+        match optional(history, files, part)? {
             Ok(Some(answer)) => show(&mut page, &answer),
             other => page.absent(other.as_ref().err()),
         }
@@ -1391,7 +1428,7 @@ fn html(history: &Path) -> Result<String, Trouble> {
     page.raw(FOOT);
     let rest = page.html;
     let crc = bundle::crc32(rest.as_bytes());
-    let saved = std::fs::metadata(history).map_err(|_| Trouble::Damaged)?;
+    let saved = std::fs::metadata(history).map_err(|e| Trouble::NotRead(e.to_string()))?;
     let (size, saved) = (rest.len(), saved.len());
     let first = format!("{START}{MARKER}{FORMAT} {size} {crc:08x} {saved} -->\n");
     Ok(first + &rest)

@@ -427,8 +427,13 @@ fn absent_parts_are_named_and_damaged_histories_give_one_reason() {
         assert_eq!(make(&bad, NOBODY), Err(Trouble::Damaged));
         assert!(!beside(&bad).exists());
     }
+    // A file that the disk does not give is not called damaged.
     std::fs::remove_file(&bad).unwrap();
-    assert_eq!(make(&bad, NOBODY), Err(Trouble::Damaged));
+    let trouble = make(&bad, NOBODY).unwrap_err();
+    assert!(matches!(trouble, Trouble::NotRead(_)), "{trouble:?}");
+    assert_eq!(trouble.outcome(), "no history page: not read");
+    assert!(!trouble.to_string().contains("damaged"), "{trouble}");
+    assert!(!lacks_page(&bad));
 
     // Whole archives, but no histories.
     let empty = bundle::zip(&[("manifest.json".to_owned(), b"{}".to_vec())]);

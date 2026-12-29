@@ -1347,27 +1347,41 @@ fn member_data(file: &mut impl std::io::Read, member: &Member) -> Result<Vec<u8>
     Ok(data)
 }
 
-/// The error of [`read_member_within`] for a member that is too large.
-pub(crate) const TOO_LARGE: &str = "The saved bundle holds a file that is too large.";
+/// The error of [`read_member_within`].
+#[derive(Debug)]
+pub(crate) enum WithinError {
+    TooLarge,
+    Member(MemberError),
+}
+impl From<MemberError> for WithinError {
+    fn from(error: MemberError) -> Self {
+        Self::Member(error)
+    }
+}
+impl From<std::io::Error> for WithinError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Member(error.into())
+    }
+}
 
-/// The same as [`read_member`], for a member of at most `most` bytes. A larger one is not read.
+/// The same as [`read_member_checked`], for a member of at most `most` bytes. A larger one is not
+/// read.
 pub(crate) fn read_member_within(
     path: &Path,
     name: &str,
     most: u64,
-) -> Result<Option<Vec<u8>>, String> {
-    let invalid = |_: MemberError| "The saved bundle cannot be read.".to_owned();
+) -> Result<Option<Vec<u8>>, WithinError> {
     #[cfg(test)]
     BUNDLE_OPENS.with(|count| count.set(count.get() + 1));
-    let mut file = std::fs::File::open(path).map_err(|e| invalid(e.into()))?;
-    let len = file.metadata().map_err(|e| invalid(e.into()))?.len();
-    let Some(member) = find_member(&mut file, len, name).map_err(invalid)? else {
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let Some(member) = find_member(&mut file, len, name)? else {
         return Ok(None);
     };
     if u64::from(member.len) > most {
-        return Err(TOO_LARGE.into());
+        return Err(WithinError::TooLarge);
     }
-    member_data(&mut file, &member).map(Some).map_err(invalid)
+    Ok(Some(member_data(&mut file, &member)?))
 }
 
 #[cfg(test)]
@@ -1471,7 +1485,13 @@ mod unit_tests {
         // A member that is larger than wanted is not read. The others do not matter.
         let within = |name: &str, most: u64| read_member_within(&path, name, most);
         assert_eq!(within("one", 4).unwrap().unwrap(), b"1111");
-        assert_eq!(within("one", 3), Err(TOO_LARGE.to_owned()));
+        assert!(matches!(within("one", 3), Err(WithinError::TooLarge)));
+        assert!(within("four", 3).unwrap().is_none());
+        // A file that cannot be opened is not a damaged one.
+        assert!(matches!(
+            read_member_within(&dir.join("missing"), "one", 4),
+            Err(WithinError::Member(MemberError::Io(_)))
+        ));
         assert_eq!(within("three", 3).unwrap().unwrap(), b"333");
         let err = read_member(&dir.join("missing"), "one").unwrap_err();
         assert_eq!(err, "The saved bundle cannot be read.");
