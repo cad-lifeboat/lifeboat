@@ -50,7 +50,7 @@ pub(crate) struct Seen<'a> {
 
 /// Our own files, so that only an unchanged one is replaced. Kept beside the progress file.
 #[derive(Serialize, Deserialize)]
-struct Row {
+pub(super) struct Row {
     host: String,
     document: String,
     /// Relative to the output folder, with `/`.

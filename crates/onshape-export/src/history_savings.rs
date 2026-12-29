@@ -111,13 +111,17 @@ fn has_units(map: &serde_json::Map<String, Value>) -> bool {
             .any(|word| UNITS.contains(&word))
 }
 
-/// Where a body details snapshot is asked for: before the feature `index`, or at the end.
+/// Where a body details snapshot is asked for: before the feature `index`, or after the last one.
+/// Never -1: for Onshape that is where the user left the end mark, which can be before the end.
 pub(crate) fn rollback_bar(index: usize, features: usize) -> String {
-    if index >= features {
-        "-1".to_owned()
-    } else {
-        index.to_string()
-    }
+    index.min(features).to_string()
+}
+
+/// Where the end mark stands: the steps before it, then all steps, when it is before the end:
+/// Onshape's STEP file then holds only the steps before it.
+pub(crate) fn end_mark(rollback: Option<u64>, features: usize) -> Option<[usize; 2]> {
+    let at = usize::try_from(rollback?).ok()?;
+    (at < features).then_some([at, features])
 }
 
 pub(crate) fn bodydetails_query(bar: &str) -> String {
@@ -323,7 +327,15 @@ pub(crate) fn prepare(
         let old = tab_revision(&item.tab, &item.document.mid)
             .and_then(|revision| earlier(&before, link, element, revision));
         // The body details are still asked for, and can turn out to differ.
-        let free = old.is_some_and(|old| old.featurescript.is_some());
+        // A saved one is only completed: one request.
+        let saved = resume::saved_host(
+            state,
+            &link.host,
+            &link.document_id,
+            element,
+            &item.document.mid,
+        );
+        let free = saved || old.is_some_and(|old| old.featurescript.is_some());
         let need = needs.entry(document(item)).or_insert((true, 0));
         need.0 &= before.is_empty();
         if free {

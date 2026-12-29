@@ -55,10 +55,21 @@ pub fn record(request: &Request) -> Value {
 
 /// Remember a started export, and have the app open at the next login while it is not done.
 pub fn remember(dir: &Path, request: &Request) {
-    write(dir, &record(request));
+    replace(dir, record(request));
     if let Some(entry) = login_entry() {
         entry.add();
     }
+}
+
+/// The same folder keeps its mark that progress was saved there, so that a disk which goes away
+/// before the first save of this run is still missed.
+fn replace(dir: &Path, mut value: Value) {
+    let begun = unfinished(dir)
+        .is_some_and(|old| old["outputDir"] == value["outputDir"] && old[BEGUN] == true);
+    if begun {
+        value[BEGUN] = json!(true);
+    }
+    write(dir, &value);
 }
 
 /// Keep a choice the person made while the export runs.
@@ -146,7 +157,7 @@ enum LoginEntry {
         path: PathBuf,
         text: String,
     },
-    #[cfg_attr(not(windows), allow(dead_code))]
+    #[cfg_attr(any(not(windows), test), allow(dead_code))]
     Registry {
         command: String,
     },
@@ -192,6 +203,12 @@ fn registry(args: &[&str]) {
     let _ = command.stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
+#[cfg(test)]
+fn login_entry() -> Option<LoginEntry> {
+    None // Tests must never change the person's login settings.
+}
+
+#[cfg(not(test))]
 fn login_entry() -> Option<LoginEntry> {
     let exe = std::env::current_exe().ok()?;
     #[cfg(windows)]
@@ -325,6 +342,26 @@ extern "system" {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_that_goes_on_still_misses_its_disk() {
+        let dir = std::env::temp_dir().join(format!("lifeboat-early-start-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let request = json!({"links": ["a"], "outputDir": dir.join("disk")});
+        replace(&dir, request.clone());
+        // Nothing was saved yet, so an empty folder is right.
+        assert_eq!(to_go_on(&dir, "progress"), Some(request.clone()));
+        begun(&dir);
+        replace(&dir, request);
+        assert_eq!(to_go_on(&dir, "progress").unwrap()["away"], true);
+        // Another folder starts without that mark.
+        replace(
+            &dir,
+            json!({"links": ["b"], "outputDir": dir.join("other")}),
+        );
+        assert!(to_go_on(&dir, "progress").unwrap().get("away").is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn an_unfinished_export_is_remembered_with_later_choices() {

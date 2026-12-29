@@ -42,7 +42,7 @@ impl Transport for Account {
         &mut self,
         _: &str,
         path: &str,
-        _: &str,
+        query: &str,
         _: Option<Value>,
         _: bool,
     ) -> Result<Response, String> {
@@ -87,7 +87,13 @@ impl Transport for Account {
         } else if path.ends_with("/bodydetails") {
             let mid = path.split('/').nth(5);
             let units = self.later && (35..40).contains(&document(path));
-            json!({"sourceMicroversion": mid, "size": if units { 25.4 } else { 1.0 }})
+            // The user left the end mark before the only feature.
+            let steps = match query.split('&').next().unwrap() {
+                "rollbackBarIndex=1" => 1,
+                "rollbackBarIndex=0" | "rollbackBarIndex=-1" => 0,
+                other => panic!("asked for the bodies at {other}"),
+            };
+            json!({"sourceMicroversion": mid, "size": if units { 25.4 } else { 1.0 }, "steps": steps})
         } else if path.ends_with("/export/step") {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else {
@@ -211,6 +217,30 @@ fn the_same_histories_are_saved_with_fewer_slow_requests() {
     assert_eq!(manifest["elements"][0]["microversionId"], "gear 30");
     std::fs::remove_dir_all(before_dir).unwrap();
     std::fs::remove_dir_all(after_dir).unwrap();
+}
+
+#[test]
+fn the_last_bodies_are_of_the_finished_design_wherever_the_end_mark_is() {
+    let dir = tmp_dir("history-end-mark");
+    run(&dir, &mut Account::default());
+    let mut seen = 0;
+    for members in bundles(&dir).values() {
+        for (name, bytes) in members {
+            let Some((_, file)) = name.split_once("/bodydetails/") else {
+                continue;
+            };
+            if file == "index.json" {
+                continue;
+            }
+            let bodies: Value = serde_json::from_slice(bytes).unwrap();
+            let index = file.strip_suffix(".json").unwrap();
+            assert_eq!(bodies["steps"].to_string(), index, "{name}");
+            seen += 1;
+        }
+    }
+    // Two of each Part Studio with a feature.
+    assert_eq!(seen, 2 * DOCUMENTS);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

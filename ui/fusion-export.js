@@ -3,6 +3,12 @@
 
 const FUSION_FOLDER_KEY = 'fusion-folder';
 try { $('f-folder').value = localStorage.getItem(FUSION_FOLDER_KEY) || ''; } catch (_) {}
+showFolder('f');
+
+function fusionStartMessage(text, kind) {
+  message($('f-export-message'), text, kind);
+  return folderMessage('f', text);
+}
 
 $('f-choose').addEventListener('click', async () => {
   let folder;
@@ -14,7 +20,8 @@ $('f-choose').addEventListener('click', async () => {
   }
   if (!folder) return;
   $('f-folder').value = folder;
-  message($('f-export-message'), '');
+  showFolder('f');
+  fusionStartMessage('');
   try { localStorage.setItem(FUSION_FOLDER_KEY, folder); } catch (_) {}
 });
 
@@ -22,17 +29,18 @@ $('f-start').addEventListener('click', async () => {
   const button = $('f-start'), outputDir = $('f-folder').value;
   if (button.disabled) return;
   if (!outputDir) {
-    message($('f-export-message'), 'Choose a folder for the export, then click Start export.', 'error');
+    fusionStartMessage('Choose where to save, then click Start export.', 'error');
+    $('f-choose').focus();
     return;
   }
   button.disabled = true;
-  message($('f-export-message'), '');
+  fusionStartMessage('');
   setText('fv-message', '');
   try {
     await invoke('fusion_export_start', { outputDir });
     await pollFusion();
   } catch (error) {
-    message($('f-export-message'), String(error), 'error');
+    if (fusionStartMessage(String(error), 'error')) $('f-choose').focus();
   } finally {
     button.disabled = false;
   }

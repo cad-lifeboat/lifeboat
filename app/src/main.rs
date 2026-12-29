@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_window_state::StateFlags;
 
 #[derive(Default)]
 struct AppState {
@@ -55,6 +56,19 @@ fn app_info() -> AppInfo {
         version: env!("CARGO_PKG_VERSION"),
         os: std::env::consts::OS,
     }
+}
+
+/// A newer CAD Lifeboat on GitHub, asked once when the app opens. Offline is no error for the person.
+#[tauri::command]
+async fn newer_version() -> Option<lifeboat_core::update::Newer> {
+    tauri::async_runtime::spawn_blocking(|| {
+        lifeboat_core::update::newer(&fusion::NetHttp::new(), env!("CARGO_PKG_VERSION"))
+            .ok()
+            .flatten()
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 #[derive(Serialize)]
@@ -232,16 +246,16 @@ async fn choose_folder(
 
 #[tauri::command]
 fn default_folder(name: String) -> Result<String, String> {
+    Ok(suggested_folder(&home()?, &name).display().to_string())
+}
+
+/// Where the window suggests to save. Nothing makes it before an export starts there.
+fn suggested_folder(home: &std::path::Path, name: &str) -> PathBuf {
     let safe: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == ' ')
         .collect();
-    Ok(home()?
-        .join("Documents")
-        .join("Lifeboat")
-        .join(safe)
-        .display()
-        .to_string())
+    home.join("Documents").join("Lifeboat").join(safe)
 }
 
 /// Open an available folder in Finder / Explorer / the file manager.
@@ -254,11 +268,14 @@ async fn open_folder(path: String) -> Result<(), String> {
         );
     }
     let folder = path.clone();
-    in_folder(path.clone(), move || {
-        lifeboat_core::require_output_folder(&folder)
+    let problem = in_folder(path.clone(), move || {
+        lifeboat_core::output::problem(&folder)
     })
     .await
-    .ok_or(NO_ANSWER)??;
+    .ok_or(NO_ANSWER)?;
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(failed)
 }
 
@@ -308,16 +325,32 @@ fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
     window.set_zoom(scale).map_err(failed)
 }
 
+/// The window is made hidden, so that nobody looks at an empty one while the page loads.
+fn show_window(window: &tauri::WebviewWindow) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = window.show();
+        let _ = window.set_focus();
+    });
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // The window opens where and as large as it was left.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+                .build(),
+        )
         .manage(AppState::default())
         .manage(onshape::OnshapeState::default())
         .manage(check::CheckState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            newer_version,
             set_zoom,
             fusion_status,
             fusion_agent,
@@ -347,6 +380,7 @@ fn main() {
             onshape::onshape_pause,
             onshape::onshape_show_browser,
             onshape::onshape_forget_sign_in,
+            onshape::onshape_sign_in_again,
             check::onshape_check,
             check::onshape_check_stop,
             backup::backup_status,
@@ -359,7 +393,22 @@ fn main() {
             fusion_backup::fusion_backup_answer,
             fusion_backup::fusion_backup_by_itself,
         ])
+        .on_page_load(|webview, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Finished {
+                if let Some(window) = webview.get_webview_window("main") {
+                    show_window(&window);
+                }
+            }
+        })
         .setup(|app| {
+            // Also when the page never says that it has loaded.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(15));
+                if let Some(window) = handle.get_webview_window("main") {
+                    show_window(&window);
+                }
+            });
             onshape::start_job_watcher(app.handle().clone());
             backup::start_timer(app.handle().clone());
             fusion_backup::start_timer(app.handle().clone());

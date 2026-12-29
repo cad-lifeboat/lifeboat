@@ -939,3 +939,15 @@ pub(crate) fn take_over(
     lists.read();
     lists.append(&Line::File { key, name, sha256 })
 }
+
+/// A check must notice a torn row or an unreadable one.
+pub(super) fn readable_list(file: std::fs::File) -> bool {
+    use std::io::BufRead;
+    std::io::BufReader::new(helper::Heard(file))
+        .lines()
+        .all(|line| {
+            line.is_ok_and(|line| {
+                line.trim().is_empty() || serde_json::from_str::<Line>(&line).is_ok()
+            })
+        })
+}

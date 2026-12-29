@@ -47,14 +47,14 @@ pub(crate) struct SavedFile {
 }
 
 impl SavedFile {
-    pub(crate) fn there(&self) -> bool {
-        std::fs::metadata(&self.path).is_ok_and(|m| m.is_file() && m.len() == self.size)
+    pub(crate) fn right(&self) -> bool {
+        verify::format_file_right(&self.path, self.size)
     }
 }
 
 /// One drawing in one format, at one revision.
 #[derive(Clone, Serialize, Deserialize)]
-struct Row {
+pub(super) struct Row {
     host: String,
     document: String,
     element: String,
@@ -219,7 +219,7 @@ impl Formats {
     /// Whether every file of this format is still there with its size.
     fn saved(&self, job: &Job, format: &str) -> bool {
         self.row(job, format)
-            .is_some_and(|row| row.files.iter().all(SavedFile::there))
+            .is_some_and(|row| row.files.iter().all(SavedFile::right))
     }
 
     /// Save the formats of one drawing that are not saved yet.
@@ -414,7 +414,7 @@ impl Formats {
             run.f.check()?;
             let (files, not_right) = run.f.with_disk(|| {
                 self.row(&job, format).map_or((0, 0), |row| {
-                    let wrong = row.files.iter().filter(|file| !file.there()).count();
+                    let wrong = row.files.iter().filter(|file| !file.right()).count();
                     (row.files.len(), wrong)
                 })
             })?;

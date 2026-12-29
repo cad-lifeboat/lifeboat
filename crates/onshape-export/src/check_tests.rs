@@ -278,3 +278,107 @@ fn five_thousand_files_are_checked_in_little_time() {
     assert!(took.get() < Duration::from_secs(60), "{:?}", took.get());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_damaged_bundle_without_its_step_is_exported_once_without_touching_other_saves() {
+    for truncated in [true, false] {
+        let (dir, opts) = options();
+        let first = run(&opts, (3, "PARTSTUDIO"), &|_, _| {});
+        assert_eq!((first.summary.saved, first.summary.failed), (3, 0));
+        let before = resume::load(opts.state_file.as_deref()).unwrap();
+        let damaged = before
+            .iter()
+            .find(|r| r.element == format!("{:024x}", 1))
+            .unwrap();
+        let mut bytes = std::fs::read(&damaged.path).unwrap();
+        if truncated {
+            bytes.truncate(bytes.len() / 2);
+        } else {
+            // Keep the recorded size and tail, but break the embedded STEP checksum.
+            let start = bytes
+                .windows(13)
+                .position(|w| w == b"ISO-10303-21;")
+                .unwrap();
+            bytes[start] = b'X';
+        }
+        std::fs::write(&damaged.path, &bytes).unwrap();
+        std::fs::remove_file(damaged.step_path.as_ref().unwrap()).unwrap();
+        let untouched: Vec<_> = before
+            .iter()
+            .filter(|r| r.path != damaged.path)
+            .map(|r| {
+                (
+                    r.path.clone(),
+                    std::fs::read(&r.path).unwrap(),
+                    r.step_path.clone().unwrap(),
+                )
+            })
+            .collect();
+        let second = run(&opts, (3, "PARTSTUDIO"), &|_, _| {
+            // The old backup stays in place throughout the new export.
+            assert_eq!(std::fs::read(&damaged.path).unwrap(), bytes);
+        });
+        assert_eq!(
+            (
+                second.summary.saved,
+                second.summary.skipped,
+                second.summary.failed
+            ),
+            (1, 2, 0)
+        );
+        assert!(second.errors.is_empty());
+        let after = resume::load(opts.state_file.as_deref()).unwrap();
+        assert_eq!(after.len(), 3);
+        assert!(verify(opts.state_file.as_deref().unwrap()).unwrap().ok());
+        let replacement = after.iter().find(|r| r.element == damaged.element).unwrap();
+        assert_ne!(replacement.path, damaged.path);
+        for (path, content, step) in untouched {
+            assert_eq!(std::fs::read(&path).unwrap(), content);
+            assert!(after
+                .iter()
+                .any(|r| r.path == path && r.step_path.as_ref() == Some(&step)));
+        }
+        let third = run(&opts, (3, "PARTSTUDIO"), &|_, _| {});
+        assert_eq!(
+            (
+                third.summary.saved,
+                third.summary.skipped,
+                third.summary.failed
+            ),
+            (0, 3, 0)
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn a_changed_bundle_member_is_found_at_export_end_and_the_old_copy_stays() {
+    let (dir, opts) = options();
+    let damaged = RefCell::new(None);
+    let run = run(&opts, (1, "PARTSTUDIO"), &|event, _| {
+        if matches!(event, Event::Step { text } if text == "Checking the saved files…")
+            && damaged.borrow().is_none()
+        {
+            let rows: Vec<Value> =
+                serde_json::from_slice(&std::fs::read(opts.state_file.as_ref().unwrap()).unwrap())
+                    .unwrap();
+            let path = PathBuf::from(rows[0]["path"].as_str().unwrap());
+            let mut bytes = std::fs::read(&path).unwrap();
+            let marker = b"ISO-10303-21;";
+            let at = bytes
+                .windows(marker.len())
+                .position(|w| w == marker)
+                .unwrap();
+            bytes[at] ^= 1;
+            std::fs::write(&path, &bytes).unwrap();
+            *damaged.borrow_mut() = Some((path, bytes));
+        }
+    });
+    assert_eq!(run.checked, Some((2, 1, 0)));
+    assert_eq!((run.summary.saved, run.summary.failed), (1, 0));
+    assert!(run.calls.1 > run.calls.0);
+    let (path, bytes) = damaged.into_inner().unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(verify(opts.state_file.as_deref().unwrap()).unwrap().ok());
+    std::fs::remove_dir_all(dir).unwrap();
+}

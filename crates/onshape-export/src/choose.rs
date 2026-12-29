@@ -105,6 +105,7 @@ pub fn list_documents_with_transport(
     let mut f = Fetcher::new(transport, clock, &forward, cancel, opts.min_interval);
     f.live_interval = opts.live_interval.clone();
     f.hold_file = opts.hold_file.clone();
+    f.saved_sign_in = opts.tried_sign_in();
     f.own_list = true;
     f.listing = true;
     f.company_documents = opts.company_documents;

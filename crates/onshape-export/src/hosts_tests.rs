@@ -139,6 +139,8 @@ fn enterprise_transport_and_hosted_resume() {
             step_path: None,
             uploaded: false,
             workspace: None,
+            end_mark: None,
+            end_checked: false,
         },
     });
     resume::store(Some(&state_path), &state).unwrap();
@@ -272,6 +274,8 @@ fn enterprise_single_sign_on_page_waits() {
             step_path: None,
             uploaded: false,
             workspace: None,
+            end_mark: None,
+            end_checked: false,
         },
     }];
     resume::store(Some(&state_path), &state).unwrap();

@@ -1,6 +1,7 @@
 //! How fast each kind of request comes back, as far as this computer has seen it, and when to look
 //! again. Onshape does not say either. Kept beside the saved progress, so that a restart knows how
-//! high a limit was, when the next look is due, and how long earlier waits took.
+//! high a limit was, when the next look is due, and how long earlier waits took. The limits are the
+//! account's, so they are also kept beside its sign-in: an export into another folder knows them.
 //!
 //! The file holds numbers and request paths with their ids left out; a website is only a hash.
 use super::*;
@@ -17,6 +18,8 @@ const SLACK: u64 = 10 * MINUTE;
 /// Numbers older than this say nothing about the account anymore. Learned waits are kept.
 const STALE: u64 = 7 * 24 * HOUR;
 const VERSION: u64 = 1;
+/// Beside the sign-in, in the browser profile: removed with it by "Forget my Onshape sign-in".
+const ACCOUNT: &str = "lifeboat-limits.json";
 const DAY: u64 = 24 * HOUR;
 /// Waited beyond the time that Onshape gave, or that a day needs.
 pub(crate) const MARGIN: u64 = 10 * MINUTE;
@@ -61,6 +64,10 @@ struct Kind {
     refused: Option<u64>,
     /// `until` is only 24 hours after that refusal: Onshape's day goes on after it.
     same_day: bool,
+    /// Files made since this kind was first seen, to distinguish an item from its account.
+    made: u64,
+    /// Daily refusals by hashed item path: when, and how many files had been made then.
+    daily_items: BTreeMap<String, (u64, u64)>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -72,6 +79,8 @@ struct Saved {
 #[derive(Default)]
 pub(crate) struct Limits {
     path: Option<PathBuf>,
+    /// The same numbers beside the sign-in, for exports into other folders.
+    account: Option<PathBuf>,
     kinds: BTreeMap<String, Kind>,
     /// Kinds read from the file that this run has not asked for yet.
     unread: HashSet<String>,
@@ -113,6 +122,14 @@ fn key(group: &str) -> String {
     format!("{hash:016x}{}", path.join("/"))
 }
 
+/// An item's ids are useful only for equality, and are never written down.
+fn item_key(path: &str) -> String {
+    Sha256::digest(path.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 /// The length of a wait from the newest waits that agree. One alone is not enough.
 fn length(waits: &[(u64, u64)]) -> Option<u64> {
     let (mut after, mut by, mut agreeing) = (0, u64::MAX, 0);
@@ -127,6 +144,26 @@ fn length(waits: &[(u64, u64)]) -> Option<u64> {
 }
 
 impl Kind {
+    /// Two notes of one kind: the newer numbers count, and of the waits the one that ends later.
+    fn merge(&mut self, mut other: Self) {
+        if other.seen >= self.seen {
+            std::mem::swap(self, &mut other);
+        }
+        // One that was over when the newer note was written has been waited for.
+        if other.until > self.until && other.until > Some(self.seen) {
+            (self.until, self.same_day) = (other.until, other.same_day);
+        }
+        self.refused = self.refused.max(other.refused);
+        self.used |= other.used;
+    }
+
+    /// Whether pacing falls back to the safe number after a refusal.
+    fn safe_number(&self, makes_files: bool) -> bool {
+        self.per_day.is_none()
+            && self.refused.is_some()
+            && ((1..=COUNTED).contains(&self.highest) || self.highest == 0 && makes_files)
+    }
+
     /// Keeps a wait when its two ends are close enough to tell something.
     fn observe(&mut self, after: u64, by: u64) {
         if by >= after && by - after <= LONGEST_STEP + SLACK {
@@ -184,7 +221,10 @@ fn same_day_as(key: String) -> Vec<String> {
 impl Limits {
     /// A missing or damaged file is the same as none.
     pub(crate) fn load(state: Option<&Path>) -> Self {
-        let path = state.map(file);
+        Self::load_file(state.map(file))
+    }
+
+    fn load_file(path: Option<PathBuf>) -> Self {
         let mut kinds = path
             .as_deref()
             .and_then(|path| std::fs::read(path).ok())
@@ -203,23 +243,17 @@ impl Limits {
                 }
             }
         }
-        // Earlier versions took the request for a version for another kind. The newer numbers count,
-        // and of the waits the one that ends later.
-        for (key, mut kind) in std::mem::take(&mut kinds) {
-            let known = kinds.entry(key.replace("/v/*", "/w/*")).or_default();
-            if kind.seen >= known.seen {
-                std::mem::swap(known, &mut kind);
-            }
-            // One that was over when the newer entry was written has been waited for.
-            if kind.until > known.until && kind.until > Some(known.seen) {
-                (known.until, known.same_day) = (kind.until, kind.same_day);
-            }
-            known.refused = known.refused.max(kind.refused);
-            known.used |= kind.used;
+        // Earlier versions took the request for a version for another kind.
+        for (key, kind) in std::mem::take(&mut kinds) {
+            kinds
+                .entry(key.replace("/v/*", "/w/*"))
+                .or_default()
+                .merge(kind);
         }
         let waiting = kinds.iter().filter(|(_, kind)| kind.until.is_some());
         Self {
             path,
+            account: None,
             unread: kinds.keys().cloned().collect(),
             held: waiting.map(|(key, _)| key.clone()).collect(),
             kinds,
@@ -227,11 +261,48 @@ impl Limits {
         }
     }
 
+    /// The same, with what exports into other folders learned about this sign-in.
+    pub(crate) fn load_shared(state: Option<&Path>, profile: &Path) -> Self {
+        // The progress file is what names a run that keeps anything.
+        let account = state.map(|_| profile.join(ACCOUNT));
+        let mut limits = Self::load(state);
+        let known = Self::load_file(account.clone()).kinds;
+        for (key, kind) in known {
+            match limits.kinds.entry(key) {
+                std::collections::btree_map::Entry::Occupied(mut own) => {
+                    let own = own.get_mut();
+                    let (per_day, learned) = (own.per_day, own.learned);
+                    let (mut items, made) = (std::mem::take(&mut own.daily_items), own.made);
+                    own.merge(kind);
+                    if own.per_day.is_none() {
+                        (own.per_day, own.learned) = (per_day, learned);
+                    }
+                    items.append(&mut own.daily_items);
+                    own.daily_items = items;
+                    own.made = own.made.max(made);
+                }
+                std::collections::btree_map::Entry::Vacant(own) => {
+                    own.insert(kind);
+                }
+            }
+        }
+        limits.unread = limits.kinds.keys().cloned().collect();
+        limits.held = limits
+            .kinds
+            .iter()
+            .filter(|(_, kind)| kind.until.is_some())
+            .map(|(key, _)| key.clone())
+            .collect();
+        limits.account = account;
+        limits
+    }
+
     /// The same, but nothing is ever written to the file.
-    pub(crate) fn only_read(state: Option<&Path>) -> Self {
+    pub(crate) fn only_read(state: Option<&Path>, profile: &Path) -> Self {
         Self {
             path: None,
-            ..Self::load(state)
+            account: None,
+            ..Self::load_shared(state, profile)
         }
     }
 
@@ -251,6 +322,12 @@ impl Limits {
         };
         if let Ok(bytes) = serde_json::to_vec(&saved) {
             let _ = atomic_write(path, &bytes);
+            // Without a browser profile there is no sign-in to keep them for.
+            if let Some(account) = &self.account {
+                if account.parent().is_some_and(Path::is_dir) {
+                    let _ = atomic_write(account, &bytes);
+                }
+            }
         }
     }
 
@@ -375,6 +452,7 @@ impl Limits {
         // there would hold up everything.
         let makes_files = makes_files(&key);
         let kind = self.kinds.get_mut(&key)?;
+        let safe_number = kind.safe_number(makes_files);
         // A clock that was set back must not turn this into weeks.
         if kind.until.is_some_and(|until| until > now + STALE) {
             kind.until = None;
@@ -389,8 +467,7 @@ impl Limits {
             // up to a number that is safe.
             if let (None, None, Some(refused)) = (kind.until, kind.per_day, kind.refused) {
                 let end = refused + DAY + MARGIN;
-                let low = (1..=COUNTED).contains(&kind.highest) || kind.highest == 0 && makes_files;
-                if low && kind.given >= SAFE && (now..=now + DAY + MARGIN).contains(&end) {
+                if safe_number && kind.given >= SAFE && (now..=now + DAY + MARGIN).contains(&end) {
                     (kind.until, kind.same_day) = (Some(end), true);
                 }
             }
@@ -466,6 +543,33 @@ impl Limits {
         self.save();
     }
 
+    /// A completed file is evidence about this kind, rather than about requests of other kinds.
+    pub(crate) fn made_file(&mut self, group: &str, path: &str) {
+        let kind = self.kinds.entry(key(group)).or_default();
+        kind.made = kind.made.saturating_add(1);
+        kind.daily_items.remove(&item_key(path));
+        if kind.used {
+            self.save();
+        }
+    }
+
+    /// The same item failed on different days, with a file of this kind made in between.
+    pub(crate) fn repeated_daily_item(&mut self, group: &str, path: &str, now: SystemTime) -> bool {
+        let now = seconds(now);
+        let kind = self.kinds.entry(key(group)).or_default();
+        let item = item_key(path);
+        let previous = kind.daily_items.get(&item).copied();
+        let repeated =
+            previous.is_some_and(|(at, made)| now.saturating_sub(at) >= DAY && kind.made > made);
+        // Keep the first observation within a day, including files made after that refusal.
+        if previous.is_none_or(|(at, _)| now < at || now.saturating_sub(at) >= DAY) {
+            kind.daily_items.insert(item, (now, kind.made));
+        }
+        kind.used = true;
+        self.save();
+        repeated
+    }
+
     /// How long this kind takes to come back, once two waits agree.
     pub(crate) fn learned(&self, group: &str) -> Option<Duration> {
         let kind = self.kinds.get(&key(group))?;
@@ -490,8 +594,8 @@ impl Limits {
                     "translations" if path.starts_with("/drawings/") => "drawing",
                     _ => return None,
                 };
-                // Refused before any number came: nothing to show.
-                if kind.highest <= 1 {
+                // Without a number, only a refusal that calls for safe pacing says anything.
+                if kind.highest <= 1 && !kind.safe_number(makes_files(key)) {
                     return None;
                 }
                 let learned = length(&kind.waits);
@@ -513,6 +617,7 @@ impl Limits {
                     a_day: kind
                         .per_day
                         .map(nine_tenths)
+                        .or_else(|| kind.safe_number(makes_files(key)).then_some(SAFE))
                         .or_else(|| more.then_some(kind.most)),
                     refused: kind
                         .refused
@@ -930,6 +1035,111 @@ mod tests {
     }
 
     #[test]
+    fn the_shown_day_uses_the_same_number_as_pacing() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        for highest in [0, 10] {
+            let mut limits = Limits::default();
+            limits.answered(STEP, at(0), (highest, highest), false, 0);
+            limits.given(STEP, at(0));
+            limits.told(STEP, at(60), hours(10));
+            let next = 60 + 10 * HOUR + MARGIN;
+            assert_eq!(limits.view("cad.onshape.com", at(61))[0].a_day, Some(SAFE));
+            for n in 0..SAFE {
+                assert_eq!(limits.rest(STEP, at(next + n)), None);
+                limits.given(STEP, at(next + n));
+            }
+            assert_eq!(
+                limits.rest(STEP, at(next + SAFE)),
+                Some(at(60 + DAY + MARGIN))
+            );
+            // A partial day's refusal did not teach a number. The window must use 80, too.
+            let view = limits.view("cad.onshape.com", at(next + SAFE));
+            assert_eq!((view[0].per_day, view[0].a_day), (None, Some(SAFE)));
+        }
+        // A complete day already uses nine tenths for both pacing and the window.
+        let mut limits = Limits::default();
+        limits.answered(STEP, at(0), (9, 10), false, 0);
+        for n in 0..100 {
+            limits.given(STEP, at(n));
+        }
+        limits.told(STEP, at(100), Duration::from_secs(DAY - 100));
+        let next = DAY + MARGIN;
+        let each = limits.view("cad.onshape.com", at(101))[0].a_day.unwrap();
+        assert_eq!(each, 90);
+        for n in 0..each {
+            assert_eq!(limits.rest(STEP, at(next + n)), None);
+            limits.given(STEP, at(next + n));
+        }
+        assert_eq!(
+            limits.rest(STEP, at(next + each)),
+            Some(at(next + DAY + MARGIN))
+        );
+    }
+
+    #[test]
+    fn another_folder_knows_what_was_used_up() {
+        let dir = tmp_dir("limits-other-folder");
+        let profile = dir.join("profile");
+        std::fs::create_dir(&profile).unwrap();
+        let (one, two) = (dir.join("one.json"), dir.join("two.json"));
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load_shared(Some(&one), &profile);
+        for n in 0..100 {
+            limits.given(STEP, at(n));
+        }
+        limits.told(STEP, at(100), Duration::from_secs(DAY - 100));
+        let next = Some(at(DAY + MARGIN));
+        assert_eq!(limits.rest(STEP, at(200)), next);
+
+        let mut other = Limits::load_shared(Some(&two), &profile);
+        assert_eq!(other.rest(STEP, at(300)), next);
+        // What the second folder uses, the first one knows later.
+        for n in 0..90 {
+            other.given(STEP, at(DAY + MARGIN + n));
+        }
+        let later = at(DAY + MARGIN + 100);
+        assert!(other.rest(STEP, later).is_some());
+        let mut first = Limits::load_shared(Some(&one), &profile);
+        assert_eq!(first.rest(STEP, later), other.rest(STEP, later));
+        // Without the sign-in it is another account's start.
+        std::fs::remove_dir_all(&profile).unwrap();
+        let three = dir.join("three.json");
+        let mut fresh = Limits::load_shared(Some(&three), &profile);
+        assert_eq!(fresh.rest(STEP, later), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repeated_daily_item_needs_another_file_of_its_kind_in_between() {
+        let dir = tmp_dir("limits-daily-item");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::load(Some(&state));
+        assert!(!limits.repeated_daily_item(STEP, "one", at(0)));
+        // The same day is not enough.
+        assert!(!limits.repeated_daily_item(STEP, "one", at(60)));
+        // No file since the last refusal is not enough, either.
+        assert!(!limits.repeated_daily_item(STEP, "one", at(DAY + 60)));
+        limits.made_file("cad.onshape.com/drawings/translations", "drawing");
+        assert!(!limits.repeated_daily_item(STEP, "one", at(2 * DAY + 60)));
+        limits.made_file(STEP, "two");
+        let mut limits = Limits::load(Some(&state));
+        assert!(limits.repeated_daily_item(STEP, "one", at(3 * DAY + 60)));
+        // A successful file of the item itself clears that evidence.
+        limits.made_file(STEP, "one");
+        assert!(!limits.repeated_daily_item(STEP, "one", at(4 * DAY + 60)));
+        // A second refusal on the same day keeps the evidence from the first one.
+        assert!(!limits.repeated_daily_item(STEP, "three", at(5 * DAY)));
+        limits.made_file(STEP, "two");
+        assert!(!limits.repeated_daily_item(STEP, "three", at(5 * DAY + 60)));
+        assert!(limits.repeated_daily_item(STEP, "three", at(6 * DAY)));
+        // Neither ids nor paths of items are kept in the file.
+        let saved = std::fs::read_to_string(file(&state)).unwrap();
+        assert!(!saved.contains("one"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn shapes_and_assemblies_are_counted_together() {
         let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
         let drawing = "cad.onshape.com/drawings/d/*/w/*/e/*/translations";
@@ -1031,6 +1241,7 @@ mod tests {
         assert_eq!(day(&limits, DAY + 51), (Some(50), Some(45)));
     }
 
+    #[test]
     fn a_refusal_in_the_answer_about_a_file_stops_the_kind_for_a_day() {
         let assembly = "cad.onshape.com/assemblies/d/*/w/*/e/*/translations";
         let drawing = "cad.onshape.com/drawings/d/*/w/*/e/*/translations";

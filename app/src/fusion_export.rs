@@ -6,11 +6,24 @@ use std::path::PathBuf;
 use tauri::AppHandle;
 
 #[tauri::command]
-pub fn fusion_export_start(app: AppHandle, output_dir: String) -> Result<(), String> {
+pub async fn fusion_export_start(app: AppHandle, output_dir: String) -> Result<(), String> {
     let folder = PathBuf::from(output_dir);
-    let id = fusion_export::start(&super::home()?, installed_version().as_deref(), &folder)?;
-    fusion_backup::started(&app, &id, &folder);
-    Ok(())
+    if folder.is_absolute() {
+        let look = folder.clone();
+        super::in_folder(folder.clone(), move || {
+            lifeboat_core::require_output_folder(&look)
+        })
+        .await
+        .ok_or(super::NO_ANSWER)??;
+    }
+    // The timer of the backup can be waiting for its folder, so not on the window's thread.
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let id = fusion_export::start(&super::home()?, installed_version().as_deref(), &folder)?;
+        fusion_backup::started(&app, &id, &folder);
+        Ok(())
+    })
+    .await
+    .map_err(super::failed)?
 }
 
 /// The version of the add-in in Fusion's folder.

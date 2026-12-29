@@ -201,7 +201,7 @@ impl Row {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct Tab {
+pub(super) struct Tab {
     tab: Key,
     /// None: Onshape does not give the configurations of this tab.
     choices: Option<Choices>,
