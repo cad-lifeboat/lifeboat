@@ -714,7 +714,9 @@ pub(crate) fn save_with(
             paths.insert("step".into(), json!(format!("{prefix}/export.step")));
         }
     }
-    *holds_nothing = shapeless || no_parts && list.is_empty();
+    // With the end mark up, there can be a part after it: only the STEP file has none.
+    let no_part_yet = shapeless && end_mark.is_some();
+    *holds_nothing = shapeless && !no_part_yet || no_parts && list.is_empty();
     let sketches = f.text("GET", &format!("{base}/sketches"), "", None)?;
     files.push((
         format!("{prefix}/sketches.json"),
@@ -884,7 +886,7 @@ pub(crate) fn save_with(
         None
     };
     history_savings::forget(f, &base);
-    Ok((out, step_path, sketch_only, file_size))
+    Ok((out, step_path, sketch_only || no_part_yet, file_size))
 }
 /// The FeatureScript that lists the faces and edges of all parts, and what each feature created.
 pub(crate) fn script(features: &[Value]) -> String {
@@ -1498,6 +1500,28 @@ mod unit_tests {
                 stored_member(&bytes, name).unwrap().map(<[u8]>::to_vec),
                 read_member(&path, name).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn a_file_is_added_where_it_belongs_and_never_twice() {
+        let dir = tmp_dir("member-added");
+        let path = dir.join("a.onshape-bundle");
+        let bytes = zip(&entries(&[("a", b"old"), ("c", b"C")]));
+        std::fs::write(&path, bytes).unwrap();
+        let replaced = entries(&[("a", b"newer")]);
+        let mut out = Vec::new();
+        let added = Some(("c", "b", b"BB".as_slice()));
+        rewrite(&path, &replaced, added, &mut out, &|| Ok(())).unwrap();
+        let wanted = zip(&entries(&[("a", b"newer"), ("b", b"BB"), ("c", b"C")]));
+        assert_eq!(out, wanted);
+        // Before a file that is not there, or under a name that is taken.
+        for (before, name) in [("d", "b"), ("c", "a")] {
+            let mut out = Vec::new();
+            let added = Some((before, name, b"BB".as_slice()));
+            let result = rewrite(&path, &replaced, added, &mut out, &|| Ok(()));
+            assert!(matches!(result, Err(MemberError::Damaged)));
+            assert!(out.is_empty());
         }
     }
 
