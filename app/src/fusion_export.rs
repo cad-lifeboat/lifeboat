@@ -10,7 +10,9 @@ pub async fn fusion_export_start(app: AppHandle, output_dir: String) -> Result<(
     let folder = PathBuf::from(output_dir);
     if folder.is_absolute() {
         let look = folder.clone();
+        let own = super::own_folders(&app);
         super::in_folder(folder.clone(), move || {
+            lifeboat_core::output::refuse_own_folder(&look, &own)?;
             lifeboat_core::require_output_folder(&look)
         })
         .await

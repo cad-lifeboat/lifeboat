@@ -659,13 +659,15 @@ pub(super) fn check(account: &Account, opts: &Options, at: &str) {
     let page = std::fs::read_to_string(out.join("index.html")).unwrap();
     let data = page.split("type=\"application/json\">").nth(1).unwrap();
     let data: Value = serde_json::from_str(data.split("</script>").next().unwrap()).unwrap();
-    let mut linked = BTreeSet::new();
+    let (mut linked, mut pages) = (BTreeSet::new(), BTreeSet::new());
     for row in data["rows"].as_array().unwrap() {
         for file in row["f"].as_array().unwrap() {
             linked.insert(decoded(file["h"].as_str().unwrap()));
+            pages.extend(file["p"].as_str().map(decoded));
         }
     }
     assert_eq!(data["files"], linked.len(), "{at}: the count of the page");
+    linked.append(&mut pages);
     let saved = files_below(out);
     let dead: Vec<&String> = linked.iter().filter(|f| !saved.contains(f)).collect();
     assert!(dead.is_empty(), "{at}: the page names no file: {dead:?}");

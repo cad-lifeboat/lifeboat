@@ -129,8 +129,10 @@ fn resume_and_atomic() {
             step_path: None,
             uploaded: false,
             workspace: None,
+            tab: None,
             end_mark: None,
             end_checked: false,
+            finish_checked: false,
         }],
     )
     .unwrap();
@@ -441,6 +443,8 @@ fn event_json_contract() {
                 not_saved: Default::default(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: None,
+                configurations: None,
             },
             "finished",
         ),
@@ -2743,6 +2747,7 @@ fn saved_entries(folder: &std::path::Path) -> usize {
             entry.file_name() != "lifeboat-onshape.log"
                 && entry.file_name() != FAILED_LIST
                 && entry.file_name() != "index.html"
+                && !history_page::readable(&entry.path())
         })
         .count()
 }

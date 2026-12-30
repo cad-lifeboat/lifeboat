@@ -1,6 +1,6 @@
 //! The folder an export saves into: whether it is there, and what to say when it is not.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// A network folder can stop answering, and a call into it then never comes back.
 pub const NO_ANSWER: &str = "The folder does not answer. Check the disk, or the connection to the network folder, then try again.";
@@ -58,6 +58,82 @@ pub fn problem(path: &Path) -> Option<String> {
     }
 }
 
+/// Why nothing is saved into one of the app's own folders.
+pub const OWN_FOLDER: &str = "CAD Lifeboat keeps its own settings in this folder, and uninstalling can delete it. Choose another folder.";
+
+/// Refuse a folder that is one of the app's `own`, or inside one. Neither has to exist. This reads
+/// the disk, so a network folder can make it wait.
+pub fn refuse_own_folder(path: &Path, own: &[PathBuf]) -> Result<(), String> {
+    let path = real_path(path, 8).to_string_lossy().into_owned();
+    let system = std::env::consts::OS;
+    let refused = own
+        .iter()
+        .any(|own| is_inside(&path, &real_path(own, 8).to_string_lossy(), system));
+    if refused {
+        Err(OWN_FOLDER.into())
+    } else {
+        Ok(())
+    }
+}
+
+/// The path without links and "..", as far as it exists. The rest stays as it is written. `links`
+/// limits how many links to missing folders are followed.
+fn real_path(path: &Path, links: u8) -> PathBuf {
+    // Windows takes ".." away before it looks at links; the other systems do it after.
+    let path = if cfg!(windows) {
+        std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+    } else {
+        path.to_path_buf()
+    };
+    let mut real = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                let next = real.join(name);
+                real = if let Ok(found) = next.canonicalize() {
+                    found
+                } else {
+                    match next.read_link() {
+                        Ok(target) if links > 0 => real_path(&real.join(target), links - 1),
+                        _ => next,
+                    }
+                };
+            }
+            start => real.push(start),
+        }
+    }
+    real
+}
+
+/// Whether `path` is the folder `own` or inside it, by the names alone, as `system` compares them.
+fn is_inside(path: &str, own: &str, system: &str) -> bool {
+    let (path, own) = (names(path, system), names(own, system));
+    !own.is_empty() && path.starts_with(&own)
+}
+
+/// The names in a path, in one form for all ways to write the same one. Windows and macOS do not
+/// tell capital letters apart. Windows ignores dots and spaces at the end of a name.
+fn names(path: &str, system: &str) -> Vec<String> {
+    let windows = system == "windows";
+    let path = if windows {
+        shown(Path::new(&path.replace('/', "\\")))
+    } else {
+        path.to_owned()
+    };
+    path.split(if windows { '\\' } else { '/' })
+        .map(|name| match system {
+            "windows" => name.trim_end_matches(['.', ' ']).to_lowercase(),
+            "macos" => name.to_lowercase(),
+            _ => name.to_owned(),
+        })
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 fn advice(path: &Path) -> &'static str {
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     if !path.exists() && on_another_drive(&shown(path), &system) {
@@ -89,6 +165,152 @@ fn on_another_drive(path: &str, system: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_folder_is_known_in_every_way_to_write_it() {
+        let windows = r"C:\Users\me\AppData\Roaming\io.github.cad-lifeboat.lifeboat";
+        let mac = "/Users/me/Library/Application Support/io.github.cad-lifeboat.lifeboat";
+        let linux = "/home/me/.local/share/io.github.cad-lifeboat.lifeboat";
+        for (system, own, path, inside) in [
+            ("windows", windows, windows, true),
+            (
+                "windows",
+                windows,
+                r"c:\users\ME\appdata\roaming\IO.github.cad-lifeboat.lifeboat\Designs",
+                true,
+            ),
+            (
+                "windows",
+                windows,
+                r"\\?\C:\Users\me\AppData\Roaming\io.github.cad-lifeboat.lifeboat\Designs",
+                true,
+            ),
+            (
+                "windows",
+                windows,
+                "C:/Users/me/AppData/Roaming/io.github.cad-lifeboat.lifeboat./Designs/",
+                true,
+            ),
+            (
+                "windows",
+                windows,
+                r"C:\Users\me\AppData\Roaming\io.github.cad-lifeboat.lifeboat-designs",
+                false,
+            ),
+            ("windows", windows, r"C:\Users\me\AppData\Roaming", false),
+            (
+                "windows",
+                windows,
+                r"D:\Users\me\AppData\Roaming\io.github.cad-lifeboat.lifeboat",
+                false,
+            ),
+            (
+                "windows",
+                r"\\?\UNC\server\home\data",
+                r"\\Server\home\data\Designs",
+                true,
+            ),
+            ("macos", mac, mac, true),
+            (
+                "macos",
+                mac,
+                "/users/me/library/application support/io.github.cad-lifeboat.lifeboat/Designs",
+                true,
+            ),
+            (
+                "macos",
+                mac,
+                "/Users/me/Library/Application Support/io.github.cad-lifeboat.lifeboat 2",
+                false,
+            ),
+            ("macos", mac, "/Users/me/Library/Application Support", false),
+            (
+                "linux",
+                linux,
+                "/home/me/.local/share/io.github.cad-lifeboat.lifeboat//Designs/",
+                true,
+            ),
+            (
+                "linux",
+                linux,
+                "/home/me/.local/share/IO.github.cad-lifeboat.lifeboat",
+                false,
+            ),
+            ("linux", linux, "/home/me/Designs", false),
+            // Never everything.
+            ("linux", "/", "/home/me/Designs", false),
+            ("linux", "", "/home/me/Designs", false),
+        ] {
+            assert_eq!(is_inside(path, own, system), inside, "{system}: {path}");
+        }
+    }
+
+    #[test]
+    fn nothing_is_saved_into_the_folders_of_the_app() {
+        let root = tempfile::tempdir().unwrap();
+        // The first is there, and the second is not made yet.
+        let own = [root.path().join("data"), root.path().join("cache")];
+        std::fs::create_dir_all(own[0].join("made")).unwrap();
+        std::fs::create_dir(root.path().join("Designs")).unwrap();
+        for path in [
+            own[0].clone(),
+            own[0].join("made"),
+            own[0].join("not made/deeper"),
+            own[1].clone(),
+            own[1].join("Designs"),
+            root.path().join("Designs/../data/made"),
+            root.path().join("not made/../cache"),
+        ] {
+            assert_eq!(
+                refuse_own_folder(&path, &own),
+                Err(OWN_FOLDER.to_string()),
+                "{}",
+                path.display()
+            );
+        }
+        for path in [
+            root.path().to_path_buf(),
+            root.path().join("Designs"),
+            root.path().join("data-designs"),
+            own[0].join("../Designs"),
+            own[1].join("../Designs/new"),
+        ] {
+            assert_eq!(refuse_own_folder(&path, &own), Ok(()), "{}", path.display());
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(refuse_own_folder(&root.path().join("DATA/New"), &own).is_err());
+    }
+
+    #[test]
+    fn a_link_into_the_folders_of_the_app_is_seen_through() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_dir as symlink;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        std::fs::create_dir_all(data.join("made")).unwrap();
+        let link = root.path().join("Designs");
+        if symlink(data.join("made"), &link).is_err() {
+            return; // Windows lets only some accounts make links.
+        }
+        let own = [data.clone()];
+        assert!(refuse_own_folder(&link, &own).is_err());
+        assert!(refuse_own_folder(&link.join("new"), &own).is_err());
+        // A link to a folder that is not made yet.
+        let early = root.path().join("early");
+        symlink(data.join("later"), &early).unwrap();
+        assert!(refuse_own_folder(&early, &own).is_err());
+        // The app's own folder is a link, and the real one is chosen.
+        let moved = root.path().join("moved");
+        symlink(&data, &moved).unwrap();
+        assert!(refuse_own_folder(&data.join("made"), &[moved]).is_err());
+        // Two links that name each other end the look.
+        let (one, two) = (root.path().join("one"), root.path().join("two"));
+        symlink(&two, &one).unwrap();
+        symlink(&one, &two).unwrap();
+        assert_eq!(refuse_own_folder(&one, &own), Ok(()));
+    }
 
     #[test]
     fn unavailable_outputs_are_never_created() {

@@ -1,0 +1,1 @@
+- **A repeated Onshape export fetches less.** When a document changed, its uploaded files and Feature Studios are saved again only if they were edited or renamed themselves. Before, one edit anywhere in a document saved all of them again, each time as another numbered copy. The first export after this update may still save them once more.

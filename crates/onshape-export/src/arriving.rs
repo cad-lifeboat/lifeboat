@@ -16,6 +16,8 @@ pub(crate) enum Note {
         microversion: String,
         uploaded: bool,
         workspace: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab: Option<resume::SavedTab>,
         /// The STEP file beside a history that is completed where it is.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         step: Option<String>,
@@ -262,11 +264,13 @@ fn note(
             microversion,
             uploaded,
             workspace,
+            tab,
             step,
         } => {
             let mut state = resume::load(Some(state_file))?;
             if !resume::saved_host(&state, &host, &document, &element, &microversion) {
-                let end_mark = resume::end_mark_of(&path);
+                // A person's own file can be a history of another export, with its own mark.
+                let end_mark = (!uploaded).then(|| resume::end_mark_of(&path)).flatten();
                 // A history that was completed where it is keeps its STEP file, and has one record.
                 let step_path = step.map(|name| path.with_file_name(name));
                 let step_path = step_path.filter(|step| step.is_file());
@@ -282,8 +286,10 @@ fn note(
                             step_path,
                             uploaded,
                             workspace,
+                            tab,
                             end_mark,
                             end_checked: false,
+                            finish_checked: false,
                         },
                     },
                     size,

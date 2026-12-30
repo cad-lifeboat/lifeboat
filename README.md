@@ -87,7 +87,7 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
 Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
 starts as soon as it has counted your documents. A large account can take several days of
-Onshape's daily allowance. In that time Onshape ends your sign-in, in our tests about a day after you signed in. If you let
+Onshape's daily allowance. In that time Onshape ends your sign-in, usually about a day after you signed in. If you let
 the browser window save your password at the first sign-in, CAD Lifeboat signs in again with it by itself: it clicks the
 fields and takes the browser's own suggestion. The password stays in that browser, and CAD Lifeboat never reads it. It
 tries once per sign-out, only on Onshape's own sign-in page, and stops at an error, a request code, or a captcha. Then, and for
@@ -103,6 +103,10 @@ made later count as checked. The app reads the list once to show it and once mor
 Check **Also documents my company or school owns** under **More options** to save those too; ask your company first if you
 are not sure you may keep copies. If your company or school signs in at its own address, type it in **Onshape address**
 (like `name.onshape.com`).
+
+Assemblies and Part Studios can use parts from other documents. After an export, CAD Lifeboat says how many of your designs
+use documents that are not in the backup, and the overview page lists those documents. Check **Also save documents my designs
+use** under **More options** to save the parts too.
 
 - CAD Lifeboat opens Chrome or Edge in a window of its own, with its own profile. Sign in to Onshape
   there the first time. The profile is separate from your usual browser profile.
@@ -156,8 +160,11 @@ are not sure you may keep copies. If your company or school signs in at its own 
   What was saved is kept and counted, and **Resume** tries the folders again.
 - When you edit a document while one of its tabs is being saved, that tab is saved once more. If it changed again, it is
   listed as failed.
-- When a document changed, the next export saves all its tabs again, uploaded files too, also when only one tab was edited.
-  The earlier files are kept, and the new ones get a number, so a document with large files takes more room each time.
+- When a document changed, the next export saves its Part Studios, assemblies, drawings, and Variable Studios again, also when
+  only one tab was edited: they can change through other tabs. An uploaded file or a Feature Studio is saved again only when it
+  was itself edited or renamed. The earlier files are kept, and the new ones get a number.
+- The first export after an update from an older version may save the uploaded files and Feature Studios of a changed document
+  once more, because the older version did not note which of them changed.
 - Each document's Part Studios, assemblies, and uploaded files are saved before the next document is looked at.
   Until all documents were looked at, the number of items is not known, and CAD Lifeboat shows only how many are done.
 - Drawings are exported last. Each one costs several requests of the daily allowance.
@@ -187,6 +194,19 @@ reads the folder on your computer only: no sign-in, no browser, and nothing is c
   into this folder** repeats that export, which saves the missing files. Nothing is deleted. A bundle whose contents no
   longer match their checksums is kept by an export: move it out of the folder first.
 - A folder that an export is using is not checked.
+
+**Read a saved history.** Beside each `.onshape-bundle` there is a page with the same name that ends in `.history.html`. Open
+it in a web browser: it lists every feature with its values and units as you typed them, the sketches, the variables, and the
+configuration options. You can print it. The overview, `index.html`, links to it with **Read the history**.
+
+- It is no CAD file, so it cannot be opened as a model. The STEP file beside it has the shape.
+- It works without a network and without Onshape.
+- It has names and values from your design, so keep it on your computer.
+- You can delete it. The next export makes it again, and also when it completes a history that an earlier version saved too
+  short. A page that you changed is never replaced.
+- For a backup from an earlier version, the next export into its folder makes the pages. Without an export: choose the
+  folder under **Check a saved backup**, then click **Make pages to read the histories**. It needs no sign-in. The command
+  `onshape-export --history-pages DIR` does the same.
 
 ### Keep a backup up to date
 
@@ -263,7 +283,7 @@ Other programs on the same computer can ask CAD Lifeboat for an Onshape export w
 follow its progress: see [docs/job-protocol.md](docs/job-protocol.md).
 
 For scripts, the `onshape-export` command does the same from a terminal: `onshape-export --out DIR LINK...`
-or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. Add `--versions 3` or `--versions all` to save the versions you named too. `onshape-export --help` lists its options and exit codes.
+or `--links-file FILE` (one link per line). `onshape-export --all --out DIR` exports the default workspace of every document you own; add `--all-workspaces` for the others. Add `--versions 3` or `--versions all` to save the versions you named too. `onshape-export --history-pages DIR` makes the pages to read the histories of a backup you already have. `onshape-export --help` lists its options and exit codes.
 [docs/cli.md](docs/cli.md) describes the options and the JSON output.
 
 ## Building

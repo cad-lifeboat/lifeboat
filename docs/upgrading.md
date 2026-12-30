@@ -11,7 +11,7 @@ your export folder, including hidden files, before upgrading.
 
 | System / file | Replace the app |
 |---|---|
-| Windows setup `.exe` | Run the newer setup for the same user and keep the existing installation folder. This is a current-user installer. |
+| Windows setup `.exe` | Run the newer setup for the same user and keep the existing installation folder. It installs over the older version without starting the uninstaller. Your settings and shortcuts stay. If CAD Lifeboat is open, the setup asks before it closes it. This is a current-user installer. |
 | Windows `.msi` | Run the newer MSI and follow Windows Installer's upgrade prompts. Keep the same installation scope. |
 | Linux `.deb` | Install the newer package with your package manager, for example `sudo apt install ./CAD.Lifeboat_<version>_amd64.deb`. |
 | Linux AppImage | Replace the old AppImage with the new one, make it executable, and launch it. Update any shortcut that names the old version's filename. |
@@ -53,6 +53,9 @@ For the identifier `io.github.cad-lifeboat.lifeboat`, that data directory is:
 Webview storage is managed separately by the platform; copying only this
 browser profile does not back up every UI preference. Keep the same user data
 and do not select an uninstall option that deletes application data.
+Because uninstalling can delete these folders, CAD Lifeboat saves no designs into them or into
+the folder it is installed in. If an earlier version saved a backup there, **Check a saved backup**
+still reads it. Copy it to another folder, and export into that one from then on.
 An expired Onshape session may still require signing in again.
 
 ## Onshape progress and saved designs

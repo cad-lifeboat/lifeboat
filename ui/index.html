@@ -303,6 +303,10 @@
                 <label class="check"><input id="o-workspaces" type="checkbox" aria-describedby="o-workspaces-hint"> Also save the other workspaces (branches)</label>
                 <p id="o-workspaces-hint" class="hint">Saved after the default ones, and takes longer.</p>
               </div>
+              <div id="o-linked-field" hidden>
+                <label class="check"><input id="o-linked" type="checkbox" aria-describedby="o-linked-hint"> Also save documents my designs use</label>
+                <details class="why"><summary><span id="o-linked-hint" class="hint">Saved after your own, and takes longer.</span></summary><p class="hint">Your assemblies and Part Studios can use parts from other documents, also from other people. This saves only the tabs they use, and names on the overview page any document you can’t open.</p></details>
+              </div>
               <div class="pair"><label for="o-versions">Named versions</label>
                 <select id="o-versions" aria-describedby="o-versions-hint">
                   <option value="" selected>None</option>
@@ -497,7 +501,7 @@
           <ul id="o-failed-list" class="saved failed"></ul>
         </div>
         <div id="o-marks" class="panel" hidden>
-          <h3>Saved only as far as the end mark</h3>
+          <h3>STEP files that stop at the end mark</h3>
           <ul id="o-marks-list" class="saved failed"></ul>
         </div>
         <div class="actions">
@@ -531,7 +535,10 @@
         <ul id="c-list" class="saved failed" tabindex="0" aria-label="Files that are not right" hidden></ul>
         <div class="actions">
           <button id="c-again" type="button" hidden>Export again into this folder</button>
+          <button id="c-pages" type="button" hidden aria-describedby="c-pages-hint">Make pages to read the histories</button>
         </div>
+        <p id="c-pages-hint" class="hint" hidden></p>
+        <p id="c-pages-text" class="message" role="status" aria-live="polite" aria-atomic="true"></p>
         <p id="c-notes" class="hint" style="white-space: pre-line" hidden></p>
       </div>
     </section>

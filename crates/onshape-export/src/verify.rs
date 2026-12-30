@@ -27,8 +27,8 @@ pub struct VerifyReport {
     pub rename_pending: bool,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
-    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
-    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    /// Histories without the shape after their last step, from version 0.2.2 or earlier. The files
+    /// are not damaged, and an export into the folder completes those of unchanged designs.
     pub short_histories: usize,
     /// The same of earlier revisions, with a later history of the same tab in the folder.
     pub short_older_histories: usize,
@@ -187,6 +187,8 @@ pub(crate) struct TabCheck {
     pub files: usize,
     /// Files that are missing or damaged.
     pub not_right: usize,
+    /// Those of them that are uploaded files or studios: other revisions can name them too.
+    pub uploaded: Vec<PathBuf>,
     /// STEP files written again from their bundle, without asking Onshape.
     pub restored: Vec<PathBuf>,
     /// The records to take out of the saved progress: a file of theirs is not right. No file is
@@ -210,6 +212,9 @@ pub(crate) fn check_tab(
         let record = state.record_mut(index);
         let found = problem(&record.path, size, record.uploaded);
         tab.files += 1;
+        if record.uploaded {
+            tab.uploaded.push(record.path.clone());
+        }
         let mut wrong = usize::from(found.is_some());
         let mut missing = matches!(found, Some(Problem::Missing));
         let step = record
@@ -349,7 +354,7 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
     Ok(report)
 }
 
-/// Whether this is a right file with a history that ends at the end mark.
+/// Whether this is a right file with a history that lacks the shape after its last step.
 fn is_short(target: &Target) -> bool {
     !target.uploaded
         && target
@@ -420,14 +425,16 @@ pub struct FolderCheck {
     pub folders_not_opened: usize,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
-    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
-    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    /// Histories without the shape after their last step, from version 0.2.2 or earlier. The files
+    /// are not damaged, and an export into the folder completes those of unchanged designs.
     pub short_histories: usize,
     /// The same of earlier revisions, with a later history of the same tab in the folder.
     pub short_older_histories: usize,
+    /// Histories that are right and have no page to read yet: see [`crate::make_history_pages`].
+    pub without_page: usize,
 }
 
-const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
+pub(crate) const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
 const FOLDER_IN_USE: &str =
     "An export is using this folder. Wait for it to finish, or stop it, then check again.";
 
@@ -744,7 +751,8 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
                     .any(|wanted| has_extension(&path, wanted))
                 {
                     paths.push(path);
-                } else {
+                } else if !(name.ends_with(".history.html") && history_page::readable(&path)) {
+                    // The page beside a history is made from it, so it is no saved item.
                     check.not_checked += 1;
                 }
             }
@@ -917,10 +925,13 @@ pub fn check_folder(
         let place = folder.clone();
         let looked = reader.ask(move |cancel| {
             let found = fault(&file, &place, &cancel)?;
-            let short = found.is_none() && is_short(&file);
-            Some((found, short))
+            let history = !file.uploaded && history_page::is_history(&file.path);
+            let right = found.is_none();
+            let short = right && is_short(&file);
+            let lacks_page = right && history && history_page::lacks_page(&file.path);
+            Some((found, short, lacks_page))
         })?;
-        let Some((found, short)) = looked else {
+        let Some((found, short, lacks_page)) = looked else {
             break;
         };
         check.checked += 1;
@@ -928,6 +939,9 @@ pub fn check_folder(
             check.short_older_histories += 1;
         } else if short {
             check.short_histories += 1;
+        }
+        if lacks_page {
+            check.without_page += 1;
         }
         if let Some((found, replaced)) = found {
             let fault = match found {

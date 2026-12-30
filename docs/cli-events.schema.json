@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/cad-lifeboat/lifeboat/docs/cli-events.schema.json",
   "title": "onshape-export --json event",
-  "description": "One stdout line in --json mode. Unknown types and fields must be ignored, so additional properties are allowed. Keep in step with the table in cli.md. The single finished object of --verify --json has other fields and is not covered here.",
+  "description": "One stdout line in --json mode. Unknown types and fields must be ignored, so additional properties are allowed. Keep in step with the table in cli.md. The single finished object of --verify --json, or of --history-pages --json, has other fields. It is not covered here.",
   "type": "object",
   "oneOf": [
     {
@@ -334,6 +334,33 @@
         "same_shape_tabs": {
           "type": "integer",
           "description": "Tabs whose configurations all came back with the same shape as the default one, so none was saved. Absent when none."
+        },
+        "linked_documents": {
+          "type": "object",
+          "description": "Saved designs that use documents which the backup lacks. A note, never a failure. Absent when none.",
+          "properties": {
+            "designs": {
+              "type": "integer",
+              "description": "Saved assemblies and Part Studios that use any of these documents."
+            },
+            "documents": {
+              "type": "integer",
+              "description": "Documents that are not in the backup at all."
+            },
+            "other_revision": {
+              "type": "integer",
+              "description": "Documents that the backup has only in part or at another revision than the one that is used."
+            }
+          },
+          "required": [
+            "designs",
+            "documents",
+            "other_revision"
+          ]
+        },
+        "configurations": {
+          "type": "object",
+          "description": "Configurations in Onshape that are not in the output folder: tabs (saved tabs that have more), in_all (all configurations of those), saved (of these, those saved beside the default ones), and not_known (saved tabs, such as assemblies, for which this is not known). Absent when every one is saved."
         }
       },
       "required": [

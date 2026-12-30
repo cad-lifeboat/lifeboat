@@ -67,10 +67,15 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--sign-in-again] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--sign-in-again] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--linked-documents] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
+       onshape-export --history-pages DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
+--history-pages makes the page to read each history already saved in DIR, NAME.history.html
+beside NAME.onshape-bundle, without a browser or a sign-in. An export makes them by itself.
+Pages that are there and up to date stay, and so do pages you changed. Exit 0 all good, 1 some
+pages were not made.
 FILE contains one Onshape document link per line; blank lines are ignored.
 --all exports every document you own on cad.onshape.com, instead of links. It prints
 their number first. The workspace Onshape opens by default is saved of each document.
@@ -101,6 +106,9 @@ Closing it can end the sign-in, so the next export would ask for it again.
 --versions N|all also saves the named versions of each document, the newest N or all: their
 STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
 No histories of versions are saved: they use up Onshape's slow limits.
+--linked-documents also saves the tabs of other documents that your assemblies and Part Studios
+use, at the revision they use, and what those use in turn. A document that you have no access to
+is named on the overview page, and is not a failure.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
 --folders sorts the files into folders: one for each document, with --all inside your Onshape
@@ -119,6 +127,11 @@ enum Command {
     Help,
     Version,
     Verify {
+        out: PathBuf,
+        state: Option<PathBuf>,
+        json: bool,
+    },
+    HistoryPages {
         out: PathBuf,
         state: Option<PathBuf>,
         json: bool,
@@ -147,6 +160,8 @@ enum Command {
         folders: Option<bool>,
         /// With `all`: also the documents a company or school owns.
         company_documents: bool,
+        /// Also the tabs of other documents that saved designs use.
+        linked_documents: bool,
         /// With `all`: the Onshape address of the list, when it is not cad.onshape.com.
         host: Option<String>,
         named_versions: NamedVersions,
@@ -191,7 +206,7 @@ fn full_path(value: String, option: &str) -> Result<PathBuf, String> {
 }
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut out, mut profile, mut state, mut file) = (None, None, None, None);
-    let mut verify = None;
+    let (mut verify, mut history_pages) = (None, None);
     let mut only_file = None;
     let mut wait_for_allowance = false;
     let mut keep_browser = false;
@@ -199,6 +214,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut all = false;
     let mut all_workspaces = false;
     let mut company_documents = false;
+    let mut linked_documents = false;
     let mut host = None;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
@@ -222,7 +238,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 links.extend(args);
                 break;
             }
-            "--out" | "--profile" | "--state" | "--links-file" | "--verify"
+            "--out" | "--profile" | "--state" | "--links-file" | "--verify" | "--history-pages"
             | "--only-documents" => {
                 let value = args
                     .next()
@@ -233,6 +249,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                     "--profile" => &mut profile,
                     "--state" => &mut state,
                     "--verify" => &mut verify,
+                    "--history-pages" => &mut history_pages,
                     "--only-documents" => &mut only_file,
                     _ => &mut file,
                 };
@@ -284,6 +301,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 return Err("Pass --company-documents only once.".into())
             }
             "--company-documents" => company_documents = true,
+            "--linked-documents" if linked_documents => {
+                return Err("Pass --linked-documents only once.".into())
+            }
+            "--linked-documents" => linked_documents = true,
             "--host" => {
                 let value = args
                     .next()
@@ -312,8 +333,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             _ => links.push(a),
         }
     }
-    if let Some(dir) = verify {
-        if out.is_some()
+    if verify.is_some() || history_pages.is_some() {
+        let more = out.is_some()
             || profile.is_some()
             || file.is_some()
             || !links.is_empty()
@@ -330,16 +351,15 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || only_file.is_some()
             || folders.is_some()
             || company_documents
+            || linked_documents
             || host.is_some()
-            || named_versions != NamedVersions::None
-        {
-            return Err("Use --verify DIR only with --state FILE and --json.".into());
-        }
-        return Ok(Command::Verify {
-            out: dir,
-            state,
-            json,
-        });
+            || named_versions != NamedVersions::None;
+        return match (verify, history_pages) {
+            (Some(out), None) if !more => Ok(Command::Verify { out, state, json }),
+            (None, Some(out)) if !more => Ok(Command::HistoryPages { out, state, json }),
+            (Some(_), _) => Err("Use --verify DIR only with --state FILE and --json.".into()),
+            _ => Err("Use --history-pages DIR only with --state FILE and --json.".into()),
+        };
     }
     if drawing_formats.is_some() && !save_drawings {
         return Err("Use either --no-drawings or --drawing-formats.".into());
@@ -408,6 +428,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         only,
         folders,
         company_documents,
+        linked_documents,
         host,
         named_versions,
         links,
@@ -604,10 +625,10 @@ fn plain_event(e: &Event) -> String {
             tab,
             step,
             steps,
-            ..
+            link,
         } => format!(
             "{document}, {tab}: {}",
-            onshape_export::end_mark_text(*step, *steps)
+            onshape_export::end_mark_text(*step, *steps, onshape_export::never_changes(link))
         ),
         Event::Error { plain } => plain.clone(),
         // The reason follows in the error.
@@ -623,6 +644,8 @@ fn plain_event(e: &Event) -> String {
             not_saved,
             empty_tabs,
             same_shape_tabs,
+            linked_documents,
+            configurations,
             ..
         } => {
             let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
@@ -637,6 +660,17 @@ fn plain_event(e: &Event) -> String {
             }
             if *same_shape_tabs > 0 {
                 line += &format!(", tabs without their configurations: {same_shape_tabs}");
+            }
+            // Each note is a sentence, or more, with its period.
+            let linked = linked_documents
+                .as_ref()
+                .map(|linked| format!("{}.", onshape_export::linked_documents_text(linked)));
+            let more = configurations
+                .as_ref()
+                .map(onshape_export::more_configurations_text);
+            for (n, note) in linked.into_iter().chain(more).enumerate() {
+                line += if n == 0 { ". " } else { " " };
+                line += &note;
             }
             line
         }
@@ -724,6 +758,9 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         parse_args(args.into_iter()).map_err(|e| CliError::new("invalid_arguments", e))?;
     let command = match command {
         Command::Verify { out, state, json } => return verify_folder(&out, state, json),
+        Command::HistoryPages { out, state, json } => {
+            return make_history_pages(&out, state, json);
+        }
         other => other,
     };
     let Command::Export {
@@ -744,6 +781,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         only,
         folders,
         company_documents,
+        linked_documents,
         host,
         named_versions,
         links,
@@ -780,6 +818,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     };
     opts.folders = folders.into();
     opts.company_documents = company_documents;
+    opts.linked_documents = linked_documents;
     opts.host = host;
     opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
@@ -870,7 +909,8 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         result.is_err(),
     ))
 }
-/// Set once `--verify` has printed its own summary, so `main` adds no second one.
+/// Set once `--verify` or `--history-pages` has printed its own summary, so `main` adds no second
+/// one.
 static VERIFIED: AtomicBool = AtomicBool::new(false);
 
 const RENAME_PENDING: &str = "A rename was interrupted. Run the export again to finish it.";
@@ -933,21 +973,79 @@ fn verify_folder(
     if report.rename_pending && !json {
         let _ = write_line(&mut io::stderr().lock(), RENAME_PENDING);
     }
-    if let Err(error) = write_line(&mut io::stdout().lock(), &line) {
-        let (reason, message) = output_failure(error.kind());
-        let line = if json {
-            error_line(reason, message)
-        } else {
-            message.into()
-        };
-        let _ = write_line(&mut io::stderr().lock(), &line);
-        return Ok(if error.kind() == io::ErrorKind::BrokenPipe {
-            130
-        } else {
-            5
-        });
+    Ok(print_summary(&line, json, code))
+}
+/// Prints the only line of a command that does not export. The exit code is `code`, unless the
+/// line cannot be written.
+fn print_summary(line: &str, json: bool, code: i32) -> i32 {
+    let Err(error) = write_line(&mut io::stdout().lock(), line) else {
+        return code;
+    };
+    let (reason, message) = output_failure(error.kind());
+    let line = if json {
+        error_line(reason, message)
+    } else {
+        message.into()
+    };
+    let _ = write_line(&mut io::stderr().lock(), &line);
+    if error.kind() == io::ErrorKind::BrokenPipe {
+        130
+    } else {
+        5
     }
-    Ok(code)
+}
+const OVERVIEW_WAITS: &str =
+    "The overview page does not link to the new pages yet. The next export into this folder adds the links.";
+fn make_history_pages(
+    out: &std::path::Path,
+    state: Option<PathBuf>,
+    json: bool,
+) -> Result<i32, CliError> {
+    let state = state.unwrap_or_else(|| out.join(STATE_FILE));
+    // Ctrl+C ends the command at once: a page appears whole or not at all.
+    let never = AtomicBool::new(false);
+    let report = onshape_export::make_history_pages(out, &state, &never, &mut |_, _| {})
+        .map_err(|e| CliError::new("folder_unreadable", e))?;
+    let code = i32::from(!report.not_made.is_empty() || report.folders_not_opened > 0);
+    let line = if json {
+        serde_json::json!({
+            "type": "finished", "histories": report.histories, "made": report.made,
+            "already_there": report.already_there, "kept": report.kept,
+            "not_made": report.not_made, "folders_not_opened": report.folders_not_opened,
+            "overview_waits": report.overview_waits, "exit_code": code,
+        })
+        .to_string()
+    } else {
+        format!(
+            "History pages: {} made, {} already there, {} of your own kept, {} not made",
+            report.made,
+            report.already_there,
+            report.kept,
+            report.not_made.len()
+        )
+    };
+    VERIFIED.store(true, Ordering::Relaxed);
+    if !json {
+        let mut error = io::stderr().lock();
+        for history in &report.not_made {
+            // A file name can hold characters that steer a terminal.
+            let file: String = history
+                .file
+                .chars()
+                .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+                .collect();
+            let _ = write_line(&mut error, &format!("{file}: {}", history.reason));
+        }
+        if report.folders_not_opened > 0 {
+            let folders = report.folders_not_opened;
+            let text = format!("Folders that could not be opened: {folders}");
+            let _ = write_line(&mut error, &text);
+        }
+        if report.overview_waits {
+            let _ = write_line(&mut error, OVERVIEW_WAITS);
+        }
+    }
+    Ok(print_summary(&line, json, code))
 }
 fn output_failure(kind: io::ErrorKind) -> (&'static str, &'static str) {
     if kind == io::ErrorKind::BrokenPipe {
@@ -986,6 +1084,7 @@ fn main() {
                     "invalid_arguments" => "Check the options and links with --help.",
                     "output_unwritable" => "Choose a writable output folder with --out DIR.",
                     "state_unreadable" => "Check the saved progress file with --state FILE.",
+                    "folder_unreadable" => "Check the backup folder with --history-pages DIR.",
                     _ => "Choose a writable browser profile folder with --profile DIR.",
                 };
                 error_line(error.reason, &format!("{action} {}", error.message))
@@ -1012,6 +1111,8 @@ fn main() {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
+            configurations: None,
         });
         let line = if json {
             finished_line(&event, code)
@@ -1058,6 +1159,8 @@ mod tests {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
+            configurations: None,
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -1111,6 +1214,12 @@ mod tests {
                 not_saved: [("drawing".to_owned(), 2)].into(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: Some(onshape_export::LinkedDocuments {
+                    designs: 3,
+                    documents: 2,
+                    other_revision: 1,
+                }),
+                configurations: None,
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -1145,8 +1254,9 @@ mod tests {
                 assert_eq!(value["halted"], "limit");
                 assert_eq!(value["not_saved"]["drawing"], 2);
                 assert_eq!(value["folders_not_opened"], 1);
-                assert!(plain_event(&event)
-                    .ends_with(", folders not opened: 1, not saved: 2 drawing tabs"));
+                assert!(plain_event(&event).contains(
+                    ", folders not opened: 1, not saved: 2 drawing tabs. 3 designs use parts"
+                ));
             }
         }
     }
@@ -1261,6 +1371,40 @@ mod tests {
         ] {
             assert!(args(&bad).is_err(), "{bad:?}");
         }
+    }
+    #[test]
+    fn history_pages_take_a_folder_and_only_state_and_json() {
+        assert!(matches!(
+            args(&["--history-pages", "out", "--state", "s", "--json"]).unwrap(),
+            Command::HistoryPages {
+                json: true,
+                state: Some(_),
+                ..
+            }
+        ));
+        assert!(matches!(
+            args(&["--history-pages", "out"]).unwrap(),
+            Command::HistoryPages {
+                json: false,
+                state: None,
+                ..
+            }
+        ));
+        for bad in [
+            vec!["--history-pages"],
+            vec!["--history-pages", ""],
+            vec!["--history-pages", "a", "--history-pages", "b"],
+            vec!["--history-pages", "a", "--verify", "b"],
+            vec!["--history-pages", "a", "--out", "b"],
+            vec!["--history-pages", "a", "--all"],
+            vec!["--history-pages", "a", "--no-step"],
+            vec!["--history-pages", "a", "--keep-browser"],
+            vec!["--history-pages", "a", "--versions", "all"],
+            vec!["--history-pages", "a", LINK],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--history-pages"));
     }
     #[test]
     fn configurations_are_opt_in_and_need_step_files() {
@@ -1576,6 +1720,83 @@ mod tests {
     }
 
     #[test]
+    fn linked_documents_are_off_by_default_and_go_with_links_and_with_all() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                linked_documents, ..
+            } => linked_documents,
+            _ => panic!("export"),
+        };
+        assert!(!export(&["--all", "--out", "out"]));
+        assert!(export(&["--all", "--linked-documents", "--out", "out"]));
+        assert!(export(&["--linked-documents", "--out", "out", LINK]));
+        for bad in [
+            vec![
+                "--linked-documents",
+                "--linked-documents",
+                "--out",
+                "out",
+                LINK,
+            ],
+            vec!["--verify", "out", "--linked-documents"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--linked-documents"));
+    }
+
+    #[test]
+    fn the_last_line_notes_documents_that_designs_use_and_the_backup_lacks() {
+        let finished = |linked_documents, configurations| Event::Finished {
+            saved: 4,
+            failed: 0,
+            skipped: 0,
+            renamed: 0,
+            stopped: false,
+            halted: None,
+            folders_not_opened: 0,
+            not_saved: Default::default(),
+            empty_tabs: 0,
+            same_shape_tabs: 0,
+            linked_documents,
+            configurations,
+        };
+        let line = "Finished: 4 saved, 0 failed, stopped: false";
+        assert_eq!(plain_event(&finished(None, None)), line);
+        let linked = onshape_export::LinkedDocuments {
+            designs: 3,
+            documents: 2,
+            other_revision: 0,
+        };
+        assert_eq!(
+            plain_event(&finished(Some(linked), None)),
+            format!("{line}. 3 designs use parts from 2 documents that aren't in this backup.")
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&finished_line(&finished(Some(linked), None), 0)).unwrap();
+        assert_eq!(json["linked_documents"]["designs"], 3);
+        // Configurations that are not saved have a sentence of their own. It can stand alone or follow this one.
+        let more = onshape_export::MoreConfigurations {
+            tabs: 1,
+            in_all: 8,
+            saved: 0,
+            not_known: 0,
+        };
+        let said = "1 tab has more configurations in Onshape (8 in all), and only the default one is saved.";
+        assert_eq!(
+            plain_event(&finished(None, Some(more.clone()))),
+            format!("{line}. {said}")
+        );
+        assert_eq!(
+            plain_event(&finished(Some(linked), Some(more))),
+            format!(
+                "{line}. 3 designs use parts from 2 documents that aren't in this backup. {said}"
+            )
+        );
+        assert_eq!(json["exit_code"], 0);
+    }
+
+    #[test]
     fn listed_text_names_only_what_was_left_out() {
         let text = |not_owned, trashed, folders, folders_not_opened| {
             plain_event(&Event::Listed {
@@ -1879,6 +2100,8 @@ mod tests {
                 not_saved: Default::default(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: None,
+                configurations: None,
             },
         ];
         let types = [

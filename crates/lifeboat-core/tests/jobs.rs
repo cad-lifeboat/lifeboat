@@ -1394,6 +1394,12 @@ fn documented_job_rejections_have_the_documented_reason() {
             "Unknown field \"all_workspaces\".",
         ),
         (
+            "linked_documents",
+            json!(true),
+            "invalid_job",
+            "Unknown field \"linked_documents\".",
+        ),
+        (
             "documents",
             json!(["https://example.org"]),
             "invalid_job",
