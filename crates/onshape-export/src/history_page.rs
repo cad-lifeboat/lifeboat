@@ -553,6 +553,17 @@ fn typed(fields: &Fields) -> Option<(&'static str, &Value)> {
     })
 }
 
+/// How many faces, edges, or other things of the model were picked for this value. They are codes
+/// that only Onshape can read, so the number says more. None when something was typed in it.
+fn picked(fields: &Fields) -> Option<usize> {
+    let queries = fields.get("queries")?.as_array()?;
+    let mut found = Vec::new();
+    for value in fields.values() {
+        collect(value, DEPTH, &mut found);
+    }
+    (typed(fields).is_none() && found.is_empty()).then_some(queries.len())
+}
+
 /// Every text that was typed in this value or in the lists inside it. False when it did not look
 /// at all of them.
 fn collect<'v>(value: &'v Value, depth: usize, found: &mut Vec<&'v str>) -> bool {
@@ -907,6 +918,17 @@ impl Page {
             return;
         };
         let set = typed(fields);
+        if let Some(picked) = picked(fields) {
+            self.raw(&count(picked, "selection", "selections"));
+            self.raw(" in the model");
+            for (key, value) in fields {
+                let named = key == "parameterId" && value.is_string();
+                if !named && !nothing(value) {
+                    more.push((format!("{name} › {key}"), value));
+                }
+            }
+            return;
+        }
         if let Some((_, value)) = set {
             self.value(value, 0);
         }
