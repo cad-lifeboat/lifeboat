@@ -1859,6 +1859,25 @@ test('tabs whose configurations all looked like the default one are said at the 
   }
 });
 
+test('configurations that are not saved are said at the end, with their number', () => {
+  for (const [configurations, text] of [
+    [{ tabs: 17, in_all: 81, saved: 0, not_known: 35 }, '17 tabs have more configurations in Onshape (81 in all), and only the default one of each is saved. For 35 others, such as assemblies, this is not known.'],
+    [{ tabs: 1, in_all: 8, saved: 0, not_known: 1 }, '1 tab has more configurations in Onshape (8 in all), and only the default one is saved. For 1 other tab, this is not known.'],
+    [{ tabs: 3, in_all: 1280, saved: 49, not_known: 0 }, '3 tabs have more configurations in Onshape than are saved (1,280 in all, 49 saved beside the default one of each).'],
+    [{ tabs: 1, in_all: 0, saved: 0, not_known: 0 }, '1 tab has more configurations in Onshape than are saved.'],
+    [{ tabs: 0, in_all: 0, saved: 0, not_known: 3 }, 'Whether 3 tabs, such as assemblies, have more configurations than the saved one is not known.'],
+  ]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, configurations }) + ')');
+    assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(' ' + text));
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved. ' + text));
+  }
+  const a = app();
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0}); handleEvent({type:'ended', state:'done'})");
+  assert.doesNotMatch(a.el('o-step-text').textContent, /configurations/);
+});
+
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");
@@ -3910,7 +3929,7 @@ test('a finished export offers the overview only when the page is there', async 
 });
 
 // The script of the overview page that the export writes, run on a small stand-in for a browser.
-function overview(rows) {
+function overview(rows, note = '') {
   const nodes = new Map();
   const node = tag => ({
     tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
@@ -3923,7 +3942,7 @@ function overview(rows) {
     if (!nodes.has(id)) nodes.set(id, node(id));
     return nodes.get(id);
   };
-  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows });
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, note, rows });
   vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
     { document: { getElementById: el, createElement: node }, Intl });
   const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
@@ -3945,6 +3964,18 @@ test('the overview page shows names as text and links only to files beside it', 
   assert.match(page.text(row.children[6]), /javascript:alert\(1\) \(earlier version\)/);
   assert.equal(page.text(row.children[4]), '1.5 KB');
   assert.match(page.el('totals').textContent, /2 documents, 1 file, 1.5 KB/);
+});
+
+test('the overview page says which tabs lack configurations, and how many in all', () => {
+  const r = 'Onshape has 8 configurations of it, and only the default one is saved.';
+  const page = overview([pageRow('Doc', 'One', { s: 'configurations', r }), pageRow('Doc', 'Two')], '1 tab has more.');
+  assert.equal(page.el('note').textContent, '1 tab has more.');
+  assert.equal(page.el('note').hidden, false);
+  assert.equal(page.text(page.shownRows()[0].children[3]), 'Not every configuration: ' + r);
+  page.el('filter').value = 'configurations';
+  page.el('filter').change();
+  assert.equal(page.shownRows().length, 1);
+  assert.equal(overview([pageRow('Doc', 'Two')]).el('note').hidden, true);
 });
 
 test('the overview page searches, filters, sorts, and pages through many rows', () => {

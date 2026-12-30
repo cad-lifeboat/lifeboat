@@ -334,6 +334,10 @@
         "same_shape_tabs": {
           "type": "integer",
           "description": "Tabs whose configurations all came back with the same shape as the default one, so none was saved. Absent when none."
+        },
+        "configurations": {
+          "type": "object",
+          "description": "Configurations in Onshape that are not in the output folder: tabs (saved tabs that have more), in_all (all configurations of those), saved (of these, those saved beside the default ones), and not_known (saved tabs, such as assemblies, for which this is not known). Absent when every one is saved."
         }
       },
       "required": [

@@ -295,6 +295,103 @@ fn only_the_default_shape_is_said_once_and_tried_again_only_by_a_newer_request()
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+fn page_rows(dir: &Path) -> (String, Vec<Value>) {
+    let html = std::fs::read_to_string(dir.join("index.html")).unwrap();
+    let data = html.split("type=\"application/json\">").nth(1).unwrap();
+    let data: Value = serde_json::from_str(data.split("</script>").next().unwrap()).unwrap();
+    let rows = data["rows"].as_array().unwrap().clone();
+    (data["note"].as_str().unwrap().to_owned(), rows)
+}
+
+#[test]
+fn the_end_and_the_page_say_how_many_configurations_are_not_saved() {
+    let dir = tmp_dir("configurations-default-only");
+    let mut opts = options(&dir);
+    opts.configurations = false;
+    let mut server = Server {
+        part_studio: true,
+        ..Server::default()
+    };
+    let lacks = MoreConfigurations {
+        tabs: 1,
+        in_all: 8,
+        saved: 0,
+        not_known: 0,
+    };
+    // The second run finds everything saved, and knows it from the first one.
+    for again in [false, true] {
+        server.asked.clear();
+        let (summary, events) = run(&opts, &mut server);
+        assert_eq!(summary.configurations.as_ref(), Some(&lacks));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Finished { configurations: Some(said), .. } if *said == lacks
+        )));
+        let (note, rows) = page_rows(&dir);
+        assert_eq!(note, more_configurations_text(&lacks));
+        assert_eq!(rows[0]["s"], "configurations");
+        assert_eq!(
+            rows[0]["r"],
+            "Onshape has 8 configurations of it, and only the default one is saved. \
+             It also takes numbers or texts, saved with their default values."
+        );
+        // The number comes from the saved history: only saving that asks.
+        let asked = server
+            .asked
+            .iter()
+            .filter(|p| p.ends_with("/configuration"));
+        assert_eq!(asked.count(), usize::from(!again));
+    }
+
+    // With all of them asked for, only the number that Onshape would take is left.
+    let (summary, _) = run(&options(&dir), &mut server);
+    let left = summary.configurations.unwrap();
+    assert_eq!((left.tabs, left.in_all, left.not_known), (1, 0, 0));
+    assert_eq!(
+        page_rows(&dir).1[0]["r"],
+        "It can be configured with numbers or texts, and only their default values are saved."
+    );
+
+    // A file that is no longer there is not saved, whatever was noted.
+    let gone = configurations::side_files(&dir.join("state"));
+    std::fs::remove_file(&gone[0].path).unwrap();
+    let (summary, _) = run(&opts, &mut server);
+    let left = summary.configurations.unwrap();
+    assert_eq!((left.tabs, left.in_all), (1, 8));
+    assert_eq!(left.saved, gone.len() as u64 - 1);
+
+    // Without the names, what is saved is not said to be whole.
+    std::fs::remove_file(dir.join("state.names")).unwrap();
+    let state = resume::load(Some(&dir.join("state"))).unwrap();
+    let mut page = summary_page::Summaries::default();
+    page.look_at_configurations(&state, Duration::from_secs(60));
+    let lacks = page.write(
+        &dir,
+        &state,
+        &resume::Shapes::default(),
+        &resume::Empties::default(),
+        UNIX_EPOCH,
+    );
+    assert_eq!(lacks.unwrap().not_known, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_assembly_is_not_said_to_be_whole() {
+    let dir = tmp_dir("configurations-assembly");
+    let mut opts = options(&dir);
+    opts.configurations = false;
+    let mut server = Server::default();
+    let (summary, _) = run(&opts, &mut server);
+    let lacks = summary.configurations.unwrap();
+    assert_eq!((lacks.tabs, lacks.not_known), (0, 1));
+    assert!(!server.asked.iter().any(|p| p.ends_with("/configuration")));
+    let (note, rows) = page_rows(&dir);
+    assert_eq!(rows[0]["s"], "complete");
+    assert_eq!(note, more_configurations_text(&lacks));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn after_three_tabs_with_only_the_default_shape_no_more_are_asked_for() {
     let dir = tmp_dir("configurations-three");

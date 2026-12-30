@@ -2,6 +2,7 @@
 //! the run saw and from the progress file. Names are not in the progress file, so they are kept in a
 //! list beside it, `<state>.names`. A page that cannot be written costs the export nothing.
 use super::*;
+use more_configurations::Offered;
 use std::borrow::Cow;
 
 /// In the first lines of every page written here. Only a page with it is ever replaced.
@@ -47,6 +48,9 @@ struct Tab {
     /// Steps before the end mark and steps in all, when the files hold the design only up to it.
     #[serde(default)]
     end_mark: Option<[usize; 2]>,
+    /// What the saved history says about its configurations, and of which revision it is.
+    #[serde(default)]
+    configurations: Option<(String, Option<Offered>)>,
     /// No longer in the document. It is shown only while it has saved files.
     #[serde(default)]
     gone: bool,
@@ -80,6 +84,10 @@ struct Page<'a> {
     documents: usize,
     files: usize,
     bytes: u64,
+    /// What is said above the list, when the folder lacks configurations.
+    note: String,
+    #[serde(skip)]
+    lacks: MoreConfigurations,
     rows: Vec<Row<'a>>,
 }
 
@@ -238,6 +246,7 @@ impl Summaries {
                     || (tab["elementType"] == "ASSEMBLY" && !opts.save_step),
                 failed: None,
                 end_mark: None,
+                configurations: None,
                 gone: false,
             };
             let key = [
@@ -255,9 +264,11 @@ impl Summaries {
                 // run, a document is listed again.
                 let failed = doc.tabs[n].failed.take();
                 let end_mark = doc.tabs[n].end_mark.take();
+                let configurations = doc.tabs[n].configurations.take();
                 doc.tabs[n] = Tab {
                     failed,
                     end_mark,
+                    configurations,
                     ..entry
                 };
             }
@@ -340,7 +351,49 @@ impl Summaries {
         due
     }
 
-    /// Writes the names and the page. Neither failing stops anything.
+    /// Reads how many configurations each saved Part Studio has, from its history. Each file is
+    /// read once: what it says is kept with the names. What is left after the limit waits.
+    pub(crate) fn look_at_configurations(&mut self, state: &resume::State, limit: Duration) {
+        let started = std::time::Instant::now();
+        let mut histories: HashMap<[&str; 4], &Path> = HashMap::new();
+        for record in state.iter().filter(|r| old_histories::is_history(r)) {
+            let key = [
+                record.host.as_str(),
+                &record.document,
+                &record.element,
+                &record.microversion,
+            ];
+            histories.insert(key, &record.path);
+        }
+        for doc in &mut self.docs {
+            for tab in doc.tabs.iter_mut().filter(|t| t.kind == "part_studio") {
+                let known = tab.configurations.as_ref();
+                if known.is_some_and(|(revision, _)| *revision == tab.revision) {
+                    continue;
+                }
+                let key = [doc.host.as_str(), &doc.id, &tab.element, &tab.revision];
+                let Some(path) = histories.get(&key) else {
+                    continue;
+                };
+                if started.elapsed() >= limit {
+                    return;
+                }
+                let name = format!("partstudios/{}/configuration.json", tab.element);
+                // A disk that does not answer now may do so the next time.
+                // A damaged file is saved anew at the same revision.
+                let Ok(answer) = bundle::read_member_checked(path, &name) else {
+                    continue;
+                };
+                let offered = answer
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .and_then(|answer| configurations::offered(&answer));
+                tab.configurations = Some((tab.revision.clone(), offered));
+            }
+        }
+    }
+
+    /// Writes the names and the page. Neither failing stops anything. Returns which
+    /// configurations the folder lacks.
     pub(crate) fn write(
         &self,
         out_dir: &Path,
@@ -348,7 +401,7 @@ impl Summaries {
         shapes: &resume::Shapes,
         empties: &resume::Empties,
         now: SystemTime,
-    ) {
+    ) -> Option<MoreConfigurations> {
         if !self.docs.is_empty() {
             let _ = resume::store(self.path.as_deref(), &self.docs);
         }
@@ -359,10 +412,11 @@ impl Summaries {
             .iter()
             .any(|row| row.k != "document" && !row.f.is_empty())
         {
-            return;
+            return None;
         }
+        let lacks = page.lacks.any().then(|| page.lacks.clone());
         let Ok(html) = render(&page) else {
-            return;
+            return lacks;
         };
         // An uploaded file is the person's, whatever it says.
         let uploaded: HashSet<&Path> = state
@@ -377,6 +431,7 @@ impl Summaries {
         } else if let Some(path) = paths().find(|path| std::fs::symlink_metadata(path).is_err()) {
             let _ = write_new(&path, html.as_bytes());
         }
+        lacks
     }
 
     fn page<'a>(
@@ -461,6 +516,10 @@ impl Summaries {
             .as_deref()
             .map(named_versions::saved_versions);
         let versions = versions.unwrap_or_default();
+        let configured = self.state_file.as_deref().map(configurations::offered_tabs);
+        let configured = configured.unwrap_or_default();
+        let mut lacks = MoreConfigurations::default();
+        let mut counted = HashSet::new();
         let mut rows = Vec::new();
         let mut documents = 0;
         for doc in &self.docs {
@@ -563,6 +622,22 @@ impl Summaries {
                         }
                     }
                 }
+                // With every configuration asked for, the list of them says more than the history.
+                let asked = [&doc.host, &doc.id, &tab.element, &tab.revision].map(String::clone);
+                let offered = configured.get(&asked).copied().or_else(|| {
+                    let (revision, offered) = tab.configurations.as_ref()?;
+                    offered.filter(|_| *revision == tab.revision)
+                });
+                let shaped = matches!(tab.kind.as_str(), "part_studio" | "assembly");
+                // Two workspaces can hold the same revision, and then the same files.
+                if shaped
+                    && !tab.left_out
+                    && (newest || shape_only || earlier)
+                    && counted.insert(asked)
+                {
+                    lacks.add(offered.filter(|_| newest || shape_only));
+                }
+                let not_all = offered.filter(|_| newest).and_then(|o| o.text());
                 let status = if tab.left_out {
                     "not_saved"
                 } else if tab.failed.is_some() {
@@ -571,6 +646,8 @@ impl Summaries {
                     "end_mark"
                 } else if newest && unchecked && !checked {
                     "unchecked"
+                } else if not_all.is_some() {
+                    "configurations"
                 } else if newest {
                     "complete"
                 } else if empties.contains(&doc.host, &doc.id, &tab.element, &tab.revision) {
@@ -597,8 +674,13 @@ impl Summaries {
                     r: match (&tab.failed, tab.end_mark) {
                         (Some(reason), _) => Some(reason.into()),
                         (None, Some([step, steps])) if newest => {
-                            Some(crate::end_mark_text(step, steps).into())
+                            let mark = crate::end_mark_text(step, steps);
+                            Some(match &not_all {
+                                Some(not_all) => format!("{mark} {not_all}").into(),
+                                None => mark.into(),
+                            })
                         }
+                        (None, _) if !tab.left_out => not_all.map(Cow::from),
                         _ => None,
                     },
                     b: bytes,
@@ -709,6 +791,9 @@ impl Summaries {
             if links.is_empty() {
                 continue;
             }
+            if old_histories::is_history(record) {
+                lacks.add(None);
+            }
             let key = [record.host.clone(), record.document.clone()];
             let name = match self.documents.get(&key) {
                 Some(&place) if !self.docs[place].name.is_empty() => self.docs[place].name.clone(),
@@ -735,6 +820,8 @@ impl Summaries {
             documents,
             files: sizes.clone().count(),
             bytes: sizes.map(|found| found.0).sum(),
+            note: more_configurations_text(&lacks),
+            lacks,
             rows,
         }
     }
@@ -852,6 +939,7 @@ const BODY: &str = r#"</style>
 <main>
 <h1>Export overview</h1>
 <p id="totals"></p>
+<p id="note"></p>
 <details>
 <summary>What are these files, and how do I open them?</summary>
 <ul>

@@ -623,6 +623,7 @@ fn plain_event(e: &Event) -> String {
             not_saved,
             empty_tabs,
             same_shape_tabs,
+            configurations,
             ..
         } => {
             let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
@@ -637,6 +638,9 @@ fn plain_event(e: &Event) -> String {
             }
             if *same_shape_tabs > 0 {
                 line += &format!(", tabs without their configurations: {same_shape_tabs}");
+            }
+            if let Some(more) = configurations {
+                line += &format!(". {}", onshape_export::more_configurations_text(more));
             }
             line
         }
@@ -1012,6 +1016,7 @@ fn main() {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            configurations: None,
         });
         let line = if json {
             finished_line(&event, code)
@@ -1058,6 +1063,7 @@ mod tests {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            configurations: None,
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -1111,6 +1117,7 @@ mod tests {
                 not_saved: [("drawing".to_owned(), 2)].into(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                configurations: None,
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -1879,6 +1886,7 @@ mod tests {
                 not_saved: Default::default(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                configurations: None,
             },
         ];
         let types = [

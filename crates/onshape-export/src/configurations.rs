@@ -8,6 +8,7 @@
 //! How Onshape takes the choice is known from its documentation only. A file is therefore kept only
 //! when its shape differs from the default one, and from every other saved for this tab.
 use super::*;
+use more_configurations::Offered;
 use resume::SavedRecords;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -144,6 +145,41 @@ pub(crate) fn one_choice(answer: &Value) -> Option<(String, bool)> {
     let choices = Choices::read(answer)?;
     let (configuration, _) = choices.wanted().into_iter().next()?;
     Some((configuration, choices.default_first))
+}
+
+/// What Onshape has of a Part Studio, from the answer that its history holds.
+pub(crate) fn offered(answer: &Value) -> Option<Offered> {
+    let choices = Choices::read(answer)?;
+    Some(Offered::default_only(
+        choices.total(),
+        !choices.unlisted.is_empty(),
+    ))
+}
+
+/// The same for each tab whose configurations were asked for, with what is saved of them. The key
+/// is the host, the document, the tab, and the revision.
+pub(crate) fn offered_tabs(state_file: &Path) -> HashMap<[String; 4], Offered> {
+    let tabs = read_tabs(&side_file(state_file)).into_iter();
+    tabs.filter_map(|tab| {
+        let choices = tab.choices?;
+        let all = Offered::default_only(choices.total(), !choices.unlisted.is_empty());
+        let default = u64::from(choices.default_first);
+        // A noted file that is not there is not saved.
+        let rows = || tab.rows.iter().filter(|row| row.done());
+        let saved = rows().filter(|row| row.file.is_some()).count() as u64;
+        let missing = (all.in_all.saturating_sub(default))
+            .saturating_sub(rows().count() as u64)
+            .min(all.missing);
+        Some((
+            tab.tab,
+            Offered {
+                saved,
+                missing,
+                ..all
+            },
+        ))
+    })
+    .collect()
 }
 
 /// Percent-encoding, as in the configuration strings Onshape hands out.
