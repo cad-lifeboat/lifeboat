@@ -8,6 +8,7 @@
 //! How Onshape takes the choice is known from its documentation only. A file is therefore kept only
 //! when its shape differs from the default one, and from every other saved for this tab.
 use super::*;
+use more_configurations::Offered;
 use resume::SavedRecords;
 use std::{
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
@@ -146,6 +147,41 @@ pub(crate) fn one_choice(answer: &Value) -> Option<(String, bool)> {
     Some((configuration, choices.default_first))
 }
 
+/// What Onshape has of a Part Studio, from the answer that its history holds.
+pub(crate) fn offered(answer: &Value) -> Option<Offered> {
+    let choices = Choices::read(answer)?;
+    Some(Offered::default_only(
+        choices.total(),
+        !choices.unlisted.is_empty(),
+    ))
+}
+
+/// The same for each tab whose configurations were asked for, with what is saved of them. The key
+/// is the host, the document, the tab, and the revision.
+pub(crate) fn offered_tabs(state_file: &Path) -> HashMap<[String; 4], Offered> {
+    let tabs = read_tabs(&side_file(state_file)).into_iter();
+    tabs.filter_map(|tab| {
+        let choices = tab.choices?;
+        let all = Offered::default_only(choices.total(), !choices.unlisted.is_empty());
+        let default = u64::from(choices.default_first);
+        // A noted file that is not there is not saved.
+        let rows = || tab.rows.iter().filter(|row| row.done());
+        let saved = rows().filter(|row| row.file.is_some()).count() as u64;
+        let missing = (all.in_all.saturating_sub(default))
+            .saturating_sub(rows().count() as u64)
+            .min(all.missing);
+        Some((
+            tab.tab,
+            Offered {
+                saved,
+                missing,
+                ..all
+            },
+        ))
+    })
+    .collect()
+}
+
 /// Percent-encoding, as in the configuration strings Onshape hands out.
 fn encode(text: &str) -> String {
     text.bytes()
@@ -267,6 +303,8 @@ pub(crate) struct Configurations {
     tabs: HashMap<Key, Tab>,
     /// Tabs taken in this run.
     queued: HashSet<Key>,
+    /// Those of them that are here only because a design uses them.
+    used: HashSet<Key>,
     waiting: VecDeque<Item>,
     /// Refused requests in a row.
     refused: usize,
@@ -335,7 +373,7 @@ impl Configurations {
     }
 
     /// Take a Part Studio or an assembly, once in a run.
-    pub(crate) fn queue(&mut self, link: &Link, mid: &str, name: &str, tab: &Value) {
+    pub(crate) fn queue(&mut self, link: &Link, mid: &str, name: &str, tab: &Value, used: bool) {
         let kind = tab["elementType"].as_str();
         if !self.wanted || !matches!(kind, Some("PARTSTUDIO" | "ASSEMBLY")) {
             return;
@@ -350,6 +388,9 @@ impl Configurations {
             tab: tab.clone(),
         };
         if self.queued.insert(key(&item)) {
+            if used {
+                self.used.insert(key(&item));
+            }
             self.waiting.push_back(item);
         }
     }
@@ -583,7 +624,10 @@ impl Configurations {
                 }
                 Err(e) => {
                     let changed = e.starts_with(bundle::CHANGED);
-                    self.refused += usize::from(!changed);
+                    // A refusal about a document of somebody else says nothing about others. The
+                    // rest of this tab would be refused too.
+                    let not_given = self.used.contains(&key) && linked::no_access(&e);
+                    self.refused += usize::from(!changed && !not_given);
                     later = true;
                     let note = if self.limited {
                         Kind::Configurations.message().into()
@@ -593,7 +637,7 @@ impl Configurations {
                             e.trim()
                         )
                     };
-                    if changed {
+                    if changed || not_given {
                         (run.events)(Event::Step { text: note });
                         break;
                     }

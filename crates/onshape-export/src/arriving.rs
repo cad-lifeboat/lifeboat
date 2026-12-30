@@ -284,6 +284,7 @@ fn note(
                             workspace,
                             end_mark,
                             end_checked: false,
+                            finish_checked: false,
                         },
                     },
                     size,

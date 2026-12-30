@@ -131,6 +131,7 @@ fn resume_and_atomic() {
             workspace: None,
             end_mark: None,
             end_checked: false,
+            finish_checked: false,
         }],
     )
     .unwrap();
@@ -441,6 +442,8 @@ fn event_json_contract() {
                 not_saved: Default::default(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: None,
+                configurations: None,
             },
             "finished",
         ),

@@ -137,13 +137,17 @@ old place. Export **All documents I own** into the new folder, and then choose i
 
 - A model that you can go on editing with its features. The history is there only as data.
 - A history that was not saved before the export ended. The overview page then says **Shape only**.
+- The steps after the end mark in a STEP file, when the end mark in Onshape is not at the end. The overview page then says
+  **STEP file only up to the end mark**. The history has the finished shape as data.
 - The steps between versions. Older versions are there only if you chose **Named versions**, and they have no history.
 - Other workspaces (branches), if you did not choose them.
 - Tabs of other kinds, such as a bill of materials tab. The overview page says **This kind is not saved**. It says the same of
   assemblies and drawings, if you turned them off.
 - Documents that others own, and documents in the trash, when you exported **All documents I own**. Company documents are there if you chose them.
-- The history of parts that come from other documents. Save those documents too.
-- Configurations with other numbers or texts than the default, and more than 50 for each tab.
+- Other documents that your designs use, if you did not choose **Also save documents my designs use**. The overview page lists them.
+- Other configurations than the default one, if you did not choose **Every configuration**. The overview page and the end of an
+  export say how many tabs have more, and how many configurations those have in all. For assemblies this is not known.
+- With **Every configuration**: those with other numbers or texts than the default, and more than 50 for each tab.
 - Comments, and the list of people a document is shared with.
 
 **Fusion**

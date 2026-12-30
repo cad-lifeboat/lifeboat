@@ -654,6 +654,7 @@ function checkedRequest(r) {
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
     ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
     ...(all && r.companyDocuments === true ? { companyDocuments: true } : {}),
+    ...(all && r.linkedDocuments === true ? { linkedDocuments: true } : {}),
     ...(all && typeof r.address === 'string' && r.address ? { address: r.address } : {}),
     ...(['3', 'all'].includes(r.versions) ? { versions: r.versions } : {}),
   };
@@ -732,9 +733,9 @@ function renderUnfinished() {
   message($('unfinished-message'), '');
   $('unfinished-choose').hidden = true;
   if (!saved) return;
-  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, address } = saved.request;
+  const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, linkedDocuments, address } = saved.request;
   const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
-  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') + (linkedDocuments ? ', and documents your designs use' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
   $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
     + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
 }
@@ -781,6 +782,7 @@ $('unfinished-dismiss').addEventListener('click', async () => {
 $('o-all').checked = false;
 $('o-workspaces').checked = false;
 $('o-company').checked = false;
+$('o-linked').checked = false;
 $('o-address').value = '';
 $('o-versions').value = '';
 function updateScope() {
@@ -789,6 +791,7 @@ function updateScope() {
   showOneTab();
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
+  $('o-linked-field').hidden = !$('o-all').checked;
   refreshOptions();
 }
 // The address bar of Onshape always names the open tab, so such a link means the whole document
@@ -913,6 +916,7 @@ function formRequest(all) {
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
     ...(all && $('o-company').checked ? { companyDocuments: true } : {}),
+    ...(all && $('o-linked').checked ? { linkedDocuments: true } : {}),
     ...(all && $('o-address').value.trim() ? { address: $('o-address').value.trim() } : {}),
     ...($('o-versions').value ? { versions: $('o-versions').value } : {}),
     ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
@@ -989,7 +993,11 @@ function showEndMark(ev) {
   const name = [ev.document, ev.tab].filter(Boolean).join(', ');
   if (marked.has(ev.link || name)) return;
   marked.add(ev.link || name);
-  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.', ev.link || name));
+  // A version or a revision, such as one that another design uses.
+  const fixed = /\/[vm]\//.test(ev.link || '');
+  $('o-marks-list').appendChild(resultRow(name + ': A STEP file from Onshape goes only as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape '
+    + (fixed ? 'stood there in this version of the design. The saved history has the finished shape. A version never changes, so another export gives the same STEP file.'
+      : 'stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.'), ev.link || name));
   $('o-marks').hidden = false;
 }
 function showFailedItem(ev) {
@@ -1093,11 +1101,42 @@ function sameShapeText(n) {
   return n ? 'Configurations of ' + n + ' tab' + (n === 1 ? '' : 's') + ' were not saved, because Onshape gave the same shape for all of them' : '';
 }
 
+// A note and never a failure: the overview page names these documents.
+function linkedText(linked) {
+  const { designs, documents, other_revision: older } = linked || {};
+  if (!designs) return '';
+  const start = designs + (designs === 1 ? ' design uses' : ' designs use') + ' parts from ';
+  const missing = documents === 1 ? '1 document that isn’t in this backup' : documents + ' documents that aren’t in this backup';
+  if (!older) return start + missing;
+  if (!documents) return start + older + (older === 1 ? ' document' : ' documents') + ' that this backup has only in part or at another revision';
+  return start + missing + ', and from ' + older + ' that it has only in part or at another revision';
+}
+
+// The same sentence as on the overview page: `more_configurations_text` in the exporter.
+function configurationsText(more) {
+  if (!more) return '';
+  const { tabs = 0, in_all = 0, saved = 0, not_known = 0 } = more;
+  const count = n => n >= 1000000 ? 'more than 1,000,000' : n.toLocaleString('en-US');
+  let text = '';
+  if (tabs) {
+    const each = tabs === 1 ? '' : ' of each';
+    text = count(tabs) + (tabs === 1 ? ' tab has' : ' tabs have') + ' more configurations in Onshape';
+    if (!in_all) text += ' than are saved.';
+    else if (!saved) text += ' (' + count(in_all) + ' in all), and only the default one' + each + ' is saved.';
+    else text += ' than are saved (' + count(in_all) + ' in all, ' + count(saved) + ' saved beside the default one' + each + ').';
+    if (not_known) text += not_known === 1 ? ' For 1 other tab, this is not known.' : ' For ' + count(not_known) + ' others, such as assemblies, this is not known.';
+  } else if (not_known) {
+    text = not_known === 1 ? 'Whether 1 tab has more configurations than the saved one is not known.'
+      : 'Whether ' + count(not_known) + ' tabs, such as assemblies, have more configurations than the saved one is not known.';
+  }
+  return text;
+}
+
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed, notSaved, empty, sameShape } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '');
+    const { saved, failed, skipped, renamed, notSaved, empty, sameShape, linked, configurations } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '') + (linked ? ' ' + linked + '.' : '') + (configurations ? ' ' + configurations : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
@@ -1205,7 +1244,7 @@ function handleEvent(ev) {
       showFailedItem(ev);
       break;
     case 'paused':
-      $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
+      $('o-paused').textContent = 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
       $('o-paused').hidden = false;
       break;
     case 'resumed':
@@ -1236,7 +1275,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), notSavedTabs: Object.values(ev.not_saved || {}).reduce((sum, n) => sum + n, 0), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), notSavedTabs: Object.values(ev.not_saved || {}).reduce((sum, n) => sum + n, 0), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs), linked: linkedText(ev.linked_documents), configurations: configurationsText(ev.configurations) };
       break;
     case 'overview':
       takeView(ev);
@@ -1280,7 +1319,7 @@ function receiveEvent(payload) {
       if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' items');
       if (s.message) message($('o-step-text'), s.message);
       $('o-paused').hidden = !s.paused_until;
-      if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
+      if (s.paused_until) $('o-paused').textContent = 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
       $('o-saved').textContent = '';
       for (const path of (s.saved || []).slice().reverse()) {
         const li = resultRow(String(path).split(/[\\/]/).pop(), String(path));
@@ -1335,6 +1374,7 @@ const eventsReady = listen('onshape-event', payload => {
       ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
       ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
       ...(history.request.all_documents && history.request.company_documents ? { companyDocuments: true } : {}),
+      ...(history.request.all_documents && history.request.linked_documents ? { linkedDocuments: true } : {}),
       ...(history.request.all_documents && history.request.address ? { address: history.request.address } : {}),
       ...(history.request.versions ? { versions: history.request.versions } : {}),
     };
@@ -1368,6 +1408,7 @@ $('o-again').addEventListener('click', () => {
   $('o-workspaces').checked = false;
   foldersChosen = false;
   $('o-company').checked = false;
+  $('o-linked').checked = false;
   $('o-address').value = '';
   $('o-versions').value = '';
   updateScope();

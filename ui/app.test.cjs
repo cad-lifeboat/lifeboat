@@ -29,7 +29,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       get parentNode() { return el(String(id) + '^'); },
       append(...nodes) { this.children = [...(this.children || []), ...nodes]; },
       replaceChildren(...nodes) { this.children = nodes; },
-      prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
+      prepend() {}, appendChild(node) { this.append(node); return node; }, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
   }
@@ -563,7 +563,7 @@ test('pause banner shows the local clock time and hides on resume or progress', 
   const shown = a.el('o-paused');
   assert.equal(shown.hidden, false);
   const clock = new Date(ISO).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  assert.equal(shown.textContent, 'Onshape asked us to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
+  assert.equal(shown.textContent, 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
   a.run("handleEvent({type:'resumed'})");
   assert.equal(shown.hidden, true);
   a.run("handleEvent({type:'paused', until:'" + ISO + "'}); handleEvent({type:'progress', n:1, total:3})");
@@ -635,7 +635,7 @@ test('a job from another program shows who asked, its progress, and ends on a te
   assert.equal(a.el('o-step-text').textContent, 'Working');
   assert.equal(a.el('o-run.progress-text').textContent, '1 of 4 items');
   assert.equal(a.el('o-paused').hidden, false);
-  assert.match(a.el('o-paused').textContent, /^Onshape asked us to slow down\. Paused until /);
+  assert.match(a.el('o-paused').textContent, /^Onshape asked CAD Lifeboat to slow down\. Paused until /);
   assert.equal(a.run('onshapeSaved'), 1);
   assert.equal(a.run('runFolder'), '/jobs');
   a.run("receiveEvent({job:'j', event:{type:'job_status', status:{state:'failed', message:'Allowance used up', saved:[]}}})");
@@ -1530,7 +1530,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-versions', 'o-all', 'o-workspaces', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
+      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-versions', 'o-all', 'o-workspaces', 'o-linked', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
         : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('o-docs-') ? 'o-docs' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
@@ -1857,6 +1857,54 @@ test('tabs whose configurations all looked like the default one are said at the 
     a.run("handleEvent({type:'ended', state:'done'})");
     assert.ok(a.el('o-step-text').textContent.includes(text));
   }
+});
+
+test('documents that designs use and the backup lacks are a note at the end, not a failure', () => {
+  for (const [linked_documents, text] of [
+    [{ designs: 3, documents: 2, other_revision: 0 }, ' 3 designs use parts from 2 documents that aren’t in this backup.'],
+    [{ designs: 1, documents: 1, other_revision: 0 }, ' 1 design uses parts from 1 document that isn’t in this backup.'],
+    [{ designs: 2, documents: 0, other_revision: 1 }, ' 2 designs use parts from 1 document that this backup has only in part or at another revision.'],
+    [{ designs: 4, documents: 1, other_revision: 2 }, ' 4 designs use parts from 1 document that isn’t in this backup, and from 2 that it has only in part or at another revision.'],
+  ]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + text));
+    assert.equal(a.el('o-step-text').classList.contains('error'), false);
+  }
+  const a = app();
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0}); handleEvent({type:'ended', state:'done'})");
+  assert.equal(a.el('o-step-text').textContent.includes('designs'), false);
+});
+
+test('configurations that are not saved are said at the end, with their number', () => {
+  for (const [configurations, text] of [
+    [{ tabs: 17, in_all: 81, saved: 0, not_known: 35 }, '17 tabs have more configurations in Onshape (81 in all), and only the default one of each is saved. For 35 others, such as assemblies, this is not known.'],
+    [{ tabs: 1, in_all: 8, saved: 0, not_known: 1 }, '1 tab has more configurations in Onshape (8 in all), and only the default one is saved. For 1 other tab, this is not known.'],
+    [{ tabs: 3, in_all: 1280, saved: 49, not_known: 0 }, '3 tabs have more configurations in Onshape than are saved (1,280 in all, 49 saved beside the default one of each).'],
+    [{ tabs: 1, in_all: 0, saved: 0, not_known: 0 }, '1 tab has more configurations in Onshape than are saved.'],
+    [{ tabs: 0, in_all: 0, saved: 0, not_known: 3 }, 'Whether 3 tabs, such as assemblies, have more configurations than the saved one is not known.'],
+  ]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, configurations }) + ')');
+    assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(' ' + text));
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved. ' + text));
+  }
+  const a = app();
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0}); handleEvent({type:'ended', state:'done'})");
+  assert.doesNotMatch(a.el('o-step-text').textContent, /configurations/);
+});
+
+test('other documents and configurations that are not saved are both said at the end', () => {
+  const a = app();
+  const linked_documents = { designs: 1, documents: 1, other_revision: 0 };
+  const configurations = { tabs: 1, in_all: 8, saved: 0, not_known: 0 };
+  const both = ' 1 design uses parts from 1 document that isn’t in this backup. 1 tab has more configurations in Onshape (8 in all), and only the default one is saved.';
+  a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents, configurations }) + ')');
+  assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(both));
+  a.run("handleEvent({type:'ended', state:'done'})");
+  assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + both));
 });
 
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
@@ -2371,18 +2419,26 @@ test('a running export says where it is, how much is left, and what comes next',
 });
 
 test('a design saved only up to its end mark never looks finished', async () => {
-  const end_mark = 'Part 1: Saved as far as step 2 of 4, because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.';
+  const end_mark = 'Part 1: A STEP file from Onshape goes only as far as step 2 of 4, because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.';
   const { a, send, text } = await running(undefined, { state: 'finished', step: 'done', saved: 2, skipped: 0, failed: 0, document: { n: 2, total: 2, name: 'Vise' }, part: null,
     documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Vise', state: 'saved', end_mark }] });
-  assert.equal(text('r-headline'), 'Saved, but 1 document only in part');
+  assert.equal(text('r-headline'), 'Saved, but the STEP files of 1 document stop early');
+  assert.match(text('r-why'), /The saved histories have the finished shape/);
   assert.match(a.el('r-now').className, /some-failed/);
   const row = a.el('r-list').children[1];
   assert.equal(row.className, 'partly');
   assert.ok(row.children[1].children.some(part => part.textContent === end_mark));
-  assert.equal(row.children[2].textContent, 'partly saved');
+  assert.equal(row.children[2].textContent, 'STEP in part');
   const mark = { type: 'end_mark', document: 'Vise', tab: 'Part 1', step: 2, steps: 4, link: 'x' };
   send(mark);
   assert.equal(a.el('o-marks').hidden, false);
+  // Dragging the end mark does nothing for a revision that another design uses.
+  send({ ...mark, tab: 'Part 2', link: 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear' });
+  const [own, used] = a.el('o-marks-list').children.map(row => row.textContent);
+  // The same words as in the list of documents.
+  assert.equal(own, 'Vise, ' + end_mark);
+  assert.match(used, /Part 2: A STEP file from Onshape goes only as far as step 2 of 4, .*A version never changes/);
+  assert.doesNotMatch(used, /drag the end mark/);
 });
 
 test('the time left is a range in one unit, and never a number before it is known', () => {
@@ -2552,13 +2608,13 @@ const limitsOf = a => a.el('r-limit-list').children.map(row => row.children.map(
 test('a wait says which limit it is, and only what was measured about it', async () => {
   const wait = { kind: 'onshape', per_round: 90 };
   const { send, text } = await running(undefined, { state: 'waiting', wait, limits: [LIMIT] });
-  assert.equal(text('r-why'), 'Onshape lets us read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
+  assert.equal(text('r-why'), 'Onshape lets CAD Lifeboat read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
   const why = learned_seconds => { send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, learned_seconds }] }); return text('r-why'); };
   assert.match(why(17100), /then it needs a break of up to 5 hours\./);
   assert.match(why(2000), /then it needs a break of up to 35 minutes\./);
   for (const kind of ['features', 'featurescript', 'body_details', 'sketches', 'step', 'assembly', 'drawing', 'other', 'new']) {
     send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, kind }] });
-    assert.match(text('r-why'), /^Onshape lets us .* about 100 .*, then it needs a break\. /, kind);
+    assert.match(text('r-why'), /^Onshape lets CAD Lifeboat .* about 100 .*, then it needs a break\. /, kind);
   }
 });
 
@@ -3974,7 +4030,7 @@ test('a finished export offers the overview only when the page is there', async 
 });
 
 // The script of the overview page that the export writes, run on a small stand-in for a browser.
-function overview(rows) {
+function overview(rows, note = '', others, unread) {
   const nodes = new Map();
   const node = tag => ({
     tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
@@ -3987,7 +4043,7 @@ function overview(rows) {
     if (!nodes.has(id)) nodes.set(id, node(id));
     return nodes.get(id);
   };
-  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows });
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, note, rows, others, unread });
   vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
     { document: { getElementById: el, createElement: node }, Intl });
   const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
@@ -4009,6 +4065,45 @@ test('the overview page shows names as text and links only to files beside it', 
   assert.match(page.text(row.children[6]), /javascript:alert\(1\) \(earlier version\)/);
   assert.equal(page.text(row.children[4]), '1.5 KB');
   assert.match(page.el('totals').textContent, /2 documents, 1 file, 1.5 KB/);
+});
+
+test('the overview page names other documents as text and links only to Onshape', () => {
+  const address = 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear';
+  const file = { h: './Top.step', n: 'Top.step', old: false };
+  const page = overview([pageRow('Doc', 'Top')], '', [
+    { n: '<img src=x>', o: true, a: false, u: [address], d: [{ d: '<b>Doc</b>', t: 'Top', f: [file] }] },
+    { n: '', o: false, a: true, u: ['javascript:alert(1)', 'https://example.com/documents/x', 'https://onshape.com.example.com/documents/x'], d: [{ d: '', t: 'Top', f: [] }, { d: 'Doc', t: 'Other', f: [] }] },
+  ]);
+  const section = page.el('others');
+  const text = page.text(section);
+  assert.equal(page.all(section, 'h2')[0].textContent, 'Parts from other documents');
+  assert.match(text, /The STEP file of an assembly already has the shape of these parts\. Only their own history is missing\./);
+  assert.match(text, /<img src=x>\. This backup has it only in part or at another revision/);
+  assert.match(text, /A document that isn’t in this backup\. Onshape didn’t let your account save it/);
+  assert.match(text, /Used by 1 design/);
+  assert.match(text, /Used by 2 designs/);
+  assert.deepEqual(page.all(section, 'a').map(a => a.attrs.href), [address, './Top.step']);
+  assert.equal(page.all(section, 'img').length, 0);
+  assert.equal(overview([pageRow('Doc', 'Top')]).el('others').children.length, 0);
+  // A note about configurations does not take the place of these.
+  const both = overview([pageRow('Doc', 'Top')], '1 tab has more.', [{ n: 'Gears', o: false, a: false, u: [address], d: [] }]);
+  assert.equal(both.el('note').textContent, '1 tab has more.');
+  assert.match(both.text(both.el('others')), /Gears/);
+  // Designs that say nothing yet are named too, also when no other document is known.
+  const unread = overview([pageRow('Doc', 'Top')], '', undefined, 2);
+  assert.match(unread.text(unread.el('others')), /2 designs could not be checked for parts from other documents: no history or list of parts is saved, or it can’t be read\./);
+});
+
+test('the overview page says which tabs lack configurations, and how many in all', () => {
+  const r = 'Onshape has 8 configurations of it, and only the default one is saved.';
+  const page = overview([pageRow('Doc', 'One', { s: 'configurations', r }), pageRow('Doc', 'Two')], '1 tab has more.');
+  assert.equal(page.el('note').textContent, '1 tab has more.');
+  assert.equal(page.el('note').hidden, false);
+  assert.equal(page.text(page.shownRows()[0].children[3]), 'Not every configuration: ' + r);
+  page.el('filter').value = 'configurations';
+  page.el('filter').change();
+  assert.equal(page.shownRows().length, 1);
+  assert.equal(overview([pageRow('Doc', 'Two')]).el('note').hidden, true);
 });
 
 test('the overview page searches, filters, sorts, and pages through many rows', () => {
@@ -4066,6 +4161,55 @@ test('company documents and another address are chosen only with all documents',
   assert.equal(kept.address, 'acme.onshape.com');
 });
 
+test('documents my designs use are chosen only with all documents, and the choice is kept', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  assert.match(html, /id="o-linked" type="checkbox"[^>]*> Also save documents my designs use/);
+  assert.doesNotMatch(html, /id="o-linked"[^>]*checked/);
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  await a.run('eventsReady');
+  a.el('o-folder').value = '/exports';
+  for (const id of ['o-step', 'o-drawings', 'o-wait']) a.el(id).checked = true;
+  a.el('o-links').value = 'x';
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-linked-field').hidden, true);
+  a.el('o-linked').checked = true;
+  await submit();
+  assert.equal('linkedDocuments' in requests[0], false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-linked-field').hidden, false);
+  await submit();
+  assert.equal(requests[1].linkedDocuments, true);
+  assert.equal(plain(a.run('checkedRequest(lastRequest)')).linkedDocuments, true);
+  a.el('o-linked').checked = false;
+  await submit();
+  assert.equal('linkedDocuments' in requests[2], false);
+});
+
+test('Resume after a reload keeps the choice of documents my designs use', async () => {
+  for (const linked_documents of [true, false, undefined]) {
+    const history = {
+      request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, linked_documents },
+      events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+    };
+    const calls = [];
+    const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_history' ? history : {}; }, undefined, history);
+    await a.run('eventsReady');
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    a.el('o-resume').click();
+    await new Promise(setImmediate);
+    const start = calls.find(c => c[0] === 'onshape_start')[1];
+    assert.equal(start.linkedDocuments, linked_documents ? true : undefined);
+  }
+});
+
 test('the count says own and company documents apart, and names the address', () => {
   const a = app();
   const text = ev => a.run('listedText(' + JSON.stringify({ not_owned: 0, trashed: 0, folders_not_opened: 0, ...ev }) + ')');
@@ -4098,7 +4242,7 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.slice(0, start)), ['o-start', 'o-choose', 'o-folder', 'o-all', 'o-pick', 'o-links', 'o-one-tab']);
-  assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-versions']);
+  assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-linked', 'o-versions']);
   // The other cards stand beside the first one only while More options is open.
   const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
   assert.match(css, /#page:not\(\.options-open\) \.o-card \{ display: none; \}/);
@@ -4163,10 +4307,11 @@ test('options of all documents count only with all documents, and keep their val
   a.el('o-company').checked = true;
   a.el('o-address').value = ' name.onshape.com ';
   a.el('o-workspaces').checked = true;
+  a.el('o-linked').checked = true;
   assert.equal(changed(), '');
   a.el('o-all').checked = true;
   a.el('o-all').change();
-  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (company documents, Onshape address, other workspaces)');
+  assert.equal(a.el('o-more-changed').textContent, ': 4 changed (company documents, Onshape address, other workspaces, documents my designs use)');
   a.el('o-all').checked = false;
   a.el('o-all').change();
   assert.equal(a.el('o-more-changed').textContent, '');

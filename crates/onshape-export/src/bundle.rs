@@ -569,6 +569,11 @@ pub(crate) fn save_with(
             wanted.insert(i + 1);
         }
     }
+    // The STEP file stops at the end mark. This snapshot has the finished shape then, whatever the
+    // last step is.
+    if end_mark.is_some() {
+        wanted.insert(list.len());
+    }
     for &i in &wanted {
         let bar = history_savings::rollback_bar(i, list.len());
         let t = match bodies.remove(&bar) {
@@ -709,7 +714,9 @@ pub(crate) fn save_with(
             paths.insert("step".into(), json!(format!("{prefix}/export.step")));
         }
     }
-    *holds_nothing = shapeless || no_parts && list.is_empty();
+    // With the end mark up, there can be a part after it: only the STEP file has none.
+    let no_part_yet = shapeless && end_mark.is_some();
+    *holds_nothing = shapeless && !no_part_yet || no_parts && list.is_empty();
     let sketches = f.text("GET", &format!("{base}/sketches"), "", None)?;
     files.push((
         format!("{prefix}/sketches.json"),
@@ -753,15 +760,17 @@ pub(crate) fn save_with(
         ));
     }
 
-    let final_mid = f.json(
-        "GET",
-        &format!("/documents/d/{did}/{kind}/{wid}/currentmicroversion"),
-        "",
-        None,
-    )?["microversion"]
-        .clone();
-    if final_mid != mid {
-        return Err(changed());
+    // A revision never changes, and Onshape has no such address for one.
+    if link.kind != "m" {
+        let now = f.json(
+            "GET",
+            &format!("/documents/d/{did}/{kind}/{wid}/currentmicroversion"),
+            "",
+            None,
+        )?;
+        if now["microversion"] != mid {
+            return Err(changed());
+        }
     }
 
     let mut sources = serde_json::Map::new();
@@ -832,7 +841,8 @@ pub(crate) fn save_with(
     if let Some(revision) = revision {
         manifest["elements"][0]["microversionId"] = json!(revision);
     }
-    // The STEP file and the final FeatureScript answer hold the design only up to this mark.
+    // The STEP file and the final FeatureScript answer hold the design only up to this mark. The
+    // last snapshot has all of it.
     if let Some([step, steps]) = *end_mark {
         manifest["elements"][0]["end_mark"] = json!({"after_step": step, "steps": steps});
     }
@@ -878,7 +888,7 @@ pub(crate) fn save_with(
         None
     };
     history_savings::forget(f, &base);
-    Ok((out, step_path, sketch_only, file_size))
+    Ok((out, step_path, sketch_only || no_part_yet, file_size))
 }
 /// The FeatureScript that lists the faces and edges of all parts, and what each feature created.
 pub(crate) fn script(features: &[Value]) -> String {
@@ -993,10 +1003,12 @@ fn zip_to(
 }
 
 /// Writes a copy of a saved archive in which some files have other contents. The others keep
-/// their bytes and checksums, and all keep their order.
+/// their bytes and checksums, and all keep their order. `added` is a new file: the name of the one
+/// it goes before, its own name, and its contents.
 pub(crate) fn rewrite(
     path: &Path,
     replaced: &[(String, Vec<u8>)],
+    added: Option<(&str, &str, &[u8])>,
     out: &mut dyn std::io::Write,
     check: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<(), MemberError> {
@@ -1010,24 +1022,27 @@ pub(crate) fn rewrite(
         members.push((name, member));
     }
     let new = |name: &str| replaced.iter().find(|(other, _)| other == name);
-    if replaced
-        .iter()
-        .any(|(name, _)| !members.iter().any(|(other, _)| other == name))
+    let has = |name: &str| members.iter().any(|(other, _)| other == name);
+    if replaced.iter().any(|(name, _)| !has(name))
+        || added.is_some_and(|(before, name, _)| !has(before) || has(name))
     {
         return Err(MemberError::Damaged);
     }
-    let parts = members
-        .iter()
-        .map(|(name, member)| match new(name) {
-            Some((_, data)) => Part::of(name, data),
-            None => Ok(Part {
+    let mut parts = Vec::with_capacity(members.len() + 1);
+    for (name, member) in &members {
+        if let Some((_, added, data)) = added.filter(|(before, ..)| before == name) {
+            parts.push(Part::of(added, data)?);
+        }
+        parts.push(match new(name) {
+            Some((_, data)) => Part::of(name, data)?,
+            None => Part {
                 name,
                 crc: member.crc,
                 len: member.len,
                 data: Data::Piece(&file, member.start),
-            }),
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
+            },
+        });
+    }
     write_parts(out, &parts, check)?;
     Ok(())
 }
@@ -1558,6 +1573,28 @@ mod unit_tests {
                 stored_member(&bytes, name).unwrap().map(<[u8]>::to_vec),
                 read_member(&path, name).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn a_file_is_added_where_it_belongs_and_never_twice() {
+        let dir = tmp_dir("member-added");
+        let path = dir.join("a.onshape-bundle");
+        let bytes = zip(&entries(&[("a", b"old"), ("c", b"C")]));
+        std::fs::write(&path, bytes).unwrap();
+        let replaced = entries(&[("a", b"newer")]);
+        let mut out = Vec::new();
+        let added = Some(("c", "b", b"BB".as_slice()));
+        rewrite(&path, &replaced, added, &mut out, &|| Ok(())).unwrap();
+        let wanted = zip(&entries(&[("a", b"newer"), ("b", b"BB"), ("c", b"C")]));
+        assert_eq!(out, wanted);
+        // Before a file that is not there, or under a name that is taken.
+        for (before, name) in [("d", "b"), ("c", "a")] {
+            let mut out = Vec::new();
+            let added = Some((before, name, b"BB".as_slice()));
+            let result = rewrite(&path, &replaced, added, &mut out, &|| Ok(()));
+            assert!(matches!(result, Err(MemberError::Damaged)));
+            assert!(out.is_empty());
         }
     }
 

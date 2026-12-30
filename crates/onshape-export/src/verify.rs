@@ -27,8 +27,8 @@ pub struct VerifyReport {
     pub rename_pending: bool,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
-    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
-    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    /// Histories without the shape after their last step, from version 0.2.2 or earlier. The files
+    /// are not damaged, and an export into the folder completes those of unchanged designs.
     pub short_histories: usize,
     /// The same of earlier revisions, with a later history of the same tab in the folder.
     pub short_older_histories: usize,
@@ -349,7 +349,7 @@ pub fn verify_folder(folder: &Path, state_file: &Path) -> Result<VerifyReport, S
     Ok(report)
 }
 
-/// Whether this is a right file with a history that ends at the end mark.
+/// Whether this is a right file with a history that lacks the shape after its last step.
 fn is_short(target: &Target) -> bool {
     !target.uploaded
         && target
@@ -420,8 +420,8 @@ pub struct FolderCheck {
     pub folders_not_opened: usize,
     /// Lists beside the progress file that could not be read.
     pub lists_unreadable: usize,
-    /// Histories without a snapshot after their last step, from version 0.2.0 or earlier. The
-    /// files are not damaged, and an export into the folder completes those of unchanged designs.
+    /// Histories without the shape after their last step, from version 0.2.2 or earlier. The files
+    /// are not damaged, and an export into the folder completes those of unchanged designs.
     pub short_histories: usize,
     /// The same of earlier revisions, with a later history of the same tab in the folder.
     pub short_older_histories: usize,
