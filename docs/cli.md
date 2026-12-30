@@ -303,7 +303,7 @@ moved or copied to another drive or computer too. A file outside of `DIR` is nev
 that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
 compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
 
-`short_histories` counts the histories saved by version 0.2.0 or earlier that lack the picture of the design after its last
+`short_histories` counts the histories saved by version 0.2.2 or earlier that lack the picture of the design after its last
 step, because its end mark was further up. In plain mode one sentence on stderr says so. The files are not damaged, so
 the exit code stays the same. An export into the folder completes those of designs that did not change since.
 `short_older_histories` counts the same for earlier revisions, where the folder has a later history of the same tab.
@@ -339,7 +339,7 @@ finished summary (or the requested help or version).
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
-| `end_mark` | `document`, `tab`, `link` (strings), `step`, `steps` (integers): the end mark of this history stands after `step` of `steps` steps, so the STEP file holds only those |
+| `end_mark` | `document`, `tab`, `link` (strings), `step`, `steps` (integers): the end mark of this history stands after `step` of `steps` steps, so the STEP file holds only those; the saved history has the finished shape too |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |

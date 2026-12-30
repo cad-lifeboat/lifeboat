@@ -29,7 +29,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       get parentNode() { return el(String(id) + '^'); },
       append(...nodes) { this.children = [...(this.children || []), ...nodes]; },
       replaceChildren(...nodes) { this.children = nodes; },
-      prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
+      prepend() {}, appendChild(node) { this.append(node); return node; }, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
   }
@@ -563,7 +563,7 @@ test('pause banner shows the local clock time and hides on resume or progress', 
   const shown = a.el('o-paused');
   assert.equal(shown.hidden, false);
   const clock = new Date(ISO).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  assert.equal(shown.textContent, 'Onshape asked us to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
+  assert.equal(shown.textContent, 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
   a.run("handleEvent({type:'resumed'})");
   assert.equal(shown.hidden, true);
   a.run("handleEvent({type:'paused', until:'" + ISO + "'}); handleEvent({type:'progress', n:1, total:3})");
@@ -635,7 +635,7 @@ test('a job from another program shows who asked, its progress, and ends on a te
   assert.equal(a.el('o-step-text').textContent, 'Working');
   assert.equal(a.el('o-run.progress-text').textContent, '1 of 4 items');
   assert.equal(a.el('o-paused').hidden, false);
-  assert.match(a.el('o-paused').textContent, /^Onshape asked us to slow down\. Paused until /);
+  assert.match(a.el('o-paused').textContent, /^Onshape asked CAD Lifeboat to slow down\. Paused until /);
   assert.equal(a.run('onshapeSaved'), 1);
   assert.equal(a.run('runFolder'), '/jobs');
   a.run("receiveEvent({job:'j', event:{type:'job_status', status:{state:'failed', message:'Allowance used up', saved:[]}}})");
@@ -2419,26 +2419,26 @@ test('a running export says where it is, how much is left, and what comes next',
 });
 
 test('a design saved only up to its end mark never looks finished', async () => {
-  const end_mark = 'Part 1: Saved as far as step 2 of 4, because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.';
+  const end_mark = 'Part 1: A STEP file from Onshape goes only as far as step 2 of 4, because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.';
   const { a, send, text } = await running(undefined, { state: 'finished', step: 'done', saved: 2, skipped: 0, failed: 0, document: { n: 2, total: 2, name: 'Vise' }, part: null,
     documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Vise', state: 'saved', end_mark }] });
-  assert.equal(text('r-headline'), 'Saved, but 1 document only in part');
+  assert.equal(text('r-headline'), 'Saved, but the STEP files of 1 document stop early');
+  assert.match(text('r-why'), /The saved histories have the finished shape/);
   assert.match(a.el('r-now').className, /some-failed/);
   const row = a.el('r-list').children[1];
   assert.equal(row.className, 'partly');
   assert.ok(row.children[1].children.some(part => part.textContent === end_mark));
-  assert.equal(row.children[2].textContent, 'partly saved');
+  assert.equal(row.children[2].textContent, 'STEP in part');
   const mark = { type: 'end_mark', document: 'Vise', tab: 'Part 1', step: 2, steps: 4, link: 'x' };
-  const rows = [];
-  a.el('o-marks-list').appendChild = row => rows.push(row.textContent);
   send(mark);
   assert.equal(a.el('o-marks').hidden, false);
   // Dragging the end mark does nothing for a revision that another design uses.
   send({ ...mark, tab: 'Part 2', link: 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear' });
-  const [own, used] = rows;
-  assert.match(own, /Part 1: Saved as far as step 2 of 4, .*Drag it to the end/);
-  assert.match(used, /Part 2: Saved as far as step 2 of 4, .*A version never changes/);
-  assert.doesNotMatch(used, /Drag it/);
+  const [own, used] = a.el('o-marks-list').children.map(row => row.textContent);
+  // The same words as in the list of documents.
+  assert.equal(own, 'Vise, ' + end_mark);
+  assert.match(used, /Part 2: A STEP file from Onshape goes only as far as step 2 of 4, .*A version never changes/);
+  assert.doesNotMatch(used, /drag the end mark/);
 });
 
 test('the time left is a range in one unit, and never a number before it is known', () => {
@@ -2608,13 +2608,13 @@ const limitsOf = a => a.el('r-limit-list').children.map(row => row.children.map(
 test('a wait says which limit it is, and only what was measured about it', async () => {
   const wait = { kind: 'onshape', per_round: 90 };
   const { send, text } = await running(undefined, { state: 'waiting', wait, limits: [LIMIT] });
-  assert.equal(text('r-why'), 'Onshape lets us read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
+  assert.equal(text('r-why'), 'Onshape lets CAD Lifeboat read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
   const why = learned_seconds => { send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, learned_seconds }] }); return text('r-why'); };
   assert.match(why(17100), /then it needs a break of up to 5 hours\./);
   assert.match(why(2000), /then it needs a break of up to 35 minutes\./);
   for (const kind of ['features', 'featurescript', 'body_details', 'sketches', 'step', 'assembly', 'drawing', 'other', 'new']) {
     send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, kind }] });
-    assert.match(text('r-why'), /^Onshape lets us .* about 100 .*, then it needs a break\. /, kind);
+    assert.match(text('r-why'), /^Onshape lets CAD Lifeboat .* about 100 .*, then it needs a break\. /, kind);
   }
 });
 

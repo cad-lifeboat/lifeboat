@@ -995,7 +995,9 @@ function showEndMark(ev) {
   marked.add(ev.link || name);
   // A version or a revision, such as one that another design uses.
   const fixed = /\/[vm]\//.test(ev.link || '');
-  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape ' + (fixed ? 'stood there in this version of the design. A version never changes, so another export saves the same.' : 'stands there. Drag it to the end and export again for the whole part.'), ev.link || name));
+  $('o-marks-list').appendChild(resultRow(name + ': A STEP file from Onshape goes only as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape '
+    + (fixed ? 'stood there in this version of the design. The saved history has the finished shape. A version never changes, so another export gives the same STEP file.'
+      : 'stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.'), ev.link || name));
   $('o-marks').hidden = false;
 }
 function showFailedItem(ev) {
@@ -1242,7 +1244,7 @@ function handleEvent(ev) {
       showFailedItem(ev);
       break;
     case 'paused':
-      $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
+      $('o-paused').textContent = 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
       $('o-paused').hidden = false;
       break;
     case 'resumed':
@@ -1317,7 +1319,7 @@ function receiveEvent(payload) {
       if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' items');
       if (s.message) message($('o-step-text'), s.message);
       $('o-paused').hidden = !s.paused_until;
-      if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
+      if (s.paused_until) $('o-paused').textContent = 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
       $('o-saved').textContent = '';
       for (const path of (s.saved || []).slice().reverse()) {
         const li = resultRow(String(path).split(/[\\/]/).pop(), String(path));

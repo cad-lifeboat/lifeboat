@@ -404,7 +404,7 @@ fn as_saved_by_0_2_0(dir: &Path, name: &str) {
         serde_json::to_vec(&manifest).unwrap(),
     )];
     let mut bytes = Vec::new();
-    bundle::rewrite(&path, &replaced, &mut bytes, &|| Ok(())).unwrap();
+    bundle::rewrite(&path, &replaced, None, &mut bytes, &|| Ok(())).unwrap();
     std::fs::write(&path, &bytes).unwrap();
     let state = dir.join("out/state.json");
     let rows = std::fs::read(&state).unwrap();
@@ -417,6 +417,7 @@ fn as_saved_by_0_2_0(dir: &Path, name: &str) {
     let row = row.as_object_mut().unwrap();
     assert_eq!(row.remove("end_checked"), Some(json!(true)));
     row.remove("end_mark");
+    row.remove("finish_checked");
     row.insert("file_size".into(), json!(bytes.len()));
     std::fs::write(&state, json!(rows).to_string()).unwrap();
 }

@@ -49,7 +49,7 @@ function checkResult(check) {
   return plural(check.files, 'file') + ' checked, ' + (check.not_right ? check.not_right + ' not right' : 'all right');
 }
 
-// Onshape's limits: [what it is for, what it lets us do before it needs a break].
+// Onshape's limits: [what it is for, what it lets the app do before it needs a break].
 const LIMITS = {
   features: ['Features', n => 'read the features of about ' + n + ' Part Studios'],
   featurescript: ['Faces and edges', n => 'read the faces and edges of about ' + n + ' Part Studios'],
@@ -104,7 +104,7 @@ function limitWords(view) {
   if (!limit || !limit.highest) return view.wait.per_round ? 'Onshape allows about ' + view.wait.per_round + ' tabs at a time, then it needs a break.' : 'Onshape needs a break before it gives out more.';
   const hours = limit.learned_seconds / 3600;
   const longest = !limit.learned_seconds ? '' : hours > 1.5 ? ' of up to ' + plural(Math.ceil(hours), 'hour') : ' of up to ' + plural(Math.max(5, Math.ceil(hours * 12) * 5), 'minute');
-  return 'Onshape lets us ' + limitOf(limit.kind)[1](limit.highest) + ', then it needs a break' + longest + '.';
+  return 'Onshape lets CAD Lifeboat ' + limitOf(limit.kind)[1](limit.highest) + ', then it needs a break' + longest + '.';
 }
 
 // What Onshape gives out no more for now: the time of the next STEP files, and whether the histories need a break.
@@ -189,7 +189,7 @@ function runWords(view) {
       if (!total) return ['Nothing to save', onshapeListed ? listedText(onshapeListed) : 'No documents were found.'];
       if (view.documents?.some(d => d.end_mark)) {
         const partly = view.documents.filter(d => d.end_mark).length;
-        return ['Saved, but ' + plural(partly, 'document') + ' only in part', 'The end mark in Onshape stands before the last step there. The list below names each one and says what to do.' + tabs + leftOut];
+        return ['Saved, but the STEP files of ' + plural(partly, 'document') + ' stop early', 'The end mark in Onshape stands before the last step there, and Onshape’s STEP files go only as far as the mark. The saved histories have the finished shape. The list below names each one and says what to do.' + tabs + leftOut];
       }
       return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
@@ -466,7 +466,7 @@ function foundWords(view) {
 }
 
 const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'file' };
-const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'], partly: ['◐', 'partly saved'] };
+const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'], partly: ['◐', 'STEP in part'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
 function updateRows(list, rows, items, build) {

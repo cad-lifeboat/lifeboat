@@ -51,7 +51,8 @@ struct Tab {
     left_out: bool,
     #[serde(default)]
     failed: Option<String>,
-    /// Steps before the end mark and steps in all, when the files hold the design only up to it.
+    /// Steps before the end mark and steps in all, when the STEP file holds the design only up to
+    /// it.
     #[serde(default)]
     end_mark: Option<[usize; 2]>,
     /// What the saved history says about its configurations, and of which revision it is.
@@ -861,10 +862,10 @@ impl Summaries {
                 let (mut unchecked, mut checked) = (false, false);
                 for (record, old) in current.map(|r| (r, false)).chain(older.map(|r| (r, true))) {
                     used.insert(&record.path);
-                    // Its last snapshot can be one at the end mark: see `old_histories`.
+                    // It can lack the shape after its last step: see `old_histories`.
                     if !old && old_histories::is_history(record) {
-                        checked |= record.end_checked;
-                        unchecked |= !record.end_checked;
+                        checked |= record.end_known();
+                        unchecked |= !record.end_known();
                     }
                     for path in std::iter::once(&record.path).chain(&record.step_path) {
                         if let Some(found) = files.add(path, old, &mut links) {
@@ -1001,7 +1002,11 @@ impl Summaries {
                     r: match (&tab.failed, tab.end_mark) {
                         (Some(reason), _) => Some(reason.into()),
                         (None, Some([step, steps])) if newest => {
-                            let mark = crate::end_mark_text(step, steps, tab.fixed);
+                            let mark = if unchecked && !checked {
+                                crate::unchecked_end_mark_text(step, steps)
+                            } else {
+                                crate::end_mark_text(step, steps, tab.fixed)
+                            };
                             Some(match &not_all {
                                 Some(not_all) => format!("{mark} {not_all}").into(),
                                 None => mark.into(),

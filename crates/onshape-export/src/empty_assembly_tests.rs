@@ -281,6 +281,8 @@ struct Studio {
     parts: Option<Value>,
     step: String,
     translations: usize,
+    /// The steps before the end mark.
+    bar: Option<usize>,
 }
 impl Transport for Studio {
     fn call(
@@ -297,7 +299,7 @@ impl Transport for Studio {
         } else if path.ends_with("currentmicroversion") {
             json!({"microversion":"mid"}).to_string()
         } else if path.ends_with("/features") {
-            json!({"features":self.features}).to_string()
+            json!({"features":self.features,"rollbackIndex":self.bar}).to_string()
         } else if path.starts_with("/parts/") {
             match &self.parts {
                 Some(parts) => parts.to_string(),
@@ -345,6 +347,7 @@ fn an_empty_part_studio_keeps_its_history_and_is_named() {
         parts: Some(json!([])),
         step: EMPTY.into(),
         translations: 0,
+        bar: None,
     };
     let (summary, events) = run_studio(&opts, &mut server);
     assert_eq!(
@@ -377,6 +380,7 @@ fn a_file_without_shape_is_left_out_only_when_no_part_is_listed() {
             parts,
             step,
             translations: 0,
+            bar: None,
         };
         let (summary, _) = run_studio(&opts, &mut server);
         assert_eq!(server.translations, 1);
@@ -394,10 +398,43 @@ fn a_file_without_shape_is_left_out_only_when_no_part_is_listed() {
         parts: None,
         step: "not a STEP file".to_owned(),
         translations: 0,
+        bar: None,
     };
     let (summary, _) = run_studio(&opts, &mut server);
     assert_eq!(server.translations, 2);
     assert_eq!(summary.empty_tabs, 0);
     assert!(step_files(&dir) > 0);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_part_studio_without_a_part_before_its_end_mark_is_not_called_empty() {
+    for parts in [None, Some(json!([]))] {
+        let (dir, opts) = options();
+        let mut server = Studio {
+            features: json!([{"featureType":"helix","featureId":"h"}]),
+            parts,
+            step: EMPTY.into(),
+            translations: 0,
+            bar: Some(0),
+        };
+        let (summary, events) = run_studio(&opts, &mut server);
+        assert_eq!(
+            (summary.saved, summary.empty_tabs, summary.failed),
+            (1, 0, 0)
+        );
+        assert_eq!(step_files(&dir), 0);
+        assert!(events.iter().any(|e| matches!(e, Event::Step { text }
+            if text == "Part Studio 1 has no part before its end mark, so there is no STEP file for it.")));
+        assert!(events.iter().any(|e| matches!(e, Event::NoStep { .. })));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::EndMark {
+                step: 0,
+                steps: 1,
+                ..
+            }
+        )));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
