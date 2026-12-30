@@ -3800,7 +3800,7 @@ test('an export from the command line gets no Stop, and its counts do not stay f
 // "Keep this backup up to date".
 const NEXT = Date.UTC(2099, 11, 28, 12) / 1000;
 const backupDay = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, covers_finished: false, ...over });
+const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, folder_refused: false, covers_finished: false, ...over });
 const allRequest = { links: [], outputDir: '/exports', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
 async function withBackup(view = { state: 'off' }) {
   const calls = [];
@@ -3880,6 +3880,15 @@ test('the page says when the next backup is and how the last one ended, and swit
   await a.el('backup-off').click();
   await settle();
   assert.equal(a.el('backup').hidden, true);
+});
+
+test('a backup set up in a folder of the app says that none starts, why, and what to do', async () => {
+  const a = await withBackup(switchedOn({ folder_refused: true, last: { at: 0, outcome: 'failed' } }));
+  assert.equal(a.el('backup-text').textContent, 'All documents you own are backed up every week into /exports.\n'
+    + 'No new backup starts there, because uninstalling CAD Lifeboat can delete that folder. Export all your documents into another folder, then switch the backup on there.');
+  // An export into another folder offers to keep that one up to date instead.
+  await exportedAll(a, 'done', { ...allRequest, outputDir: '/elsewhere' });
+  assert.equal(a.el('backup-offer').hidden, false);
 });
 
 test('damaged backup settings are said, and nothing is on', async () => {
@@ -4298,6 +4307,46 @@ test('the Onshape page refuses a folder of the app when it is chosen and when th
   assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('o-folder-message').hidden, false);
   assert.equal(a.active(), 'o-choose');
+});
+test('an unfinished export into a folder of the app offers to choose another one', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const into = [];
+  const a = await reopened(storage, async (cmd, args) => {
+    if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'onshape_start') { into.push(args.outputDir); if (args.outputDir !== '/elsewhere') throw OWN_FOLDER; }
+    return {};
+  });
+  await a.el('unfinished-resume').click();
+  assert.equal(a.el('unfinished-message').textContent, 'Error: ' + OWN_FOLDER);
+  assert.equal(a.el('unfinished-choose').hidden, false);
+  await a.el('unfinished-choose').click();
+  assert.deepEqual(into, ['/exports', '/elsewhere']);
+});
+test('a check of the folder that fails, or answers for an earlier choice, refuses nothing', async () => {
+  for (const page of ['o', 'f']) {
+    const storage = new Map();
+    const answers = [];
+    let chosen = '/first';
+    const a = app(async cmd => {
+      if (cmd === 'choose_folder') return chosen;
+      if (cmd === 'save_folder_problem') return new Promise((yes, no) => answers.push({ yes, no }));
+      return {};
+    }, undefined, undefined, storage);
+    await a.run('eventsReady');
+    const first = a.el(page + '-choose').click();
+    await new Promise(setImmediate);
+    chosen = '/second';
+    const second = a.el(page + '-choose').click();
+    await new Promise(setImmediate);
+    assert.equal(answers.length, 2);
+    answers[1].no(Error('no answer'));
+    await second;
+    answers[0].yes(OWN_FOLDER);
+    await first;
+    assert.equal(a.el(page + '-folder-full').textContent, '/second');
+    assert.equal(a.el(page + '-folder-message').hidden, true);
+    assert.equal(storage.get(page === 'o' ? 'onshape-folder' : 'fusion-folder'), '/second');
+  }
 });
 test('Check a saved backup reads any folder, also one of the app, and does not ask whether it can save there', async () => {
   const { calls } = await checked(found());
