@@ -49,7 +49,7 @@ class WindowsInstaller(unittest.TestCase):
     def test_only_an_older_setup_installation_skips_the_page(self):
         hooks = (INSTALLER / 'hooks.nsh').read_text(encoding='utf-8')
         block = re.search(r'!if "\$\{TEXT\}" == "\$\(alreadyInstalled\)"\n(.*?)!endif', hooks, re.S).group(1)
-        self.assertEqual([line.strip() for line in block.splitlines()], [
+        self.assertEqual([line.strip() for line in block.strip().splitlines()], [
             '${If} $R0 = 1', '${AndIf} $R4 == "$(older)"', '${AndIf} $WixMode <> 1',
             '${AndIf} $PassiveMode <> 1', 'Abort', '${EndIf}'])
 

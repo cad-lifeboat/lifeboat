@@ -96,7 +96,7 @@ fn is_inside(path: &str, own: &str, system: &str) -> bool {
 }
 
 /// The names in a path, in one form for all ways to write the same one. Windows and macOS do not
-/// tell capital letters apart, and Windows ignores dots and spaces at the end of a name.
+/// tell capital letters apart. Windows ignores dots and spaces at the end of a name.
 fn names(path: &str, system: &str) -> Vec<String> {
     let windows = system == "windows";
     let path = if windows {
