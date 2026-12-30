@@ -58,6 +58,9 @@ function Use-Wizard($Path) {
     while ([DateTime]::UtcNow -lt $end) {
         Start-Sleep -Milliseconds 1200
         if ($setup.HasExited) { throw "The setup closed before its last page, after: $($seen -join ' | ')" }
+        # The first window can be the one that says that the setup is loading.
+        $setup.Refresh()
+        if ($setup.MainWindowHandle -ne 0) { $window = $setup.MainWindowHandle }
         $box = [SetupWindow]::Box($window)
         if ($box -ne [IntPtr]::Zero) {
             $seen += [SetupWindow]::Text([SetupWindow]::GetDlgItem($box, 65535))

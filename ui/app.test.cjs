@@ -1601,7 +1601,7 @@ test('Fusion replaces previous file state when the next read is missing', () => 
 for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
-  'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
+  'default_folder', 'choose_folder', 'save_folder_problem', 'onshape_start', 'onshape_history',
   'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_sign_in_again', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
@@ -4202,6 +4202,7 @@ async function startPage(over = {}, storage = new Map([['fusion-folder', '/expor
     }
     if (cmd === 'fusion_export_stop') return { withdrawn: fake.withdrawn };
     if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'save_folder_problem') return fake.problem;
     return {};
   }, undefined, undefined, storage);
   // The test page starts with every part shown.
@@ -4246,6 +4247,62 @@ test('an export that fails before any progress still shows why', async () => {
   Object.assign(fake, { current: null, result: { state: 'failed', reason: 'folder_busy', finished: new Date().toISOString() } });
   await poll();
   assert.equal(a.el('fv-headline').textContent, 'Another export is using the output folder.');
+});
+
+const OWN_FOLDER = 'CAD Lifeboat keeps its own settings in this folder, and uninstalling can delete it. Choose another folder.';
+test('the Fusion page refuses a folder of the app when it is chosen and when the export starts', async () => {
+  const { a, fake, storage, sent } = await startPage({ problem: OWN_FOLDER, refuse: OWN_FOLDER });
+  await a.el('f-choose').click();
+  assert.deepEqual(plain(sent('save_folder_problem')), [['save_folder_problem', { path: '/elsewhere' }]]);
+  // The message is about the folder that is shown, and the last good one is still remembered.
+  assert.equal(a.el('f-folder-full').textContent, '/elsewhere');
+  assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(storage.get('fusion-folder'), '/exports');
+  fake.problem = null;
+  await a.el('f-choose').click();
+  assert.equal(a.el('f-folder-message').hidden, true);
+  assert.equal(storage.get('fusion-folder'), '/elsewhere');
+  // A folder from saved settings is refused by the start.
+  await a.el('f-start').click();
+  assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(a.el('f-view').hidden, true);
+  assert.equal(a.active(), 'f-choose');
+});
+test('the Onshape page refuses a folder of the app when it is chosen and when the export starts', async () => {
+  const storage = new Map([['onshape-folder', '/exports']]);
+  const asked = [];
+  let problem = OWN_FOLDER;
+  const a = app(async (cmd, args) => {
+    if (cmd === 'onshape_available') return true;
+    if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'save_folder_problem') { asked.push(plain(args)); return problem; }
+    if (cmd === 'onshape_start') throw OWN_FOLDER;
+    return {};
+  }, undefined, undefined, storage);
+  await a.run('eventsReady');
+  a.run("show('onshape')");
+  await a.run('onshapeOpen()');
+  await a.el('o-choose').click();
+  assert.deepEqual(asked, [{ path: '/elsewhere' }]);
+  assert.equal(a.el('o-folder-full').textContent, '/elsewhere');
+  assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(storage.get('onshape-folder'), '/exports');
+  problem = null;
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folder-message').hidden, true);
+  assert.equal(storage.get('onshape-folder'), '/elsewhere');
+  await a.run('startOnshape(formRequest(true))');
+  assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(a.active(), 'o-choose');
+});
+test('Check a saved backup reads any folder, also one of the app, and does not ask whether it can save there', async () => {
+  const { calls } = await checked(found());
+  assert.equal(calls.filter(([cmd]) => cmd === 'onshape_check').length, 1);
+  assert.equal(calls.some(([cmd]) => cmd === 'save_folder_problem'), false);
 });
 
 test('a refused start says what to do, and no folder starts nothing', async () => {

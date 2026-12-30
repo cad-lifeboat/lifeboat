@@ -204,5 +204,18 @@ fn start_when_due(app: &AppHandle) {
         return;
     }
     // Refused while another export runs. The date stays due, so the next look tries again.
-    let _ = onshape::start_export(app, backup.request(), true, true);
+    let refused = onshape::start_export(app, backup.request(), true, true).err();
+    // Set up by an earlier version. It cannot work before the person chooses another folder, so
+    // this one has had its turn, and the person hears of it.
+    if refused.as_deref() == Some(lifeboat_core::output::OWN_FOLDER) {
+        update(&dir, |backup| {
+            backup.note(Outcome::Failed, now());
+            true
+        });
+        onshape::notify(
+            app,
+            "The backup did not start",
+            "It saves into a folder that uninstalling CAD Lifeboat can delete. Export all your documents into another folder, then switch the backup on there.",
+        );
+    }
 }
