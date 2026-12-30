@@ -136,6 +136,8 @@ old place. Export **All documents I own** into the new folder, and then choose i
 
 - A model that you can go on editing with its features. The history is there only as data.
 - A history that was not saved before the export ended. The overview page then says **Shape only**.
+- The steps after the end mark in a STEP file, when the end mark in Onshape is not at the end. The overview page then says
+  **STEP file only up to the end mark**. The history has the finished shape as data.
 - The steps between versions. Older versions are there only if you chose **Named versions**, and they have no history.
 - Other workspaces (branches), if you did not choose them.
 - Tabs of other kinds, such as a bill of materials tab. The overview page says **This kind is not saved**. It says the same of

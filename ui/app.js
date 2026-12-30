@@ -989,7 +989,7 @@ function showEndMark(ev) {
   const name = [ev.document, ev.tab].filter(Boolean).join(', ');
   if (marked.has(ev.link || name)) return;
   marked.add(ev.link || name);
-  $('o-marks-list').appendChild(resultRow(name + ': Saved as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.', ev.link || name));
+  $('o-marks-list').appendChild(resultRow(name + ': A STEP file from Onshape goes only as far as step ' + ev.step + ' of ' + ev.steps + ', because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.', ev.link || name));
   $('o-marks').hidden = false;
 }
 function showFailedItem(ev) {

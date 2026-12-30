@@ -148,7 +148,7 @@ pub struct Document {
     pub state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Its tabs that are saved only up to their end mark, in words.
+    /// Its tabs whose STEP file goes only up to their end mark, in words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_mark: Option<String>,
 }
@@ -610,7 +610,7 @@ impl<'a> Report<'a> {
         self.finish_item(result, now);
     }
 
-    /// The current item, just done, is saved only up to its end mark.
+    /// The STEP file of the current item, just done, goes only up to its end mark.
     pub fn end_mark(&mut self, tab: &str, step: usize, steps: usize) {
         let document = &mut self.view.documents[self.current];
         let line = format!("{tab}: {}", crate::end_mark_text(step, steps));
