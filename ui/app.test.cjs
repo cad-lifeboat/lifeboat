@@ -2390,18 +2390,21 @@ test('a running export says where it is, how much is left, and what comes next',
 });
 
 test('a design saved only up to its end mark never looks finished', async () => {
-  const end_mark = 'Part 1: Saved as far as step 2 of 4, because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.';
+  const end_mark = 'Part 1: The STEP file from Onshape goes only as far as step 2 of 4, because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.';
   const { a, send, text } = await running(undefined, { state: 'finished', step: 'done', saved: 2, skipped: 0, failed: 0, document: { n: 2, total: 2, name: 'Vise' }, part: null,
     documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Vise', state: 'saved', end_mark }] });
-  assert.equal(text('r-headline'), 'Saved, but 1 document only in part');
+  assert.equal(text('r-headline'), 'Saved, but the STEP files of 1 document stop early');
+  assert.match(text('r-why'), /The saved histories have the finished shape/);
   assert.match(a.el('r-now').className, /some-failed/);
   const row = a.el('r-list').children[1];
   assert.equal(row.className, 'partly');
   assert.ok(row.children[1].children.some(part => part.textContent === end_mark));
-  assert.equal(row.children[2].textContent, 'partly saved');
+  assert.equal(row.children[2].textContent, 'STEP in part');
   const mark = { type: 'end_mark', document: 'Vise', tab: 'Part 1', step: 2, steps: 4, link: 'x' };
   send(mark);
   assert.equal(a.el('o-marks').hidden, false);
+  // The same words as in the list of documents.
+  assert.equal(a.el('o-marks-list').children[0].textContent, 'Vise, ' + end_mark);
 });
 
 test('the time left is a range in one unit, and never a number before it is known', () => {

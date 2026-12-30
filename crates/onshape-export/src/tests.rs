@@ -131,6 +131,7 @@ fn resume_and_atomic() {
             workspace: None,
             end_mark: None,
             end_checked: false,
+            finish_checked: false,
         }],
     )
     .unwrap();

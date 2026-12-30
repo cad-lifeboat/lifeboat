@@ -37,6 +37,7 @@ fn saved(state: &mut resume::State, element: &str, mid: &str, path: &Path) {
             workspace: None,
             end_mark: None,
             end_checked: false,
+            finish_checked: false,
         },
     });
 }
@@ -239,5 +240,35 @@ fn a_shape_saved_before_an_edit_and_its_files_are_listed_and_counted() {
             ("Tab.x_t", true)
         ]
     );
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn a_history_nobody_looked_at_is_not_said_to_have_the_finished_shape() {
+    let out = dir();
+    let mut summaries = Summaries::default();
+    listed(&mut summaries, &out, "Doc", &[("a", "Tab")]);
+    summaries.note(&Event::EndMark {
+        document: "Doc".into(),
+        tab: "Tab".into(),
+        step: 2,
+        steps: 4,
+        link: format!("https://cad.onshape.com/documents/{DOC}/w/{AT}/e/a"),
+    });
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("a.onshape-bundle"));
+    let record = &mut state.records_mut()[0].record;
+    (record.end_mark, record.end_checked) = (Some([2, 4]), true);
+    for looked in [false, true] {
+        state.records_mut()[0].record.finish_checked = looked;
+        write(&summaries, &out, &state);
+        let rows = rows(&out.join("index.html"));
+        let row = &rows[0];
+        assert_eq!(row["s"], "end_mark");
+        let words = row["r"].as_str().unwrap();
+        assert!(words.contains("step 2 of 4"), "{words}");
+        assert_eq!(words.contains("has the finished shape"), looked, "{words}");
+        assert_eq!(words.contains("can lack"), !looked, "{words}");
+    }
     std::fs::remove_dir_all(out).unwrap();
 }

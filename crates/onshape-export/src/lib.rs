@@ -174,7 +174,7 @@ pub enum Event {
         part_studio: String,
     },
     /// A Part Studio whose history has its end mark before the last step. Onshape's STEP file, and
-    /// so the saved one, holds only the steps before it.
+    /// so the saved one, holds only the steps before it. The saved history has the finished shape.
     EndMark {
         document: String,
         tab: String,
@@ -2008,8 +2008,8 @@ fn export_source(
                 let saved_before = f.with_disk(|| {
                     resume::saved_host(&state, &link.host, &link.document_id, eid, &mid)
                 })?;
-                // A history that ends at the end mark is completed where it is, in the round of the
-                // histories.
+                // A history without the finished shape is completed where it is, in the round of
+                // the histories.
                 let mut short = if saved_before && tab["elementType"] == "PARTSTUDIO" {
                     let at = [
                         link.host.as_str(),
@@ -2667,6 +2667,8 @@ fn export_source(
                                         end_mark,
                                         end_checked: tab["elementType"] == "PARTSTUDIO"
                                             && !uploaded,
+                                        // Every history that is saved or completed now has it.
+                                        finish_checked: end_mark.is_some(),
                                     },
                                 },
                                 file_size,
@@ -2725,7 +2727,16 @@ fn export_source(
                             } else if sketch_only {
                                 let part_studio =
                                     tab["name"].as_str().unwrap_or("Part Studio").to_owned();
-                                events(Event::Step { text: format!("{part_studio} has only sketches, so there is no STEP file for it.") });
+                                let reason = if end_mark.is_some() {
+                                    "has no part before its end mark"
+                                } else {
+                                    "has only sketches"
+                                };
+                                events(Event::Step {
+                                    text: format!(
+                                        "{part_studio} {reason}, so there is no STEP file for it."
+                                    ),
+                                });
                                 events(Event::NoStep { part_studio });
                             }
                             tell_end_mark(events, &report, names, end_mark);
@@ -3498,17 +3509,26 @@ fn name_failure(
         link: link.to_owned(),
     });
 }
-/// The words for a design that is saved only up to its end mark.
+/// The words for a design whose STEP file goes only up to its end mark, with a whole history.
 pub fn end_mark_text(step: usize, steps: usize) -> String {
     format!(
-        "Saved as far as step {step} of {steps}, because the end mark in Onshape stands there. \
-         Drag it to the end and export again for the whole part."
+        "The STEP file from Onshape goes only as far as step {step} of {steps}, because the end mark \
+         in Onshape stands there. The saved history has the finished shape. For a STEP file of the \
+         whole part, drag the end mark to the end and export again."
+    )
+}
+/// The same while nobody has looked yet whether the history has the finished shape.
+pub(crate) fn unchecked_end_mark_text(step: usize, steps: usize) -> String {
+    format!(
+        "The STEP file from Onshape goes only as far as step {step} of {steps}, because the end mark \
+         in Onshape stands there. The saved history can lack the finished shape. The next export \
+         into this folder adds it if the design did not change since."
     )
 }
 fn file_name_of(path: &Path) -> Option<String> {
     Some(path.file_name()?.to_str()?.to_owned())
 }
-/// A history saved up to version 0.2.0 that ends at the end mark.
+/// A history saved up to version 0.2.2 without the shape after its last step.
 struct ShortHistory {
     mid: String,
     path: PathBuf,
@@ -3527,7 +3547,7 @@ fn short_history(
     loop {
         let record = state.saved_record_mut(host, document, element, mid);
         let Some(record) =
-            record.filter(|record| !record.end_checked && old_histories::is_history(record))
+            record.filter(|record| !record.end_known() && old_histories::is_history(record))
         else {
             return Ok(None);
         };
@@ -3535,6 +3555,7 @@ fn short_history(
             Ok(Look::Whole(end_mark)) => {
                 record.end_mark = end_mark;
                 record.end_checked = true;
+                record.finish_checked = end_mark.is_some();
                 resume::store(progress, state)?;
                 return Ok(None);
             }

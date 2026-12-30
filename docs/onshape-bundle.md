@@ -29,9 +29,14 @@ The JSON payloads other than the manifest and bodydetails index are saved API
 responses, not normalized records. Bodydetails snapshots are selected around
 features needing topology and certain body-creating operations. An index equal
 to the feature count means after the last feature, wherever the user left the end
-mark. Up to version 0.2.0 that snapshot shows the design at the end mark instead.
-A later export into the same folder replaces that snapshot and the manifest in
-such a file, if the design did not change since, and keeps everything else. The
+mark. When the end mark is before the last feature, `elements[].end_mark` gives the
+features before it (`after_step`) and all features (`steps`). That snapshot is
+always there then: it has the finished shape, while the STEP file and the
+final topology response stop at the mark. Up to version 0.2.0 that snapshot shows
+the design at the end mark instead, and up to version 0.2.2 it can be left out. A
+later export into the same folder replaces or adds that snapshot in such a file, if
+the design did not change since. It updates the manifest and the index to match, and
+keeps everything else. The
 manifest's `fetcher` still names the version that saved the file, and
 `repaired_by` names the one that completed it.
 The index can be empty.

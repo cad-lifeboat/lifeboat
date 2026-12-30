@@ -569,6 +569,11 @@ pub(crate) fn save_with(
             wanted.insert(i + 1);
         }
     }
+    // The STEP file stops at the end mark. This snapshot has the finished shape then, whatever the
+    // last step is.
+    if end_mark.is_some() {
+        wanted.insert(list.len());
+    }
     for &i in &wanted {
         let bar = history_savings::rollback_bar(i, list.len());
         let t = match bodies.remove(&bar) {
@@ -832,7 +837,8 @@ pub(crate) fn save_with(
     if let Some(revision) = revision {
         manifest["elements"][0]["microversionId"] = json!(revision);
     }
-    // The STEP file and the final FeatureScript answer hold the design only up to this mark.
+    // The STEP file and the final FeatureScript answer hold the design only up to this mark. The
+    // last snapshot has all of it.
     if let Some([step, steps]) = *end_mark {
         manifest["elements"][0]["end_mark"] = json!({"after_step": step, "steps": steps});
     }
@@ -993,10 +999,12 @@ fn zip_to(
 }
 
 /// Writes a copy of a saved archive in which some files have other contents. The others keep
-/// their bytes and checksums, and all keep their order.
+/// their bytes and checksums, and all keep their order. `added` is a new file: the name of the one
+/// it goes before, its own name, and its contents.
 pub(crate) fn rewrite(
     path: &Path,
     replaced: &[(String, Vec<u8>)],
+    added: Option<(&str, &str, &[u8])>,
     out: &mut dyn std::io::Write,
     check: &dyn Fn() -> std::io::Result<()>,
 ) -> Result<(), MemberError> {
@@ -1010,24 +1018,27 @@ pub(crate) fn rewrite(
         members.push((name, member));
     }
     let new = |name: &str| replaced.iter().find(|(other, _)| other == name);
-    if replaced
-        .iter()
-        .any(|(name, _)| !members.iter().any(|(other, _)| other == name))
+    let has = |name: &str| members.iter().any(|(other, _)| other == name);
+    if replaced.iter().any(|(name, _)| !has(name))
+        || added.is_some_and(|(before, name, _)| !has(before) || has(name))
     {
         return Err(MemberError::Damaged);
     }
-    let parts = members
-        .iter()
-        .map(|(name, member)| match new(name) {
-            Some((_, data)) => Part::of(name, data),
-            None => Ok(Part {
+    let mut parts = Vec::with_capacity(members.len() + 1);
+    for (name, member) in &members {
+        if let Some((_, added, data)) = added.filter(|(before, ..)| before == name) {
+            parts.push(Part::of(added, data)?);
+        }
+        parts.push(match new(name) {
+            Some((_, data)) => Part::of(name, data)?,
+            None => Part {
                 name,
                 crc: member.crc,
                 len: member.len,
                 data: Data::Piece(&file, member.start),
-            }),
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
+            },
+        });
+    }
     write_parts(out, &parts, check)?;
     Ok(())
 }

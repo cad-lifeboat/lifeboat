@@ -189,7 +189,7 @@ function runWords(view) {
       if (!total) return ['Nothing to save', onshapeListed ? listedText(onshapeListed) : 'No documents were found.'];
       if (view.documents?.some(d => d.end_mark)) {
         const partly = view.documents.filter(d => d.end_mark).length;
-        return ['Saved, but ' + plural(partly, 'document') + ' only in part', 'The end mark in Onshape stands before the last step there. The list below names each one and says what to do.' + tabs + leftOut];
+        return ['Saved, but the STEP files of ' + plural(partly, 'document') + ' stop early', 'The end mark in Onshape stands before the last step there, and Onshape’s STEP files go only as far as the mark. The saved histories have the finished shape. The list below names each one and says what to do.' + tabs + leftOut];
       }
       return [total === 1 ? 'The document is saved' : 'All ' + total + ' documents saved', 'You can open the folder now.' + tabs + leftOut];
     default:
@@ -466,7 +466,7 @@ function foundWords(view) {
 }
 
 const TAB_KINDS = { part_studio: 'Part Studio', assembly: 'assembly', drawing: 'drawing', feature_studio: 'Feature Studio', variable_studio: 'Variable Studio', file: 'file' };
-const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'], partly: ['◐', 'partly saved'] };
+const STATES = { saved: ['✓', 'saved'], now: ['●', 'now'], later: ['○', 'later'], shape: ['◐', 'shape saved'], failed: ['!', 'not complete'], skipped: ['–', 'already saved'], partly: ['◐', 'STEP in part'] };
 
 // Rows are changed in place: with 1,000 documents only the few that changed are touched.
 function updateRows(list, rows, items, build) {
