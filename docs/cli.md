@@ -155,7 +155,8 @@ the exit code stays the same.
 - Documents that those documents use are saved too, up to 5 steps away. One export saves at most 200 such documents. The
   command says when it reaches a limit. Each document is saved once, also when they use each other.
 - A document that your account can't open or save is named on the overview page. It is not a failure, and it doesn't count
-  toward the five refusals in a row that end other kinds.
+  toward the five refusals in a row that end other kinds. The same goes for its Parasolid files and other
+  configurations: a message says that one is missing, and the STEP file is saved.
 - It costs up to three requests for each document, and what its tabs need. `<state>.linked`, beside the state file, keeps
   the lists of tabs, so that a later run asks only about documents it couldn't open.
 - It works with links and with `--all`. With `--no-step`, there are no assemblies, so only Part Studios are looked at.

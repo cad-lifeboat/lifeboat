@@ -2140,8 +2140,8 @@ fn export_source(
                 } else {
                     None
                 };
-                // Only its last snapshot is missing: it says already what the design uses, also when
-                // that snapshot cannot be had now.
+                // Only its last snapshot is missing: it says already what the design uses, also
+                // when that snapshot cannot be had now.
                 if let Some(short) = &short {
                     linked.source(&link, eid, Some(short.path.clone()));
                 }
