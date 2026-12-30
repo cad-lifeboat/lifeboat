@@ -2390,7 +2390,7 @@ test('a running export says where it is, how much is left, and what comes next',
 });
 
 test('a design saved only up to its end mark never looks finished', async () => {
-  const end_mark = 'Part 1: The STEP file from Onshape goes only as far as step 2 of 4, because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.';
+  const end_mark = 'Part 1: A STEP file from Onshape goes only as far as step 2 of 4, because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.';
   const { a, send, text } = await running(undefined, { state: 'finished', step: 'done', saved: 2, skipped: 0, failed: 0, document: { n: 2, total: 2, name: 'Vise' }, part: null,
     documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Vise', state: 'saved', end_mark }] });
   assert.equal(text('r-headline'), 'Saved, but the STEP files of 1 document stop early');

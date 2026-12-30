@@ -3512,7 +3512,7 @@ fn name_failure(
 /// The words for a design whose STEP file goes only up to its end mark, with a whole history.
 pub fn end_mark_text(step: usize, steps: usize) -> String {
     format!(
-        "The STEP file from Onshape goes only as far as step {step} of {steps}, because the end mark \
+        "A STEP file from Onshape goes only as far as step {step} of {steps}, because the end mark \
          in Onshape stands there. The saved history has the finished shape. For a STEP file of the \
          whole part, drag the end mark to the end and export again."
     )
@@ -3520,7 +3520,7 @@ pub fn end_mark_text(step: usize, steps: usize) -> String {
 /// The same while nobody has looked yet whether the history has the finished shape.
 pub(crate) fn unchecked_end_mark_text(step: usize, steps: usize) -> String {
     format!(
-        "The STEP file from Onshape goes only as far as step {step} of {steps}, because the end mark \
+        "A STEP file from Onshape goes only as far as step {step} of {steps}, because the end mark \
          in Onshape stands there. The saved history can lack the finished shape. The next export \
          into this folder adds it if the design did not change since."
     )
