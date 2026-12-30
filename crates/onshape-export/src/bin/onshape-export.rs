@@ -1669,7 +1669,7 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&finished_line(&finished(Some(linked), None), 0)).unwrap();
         assert_eq!(json["linked_documents"]["designs"], 3);
-        // Configurations that are not saved have their own sentence, alone or after this one.
+        // Configurations that are not saved have a sentence of their own. It can stand alone or follow this one.
         let more = onshape_export::MoreConfigurations {
             tabs: 1,
             in_all: 8,
