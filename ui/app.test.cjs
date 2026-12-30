@@ -3719,7 +3719,7 @@ test('a history that ends at the end mark is never shown as all right', async ()
     assert.match(a.el('c-text').textContent, words);
     assert.equal(a.el('c-text').classList.contains('ok'), false);
     assert.match(a.el('c-text').textContent, /^Checked 3 files\. None is missing or damaged\./);
-    assert.match(a.el('c-advice').textContent, /Export again into this folder with this version/);
+    assert.match(a.el('c-advice').textContent, /Another export into this folder with this version/);
     assert.match(a.el('c-advice').textContent, /Start an export of the same documents into this folder/);
   }
   const old = await checked(found({ short_older_histories: 2 }));

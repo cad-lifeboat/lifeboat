@@ -87,7 +87,7 @@ function checkWords(result, known) {
     const replaced = bad.filter(file => file.replaced);
     if (replaced.length) {
       again = !!known;
-      advice.push('Export again into this folder saves the missing ones, as they are in Onshape now.');
+      advice.push('Another export into this folder saves the missing ones, as they are in Onshape now.');
       if (replaced.length > missing) advice.push('A damaged file stays, and its new copy gets a new name.');
       if (!known) advice.push('Start an export of the same documents into this folder.');
     }
@@ -99,7 +99,7 @@ function checkWords(result, known) {
   }
   if (short && listed) {
     again = !!known;
-    advice.push('Export again into this folder with this version completes the histories of designs that did not change since.');
+    advice.push('Another export into this folder with this version completes the histories of designs that did not change since.');
     if (!known && !advice.some(text => text.startsWith('Start an export'))) advice.push('Start an export of the same documents into this folder.');
   } else if (short && !bad.length) {
     advice.push('To get complete ones, export the same documents into a new folder.');
