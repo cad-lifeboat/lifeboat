@@ -106,20 +106,16 @@ impl Definitions {
         Some(path.clone())
     }
 
-    /// The last refusal was about a document of somebody else, which says nothing about others.
-    pub(crate) fn uncount(&mut self) {
-        self.failures_in_a_row = self.failures_in_a_row.saturating_sub(1);
-    }
-
-    /// Asks for one list of parts and saves it beside `step`. An error ends the run.
+    /// Asks for one list of parts and saves it beside `step`. An error ends the run. `used`: the
+    /// assembly is here only because a design uses it.
     pub(crate) fn save(
         &mut self,
         f: &mut Fetcher<'_>,
         item: &Item,
         step: &Path,
-        state: &resume::State,
-        shapes: &resume::Shapes,
+        (state, shapes): (&resume::State, &resume::Shapes),
         opts: &Options,
+        used: bool,
     ) -> Result<Option<Done>, String> {
         let link = &item.document.link;
         let mid = &item.document.mid;
@@ -138,7 +134,7 @@ impl Definitions {
         );
         let mut definition = match answer {
             Ok(definition) => definition,
-            Err(e) => return self.not_saved(f, item, e).map(Some),
+            Err(e) => return self.not_saved(f, item, used, e).map(Some),
         };
         add_saved_files(&mut definition, state, shapes, &link.host, &opts.out_dir);
         let data = serde_json::to_vec_pretty(&json!({
@@ -169,7 +165,7 @@ impl Definitions {
             if disk::halt_reason(&e).is_some() {
                 return Err(e);
             }
-            return self.not_saved(f, item, e).map(Some);
+            return self.not_saved(f, item, used, e).map(Some);
         }
         self.failures_in_a_row = 0;
         let size = data.len() as u64;
@@ -187,6 +183,7 @@ impl Definitions {
         &mut self,
         f: &mut Fetcher<'_>,
         item: &Item,
+        used: bool,
         error: String,
     ) -> Result<Done, String> {
         let later = |note: String| Done {
@@ -202,7 +199,11 @@ impl Definitions {
             return Err(error);
         }
         f.check()?;
-        self.failures_in_a_row += 1;
+        // A refusal about a document of somebody else says nothing about others.
+        let counts = !(used && would_not_give(&error));
+        if counts {
+            self.failures_in_a_row += 1;
+        }
         let tab = item.tab["name"].as_str().unwrap_or("Assembly");
         let mut done = if would_not_give(&error) {
             self.remember(key(item), None)?;
@@ -214,7 +215,7 @@ impl Definitions {
         } else {
             later(format!("{tab}: the list of parts and mates could not be saved this time. The STEP file is saved. A later run tries again."))
         };
-        if self.failures_in_a_row == GIVE_UP_AFTER {
+        if counts && self.failures_in_a_row == GIVE_UP_AFTER {
             if let Some(note) = &mut done.note {
                 note.push_str(
                     " After 5 of these in a row, no more lists of parts are asked for in this run.",

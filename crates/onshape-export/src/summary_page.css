@@ -11,7 +11,8 @@ details { margin: 0 0 1rem; }
 form { display: flex; flex-wrap: wrap; gap: .75rem; }
 input, select, button { font: inherit; padding: .35rem .6rem; }
 table { width: 100%; border-collapse: collapse; }
-th, td { text-align: left; vertical-align: top; padding: .4rem .5rem; border-bottom: 1px solid GrayText; overflow-wrap: anywhere; }
+th, td { text-align: left; vertical-align: top; padding: .4rem .5rem; border-bottom: 1px solid GrayText; }
+td:nth-child(1), td:nth-child(2), td:nth-child(4), td:nth-child(7) { overflow-wrap: anywhere; }
 th button { width: 100%; text-align: left; }
 th[aria-sort="ascending"] button::after { content: " \2191"; }
 th[aria-sort="descending"] button::after { content: " \2193"; }
@@ -20,7 +21,13 @@ tr[data-state="failed"] td:nth-child(4) { font-weight: bold; }
 nav { display: flex; gap: .5rem; margin-top: 1rem; }
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 :focus-visible { outline: 3px solid Highlight; outline-offset: 2px; }
-@media (max-width: 640px) {
+/* A long reason leaves room for the names, and no heading breaks inside a word. */
+@media (min-width: 901px) {
+  th:nth-child(1), th:nth-child(2) { width: 17%; }
+  th:nth-child(4), th:nth-child(7) { width: 25%; }
+  th, td:nth-child(5), td:nth-child(6) { white-space: nowrap; }
+}
+@media (max-width: 900px) {
   table, thead, tbody, tr, td { display: block; }
   thead tr { display: flex; flex-wrap: wrap; gap: .25rem; }
   th { border: 0; padding: 0; }

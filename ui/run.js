@@ -160,7 +160,7 @@ function runWords(view) {
   const checked = check && check.files ? ' Saved files: ' + checkResult(check) + (check.not_right ? '; those were saved once more.' : '.') : '';
   // After the first round, a wait costs no shape any more.
   const safe = view.shapes?.done && view.shapes.saved === total ? ' The shapes are safe already.' : '';
-  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '') + (onshapeSummary?.linked ? ' ' + onshapeSummary.linked + '.' : '');
+  const leftOut = checked + notOpenedText(onshapeListed) + (onshapeSummary?.notSaved ? ' Not saved: ' + onshapeSummary.notSaved + '.' : '') + (onshapeSummary?.empty ? ' ' + onshapeSummary.empty + '.' : '') + (onshapeSummary?.sameShape ? ' ' + onshapeSummary.sameShape + '.' : '') + (onshapeSummary?.linked ? ' ' + onshapeSummary.linked + '.' : '') + (onshapeSummary?.configurations ? ' ' + onshapeSummary.configurations : '');
   const saved = onshapeSummary ? onshapeSummary.saved + onshapeSummary.skipped : 0;
   // Tabs of a kind that cannot be saved count too: the text after this names them.
   const others = onshapeSummary?.notSavedTabs || 0;

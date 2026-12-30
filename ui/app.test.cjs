@@ -1877,6 +1877,36 @@ test('documents that designs use and the backup lacks are a note at the end, not
   assert.equal(a.el('o-step-text').textContent.includes('designs'), false);
 });
 
+test('configurations that are not saved are said at the end, with their number', () => {
+  for (const [configurations, text] of [
+    [{ tabs: 17, in_all: 81, saved: 0, not_known: 35 }, '17 tabs have more configurations in Onshape (81 in all), and only the default one of each is saved. For 35 others, such as assemblies, this is not known.'],
+    [{ tabs: 1, in_all: 8, saved: 0, not_known: 1 }, '1 tab has more configurations in Onshape (8 in all), and only the default one is saved. For 1 other tab, this is not known.'],
+    [{ tabs: 3, in_all: 1280, saved: 49, not_known: 0 }, '3 tabs have more configurations in Onshape than are saved (1,280 in all, 49 saved beside the default one of each).'],
+    [{ tabs: 1, in_all: 0, saved: 0, not_known: 0 }, '1 tab has more configurations in Onshape than are saved.'],
+    [{ tabs: 0, in_all: 0, saved: 0, not_known: 3 }, 'Whether 3 tabs, such as assemblies, have more configurations than the saved one is not known.'],
+  ]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, configurations }) + ')');
+    assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(' ' + text));
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved. ' + text));
+  }
+  const a = app();
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0}); handleEvent({type:'ended', state:'done'})");
+  assert.doesNotMatch(a.el('o-step-text').textContent, /configurations/);
+});
+
+test('other documents and configurations that are not saved are both said at the end', () => {
+  const a = app();
+  const linked_documents = { designs: 1, documents: 1, other_revision: 0 };
+  const configurations = { tabs: 1, in_all: 8, saved: 0, not_known: 0 };
+  const both = ' 1 design uses parts from 1 document that isn’t in this backup. 1 tab has more configurations in Onshape (8 in all), and only the default one is saved.';
+  a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents, configurations }) + ')');
+  assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(both));
+  a.run("handleEvent({type:'ended', state:'done'})");
+  assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + both));
+});
+
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
   const a = app();
   a.run("beginRun(null); handleEvent({type:'listed', documents:2, not_owned:0, trashed:0, folders:3, folders_not_opened:1})");
@@ -3936,7 +3966,7 @@ test('a finished export offers the overview only when the page is there', async 
 });
 
 // The script of the overview page that the export writes, run on a small stand-in for a browser.
-function overview(rows, others, unread) {
+function overview(rows, note = '', others, unread) {
   const nodes = new Map();
   const node = tag => ({
     tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
@@ -3949,7 +3979,7 @@ function overview(rows, others, unread) {
     if (!nodes.has(id)) nodes.set(id, node(id));
     return nodes.get(id);
   };
-  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows, others, unread });
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, note, rows, others, unread });
   vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
     { document: { getElementById: el, createElement: node }, Intl });
   const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
@@ -3976,7 +4006,7 @@ test('the overview page shows names as text and links only to files beside it', 
 test('the overview page names other documents as text and links only to Onshape', () => {
   const address = 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear';
   const file = { h: './Top.step', n: 'Top.step', old: false };
-  const page = overview([pageRow('Doc', 'Top')], [
+  const page = overview([pageRow('Doc', 'Top')], '', [
     { n: '<img src=x>', o: true, a: false, u: [address], d: [{ d: '<b>Doc</b>', t: 'Top', f: [file] }] },
     { n: '', o: false, a: true, u: ['javascript:alert(1)', 'https://example.com/documents/x', 'https://onshape.com.example.com/documents/x'], d: [{ d: '', t: 'Top', f: [] }, { d: 'Doc', t: 'Other', f: [] }] },
   ]);
@@ -3991,9 +4021,25 @@ test('the overview page names other documents as text and links only to Onshape'
   assert.deepEqual(page.all(section, 'a').map(a => a.attrs.href), [address, './Top.step']);
   assert.equal(page.all(section, 'img').length, 0);
   assert.equal(overview([pageRow('Doc', 'Top')]).el('others').children.length, 0);
+  // A note about configurations does not take the place of these.
+  const both = overview([pageRow('Doc', 'Top')], '1 tab has more.', [{ n: 'Gears', o: false, a: false, u: [address], d: [] }]);
+  assert.equal(both.el('note').textContent, '1 tab has more.');
+  assert.match(both.text(both.el('others')), /Gears/);
   // Designs that say nothing yet are named too, also when no other document is known.
-  const unread = overview([pageRow('Doc', 'Top')], undefined, 2);
+  const unread = overview([pageRow('Doc', 'Top')], '', undefined, 2);
   assert.match(unread.text(unread.el('others')), /2 designs could not be checked for parts from other documents: no history or list of parts is saved, or it can’t be read\./);
+});
+
+test('the overview page says which tabs lack configurations, and how many in all', () => {
+  const r = 'Onshape has 8 configurations of it, and only the default one is saved.';
+  const page = overview([pageRow('Doc', 'One', { s: 'configurations', r }), pageRow('Doc', 'Two')], '1 tab has more.');
+  assert.equal(page.el('note').textContent, '1 tab has more.');
+  assert.equal(page.el('note').hidden, false);
+  assert.equal(page.text(page.shownRows()[0].children[3]), 'Not every configuration: ' + r);
+  page.el('filter').value = 'configurations';
+  page.el('filter').change();
+  assert.equal(page.shownRows().length, 1);
+  assert.equal(overview([pageRow('Doc', 'Two')]).el('note').hidden, true);
 });
 
 test('the overview page searches, filters, sorts, and pages through many rows', () => {

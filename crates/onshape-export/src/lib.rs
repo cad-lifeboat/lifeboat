@@ -37,6 +37,7 @@ mod limits;
 mod linked;
 pub use linked::{linked_documents_text, LinkedDocuments};
 mod links;
+mod more_configurations;
 mod moved;
 #[cfg(test)]
 mod moved_tests;
@@ -75,6 +76,7 @@ pub use folders::{sorts_into_folders, Folders};
 pub use helper::look_into;
 use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, whole_documents, Link};
+pub use more_configurations::{more_configurations_text, MoreConfigurations};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
@@ -221,6 +223,10 @@ pub enum Event {
         /// that is used. A note, never a failure. Absent when none.
         #[serde(skip_serializing_if = "Option::is_none")]
         linked_documents: Option<LinkedDocuments>,
+        /// Configurations in Onshape that are not in the output folder, of all tabs saved there.
+        /// Absent when every one is saved.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        configurations: Option<MoreConfigurations>,
     },
 }
 fn is_zero(n: &usize) -> bool {
@@ -388,6 +394,8 @@ pub struct Summary {
     pub same_shape_tabs: usize,
     /// Saved designs that use documents which the backup lacks. None when there are none.
     pub linked_documents: Option<LinkedDocuments>,
+    /// Configurations in Onshape that are not in the output folder. None when every one is saved.
+    pub configurations: Option<MoreConfigurations>,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -590,6 +598,7 @@ fn export_in_browser(
             empty_tabs: 0,
             same_shape_tabs: 0,
             linked_documents: None,
+            configurations: None,
         });
     }
     result
@@ -1237,7 +1246,9 @@ fn export_source(
                     report.tab_found(place, tab);
                 }
                 if page.borrow_mut().due(clock.monotonic()) {
-                    let page = page.borrow();
+                    let mut page = page.borrow_mut();
+                    // Not all of a large folder at once: the rest comes with the next page.
+                    page.look_at_configurations(&state, Duration::from_secs(2));
                     page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
                 }
                 // The wait of these is over. Their documents can have changed meanwhile.
@@ -1601,8 +1612,10 @@ fn export_source(
                         text: format!("Saving the list of parts of {tab_name}…"),
                     });
                     let started = clock.now();
+                    let used = linked.holds(link, eid);
                     aside.begin(&mut f, Some(Kind::Definitions), false);
-                    let done = definitions.save(&mut f, &item, &step, &state, &shapes, opts);
+                    let done =
+                        definitions.save(&mut f, &item, &step, (&state, &shapes), opts, used);
                     if aside.end(&mut f, Some(Kind::Definitions), events)
                         || disk_again(&mut f, &done)?
                     {
@@ -1613,9 +1626,6 @@ fn export_source(
                     if let Some(done) = done {
                         if let Some(text) = done.note {
                             events(Event::Step { text });
-                        }
-                        if done.result == "no definition" && linked.holds(link, eid) {
-                            definitions.uncount();
                         }
                         item_log(
                             &mut log.borrow_mut(),
@@ -1650,8 +1660,10 @@ fn export_source(
                             text: format!("Saving the part properties of {tab_name}…"),
                         });
                         let started = clock.now();
+                        let eid = item.tab["id"].as_str().unwrap_or("");
+                        let used = linked.holds(link, eid);
                         aside.begin(&mut f, Some(Kind::Parts), false);
-                        let done = lists.ask(&mut f, &item, &state, &shapes);
+                        let done = lists.ask(&mut f, &item, &state, &shapes, used);
                         if aside.end(&mut f, Some(Kind::Parts), events)
                             || disk_again(&mut f, &done)?
                         {
@@ -1661,10 +1673,6 @@ fn export_source(
                         let done = done?;
                         if let Some(text) = done.note {
                             events(Event::Step { text });
-                        }
-                        let eid = item.tab["id"].as_str().unwrap_or("");
-                        if done.result == "no parts list" && linked.holds(link, eid) {
-                            lists.uncount();
                         }
                         item_log(
                             &mut log.borrow_mut(),
@@ -3121,8 +3129,11 @@ fn export_source(
     }
     // Without the saved progress, an older page is better than a new one.
     if loaded && disk::answers() {
-        let page = page.borrow();
-        page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
+        let mut page = page.borrow_mut();
+        // What is not read in this time counts as not known, and the next export goes on with it.
+        let time = if summary.stopped { 2 } else { 60 };
+        page.look_at_configurations(&state, Duration::from_secs(time));
+        summary.configurations = page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
         let local = document_info::Local {
             state: &state,
             shapes: &shapes,
@@ -3156,6 +3167,7 @@ fn finished(summary: &Summary, halt_code: HaltCode) -> Event {
         empty_tabs: summary.empty_tabs,
         same_shape_tabs: summary.same_shape_tabs,
         linked_documents: summary.linked_documents,
+        configurations: summary.configurations.clone(),
     }
 }
 /// Makes the folder ready for the lists to be read. A disk that is full now, or that goes away

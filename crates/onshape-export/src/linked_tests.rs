@@ -34,8 +34,12 @@ struct Account {
     no_history: HashSet<usize>,
     /// The export also saves part properties.
     properties: bool,
-    /// Documents whose part properties this account may not read.
+    /// Documents whose part properties and parts lists this account may not read.
     no_properties: HashSet<usize>,
+    /// Documents whose lists of parts and mates this account may not read.
+    no_lists: HashSet<usize>,
+    /// Documents whose Part Studio has two sizes.
+    sizes: HashSet<usize>,
     /// Requests whose path has this in it are refused, such as those about a deleted version.
     refused_at: Option<String>,
     /// The person stops the export when this is asked for.
@@ -123,7 +127,11 @@ impl Transport for Account {
         let gone = self.refused_at.as_deref();
         if gone.is_some_and(|gone| path.contains(gone))
             || path.ends_with("/features") && self.no_history.contains(&n)
-            || path.starts_with("/metadata/") && self.no_properties.contains(&n)
+            || (path.starts_with("/metadata/") || path.ends_with("/bom"))
+                && self.no_properties.contains(&n)
+            || path.starts_with("/assemblies/")
+                && path.ends_with("/e/asm")
+                && self.no_lists.contains(&n)
         {
             return answer(404, String::new(), None).unwrap();
         }
@@ -152,6 +160,11 @@ impl Transport for Account {
                 .map(|(document, tab, at)| json!({"documentId": id(*document), "elementId": tab, "documentMicroversion": at}))
                 .collect();
             json!({"rootAssembly": {"instances": instances}, "subAssemblies": []})
+        } else if path.ends_with("/configuration") && self.sizes.contains(&n) {
+            json!({"configurationParameters": [{
+                "btType": "BTMConfigurationParameterEnum-105", "parameterId": "size",
+                "defaultValue": "small", "options": [{"option": "small"}, {"option": "large"}],
+            }]})
         } else if path.starts_with("/metadata/") {
             json!({"items": []})
         } else if path.starts_with("/parts/") {
@@ -652,6 +665,73 @@ fn refused_part_properties_of_other_documents_do_not_end_the_asking() {
         assert_eq!(account.count(n, "/p"), 1, "{n}");
     }
     assert_eq!(steps(&events, "no more are asked for in this run"), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn only_the_fifth_refusal_that_counts_is_said_to_end_the_asking() {
+    // Two refusals for each of the person's own documents: the Part Studio and the assembly.
+    for (own, said) in [(2, 0), (3, 1)] {
+        let dir = tmp_dir(&format!("linked-fifth-properties-{own}"));
+        let mut account = Account::new(own, &[(0, &[(10, "gear", "r"), (11, "gear", "r")])]);
+        account.properties = true;
+        account.no_properties = (0..12).collect();
+        let (summary, events) = run(&dir, &mut account, true);
+        assert_eq!((summary.failed, summary.halted), (0, None));
+        assert_eq!(steps(&events, "no more are asked for in this run"), said);
+        // After four, those of other documents are still asked for. After five, none is.
+        for n in [10, 11] {
+            assert_eq!(account.count(n, "/p"), 1 - said, "{own} {n}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    // The same for lists of parts. The assembly of the other document is found in a history.
+    for (own, said) in [(4, 0), (5, 1)] {
+        let dir = tmp_dir(&format!("linked-fifth-list-{own}"));
+        let mut account = Account::new(own, &[]);
+        let namespace = format!("d{}::vrelease::easm::mtab", id(10));
+        account.derived.insert(0, namespace);
+        account.no_lists = (0..11).collect();
+        let (summary, events) = run(&dir, &mut account, true);
+        assert_eq!((summary.failed, summary.halted), (0, None));
+        assert!(there(&dir, "Doc 10 - Box.step"));
+        assert_eq!(steps(&events, "no more lists of parts are asked for"), said);
+        assert_eq!(account.count(10, "/e/asm"), 1 - said, "{own}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn configurations_of_a_tab_that_a_design_uses_are_counted_without_a_request() {
+    let dir = tmp_dir("linked-configurations");
+    let mut account = Account::new(1, &[(0, &[(5, "gear", "rev5")])]);
+    account.sizes = [0, 5].into();
+    let (summary, _) = run(&dir, &mut account, false);
+    let lacks = summary.configurations.unwrap();
+    assert_eq!((lacks.tabs, lacks.in_all, lacks.not_known), (1, 2, 1));
+    assert_eq!(summary.linked_documents, linked(1, 1, 0));
+
+    // The history of the other document says it too. The assembly is still not known.
+    for again in [false, true] {
+        let (summary, events) = run(&dir, &mut account, true);
+        assert_eq!((summary.failed, summary.linked_documents), (0, None));
+        let lacks = summary.configurations.unwrap();
+        assert_eq!((lacks.tabs, lacks.in_all, lacks.not_known), (2, 4, 1));
+        assert!(matches!(
+            events.last(),
+            Some(Event::Finished { configurations: Some(said), .. }) if *said == lacks
+        ));
+        let html = std::fs::read_to_string(dir.join("out/index.html")).unwrap();
+        assert_eq!(
+            html.matches("Onshape has 2 configurations of it").count(),
+            2
+        );
+        assert_eq!(account.count(5, "/configuration"), usize::from(!again));
+        // Nothing changed, so nothing more is asked for about either.
+        assert_eq!(account.count(0, "/configuration"), 0);
+        let about = account.asked.iter().filter(|path| number(path) == Some(5));
+        assert_eq!(about.count() == 0, again);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

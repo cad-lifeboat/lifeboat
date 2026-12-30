@@ -3,7 +3,7 @@
   const data = JSON.parse(document.getElementById('data').textContent);
   const PAGE = 200;
   const STATES = {
-    complete: 'Complete', end_mark: 'Saved up to the end mark', unchecked: 'Not checked yet', shape: 'Shape only', failed: 'Failed', waiting: 'Not saved yet',
+    complete: 'Complete', end_mark: 'Saved up to the end mark', unchecked: 'Not checked yet', configurations: 'Not every configuration', shape: 'Shape only', failed: 'Failed', waiting: 'Not saved yet',
     older: 'Changed since it was saved', empty: 'Complete (empty, so no file)',
     not_saved: 'This kind is not saved', none: 'No tabs',
   };
@@ -174,6 +174,8 @@
   }
   byId('totals').textContent = plural(data.documents, 'document') + ', ' + plural(data.files, 'file') + ', ' + size(data.bytes)
     + '. Written on ' + data.written.slice(0, 10) + ' at ' + data.written.slice(11, 16) + ' UTC.';
+  byId('note').textContent = data.note || '';
+  byId('note').hidden = !data.note;
   byId('search').addEventListener('input', update);
   byId('filter').addEventListener('change', update);
   byId('tools').addEventListener('submit', event => event.preventDefault());

@@ -209,11 +209,6 @@ impl Lists {
         self.append(&Line::Assembly { key, bom })
     }
 
-    /// The last refusal was about a document of somebody else, which says nothing about others.
-    pub(crate) fn uncount(&mut self) {
-        self.failures_in_a_row = self.failures_in_a_row.saturating_sub(1);
-    }
-
     fn may_ask(&self) -> bool {
         self.failures_in_a_row < GIVE_UP_AFTER
     }
@@ -337,13 +332,15 @@ impl Lists {
         Ok(self.may_ask())
     }
 
-    /// Asks for what [`Lists::wanted`] found missing. An error ends the run.
+    /// Asks for what [`Lists::wanted`] found missing. An error ends the run. `used`: the tab is here
+    /// only because a design uses it.
     pub(crate) fn ask(
         &mut self,
         f: &mut Fetcher<'_>,
         item: &Item,
         state: &resume::State,
         shapes: &resume::Shapes,
+        used: bool,
     ) -> Result<Done, String> {
         let link = &item.document.link;
         let did = &link.document_id;
@@ -359,7 +356,7 @@ impl Lists {
         };
         let answer = match answer {
             Ok(answer) => answer,
-            Err(e) => return self.not_saved(f, item, state, shapes, e),
+            Err(e) => return self.not_saved(f, item, state, shapes, used, e),
         };
         let unreadable = "Onshape sent an answer that could not be read.".to_owned();
         if assembly {
@@ -386,7 +383,7 @@ impl Lists {
             let known = self.studios.get(&key).filter(|s| s.revision == *mid);
             let listed = known.map(|s| s.parts.clone()).unwrap_or_default();
             let Some(parts) = with_names(listed, &answer) else {
-                return self.not_saved(f, item, state, shapes, unreadable);
+                return self.not_saved(f, item, state, shapes, used, unreadable);
             };
             let studio = self.studio(item, state, shapes, parts, true);
             self.put_studio(key, studio)?;
@@ -406,6 +403,7 @@ impl Lists {
         item: &Item,
         state: &resume::State,
         shapes: &resume::Shapes,
+        used: bool,
         error: String,
     ) -> Result<Done, String> {
         let later = |note: String| Done {
@@ -421,7 +419,11 @@ impl Lists {
             return Err(error);
         }
         f.check()?;
-        self.failures_in_a_row += 1;
+        // A refusal about a document of somebody else says nothing about others.
+        let counts = !(used && definitions::would_not_give(&error));
+        if counts {
+            self.failures_in_a_row += 1;
+        }
         let tab = item.tab["name"].as_str().unwrap_or("This tab");
         let assembly = item.tab["elementType"] == "ASSEMBLY";
         let what = if assembly {
@@ -453,7 +455,7 @@ impl Lists {
         } else {
             later(format!("{tab}: {what} could not be saved this time. The design is saved. A later run tries again."))
         };
-        if self.failures_in_a_row == GIVE_UP_AFTER {
+        if counts && self.failures_in_a_row == GIVE_UP_AFTER {
             if let Some(note) = &mut done.note {
                 note.push_str(" After 5 of these in a row, no more are asked for in this run.");
             }

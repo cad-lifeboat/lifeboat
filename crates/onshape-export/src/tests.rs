@@ -442,6 +442,7 @@ fn event_json_contract() {
                 empty_tabs: 0,
                 same_shape_tabs: 0,
                 linked_documents: None,
+                configurations: None,
             },
             "finished",
         ),

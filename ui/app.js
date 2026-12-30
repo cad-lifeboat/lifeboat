@@ -1110,11 +1110,31 @@ function linkedText(linked) {
   return start + missing + ', and from ' + older + ' that it has only in part or at another revision';
 }
 
+// The same sentence as on the overview page: `more_configurations_text` in the exporter.
+function configurationsText(more) {
+  if (!more) return '';
+  const { tabs = 0, in_all = 0, saved = 0, not_known = 0 } = more;
+  const count = n => n >= 1000000 ? 'more than 1,000,000' : n.toLocaleString('en-US');
+  let text = '';
+  if (tabs) {
+    const each = tabs === 1 ? '' : ' of each';
+    text = count(tabs) + (tabs === 1 ? ' tab has' : ' tabs have') + ' more configurations in Onshape';
+    if (!in_all) text += ' than are saved.';
+    else if (!saved) text += ' (' + count(in_all) + ' in all), and only the default one' + each + ' is saved.';
+    else text += ' than are saved (' + count(in_all) + ' in all, ' + count(saved) + ' saved beside the default one' + each + ').';
+    if (not_known) text += not_known === 1 ? ' For 1 other tab, this is not known.' : ' For ' + count(not_known) + ' others, such as assemblies, this is not known.';
+  } else if (not_known) {
+    text = not_known === 1 ? 'Whether 1 tab has more configurations than the saved one is not known.'
+      : 'Whether ' + count(not_known) + ' tabs, such as assemblies, have more configurations than the saved one is not known.';
+  }
+  return text;
+}
+
 function endRun(state, text) {
   if (state === 'canceled') text = hasSavedFiles ? 'Cancelled. Your saved documents are still in the folder. Choose Resume to carry on.' : 'Cancelled. Choose Resume to carry on.';
   if (onshapeSummary) {
-    const { saved, failed, skipped, renamed, notSaved, empty, sameShape, linked } = onshapeSummary;
-    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '') + (linked ? ' ' + linked + '.' : '');
+    const { saved, failed, skipped, renamed, notSaved, empty, sameShape, linked, configurations } = onshapeSummary;
+    const counts = saved + ' saved, ' + failed + ' failed, ' + skipped + ' already saved' + (renamed ? ', ' + renamed + ' renamed' : '') + '.' + (notSaved ? ' Not saved: ' + notSaved + '.' : '') + (empty ? ' ' + empty + '.' : '') + (sameShape ? ' ' + sameShape + '.' : '') + (linked ? ' ' + linked + '.' : '') + (configurations ? ' ' + configurations : '');
     // Finished supplies counts; ended supplies the outcome and guidance. Render once.
     // Remove only counted prefixes: the next sentence or clause can explain a halt.
     let guidance = (text || '').replace(/Saved \d+ (?:tabs?|Part Studios?)(?:\. |; )/g, '');
@@ -1253,7 +1273,7 @@ function handleEvent(ev) {
       message($('o-step-text'), ev.plain, true);
       break;
     case 'finished':
-      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), notSavedTabs: Object.values(ev.not_saved || {}).reduce((sum, n) => sum + n, 0), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs), linked: linkedText(ev.linked_documents) };
+      onshapeSummary = { saved: ev.saved, failed: ev.failed, skipped: ev.skipped || 0, renamed: ev.renamed || 0, halted: typeof ev.halted === 'string' ? ev.halted : '', notSaved: notSavedText(ev.not_saved), notSavedTabs: Object.values(ev.not_saved || {}).reduce((sum, n) => sum + n, 0), empty: emptyText(ev.empty_tabs), sameShape: sameShapeText(ev.same_shape_tabs), linked: linkedText(ev.linked_documents), configurations: configurationsText(ev.configurations) };
       break;
     case 'overview':
       takeView(ev);

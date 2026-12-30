@@ -636,6 +636,7 @@ fn plain_event(e: &Event) -> String {
             empty_tabs,
             same_shape_tabs,
             linked_documents,
+            configurations,
             ..
         } => {
             let mut line = format!("Finished: {saved} saved, {failed} failed, stopped: {stopped}");
@@ -651,8 +652,16 @@ fn plain_event(e: &Event) -> String {
             if *same_shape_tabs > 0 {
                 line += &format!(", tabs without their configurations: {same_shape_tabs}");
             }
-            if let Some(linked) = linked_documents {
-                line += &format!(". {}.", onshape_export::linked_documents_text(linked));
+            // Each note is a sentence, or more, with its period.
+            let linked = linked_documents
+                .as_ref()
+                .map(|linked| format!("{}.", onshape_export::linked_documents_text(linked)));
+            let more = configurations
+                .as_ref()
+                .map(onshape_export::more_configurations_text);
+            for (n, note) in linked.into_iter().chain(more).enumerate() {
+                line += if n == 0 { ". " } else { " " };
+                line += &note;
             }
             line
         }
@@ -1031,6 +1040,7 @@ fn main() {
             empty_tabs: 0,
             same_shape_tabs: 0,
             linked_documents: None,
+            configurations: None,
         });
         let line = if json {
             finished_line(&event, code)
@@ -1078,6 +1088,7 @@ mod tests {
             empty_tabs: 0,
             same_shape_tabs: 0,
             linked_documents: None,
+            configurations: None,
         };
         let mut stdout = Vec::new();
         write_line(&mut stdout, &finished_line(&event, code)).unwrap();
@@ -1136,6 +1147,7 @@ mod tests {
                     documents: 2,
                     other_revision: 1,
                 }),
+                configurations: None,
             },
         ];
         let doc = include_str!("../../../../docs/cli.md");
@@ -1629,7 +1641,7 @@ mod tests {
 
     #[test]
     fn the_last_line_notes_documents_that_designs_use_and_the_backup_lacks() {
-        let finished = |linked_documents| Event::Finished {
+        let finished = |linked_documents, configurations| Event::Finished {
             saved: 4,
             failed: 0,
             skipped: 0,
@@ -1641,21 +1653,40 @@ mod tests {
             empty_tabs: 0,
             same_shape_tabs: 0,
             linked_documents,
+            configurations,
         };
         let line = "Finished: 4 saved, 0 failed, stopped: false";
-        assert_eq!(plain_event(&finished(None)), line);
+        assert_eq!(plain_event(&finished(None, None)), line);
         let linked = onshape_export::LinkedDocuments {
             designs: 3,
             documents: 2,
             other_revision: 0,
         };
         assert_eq!(
-            plain_event(&finished(Some(linked))),
+            plain_event(&finished(Some(linked), None)),
             format!("{line}. 3 designs use parts from 2 documents that aren't in this backup.")
         );
         let json: serde_json::Value =
-            serde_json::from_str(&finished_line(&finished(Some(linked)), 0)).unwrap();
+            serde_json::from_str(&finished_line(&finished(Some(linked), None), 0)).unwrap();
         assert_eq!(json["linked_documents"]["designs"], 3);
+        // Configurations that are not saved have their own sentence, alone or after this one.
+        let more = onshape_export::MoreConfigurations {
+            tabs: 1,
+            in_all: 8,
+            saved: 0,
+            not_known: 0,
+        };
+        let said = "1 tab has more configurations in Onshape (8 in all), and only the default one is saved.";
+        assert_eq!(
+            plain_event(&finished(None, Some(more.clone()))),
+            format!("{line}. {said}")
+        );
+        assert_eq!(
+            plain_event(&finished(Some(linked), Some(more))),
+            format!(
+                "{line}. 3 designs use parts from 2 documents that aren't in this backup. {said}"
+            )
+        );
         assert_eq!(json["exit_code"], 0);
     }
 
@@ -1964,6 +1995,7 @@ mod tests {
                 empty_tabs: 0,
                 same_shape_tabs: 0,
                 linked_documents: None,
+                configurations: None,
             },
         ];
         let types = [

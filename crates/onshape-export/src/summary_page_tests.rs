@@ -404,3 +404,41 @@ fn the_end_mark_of_a_version_comes_without_advice_that_cannot_help() {
     }
     std::fs::remove_dir_all(out).unwrap();
 }
+
+#[test]
+fn the_end_mark_of_a_version_leaves_room_for_its_configurations() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let address = format!("https://cad.onshape.com/documents/{DOC}/m/{AT}");
+    let document = Document {
+        link: parse_link(&address).unwrap(),
+        mid: AT.into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Tab", "elementType": "PARTSTUDIO"});
+    let tabs = (vec![tab], Vec::new());
+    let mut summaries = Summaries::default();
+    summaries.listed_use(&document, &tabs, &opts);
+    summaries.note(&Event::EndMark {
+        document: "Doc".into(),
+        tab: "Tab".into(),
+        step: 1,
+        steps: 3,
+        link: format!("{address}/e/a"),
+    });
+    let offered = Offered::default_only(8, false);
+    summaries.docs[0].tabs[0].configurations = Some((AT.into(), Some(offered)));
+    // Listed again in a later run: what the history said about it stays.
+    summaries.listed_use(&document, &tabs, &opts);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", AT, &out.join("a.onshape-bundle"));
+    write(&summaries, &out, &state);
+    let rows = rows(&out.join("index.html"));
+    assert_eq!(rows[0]["t"], "Tab (as used in another design)");
+    assert_eq!(rows[0]["s"], "end_mark");
+    let mark = end_mark_text(1, 3, true);
+    let more = offered.text().unwrap();
+    assert_eq!(rows[0]["r"], format!("{mark} {more}"));
+    std::fs::remove_dir_all(out).unwrap();
+}
