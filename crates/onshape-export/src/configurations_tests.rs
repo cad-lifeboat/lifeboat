@@ -351,6 +351,28 @@ fn the_end_and_the_page_say_how_many_configurations_are_not_saved() {
         page_rows(&dir).1[0]["r"],
         "It can be configured with numbers or texts, and only their default values are saved."
     );
+
+    // A file that is no longer there is not saved, whatever was noted.
+    let gone = configurations::side_files(&dir.join("state"));
+    std::fs::remove_file(&gone[0].path).unwrap();
+    let (summary, _) = run(&opts, &mut server);
+    let left = summary.configurations.unwrap();
+    assert_eq!((left.tabs, left.in_all), (1, 8));
+    assert_eq!(left.saved, gone.len() as u64 - 1);
+
+    // Without the names, what is saved is not said to be whole.
+    std::fs::remove_file(dir.join("state.names")).unwrap();
+    let state = resume::load(Some(&dir.join("state"))).unwrap();
+    let mut page = summary_page::Summaries::default();
+    page.look_at_configurations(&state, Duration::from_secs(60));
+    let lacks = page.write(
+        &dir,
+        &state,
+        &resume::Shapes::default(),
+        &resume::Empties::default(),
+        UNIX_EPOCH,
+    );
+    assert_eq!(lacks.unwrap().not_known, 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

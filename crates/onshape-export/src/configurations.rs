@@ -164,9 +164,12 @@ pub(crate) fn offered_tabs(state_file: &Path) -> HashMap<[String; 4], Offered> {
         let choices = tab.choices?;
         let all = Offered::default_only(choices.total(), !choices.unlisted.is_empty());
         let default = u64::from(choices.default_first);
-        let rows = tab.rows.len() as u64;
-        let saved = tab.rows.iter().filter(|row| row.file.is_some()).count() as u64;
-        let missing = all.in_all.saturating_sub(default).saturating_sub(rows);
+        // A noted file that is not there is not saved.
+        let rows = || tab.rows.iter().filter(|row| row.done());
+        let saved = rows().filter(|row| row.file.is_some()).count() as u64;
+        let missing = (all.in_all.saturating_sub(default))
+            .saturating_sub(rows().count() as u64)
+            .min(all.missing);
         Some((
             tab.tab,
             Offered {

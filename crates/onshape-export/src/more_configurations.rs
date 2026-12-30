@@ -45,9 +45,9 @@ impl Offered {
                 "Onshape has {} configurations of it, and only the default one is saved.",
                 count(self.in_all)
             ),
-            (missing, _) => format!(
-                "{} of its {} configurations are not saved.",
-                count(missing),
+            (_, saved) => format!(
+                "Only {} of its {} configurations are saved.",
+                count(saved + 1),
                 count(self.in_all)
             ),
         };
@@ -70,7 +70,7 @@ fn count(n: u64) -> String {
     let digits = n.to_string();
     let mut text = String::new();
     for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at) % 3 == 0 {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
             text.push(',');
         }
         text.push(digit);
@@ -183,7 +183,7 @@ mod tests {
         };
         assert_eq!(
             some.text().unwrap(),
-            "70 of its 120 configurations are not saved."
+            "Only 50 of its 120 configurations are saved."
         );
         let all = Offered {
             saved: 7,

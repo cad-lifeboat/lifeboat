@@ -352,12 +352,8 @@ impl Summaries {
     }
 
     /// Reads how many configurations each saved Part Studio has, from its history. Each file is
-    /// read once: what it says is kept with the names. With a limit, the rest waits.
-    pub(crate) fn look_at_configurations(
-        &mut self,
-        state: &resume::State,
-        limit: Option<Duration>,
-    ) {
+    /// read once: what it says is kept with the names. What is left after the limit waits.
+    pub(crate) fn look_at_configurations(&mut self, state: &resume::State, limit: Duration) {
         let started = std::time::Instant::now();
         let mut histories: HashMap<[&str; 4], &Path> = HashMap::new();
         for record in state.iter().filter(|r| old_histories::is_history(r)) {
@@ -379,15 +375,14 @@ impl Summaries {
                 let Some(path) = histories.get(&key) else {
                     continue;
                 };
-                if limit.is_some_and(|limit| started.elapsed() >= limit) {
+                if started.elapsed() >= limit {
                     return;
                 }
                 let name = format!("partstudios/{}/configuration.json", tab.element);
                 // A disk that does not answer now may do so the next time.
-                let answer = match bundle::read_member_checked(path, &name) {
-                    Ok(answer) => answer,
-                    Err(bundle::MemberError::Damaged) => None,
-                    Err(bundle::MemberError::Io(_)) => continue,
+                // A damaged file is saved anew at the same revision.
+                let Ok(answer) = bundle::read_member_checked(path, &name) else {
+                    continue;
                 };
                 let offered = answer
                     .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -524,6 +519,7 @@ impl Summaries {
         let configured = self.state_file.as_deref().map(configurations::offered_tabs);
         let configured = configured.unwrap_or_default();
         let mut lacks = MoreConfigurations::default();
+        let mut counted = HashSet::new();
         let mut rows = Vec::new();
         let mut documents = 0;
         for doc in &self.docs {
@@ -633,8 +629,13 @@ impl Summaries {
                     offered.filter(|_| *revision == tab.revision)
                 });
                 let shaped = matches!(tab.kind.as_str(), "part_studio" | "assembly");
-                if shaped && !tab.left_out && (newest || shape_only) {
-                    lacks.add(offered);
+                // Two workspaces can hold the same revision, and then the same files.
+                if shaped
+                    && !tab.left_out
+                    && (newest || shape_only || earlier)
+                    && counted.insert(asked)
+                {
+                    lacks.add(offered.filter(|_| newest || shape_only));
                 }
                 let not_all = offered.filter(|_| newest).and_then(|o| o.text());
                 let status = if tab.left_out {
@@ -789,6 +790,9 @@ impl Summaries {
             }
             if links.is_empty() {
                 continue;
+            }
+            if old_histories::is_history(record) {
+                lacks.add(None);
             }
             let key = [record.host.clone(), record.document.clone()];
             let name = match self.documents.get(&key) {

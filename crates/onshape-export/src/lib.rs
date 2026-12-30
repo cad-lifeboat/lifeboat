@@ -1229,7 +1229,7 @@ fn export_source(
                 if page.borrow_mut().due(clock.monotonic()) {
                     let mut page = page.borrow_mut();
                     // Not all of a large folder at once: the rest comes with the next page.
-                    page.look_at_configurations(&state, Some(Duration::from_secs(2)));
+                    page.look_at_configurations(&state, Duration::from_secs(2));
                     page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
                 }
                 // The wait of these is over. Their documents can have changed meanwhile.
@@ -2987,7 +2987,9 @@ fn export_source(
     // Without the saved progress, an older page is better than a new one.
     if loaded && disk::answers() {
         let mut page = page.borrow_mut();
-        page.look_at_configurations(&state, None);
+        // What is not read in this time counts as not known, and the next export goes on with it.
+        let time = if summary.stopped { 2 } else { 60 };
+        page.look_at_configurations(&state, Duration::from_secs(time));
         summary.configurations = page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
     if disk::finish(free_space) {
