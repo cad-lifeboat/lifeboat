@@ -50,6 +50,7 @@
       "nsis": {
         "installMode": "currentUser",
         "languages": ["English"],
+        "customLanguageFiles": { "English": "installer/English.nsh" },
         "installerIcon": "icons/icon.ico",
         "headerImage": "installer/art/header.bmp",
         "sidebarImage": "installer/art/sidebar.bmp",

@@ -91,7 +91,7 @@ struct Library {
 }
 
 /// A message for a person who is not looking at the window, and a mark on the app's icon.
-fn notify(app: &AppHandle, title: &str, body: &str) {
+pub fn notify(app: &AppHandle, title: &str, body: &str) {
     let _ = app.notification().builder().title(title).body(body).show();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.request_user_attention(Some(tauri::UserAttentionType::Critical));
@@ -246,6 +246,15 @@ impl Exporter for Library {
         events: &dyn Fn(Value),
         cancel: &Arc<AtomicBool>,
     ) -> Result<(), String> {
+        // The window's own export has asked this before it was noted as running.
+        if self.pace.is_none() {
+            let (out, own) = (request.output_dir.clone(), crate::own_folders(&self.app));
+            let stopped = || cancel.load(Ordering::SeqCst);
+            onshape_export::look_into(&request.output_dir, &stopped, move || {
+                lifeboat_core::output::refuse_own_folder(&out, &own)
+            })
+            .unwrap_or(Ok(()))?;
+        }
         let state = self.app.state::<OnshapeState>();
         if let Some(running) = state.running.lock().unwrap().as_mut() {
             running.folder = Some(request.output_dir.clone());
@@ -831,7 +840,9 @@ fn usable_folder(
 ) -> Result<(), String> {
     let stopped = || cancel.load(Ordering::SeqCst);
     let out = folder.to_path_buf();
+    let own = crate::own_folders(app);
     onshape_export::look_into(folder, &stopped, move || {
+        lifeboat_core::output::refuse_own_folder(&out, &own)?;
         lifeboat_core::require_output_folder(&out)
     })
     .ok_or(crate::NO_ANSWER)??;

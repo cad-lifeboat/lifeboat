@@ -10,7 +10,7 @@ const commandLabels = {
   fusion_export_start: 'Asking Fusion to export', fusion_export_current: 'Looking for your Fusion export',
   fusion_export_stop: 'Asking Fusion to stop',
   fusion_open_output: 'Opening Fusion output', fusion_failures: 'Reading what was not saved', onshape_available: 'Checking Onshape availability',
-  default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection',
+  default_folder: 'Finding the output folder', choose_folder: 'Waiting for folder selection', save_folder_problem: 'Checking the folder',
   onshape_start: 'Starting Onshape export', onshape_history: 'Restoring Onshape export history',
   onshape_stop: 'Stopping Onshape export', open_folder: 'Opening the output folder',
   has_overview: 'Looking for the overview', open_overview: 'Opening the overview',
@@ -874,13 +874,27 @@ function folderMessage(page, text) {
   return shown;
 }
 
+// Why nothing can be saved into this folder, or ''. The start of an export asks again.
+async function saveFolderProblem(folder) {
+  try {
+    const problem = await invoke('save_folder_problem', { path: folder });
+    return typeof problem === 'string' ? problem : '';
+  } catch (_) {
+    return '';
+  }
+}
+
 async function chooseFolder() {
   const folder = await invoke('choose_folder', { start: $('o-folder').value });
   if (!folder) return;
   $('o-folder').value = folder;
-  try { localStorage.setItem(FOLDER_KEY, folder); } catch (_) {}
   updateFolderText();
   startMessage('');
+  const problem = await saveFolderProblem(folder);
+  if ($('o-folder').value !== folder) return;
+  // A refused folder stays on the page, because the message is about it, and is not remembered.
+  if (problem) startMessage(problem);
+  else try { localStorage.setItem(FOLDER_KEY, folder); } catch (_) {}
   foldersChosen = false;
   await showFolders();
 }
