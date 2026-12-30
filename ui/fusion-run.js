@@ -27,6 +27,26 @@ function fusionRows(id, items, build) {
   list.replaceChildren(...items.map(build));
 }
 
+// How fast the export went lately. An export that goes on passes by the saved items quickly at its start, so only the last minutes count.
+const PACE_OVER = 600000;
+function fusionPaceSeen(seen, now) {
+  const done = fusionCount(seen.job?.done), marks = seen.paces ||= [];
+  if (done === '?') return;
+  if (marks.length && done < marks.at(-1).done) marks.length = 0;
+  if (!marks.length || done > marks.at(-1).done) marks.push({ at: now, done });
+  // The last mark before those minutes stays: it says how many were done when they began.
+  while (marks.length > 1 && marks[1].at <= now - PACE_OVER) marks.shift();
+}
+
+function fusionPace(seen, now) {
+  const marks = seen.paces || [];
+  if (!marks.length) return '';
+  const minutes = Math.min(PACE_OVER, now - marks[0].at) / 60000, items = marks.at(-1).done - marks[0].done;
+  if (minutes < 3 || items < 3) return '';
+  const rate = Math.round(items / minutes);
+  return 'Lately about ' + (rate >= 2 ? plural(rate, 'item') + ' a minute' : plural(Math.round(items / minutes * 60), 'item') + ' an hour');
+}
+
 // Whether an export ended with everything saved.
 function fusionClean(result) {
   return result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0);
@@ -58,9 +78,10 @@ function fusionRun(now = Date.now()) {
   if (busy) {
     seen.busy = busy;
     // The counts of an export from the button do not belong to the one that comes after it.
-    if (seen.reported && !reported) { seen.job = null; seen.failed = 0; }
+    if (seen.reported && !reported) { seen.job = null; seen.failed = 0; seen.paces = []; }
     seen.reported = !!reported;
     seen.job = job || seen.job;
+    fusionPaceSeen(seen, now);
     seen.mine = busy === 'job' && (seen.job ? !!seen.job.mine : !!fusionMine);
     seen.waiting = seen.mine && !!fusionMine?.waiting && !job;
     seen.stopping = seen.mine && !!fusionMine?.stopping;
@@ -192,6 +213,9 @@ function renderFusionView(now = Date.now()) {
   const count = ended ? '' : known;
   $('fv-count').hidden = !count;
   setText('fv-count', count);
+  const pace = count ? fusionPace(seen, now) : '';
+  $('fv-pace').hidden = !pace;
+  setText('fv-pace', pace);
   $('fv-bar').hidden = !count || !(total > 0);
   if (!$('fv-bar').hidden) setProgress($('fv-bar'), done, total, Math.floor(100 * Math.min(done, total) / total) + '% done');
   const rows = ended ? fusionTotals(result?.counts) : !job || fusionCount(job.failed) === '?' || !job.failed ? [] : [['Not saved', job.failed]];
