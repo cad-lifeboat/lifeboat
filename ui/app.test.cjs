@@ -29,7 +29,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       get parentNode() { return el(String(id) + '^'); },
       append(...nodes) { this.children = [...(this.children || []), ...nodes]; },
       replaceChildren(...nodes) { this.children = nodes; },
-      prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
+      prepend() {}, appendChild(node) { this.append(node); return node; }, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
   }
