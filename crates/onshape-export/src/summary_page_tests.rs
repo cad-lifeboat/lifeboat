@@ -292,7 +292,10 @@ fn a_document_known_only_through_a_design_is_not_said_to_have_no_tabs() {
     let mut state = resume::State::default();
     saved(&mut state, "a", "mid", &out.join("a.step"));
     let other = |kind: &str| Document {
-        link: parse_link(&format!("https://cad.onshape.com/documents/{AT}/{kind}/{AT}")).unwrap(),
+        link: parse_link(&format!(
+            "https://cad.onshape.com/documents/{AT}/{kind}/{AT}"
+        ))
+        .unwrap(),
         mid: AT.into(),
         name: "Other".into(),
         workspace: None,
