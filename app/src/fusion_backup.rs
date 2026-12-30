@@ -19,6 +19,7 @@ fn with<T>(app: &AppHandle, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) ->
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     let home = super::home()?;
     let installed = fusion_export::installed_version();
+    let own = super::own_folders(app);
     let mut asking = ASKING.lock().unwrap();
     Ok(work(
         &Place {
@@ -28,8 +29,9 @@ fn with<T>(app: &AppHandle, work: impl FnOnce(&Place, &mut Option<Ask>) -> T) ->
             now: SystemTime::now(),
             alive: &fusion::process_alive,
             folder: &|folder| {
-                let out = folder.to_path_buf();
+                let (out, own) = (folder.to_path_buf(), own.clone());
                 onshape_export::look_into(folder, &|| false, move || {
+                    lifeboat_core::output::refuse_own_folder(&out, &own)?;
                     lifeboat_core::require_backup_folder(&out)
                 })
             },
