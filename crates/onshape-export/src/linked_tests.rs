@@ -450,7 +450,7 @@ fn a_short_history_is_completed_and_what_its_design_uses_is_saved_first() {
     let marks: BTreeSet<_> = marks.collect();
     assert_eq!(marks, BTreeSet::from([(Some(0), false), (Some(5), true)]));
     let html = std::fs::read_to_string(dir.join("out/index.html")).unwrap();
-    assert_eq!(html.matches("Drag it to the end").count(), 1);
+    assert_eq!(html.matches("drag the end mark to the end").count(), 1);
     assert_eq!(html.matches("A version never changes").count(), 1);
 
     // Nothing changed, so nothing of either is asked for again.
