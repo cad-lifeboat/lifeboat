@@ -654,7 +654,7 @@ function checkedRequest(r) {
     ...(all && r.newestFirst === true ? { newestFirst: true } : {}),
     ...(typeof r.folders === 'boolean' ? { folders: r.folders } : {}),
     ...(all && r.companyDocuments === true ? { companyDocuments: true } : {}),
-    ...(all && r.linkedDocuments === true ? { linkedDocuments: true } : {}),
+    ...(r.linkedDocuments === true ? { linkedDocuments: true } : {}),
     ...(all && typeof r.address === 'string' && r.address ? { address: r.address } : {}),
     ...(['3', 'all'].includes(r.versions) ? { versions: r.versions } : {}),
   };
@@ -735,8 +735,9 @@ function renderUnfinished() {
   if (!saved) return;
   const { links, outputDir, allDocuments, allWorkspaces, skipDocuments, companyDocuments, linkedDocuments, address } = saved.request;
   const whose = (skipDocuments ? 'the documents you chose' : 'all documents you own') + (companyDocuments ? ' and those of your company or school' : '') + (address ? ' at ' + address : '');
-  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') + (linkedDocuments ? ', and documents your designs use' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
-  $('unfinished-text').textContent = 'An Onshape export (' + what + ') into ' + outputDir + ' was not finished. It last ran on '
+  const what = allDocuments ? whose + (allWorkspaces ? ', with their other workspaces' : '') : links.length + ' link' + (links.length === 1 ? '' : 's');
+  const used = linkedDocuments ? ', and documents your designs use' : '';
+  $('unfinished-text').textContent = 'An Onshape export (' + what + used + ') into ' + outputDir + ' was not finished. It last ran on '
     + new Date(saved.lastRan).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) + '.';
 }
 
@@ -791,7 +792,6 @@ function updateScope() {
   showOneTab();
   $('o-all-hint').hidden = !$('o-all').checked;
   $('o-workspaces-field').hidden = !$('o-all').checked;
-  $('o-linked-field').hidden = !$('o-all').checked;
   refreshOptions();
 }
 // The address bar of Onshape always names the open tab, so such a link means the whole document
@@ -930,7 +930,7 @@ function formRequest(all) {
     ...(all ? { allDocuments: true } : {}),
     ...(all && $('o-workspaces').checked ? { allWorkspaces: true } : {}),
     ...(all && $('o-company').checked ? { companyDocuments: true } : {}),
-    ...(all && $('o-linked').checked ? { linkedDocuments: true } : {}),
+    ...($('o-linked').checked ? { linkedDocuments: true } : {}),
     ...(all && $('o-address').value.trim() ? { address: $('o-address').value.trim() } : {}),
     ...($('o-versions').value ? { versions: $('o-versions').value } : {}),
     ...(foldersChosen ? { folders: $('o-folders').checked } : {}),
@@ -1388,7 +1388,7 @@ const eventsReady = listen('onshape-event', payload => {
       ...(history.request.all_documents && history.request.newest_first ? { newestFirst: true } : {}),
       ...(typeof history.request.folders === 'boolean' ? { folders: history.request.folders } : {}),
       ...(history.request.all_documents && history.request.company_documents ? { companyDocuments: true } : {}),
-      ...(history.request.all_documents && history.request.linked_documents ? { linkedDocuments: true } : {}),
+      ...(history.request.linked_documents ? { linkedDocuments: true } : {}),
       ...(history.request.all_documents && history.request.address ? { address: history.request.address } : {}),
       ...(history.request.versions ? { versions: history.request.versions } : {}),
     };

@@ -12,7 +12,7 @@ function changedOptions() {
     all && $('o-company').checked && 'company documents',
     all && $('o-address').value.trim() && 'Onshape address',
     all && $('o-workspaces').checked && 'other workspaces',
-    all && $('o-linked').checked && 'documents my designs use',
+    $('o-linked').checked && 'documents my designs use',
     $('o-versions').value && 'named versions',
     !step && 'no STEP',
     step && $('o-shape-formats').value === 'step,parasolid' && 'Parasolid',
