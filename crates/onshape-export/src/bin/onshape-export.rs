@@ -67,7 +67,7 @@ fn profile() -> Result<PathBuf, String> {
     Ok(base.join("onshape-export/profile"))
 }
 
-const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--sign-in-again] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
+const HELP: &str = "Usage: onshape-export --out DIR [--profile DIR] [--keep-browser] [--sign-in-again] [--state FILE] [--json] [--no-step | --shape-formats LIST] [--no-drawings | --drawing-formats LIST] [--configurations] [--versions N|all] [--linked-documents] [--folders | --flat] [--all [--all-workspaces] [--only-documents FILE] [--company-documents] [--host NAME.onshape.com] | --links-file FILE | LINK...]
        onshape-export --verify DIR [--state FILE] [--json]
 --verify checks the saved files in DIR against the state file (default: the app's
 state file in DIR) and prints counts. Exit 0 all good, 1 problems found.
@@ -101,6 +101,9 @@ Closing it can end the sign-in, so the next export would ask for it again.
 --versions N|all also saves the named versions of each document, the newest N or all: their
 STEP files, drawings, studios, and uploaded files, after everything current, and before the histories.
 No histories of versions are saved: they use up Onshape's slow limits.
+--linked-documents also saves the tabs of other documents that your assemblies and Part Studios
+use, at the revision they use, and what those use in turn. A document that you have no access to
+is named on the overview page, and is not a failure.
 --no-step leaves out separate STEP copies and assemblies.
 --no-drawings leaves out drawing PDFs, which cost several requests each.
 --folders sorts the files into folders: one for each document, with --all inside your Onshape
@@ -147,6 +150,8 @@ enum Command {
         folders: Option<bool>,
         /// With `all`: also the documents a company or school owns.
         company_documents: bool,
+        /// Also the tabs of other documents that saved designs use.
+        linked_documents: bool,
         /// With `all`: the Onshape address of the list, when it is not cad.onshape.com.
         host: Option<String>,
         named_versions: NamedVersions,
@@ -199,6 +204,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut all = false;
     let mut all_workspaces = false;
     let mut company_documents = false;
+    let mut linked_documents = false;
     let mut host = None;
     let (mut json, mut save_step, mut links) = (false, true, Vec::new());
     let mut save_drawings = true;
@@ -284,6 +290,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
                 return Err("Pass --company-documents only once.".into())
             }
             "--company-documents" => company_documents = true,
+            "--linked-documents" if linked_documents => {
+                return Err("Pass --linked-documents only once.".into())
+            }
+            "--linked-documents" => linked_documents = true,
             "--host" => {
                 let value = args
                     .next()
@@ -330,6 +340,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
             || only_file.is_some()
             || folders.is_some()
             || company_documents
+            || linked_documents
             || host.is_some()
             || named_versions != NamedVersions::None
         {
@@ -408,6 +419,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Command, String> {
         only,
         folders,
         company_documents,
+        linked_documents,
         host,
         named_versions,
         links,
@@ -604,10 +616,10 @@ fn plain_event(e: &Event) -> String {
             tab,
             step,
             steps,
-            ..
+            link,
         } => format!(
             "{document}, {tab}: {}",
-            onshape_export::end_mark_text(*step, *steps)
+            onshape_export::end_mark_text(*step, *steps, onshape_export::never_changes(link))
         ),
         Event::Error { plain } => plain.clone(),
         // The reason follows in the error.
@@ -623,6 +635,7 @@ fn plain_event(e: &Event) -> String {
             not_saved,
             empty_tabs,
             same_shape_tabs,
+            linked_documents,
             configurations,
             ..
         } => {
@@ -639,8 +652,16 @@ fn plain_event(e: &Event) -> String {
             if *same_shape_tabs > 0 {
                 line += &format!(", tabs without their configurations: {same_shape_tabs}");
             }
-            if let Some(more) = configurations {
-                line += &format!(". {}", onshape_export::more_configurations_text(more));
+            // Each note is a sentence, or more, with its period.
+            let linked = linked_documents
+                .as_ref()
+                .map(|linked| format!("{}.", onshape_export::linked_documents_text(linked)));
+            let more = configurations
+                .as_ref()
+                .map(onshape_export::more_configurations_text);
+            for (n, note) in linked.into_iter().chain(more).enumerate() {
+                line += if n == 0 { ". " } else { " " };
+                line += &note;
             }
             line
         }
@@ -748,6 +769,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
         only,
         folders,
         company_documents,
+        linked_documents,
         host,
         named_versions,
         links,
@@ -784,6 +806,7 @@ fn run(terminal: &std::cell::RefCell<Option<Event>>) -> Result<i32, CliError> {
     };
     opts.folders = folders.into();
     opts.company_documents = company_documents;
+    opts.linked_documents = linked_documents;
     opts.host = host;
     opts.named_versions = named_versions;
     opts.wait_for_allowance = wait_for_allowance;
@@ -1016,6 +1039,7 @@ fn main() {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
             configurations: None,
         });
         let line = if json {
@@ -1063,6 +1087,7 @@ mod tests {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
             configurations: None,
         };
         let mut stdout = Vec::new();
@@ -1117,6 +1142,11 @@ mod tests {
                 not_saved: [("drawing".to_owned(), 2)].into(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: Some(onshape_export::LinkedDocuments {
+                    designs: 3,
+                    documents: 2,
+                    other_revision: 1,
+                }),
                 configurations: None,
             },
         ];
@@ -1152,8 +1182,9 @@ mod tests {
                 assert_eq!(value["halted"], "limit");
                 assert_eq!(value["not_saved"]["drawing"], 2);
                 assert_eq!(value["folders_not_opened"], 1);
-                assert!(plain_event(&event)
-                    .ends_with(", folders not opened: 1, not saved: 2 drawing tabs"));
+                assert!(plain_event(&event).contains(
+                    ", folders not opened: 1, not saved: 2 drawing tabs. 3 designs use parts"
+                ));
             }
         }
     }
@@ -1583,6 +1614,83 @@ mod tests {
     }
 
     #[test]
+    fn linked_documents_are_off_by_default_and_go_with_links_and_with_all() {
+        let export = |values: &[&str]| match args(values).unwrap() {
+            Command::Export {
+                linked_documents, ..
+            } => linked_documents,
+            _ => panic!("export"),
+        };
+        assert!(!export(&["--all", "--out", "out"]));
+        assert!(export(&["--all", "--linked-documents", "--out", "out"]));
+        assert!(export(&["--linked-documents", "--out", "out", LINK]));
+        for bad in [
+            vec![
+                "--linked-documents",
+                "--linked-documents",
+                "--out",
+                "out",
+                LINK,
+            ],
+            vec!["--verify", "out", "--linked-documents"],
+        ] {
+            assert!(args(&bad).is_err(), "{bad:?}");
+        }
+        assert!(HELP.contains("--linked-documents"));
+    }
+
+    #[test]
+    fn the_last_line_notes_documents_that_designs_use_and_the_backup_lacks() {
+        let finished = |linked_documents, configurations| Event::Finished {
+            saved: 4,
+            failed: 0,
+            skipped: 0,
+            renamed: 0,
+            stopped: false,
+            halted: None,
+            folders_not_opened: 0,
+            not_saved: Default::default(),
+            empty_tabs: 0,
+            same_shape_tabs: 0,
+            linked_documents,
+            configurations,
+        };
+        let line = "Finished: 4 saved, 0 failed, stopped: false";
+        assert_eq!(plain_event(&finished(None, None)), line);
+        let linked = onshape_export::LinkedDocuments {
+            designs: 3,
+            documents: 2,
+            other_revision: 0,
+        };
+        assert_eq!(
+            plain_event(&finished(Some(linked), None)),
+            format!("{line}. 3 designs use parts from 2 documents that aren't in this backup.")
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&finished_line(&finished(Some(linked), None), 0)).unwrap();
+        assert_eq!(json["linked_documents"]["designs"], 3);
+        // Configurations that are not saved have a sentence of their own. It can stand alone or follow this one.
+        let more = onshape_export::MoreConfigurations {
+            tabs: 1,
+            in_all: 8,
+            saved: 0,
+            not_known: 0,
+        };
+        let said = "1 tab has more configurations in Onshape (8 in all), and only the default one is saved.";
+        assert_eq!(
+            plain_event(&finished(None, Some(more.clone()))),
+            format!("{line}. {said}")
+        );
+        assert_eq!(
+            plain_event(&finished(Some(linked), Some(more))),
+            format!(
+                "{line}. 3 designs use parts from 2 documents that aren't in this backup. {said}"
+            )
+        );
+        assert_eq!(json["exit_code"], 0);
+    }
+
+    #[test]
     fn listed_text_names_only_what_was_left_out() {
         let text = |not_owned, trashed, folders, folders_not_opened| {
             plain_event(&Event::Listed {
@@ -1886,6 +1994,7 @@ mod tests {
                 not_saved: Default::default(),
                 empty_tabs: 0,
                 same_shape_tabs: 0,
+                linked_documents: None,
                 configurations: None,
             },
         ];

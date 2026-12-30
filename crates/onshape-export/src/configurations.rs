@@ -303,6 +303,8 @@ pub(crate) struct Configurations {
     tabs: HashMap<Key, Tab>,
     /// Tabs taken in this run.
     queued: HashSet<Key>,
+    /// Those of them that are here only because a design uses them.
+    used: HashSet<Key>,
     waiting: VecDeque<Item>,
     /// Refused requests in a row.
     refused: usize,
@@ -371,7 +373,7 @@ impl Configurations {
     }
 
     /// Take a Part Studio or an assembly, once in a run.
-    pub(crate) fn queue(&mut self, link: &Link, mid: &str, name: &str, tab: &Value) {
+    pub(crate) fn queue(&mut self, link: &Link, mid: &str, name: &str, tab: &Value, used: bool) {
         let kind = tab["elementType"].as_str();
         if !self.wanted || !matches!(kind, Some("PARTSTUDIO" | "ASSEMBLY")) {
             return;
@@ -386,6 +388,9 @@ impl Configurations {
             tab: tab.clone(),
         };
         if self.queued.insert(key(&item)) {
+            if used {
+                self.used.insert(key(&item));
+            }
             self.waiting.push_back(item);
         }
     }
@@ -619,7 +624,10 @@ impl Configurations {
                 }
                 Err(e) => {
                     let changed = e.starts_with(bundle::CHANGED);
-                    self.refused += usize::from(!changed);
+                    // A refusal about a document of somebody else says nothing about others. The
+                    // rest of this tab would be refused too.
+                    let not_given = self.used.contains(&key) && linked::no_access(&e);
+                    self.refused += usize::from(!changed && !not_given);
                     later = true;
                     let note = if self.limited {
                         Kind::Configurations.message().into()
@@ -629,7 +637,7 @@ impl Configurations {
                             e.trim()
                         )
                     };
-                    if changed {
+                    if changed || not_given {
                         (run.events)(Event::Step { text: note });
                         break;
                     }

@@ -244,6 +244,246 @@ fn a_shape_saved_before_an_edit_and_its_files_are_listed_and_counted() {
 }
 
 #[test]
+fn a_design_that_uses_a_document_does_not_hide_why_that_document_failed() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let failed = |at: &str| Event::FailedItem {
+        document: "Doc".into(),
+        tab: String::new(),
+        reason: format!("Refused {at}."),
+        link: format!("https://cad.onshape.com/documents/{DOC}/{at}"),
+    };
+    let used = Document {
+        link: Link {
+            kind: "m".into(),
+            workspace_or_version_id: "old".into(),
+            ..link()
+        },
+        mid: "old".into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Tab", "elementType": "PARTSTUDIO"});
+    let tabs = (vec![tab], Vec::new());
+
+    // The document itself failed: that stays when an older revision of it is opened.
+    let mut summaries = Summaries::default();
+    summaries.note(&failed(&format!("w/{AT}")));
+    assert!(summaries.failed_itself("cad.onshape.com", DOC));
+    summaries.listed_use(&used, &tabs, &opts);
+    assert!(summaries.docs[0].failed.is_some());
+    assert!(summaries.docs[0].tabs[0].used);
+
+    // Only the older revision failed: that is over once it opens.
+    let mut summaries = Summaries::default();
+    summaries.note(&failed("m/old"));
+    summaries.use_failed("cad.onshape.com", DOC);
+    assert!(!summaries.failed_itself("cad.onshape.com", DOC));
+    summaries.listed_use(&used, &tabs, &opts);
+    assert!(summaries.docs[0].failed.is_none());
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn a_document_known_only_through_a_design_is_not_said_to_have_no_tabs() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let mut summaries = Summaries::default();
+    listed(&mut summaries, &out, "Doc", &[("a", "Tab")]);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("a.step"));
+    let other = |kind: &str| Document {
+        link: parse_link(&format!(
+            "https://cad.onshape.com/documents/{AT}/{kind}/{AT}"
+        ))
+        .unwrap(),
+        mid: AT.into(),
+        name: "Other".into(),
+        workspace: None,
+    };
+    let none = (Vec::new(), Vec::new());
+    let shown = |summaries: &Summaries| {
+        write(summaries, &out, &state);
+        let rows = rows(&out.join("index.html"));
+        let row = rows.iter().find(|row| row["d"] == "Other");
+        row.map(|row| row["s"].clone())
+    };
+    // The tab that is used is of a kind that is not saved, or is gone. Said again by a later run.
+    for _ in 0..2 {
+        summaries.listed_use(&other("m"), &none, &opts);
+        assert_eq!(shown(&summaries), None);
+    }
+    // The person exports it too, and there it has no tabs. A design that uses it changes nothing.
+    summaries.listed(&other("w"), &none, &opts);
+    assert_eq!(shown(&summaries), Some(json!("none")));
+    summaries.listed_use(&other("m"), &none, &opts);
+    assert_eq!(shown(&summaries), Some(json!("none")));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn a_design_whose_file_cannot_be_read_keeps_its_links_or_counts_as_not_checked() {
+    let out = dir();
+    let document = Document {
+        link: link(),
+        mid: "mid".into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Box", "elementType": "ASSEMBLY"});
+    let opts = Options::new(out.join("profile"), out.clone());
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("Box.step"));
+    let list = out.join("Box.assembly.json");
+    let begun = || {
+        let mut summaries = Summaries::default();
+        let tabs = (vec![tab.clone()], Vec::new());
+        summaries.listed(&document, &tabs, &opts);
+        let item = Item {
+            document: document.clone(),
+            tab: tab.clone(),
+        };
+        summaries.parts_list(&item, Some(&list));
+        summaries
+    };
+    // How many other documents the page names, and how many designs it could not check.
+    let said = |summaries: &Summaries| {
+        write(summaries, &out, &state);
+        let html = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let data = html.split("type=\"application/json\">").nth(1).unwrap();
+        let data = data.split("</script>").next().unwrap();
+        let data: Value = serde_json::from_str(data).unwrap();
+        let others = data["others"].as_array().map_or(0, Vec::len);
+        (others, data["unread"].as_u64().unwrap_or(0))
+    };
+    let part = json!({"documentId": "other", "elementId": "gear", "documentMicroversion": "r"});
+    let file = json!({"document": {"id": DOC},
+        "definition": {"rootAssembly": {"instances": [part]}}});
+    std::fs::write(&list, file.to_string()).unwrap();
+    let known = begun();
+    assert_eq!(said(&known), (1, 0));
+
+    // It is there and cannot be read.
+    std::fs::remove_file(&list).unwrap();
+    std::fs::create_dir(&list).unwrap();
+    assert_eq!(said(&known), (1, 0));
+    let new = begun();
+    assert_eq!(said(&new), (0, 1));
+
+    // It can be read again, in the same run.
+    std::fs::remove_dir(&list).unwrap();
+    std::fs::write(&list, file.to_string()).unwrap();
+    assert_eq!(said(&new), (1, 0));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn the_page_counts_designs_whose_files_do_not_say_what_they_use() {
+    let out = dir();
+    let unread = |path: &Path| {
+        let html = std::fs::read_to_string(path).unwrap();
+        let data = html.split("type=\"application/json\">").nth(1).unwrap();
+        let data = data.split("</script>").next().unwrap();
+        let data: Value = serde_json::from_str(data).unwrap();
+        data["unread"].as_u64()
+    };
+    let document = Document {
+        link: link(),
+        mid: "mid".into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Box", "elementType": "ASSEMBLY"});
+    let opts = Options::new(out.join("profile"), out.clone());
+    let mut summaries = Summaries::default();
+    summaries.listed(&document, &(vec![tab.clone()], Vec::new()), &opts);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("Box.step"));
+    write(&summaries, &out, &state);
+    let page = out.join("index.html");
+    assert_eq!(unread(&page), Some(1));
+
+    let list = out.join("Box.assembly.json");
+    std::fs::write(&list, "{}").unwrap();
+    summaries.parts_list(&Item { document, tab }, Some(&list));
+    write(&summaries, &out, &state);
+    assert_eq!(unread(&page), None);
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn the_end_mark_of_a_version_comes_without_advice_that_cannot_help() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let tab = json!({"id": "a", "name": "Tab", "elementType": "PARTSTUDIO"});
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("a.onshape-bundle"));
+    state.records_mut()[0].record.end_checked = true;
+    for (kind, fixed) in [("w", false), ("v", true), ("m", true)] {
+        let address = format!("https://cad.onshape.com/documents/{DOC}/{kind}/{AT}");
+        let document = Document {
+            link: parse_link(&address).unwrap(),
+            mid: "mid".into(),
+            name: "Doc".into(),
+            workspace: None,
+        };
+        let mut summaries = Summaries::default();
+        summaries.listed(&document, &(vec![tab.clone()], Vec::new()), &opts);
+        summaries.note(&Event::EndMark {
+            document: "Doc".into(),
+            tab: "Tab".into(),
+            step: 1,
+            steps: 3,
+            link: format!("{address}/e/a"),
+        });
+        write(&summaries, &out, &state);
+        let rows = rows(&out.join("index.html"));
+        assert_eq!(rows[0]["s"], "end_mark");
+        assert_eq!(rows[0]["r"], end_mark_text(1, 3, fixed), "{kind}");
+    }
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
+fn the_end_mark_of_a_version_leaves_room_for_its_configurations() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let address = format!("https://cad.onshape.com/documents/{DOC}/m/{AT}");
+    let document = Document {
+        link: parse_link(&address).unwrap(),
+        mid: AT.into(),
+        name: "Doc".into(),
+        workspace: None,
+    };
+    let tab = json!({"id": "a", "name": "Tab", "elementType": "PARTSTUDIO"});
+    let tabs = (vec![tab], Vec::new());
+    let mut summaries = Summaries::default();
+    summaries.listed_use(&document, &tabs, &opts);
+    summaries.note(&Event::EndMark {
+        document: "Doc".into(),
+        tab: "Tab".into(),
+        step: 1,
+        steps: 3,
+        link: format!("{address}/e/a"),
+    });
+    let offered = Offered::default_only(8, false);
+    summaries.docs[0].tabs[0].configurations = Some((AT.into(), Some(offered)));
+    // Listed again in a later run: what the history said about it stays.
+    summaries.listed_use(&document, &tabs, &opts);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", AT, &out.join("a.onshape-bundle"));
+    state.records_mut()[0].record.end_checked = true;
+    write(&summaries, &out, &state);
+    let rows = rows(&out.join("index.html"));
+    assert_eq!(rows[0]["t"], "Tab (as used in another design)");
+    assert_eq!(rows[0]["s"], "end_mark");
+    let mark = end_mark_text(1, 3, true);
+    let more = offered.text().unwrap();
+    assert_eq!(rows[0]["r"], format!("{mark} {more}"));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
 fn a_history_nobody_looked_at_is_not_said_to_have_the_finished_shape() {
     let out = dir();
     let mut summaries = Summaries::default();

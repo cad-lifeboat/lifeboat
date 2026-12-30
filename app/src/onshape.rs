@@ -296,6 +296,7 @@ impl Exporter for Library {
         };
         options.folders = request.folders.into();
         options.company_documents = request.company_documents;
+        options.linked_documents = request.linked_documents;
         options.host = request.address.clone();
         options.named_versions = request
             .versions
@@ -704,10 +705,10 @@ pub async fn onshape_folders(output_dir: String) -> bool {
 
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces,
-/// skip_documents (the ids of documents left unchecked), newest_first, company_documents, and
-/// address count only with it. create_folder: the window's own suggested folder is still in the
-/// form, so it is made if nobody made it yet. whole_documents: a link to a tab stands for its
-/// document. A resumed export and a backup never send these two.
+/// skip_documents (the ids of documents left unchecked), newest_first, company_documents,
+/// linked_documents, and address count only with it. create_folder: the window's own suggested
+/// folder is still in the form, so it is made if nobody made it yet. whole_documents: a link to a
+/// tab stands for its document. A resumed export and a backup never send these two.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub async fn onshape_start(
@@ -728,6 +729,7 @@ pub async fn onshape_start(
     quiet: Option<bool>,
     folders: Option<bool>,
     company_documents: Option<bool>,
+    linked_documents: Option<bool>,
     address: Option<String>,
     versions: Option<String>,
     create_folder: Option<bool>,
@@ -774,6 +776,7 @@ pub async fn onshape_start(
         newest_first: all_documents && newest_first.unwrap_or(false),
         folders,
         company_documents: all_documents && company_documents.unwrap_or(false),
+        linked_documents: all_documents && linked_documents.unwrap_or(false),
         address,
         versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };
@@ -1510,6 +1513,7 @@ mod tests {
             newest_first: true,
             folders: Some(true),
             company_documents: true,
+            linked_documents: true,
             address: Some("acme.onshape.com".into()),
             versions: Some("all".into()),
         };
@@ -1518,6 +1522,7 @@ mod tests {
         assert_eq!(window["newestFirst"], true);
         assert_eq!(window["folders"], true);
         assert_eq!(window["companyDocuments"], true);
+        assert_eq!(window["linkedDocuments"], true);
         assert_eq!(window["address"], "acme.onshape.com");
         assert_eq!(window["drawingFormats"], "pdf,dwg");
         assert_eq!(window["shapeFormats"], "step,parasolid");
@@ -1648,6 +1653,7 @@ mod tests {
             newest_first: false,
             folders: None,
             company_documents: false,
+            linked_documents: false,
             address: None,
             versions: None,
         }));
@@ -1825,6 +1831,7 @@ mod tests {
             newest_first: false,
             folders: None,
             company_documents: false,
+            linked_documents: false,
             address: None,
             versions: None,
         };
