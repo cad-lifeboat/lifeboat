@@ -21,6 +21,12 @@ The workflows build and check with one Rust version, 1.100.1, so that a new comp
 unchanged code. To raise it, change `dtolnay/rust-toolchain@…` in `ci.yml`, `installers.yml`, and
 `shots.yml` in a pull request of its own.
 
+# Tauri version
+
+The Windows setup uses details of one version of the Tauri command-line tool: `app/installer/hooks.nsh`
+skips a page of its installer, and `app/installer/English.nsh` is a copy of its texts. After a change
+of the version, `scripts/test_windows_installer.py` fails and says what to compare.
+
 # Release review in one command
 
 After tagging, run `python3 scripts/release.py review --tag vX.Y.Z` from the

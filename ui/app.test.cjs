@@ -1601,7 +1601,7 @@ test('Fusion replaces previous file state when the next read is missing', () => 
 for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
-  'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
+  'default_folder', 'choose_folder', 'save_folder_problem', 'onshape_start', 'onshape_history',
   'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_sign_in_again', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
@@ -3803,7 +3803,7 @@ test('an export from the command line gets no Stop, and its counts do not stay f
 // "Keep this backup up to date".
 const NEXT = Date.UTC(2099, 11, 28, 12) / 1000;
 const backupDay = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, covers_finished: false, ...over });
+const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, folder_refused: false, covers_finished: false, ...over });
 const allRequest = { links: [], outputDir: '/exports', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
 async function withBackup(view = { state: 'off' }) {
   const calls = [];
@@ -3883,6 +3883,15 @@ test('the page says when the next backup is and how the last one ended, and swit
   await a.el('backup-off').click();
   await settle();
   assert.equal(a.el('backup').hidden, true);
+});
+
+test('a backup set up in a folder of the app says that none starts, why, and what to do', async () => {
+  const a = await withBackup(switchedOn({ folder_refused: true, last: { at: 0, outcome: 'failed' } }));
+  assert.equal(a.el('backup-text').textContent, 'All documents you own are backed up every week into /exports.\n'
+    + 'No new backup starts there, because uninstalling CAD Lifeboat can delete that folder. Export all your documents into another folder, then switch the backup on there.');
+  // An export into another folder offers to keep that one up to date instead.
+  await exportedAll(a, 'done', { ...allRequest, outputDir: '/elsewhere' });
+  assert.equal(a.el('backup-offer').hidden, false);
 });
 
 test('damaged backup settings are said, and nothing is on', async () => {
@@ -4205,6 +4214,7 @@ async function startPage(over = {}, storage = new Map([['fusion-folder', '/expor
     }
     if (cmd === 'fusion_export_stop') return { withdrawn: fake.withdrawn };
     if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'save_folder_problem') return fake.problem;
     return {};
   }, undefined, undefined, storage);
   // The test page starts with every part shown.
@@ -4249,6 +4259,102 @@ test('an export that fails before any progress still shows why', async () => {
   Object.assign(fake, { current: null, result: { state: 'failed', reason: 'folder_busy', finished: new Date().toISOString() } });
   await poll();
   assert.equal(a.el('fv-headline').textContent, 'Another export is using the output folder.');
+});
+
+const OWN_FOLDER = 'CAD Lifeboat keeps its own settings in this folder, and uninstalling can delete it. Choose another folder.';
+test('the Fusion page refuses a folder of the app when it is chosen and when the export starts', async () => {
+  const { a, fake, storage, sent } = await startPage({ problem: OWN_FOLDER, refuse: OWN_FOLDER });
+  await a.el('f-choose').click();
+  assert.deepEqual(plain(sent('save_folder_problem')), [['save_folder_problem', { path: '/elsewhere' }]]);
+  // The message is about the folder that is shown, and the last good one is still remembered.
+  assert.equal(a.el('f-folder-full').textContent, '/elsewhere');
+  assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(storage.get('fusion-folder'), '/exports');
+  fake.problem = null;
+  await a.el('f-choose').click();
+  assert.equal(a.el('f-folder-message').hidden, true);
+  assert.equal(storage.get('fusion-folder'), '/elsewhere');
+  // A folder from saved settings is refused by the start.
+  await a.el('f-start').click();
+  assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(a.el('f-view').hidden, true);
+  assert.equal(a.active(), 'f-choose');
+});
+test('the Onshape page refuses a folder of the app when it is chosen and when the export starts', async () => {
+  const storage = new Map([['onshape-folder', '/exports']]);
+  const asked = [];
+  let problem = OWN_FOLDER;
+  const a = app(async (cmd, args) => {
+    if (cmd === 'onshape_available') return true;
+    if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'save_folder_problem') { asked.push(plain(args)); return problem; }
+    if (cmd === 'onshape_start') throw OWN_FOLDER;
+    return {};
+  }, undefined, undefined, storage);
+  await a.run('eventsReady');
+  a.run("show('onshape')");
+  await a.run('onshapeOpen()');
+  await a.el('o-choose').click();
+  assert.deepEqual(asked, [{ path: '/elsewhere' }]);
+  assert.equal(a.el('o-folder-full').textContent, '/elsewhere');
+  assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(storage.get('onshape-folder'), '/exports');
+  problem = null;
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folder-message').hidden, true);
+  assert.equal(storage.get('onshape-folder'), '/elsewhere');
+  await a.run('startOnshape(formRequest(true))');
+  assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(a.active(), 'o-choose');
+});
+test('an unfinished export into a folder of the app offers to choose another one', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const into = [];
+  const a = await reopened(storage, async (cmd, args) => {
+    if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'onshape_start') { into.push(args.outputDir); if (args.outputDir !== '/elsewhere') throw OWN_FOLDER; }
+    return {};
+  });
+  await a.el('unfinished-resume').click();
+  assert.equal(a.el('unfinished-message').textContent, 'Error: ' + OWN_FOLDER);
+  assert.equal(a.el('unfinished-choose').hidden, false);
+  await a.el('unfinished-choose').click();
+  assert.deepEqual(into, ['/exports', '/elsewhere']);
+});
+test('a check of the folder that fails, or answers for an earlier choice, refuses nothing', async () => {
+  for (const page of ['o', 'f']) {
+    const storage = new Map();
+    const answers = [];
+    let chosen = '/first';
+    const a = app(async cmd => {
+      if (cmd === 'choose_folder') return chosen;
+      if (cmd === 'save_folder_problem') return new Promise((yes, no) => answers.push({ yes, no }));
+      return {};
+    }, undefined, undefined, storage);
+    await a.run('eventsReady');
+    const first = a.el(page + '-choose').click();
+    await new Promise(setImmediate);
+    chosen = '/second';
+    const second = a.el(page + '-choose').click();
+    await new Promise(setImmediate);
+    assert.equal(answers.length, 2);
+    answers[1].no(Error('no answer'));
+    await second;
+    answers[0].yes(OWN_FOLDER);
+    await first;
+    assert.equal(a.el(page + '-folder-full').textContent, '/second');
+    assert.equal(a.el(page + '-folder-message').hidden, true);
+    assert.equal(storage.get(page === 'o' ? 'onshape-folder' : 'fusion-folder'), '/second');
+  }
+});
+test('Check a saved backup reads any folder, also one of the app, and does not ask whether it can save there', async () => {
+  const { calls } = await checked(found());
+  assert.equal(calls.filter(([cmd]) => cmd === 'onshape_check').length, 1);
+  assert.equal(calls.some(([cmd]) => cmd === 'save_folder_problem'), false);
 });
 
 test('a refused start says what to do, and no folder starts nothing', async () => {
