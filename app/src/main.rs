@@ -429,6 +429,7 @@ fn main() {
             onshape::onshape_sign_in_again,
             check::onshape_check,
             check::onshape_check_stop,
+            check::onshape_history_pages,
             backup::backup_status,
             backup::backup_on,
             backup::backup_off,

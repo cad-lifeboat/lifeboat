@@ -2746,6 +2746,7 @@ fn saved_entries(folder: &std::path::Path) -> usize {
             entry.file_name() != "lifeboat-onshape.log"
                 && entry.file_name() != FAILED_LIST
                 && entry.file_name() != "index.html"
+                && !history_page::readable(&entry.path())
         })
         .count()
 }

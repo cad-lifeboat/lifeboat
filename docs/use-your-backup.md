@@ -40,6 +40,7 @@ Both pages show the names of your designs. Keep them as private as the designs.
 | `(…).step`, with names in parentheses | The shape of one configuration | Most 3D design programs | The history |
 | `.x_t` | The same shape as Parasolid, if you chose it. It can come in a ZIP file | Many 3D design programs | The history |
 | `.onshape-bundle` | The history of one Part Studio as data: features, sketches, and variables. The STEP file is in it too, when there is one | It is a ZIP file, not a CAD file. Rename a copy to `.zip` | No program builds the model again from it by itself |
+| `.history.html` | The history of one Part Studio as a page to read: each feature with the values as they were typed | A web browser | Any shape. It is no CAD file |
 | `.pdf` | A drawing | A web browser or a PDF reader | A link to the model |
 | `.dwg`, `.dxf` | A drawing to work on further, if you chose it. Some come in a ZIP file | Most 2D design programs | A link to the model |
 | `.assembly.json` | The parts of an assembly, where they are, and how they are joined | A text editor | Any shape |
@@ -79,7 +80,7 @@ there is no `.step` file, look into a copy of the `.onshape-bundle` file as belo
 **Print a part in 3D.** Open the `.step` file in your 3D printing program, if it takes STEP. If not, open it in a CAD program
 and save it as STL or 3MF. Check the size before you print. STEP files from Onshape use meters.
 
-**Read which values a feature had.**
+**Read which values a feature had.** On the overview page, click **Read the history** beside the `.onshape-bundle` file. If there is no such page:
 
 1. Copy the `.onshape-bundle` file, change the ending of the copy to `.zip`, and open it.
 2. Open the folder **partstudios**, and then the one folder in it.
@@ -143,8 +144,7 @@ old place. Export **All documents I own** into the new folder, and then choose i
 - Tabs of other kinds, such as a bill of materials tab. The overview page says **This kind is not saved**. It says the same of
   assemblies and drawings, if you turned them off.
 - Documents that others own, and documents in the trash, when you exported **All documents I own**. Company documents are there if you chose them.
-- The history of parts that come from other documents, if you did not choose **Also save documents my designs use**. The
-  overview page lists those documents.
+- Other documents that your designs use, if you did not choose **Also save documents my designs use**. The overview page lists them.
 - Other configurations than the default one, if you did not choose **Every configuration**. The overview page and the end of an
   export say how many tabs have more, and how many configurations those have in all. For assemblies this is not known.
 - With **Every configuration**: those with other numbers or texts than the default, and more than 50 for each tab.

@@ -1323,20 +1323,80 @@ fn read_member_from(
     len: u64,
     name: &str,
 ) -> Result<Option<Vec<u8>>, MemberError> {
-    use std::io::{Read, SeekFrom};
-    while let Some(member) = next_member(file, len)? {
-        let size = u64::from(member.len);
-        if member.name == name.as_bytes() {
-            let mut data = Vec::new();
-            file.take(size).read_to_end(&mut data)?;
-            if data.len() as u64 != size || crc32(&data) != member.crc {
-                return Err(MemberError::Damaged);
-            }
-            return Ok(Some(data));
-        }
-        file.seek(SeekFrom::Current(size as i64))?;
+    match find_member(file, len, name)? {
+        Some(member) => member_data(file, &member).map(Some),
+        None => Ok(None),
     }
-    Ok(None)
+}
+
+/// The most members an archive can say it has.
+const MOST_MEMBERS: usize = 65_535;
+
+/// The file with this name. The next read is its first byte.
+fn find_member(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    len: u64,
+    name: &str,
+) -> Result<Option<Member>, MemberError> {
+    // One more than the members: after the last one comes the list of them.
+    for _ in 0..=MOST_MEMBERS {
+        let Some(member) = next_member(file, len)? else {
+            return Ok(None);
+        };
+        if member.name == name.as_bytes() {
+            return Ok(Some(member));
+        }
+        file.seek(std::io::SeekFrom::Current(i64::from(member.len)))?;
+    }
+    Err(MemberError::Damaged)
+}
+
+/// The contents of the file that [`find_member`] found.
+fn member_data(file: &mut impl std::io::Read, member: &Member) -> Result<Vec<u8>, MemberError> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    file.take(u64::from(member.len)).read_to_end(&mut data)?;
+    if data.len() as u64 != u64::from(member.len) || crc32(&data) != member.crc {
+        return Err(MemberError::Damaged);
+    }
+    Ok(data)
+}
+
+/// The error of [`read_member_within`].
+#[derive(Debug)]
+pub(crate) enum WithinError {
+    TooLarge,
+    Member(MemberError),
+}
+impl From<MemberError> for WithinError {
+    fn from(error: MemberError) -> Self {
+        Self::Member(error)
+    }
+}
+impl From<std::io::Error> for WithinError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Member(error.into())
+    }
+}
+
+/// The same as [`read_member_checked`], for a member of at most `most` bytes. A larger one is not
+/// read.
+pub(crate) fn read_member_within(
+    path: &Path,
+    name: &str,
+    most: u64,
+) -> Result<Option<Vec<u8>>, WithinError> {
+    #[cfg(test)]
+    BUNDLE_OPENS.with(|count| count.set(count.get() + 1));
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let Some(member) = find_member(&mut file, len, name)? else {
+        return Ok(None);
+    };
+    if u64::from(member.len) > most {
+        return Err(WithinError::TooLarge);
+    }
+    Ok(Some(member_data(&mut file, &member)?))
 }
 
 #[cfg(test)]
@@ -1437,6 +1497,17 @@ mod unit_tests {
         assert_eq!(read_member(&path, "four").unwrap(), None);
         // Names match whole, not by prefix.
         assert_eq!(read_member(&path, "thre").unwrap(), None);
+        // A member that is larger than wanted is not read. The others do not matter.
+        let within = |name: &str, most: u64| read_member_within(&path, name, most);
+        assert_eq!(within("one", 4).unwrap().unwrap(), b"1111");
+        assert!(matches!(within("one", 3), Err(WithinError::TooLarge)));
+        assert!(within("four", 3).unwrap().is_none());
+        // A file that cannot be opened is not a damaged one.
+        assert!(matches!(
+            read_member_within(&dir.join("missing"), "one", 4),
+            Err(WithinError::Member(MemberError::Io(_)))
+        ));
+        assert_eq!(within("three", 3).unwrap().unwrap(), b"333");
         let err = read_member(&dir.join("missing"), "one").unwrap_err();
         assert_eq!(err, "The saved bundle cannot be read.");
         std::fs::write(&path, b"").unwrap();

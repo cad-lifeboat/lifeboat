@@ -754,7 +754,7 @@ fn files(folder: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(folder)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("Doc"))
+        .filter(|name| name.starts_with("Doc") && !name.ends_with(".history.html"))
         .collect();
     names.sort();
     names

@@ -252,6 +252,50 @@ fn a_short_history_of_an_unchanged_design_is_completed_with_one_request() {
 }
 
 #[test]
+fn the_page_of_a_completed_history_is_made_again_unless_a_person_changed_it() {
+    for (shapes_first, theirs) in [(false, false), (true, false), (true, true)] {
+        let dir = tmp_dir(&format!("short-page-{shapes_first}-{theirs}"));
+        let opts = options(&dir, shapes_first);
+        let mut account = Account::new(Some(1));
+        run(&opts, &mut account);
+        let path = as_saved_by_0_2_0(&dir, Some(1));
+        let page = history_page::beside(&path);
+        std::fs::remove_file(&page).unwrap();
+        let made = history_page::make(&path, &|_| false);
+        assert_eq!(made, Ok(history_page::Made::Written));
+        let mut before = std::fs::read_to_string(&page).unwrap();
+        assert!(before.contains("only as far as step 1 of 2"));
+        if theirs {
+            before.push_str("<!-- mine -->");
+            std::fs::write(&page, &before).unwrap();
+        }
+        // The dates say nothing: the page looks newer than the history will be.
+        let file = std::fs::File::options().write(true).open(&page).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(3600))
+            .unwrap();
+        drop(file);
+        assert!(!history_page::lacks_page(&path));
+
+        assert_eq!(run(&opts, &mut account).saved, 1);
+        assert_eq!(member(&path, LAST), snapshot(STEPS));
+        // The page costs no request.
+        assert_eq!(account.count("/bodydetails"), 1);
+        assert_eq!(account.count("/features"), 0);
+        assert!(!history_page::lacks_page(&path));
+        let after = std::fs::read_to_string(&page).unwrap();
+        assert_eq!(after == before, theirs);
+
+        // An export without a change writes nothing again and asks for nothing more.
+        let date = std::fs::metadata(&page).unwrap().modified().unwrap();
+        assert_eq!(run(&opts, &mut account).skipped, 1);
+        assert_eq!(account.count("/bodydetails"), 0);
+        assert_eq!(account.count("/features"), 0);
+        assert_eq!(std::fs::metadata(&page).unwrap().modified().unwrap(), date);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
 fn a_history_with_its_end_mark_at_the_end_is_only_looked_at() {
     let dir = tmp_dir("mark-at-the-end");
     let opts = options(&dir, true);
@@ -424,6 +468,7 @@ fn kill_at_every_step(missing: bool) {
         }
         assert_eq!(histories(&dir), [path.clone()], "step {step}");
         assert_eq!(member(&path, LAST), snapshot(STEPS), "step {step}");
+        assert!(!history_page::lacks_page(&path), "step {step}");
         assert_eq!(member(&path, INDEX), json!([0, 1, 2]), "step {step}");
         let row = record(&dir);
         assert_eq!(row["end_checked"], true, "step {step}");

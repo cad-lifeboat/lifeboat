@@ -425,9 +425,11 @@ pub struct FolderCheck {
     pub short_histories: usize,
     /// The same of earlier revisions, with a later history of the same tab in the folder.
     pub short_older_histories: usize,
+    /// Histories that are right and have no page to read yet: see [`crate::make_history_pages`].
+    pub without_page: usize,
 }
 
-const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
+pub(crate) const NO_FOLDER: &str = "This folder cannot be read. Choose another one.";
 const FOLDER_IN_USE: &str =
     "An export is using this folder. Wait for it to finish, or stop it, then check again.";
 
@@ -744,7 +746,8 @@ fn found_targets(folder: &Path, cancel: &AtomicBool, check: &mut FolderCheck) ->
                     .any(|wanted| has_extension(&path, wanted))
                 {
                     paths.push(path);
-                } else {
+                } else if !(name.ends_with(".history.html") && history_page::readable(&path)) {
+                    // The page beside a history is made from it, so it is no saved item.
                     check.not_checked += 1;
                 }
             }
@@ -917,10 +920,13 @@ pub fn check_folder(
         let place = folder.clone();
         let looked = reader.ask(move |cancel| {
             let found = fault(&file, &place, &cancel)?;
-            let short = found.is_none() && is_short(&file);
-            Some((found, short))
+            let history = !file.uploaded && history_page::is_history(&file.path);
+            let right = found.is_none();
+            let short = right && is_short(&file);
+            let lacks_page = right && history && history_page::lacks_page(&file.path);
+            Some((found, short, lacks_page))
         })?;
-        let Some((found, short)) = looked else {
+        let Some((found, short, lacks_page)) = looked else {
             break;
         };
         check.checked += 1;
@@ -928,6 +934,9 @@ pub fn check_folder(
             check.short_older_histories += 1;
         } else if short {
             check.short_histories += 1;
+        }
+        if lacks_page {
+            check.without_page += 1;
         }
         if let Some((found, replaced)) = found {
             let fault = match found {
