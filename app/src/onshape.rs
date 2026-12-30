@@ -705,10 +705,10 @@ pub async fn onshape_folders(output_dir: String) -> bool {
 
 /// Start an export from the window. Events arrive as "onshape-event".
 /// all_documents exports everything the account owns instead of the links. all_workspaces,
-/// skip_documents (the ids of documents left unchecked), newest_first, company_documents,
-/// linked_documents, and address count only with it. create_folder: the window's own suggested
-/// folder is still in the form, so it is made if nobody made it yet. whole_documents: a link to a
-/// tab stands for its document. A resumed export and a backup never send these two.
+/// skip_documents (the ids of documents left unchecked), newest_first, company_documents, and
+/// address count only with it. create_folder: the window's own suggested folder is still in the form,
+/// so it is made if nobody made it yet. whole_documents: a link to a tab stands for its document.
+/// A resumed export and a backup never send these two.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // One argument per choice in the window.
 pub async fn onshape_start(
@@ -776,7 +776,7 @@ pub async fn onshape_start(
         newest_first: all_documents && newest_first.unwrap_or(false),
         folders,
         company_documents: all_documents && company_documents.unwrap_or(false),
-        linked_documents: all_documents && linked_documents.unwrap_or(false),
+        linked_documents: linked_documents.unwrap_or(false),
         address,
         versions: versions.filter(|v| onshape_export::NamedVersions::parse(v).is_some()),
     };

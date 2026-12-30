@@ -4170,7 +4170,7 @@ test('company documents and another address are chosen only with all documents',
   assert.equal(kept.address, 'acme.onshape.com');
 });
 
-test('documents my designs use are chosen only with all documents, and the choice is kept', async () => {
+test('documents my designs use are saved with links and with all documents, and the choice is kept', async () => {
   const requests = [];
   const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
   assert.match(html, /id="o-linked" type="checkbox"[^>]*> Also save documents my designs use/);
@@ -4187,13 +4187,12 @@ test('documents my designs use are chosen only with all documents, and the choic
   a.el('o-links').value = 'x';
   a.el('o-all').checked = false;
   a.el('o-all').change();
-  assert.equal(a.el('o-linked-field').hidden, true);
   a.el('o-linked').checked = true;
   await submit();
-  assert.equal('linkedDocuments' in requests[0], false);
+  assert.deepEqual([requests[0].links, requests[0].linkedDocuments], [['x'], true]);
+  assert.equal(plain(a.run('checkedRequest(lastRequest)')).linkedDocuments, true);
   a.el('o-all').checked = true;
   a.el('o-all').change();
-  assert.equal(a.el('o-linked-field').hidden, false);
   await submit();
   assert.equal(requests[1].linkedDocuments, true);
   assert.equal(plain(a.run('checkedRequest(lastRequest)')).linkedDocuments, true);
@@ -4203,9 +4202,9 @@ test('documents my designs use are chosen only with all documents, and the choic
 });
 
 test('Resume after a reload keeps the choice of documents my designs use', async () => {
-  for (const linked_documents of [true, false, undefined]) {
+  for (const [linked_documents, all_documents] of [[true, true], [true, false], [false, true], [undefined, true]]) {
     const history = {
-      request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, linked_documents },
+      request: { documents: all_documents ? [] : ['x'], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents, linked_documents },
       events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
     };
     const calls = [];
@@ -4316,11 +4315,10 @@ test('options of all documents count only with all documents, and keep their val
   a.el('o-company').checked = true;
   a.el('o-address').value = ' name.onshape.com ';
   a.el('o-workspaces').checked = true;
-  a.el('o-linked').checked = true;
   assert.equal(changed(), '');
   a.el('o-all').checked = true;
   a.el('o-all').change();
-  assert.equal(a.el('o-more-changed').textContent, ': 4 changed (company documents, Onshape address, other workspaces, documents my designs use)');
+  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (company documents, Onshape address, other workspaces)');
   a.el('o-all').checked = false;
   a.el('o-all').change();
   assert.equal(a.el('o-more-changed').textContent, '');
