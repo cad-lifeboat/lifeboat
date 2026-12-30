@@ -15,6 +15,8 @@ struct Account {
     /// Every request for a snapshot is over the limit.
     limited: bool,
     revision: &'static str,
+    /// The revision of the tab, when only the rest of the document changed since.
+    tab: Option<&'static str>,
     refuse: bool,
     /// Answered instead of the next snapshot.
     instead: Option<Response>,
@@ -30,6 +32,7 @@ impl Account {
             status: "OK",
             limited: false,
             revision: "one",
+            tab: None,
             refuse: false,
             instead: None,
             then: None,
@@ -77,7 +80,7 @@ impl Transport for Account {
             json!({"microversion": self.revision})
         } else if path.ends_with("/elements") {
             json!([{"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO",
-                "microversionId": format!("gear {}", self.revision)}])
+                "microversionId": format!("gear {}", self.tab.unwrap_or(self.revision))}])
         } else if path.ends_with("/features") {
             let mut list = json!({"serializationVersion": "1.2.3",
                 "features": [step("a", "NEW"), self.last],
@@ -384,13 +387,27 @@ fn a_damaged_short_history_is_saved_anew() {
 
 #[test]
 fn a_kill_while_a_history_is_completed_leaves_one_right_file() {
+    // The snapshot is replaced in one, and added to the other.
+    for missing in [false, true] {
+        kill_at_every_step(missing);
+    }
+}
+fn kill_at_every_step(missing: bool) {
     let mut step = 0;
     loop {
-        let dir = tmp_dir(&format!("short-killed-{step}"));
+        let dir = tmp_dir(&format!("short-killed-{missing}-{step}"));
         let mut opts = options(&dir, true);
-        let mut account = Account::new(Some(1));
+        let mut account = if missing {
+            adding(Some(1))
+        } else {
+            Account::new(Some(1))
+        };
         run(&opts, &mut account);
-        let path = as_saved_by_0_2_0(&dir, Some(1));
+        let path = if missing {
+            without_the_finished_shape(&dir, "0.2.2", true)
+        } else {
+            as_saved_by_0_2_0(&dir, Some(1))
+        };
         // So nothing but the list of arriving files can bring the STEP file back into the record.
         opts.save_step = false;
         fault::DIE.with(|die| die.set(Some(step)));
@@ -407,8 +424,10 @@ fn a_kill_while_a_history_is_completed_leaves_one_right_file() {
         }
         assert_eq!(histories(&dir), [path.clone()], "step {step}");
         assert_eq!(member(&path, LAST), snapshot(STEPS), "step {step}");
+        assert_eq!(member(&path, INDEX), json!([0, 1, 2]), "step {step}");
         let row = record(&dir);
         assert_eq!(row["end_checked"], true, "step {step}");
+        assert_eq!(row["finish_checked"], true, "step {step}");
         assert!(row["step_path"].is_string(), "step {step}");
         std::fs::remove_dir_all(dir).unwrap();
         if done {
@@ -668,6 +687,32 @@ fn a_refusal_or_a_limit_leaves_a_history_without_the_finished_shape_as_it_was() 
         assert_eq!(short_histories(&dir), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[test]
+fn a_reused_history_without_the_finished_shape_gives_a_new_one_that_has_it() {
+    let dir = tmp_dir("unfinished-reused");
+    let opts = options(&dir, true);
+    let mut account = adding(Some(1));
+    run(&opts, &mut account);
+    let old = without_the_finished_shape(&dir, "0.2.2", true);
+    let before = std::fs::read(&old).unwrap();
+    // Another tab of the document changed, so the answers about this one are used again.
+    (account.revision, account.tab) = ("two", Some("one"));
+    assert_eq!(run(&opts, &mut account).saved, 1);
+    for end in ["/features", "/featurescript"] {
+        assert_eq!(account.count(end), 0, "{end}");
+    }
+    // The two that are compared with the earlier ones, and the finished shape.
+    assert_eq!(account.count("/bodydetails"), 3);
+    assert_eq!(std::fs::read(&old).unwrap(), before);
+    let all = histories(&dir);
+    assert_eq!(all.len(), 2);
+    let new = all.iter().find(|path| **path != old).unwrap();
+    assert_eq!(member(new, INDEX), json!([0, 1, 2]));
+    assert_eq!(member(new, LAST), snapshot(STEPS));
+    assert_eq!(look(new), Ok(Look::Whole(Some([1, STEPS]))));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
