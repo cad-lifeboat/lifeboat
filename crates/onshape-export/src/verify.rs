@@ -187,6 +187,8 @@ pub(crate) struct TabCheck {
     pub files: usize,
     /// Files that are missing or damaged.
     pub not_right: usize,
+    /// Those of them that are uploaded files or studios: other revisions can name them too.
+    pub uploaded: Vec<PathBuf>,
     /// STEP files written again from their bundle, without asking Onshape.
     pub restored: Vec<PathBuf>,
     /// The records to take out of the saved progress: a file of theirs is not right. No file is
@@ -210,6 +212,9 @@ pub(crate) fn check_tab(
         let record = state.record_mut(index);
         let found = problem(&record.path, size, record.uploaded);
         tab.files += 1;
+        if record.uploaded {
+            tab.uploaded.push(record.path.clone());
+        }
         let mut wrong = usize::from(found.is_some());
         let mut missing = matches!(found, Some(Problem::Missing));
         let step = record

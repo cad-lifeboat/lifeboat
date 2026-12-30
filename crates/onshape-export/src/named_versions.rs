@@ -110,6 +110,21 @@ impl Tab {
             .as_deref()
             .is_some_and(|file| has_size(file, self.size))
     }
+
+    /// Whether the file of the current state that this tab names holds another revision by now: a
+    /// person removed it, and a later one got its free name. The size alone does not tell. Without
+    /// a revision in the progress file, as an older version leaves it, the size has to do.
+    fn holds_another(&self, state: &resume::State, [host, document]: [&str; 2]) -> bool {
+        let own = self.current && unchanged::own_content(&self.kind) && !self.revision.is_empty();
+        let Some(file) = self.file.as_deref().filter(|_| own) else {
+            return false;
+        };
+        let same = state.of_tab(host, document, &self.element, &self.revision);
+        !same.iter().any(|(record, _)| record.path == file)
+            && state
+                .iter()
+                .any(|record| record.tab.is_some() && record.path.as_os_str() == file.as_os_str())
+    }
 }
 
 fn has_size(file: &Path, size: u64) -> bool {
@@ -288,7 +303,7 @@ pub(crate) struct Saver {
     places: HashMap<[String; 3], usize>,
     /// Version files by host, document, tab, and revision of the document.
     at_revision: HashMap<[String; 4], (PathBuf, u64)>,
-    /// Uploaded files of versions by host, document, tab, and revision of the tab.
+    /// Uploaded files and Feature Studios of versions by host, document, tab, and revision of the tab.
     uploads: HashMap<[String; 4], (PathBuf, u64)>,
     wanted: Vec<Wanted>,
     wanted_places: HashMap<(String, String), usize>,
@@ -574,8 +589,19 @@ impl Saver {
         let model = tab.kind == "PARTSTUDIO" || tab.kind == "ASSEMBLY";
         let turned_off = (model && !run.opts.save_step)
             || (drawing::is_drawing(&listing) && !run.opts.save_drawings);
-        if turned_off || tab.empty || run.f.with_disk(|| tab.there())? {
+        if turned_off || tab.empty {
             return Ok(());
+        }
+        let state = &*run.state;
+        let at = [host.as_str(), document.as_str()];
+        let (there, another) = run
+            .f
+            .with_disk(|| (tab.there(), tab.holds_another(state, at)))?;
+        if there && !another {
+            return Ok(());
+        }
+        if another {
+            self.let_go(row, index);
         }
         let before = loop {
             let before = self.saved_before(run, row, index);
@@ -722,6 +748,13 @@ impl Saver {
                     step.or_else(|| file(&record.path))
                 });
         }
+        // The content of an uploaded file or a Feature Studio depends on no other tab, so its own
+        // revision is enough.
+        let own = unchanged::own_content(&tab.kind) && !tab.revision.is_empty();
+        if own && current.is_none() {
+            let same = run.state.of_tab(host, document, eid, &tab.revision);
+            current = same.last().map(|(r, size)| (r.path.clone(), *size));
+        }
         let mut empty = run.empties.contains(host, document, eid, mid);
         let shape = run.shapes.get(host, document, eid, mid);
         if let Some(shape) = shape.filter(|_| current.is_none()) {
@@ -733,10 +766,7 @@ impl Saver {
         let other = || {
             let key = |at: &str| [host, document, eid, at].map(str::to_owned);
             let same_document = self.at_revision.get(&key(mid));
-            // The content of an uploaded file depends on no other tab.
-            let same_file = (tab.kind == "BLOB" && !tab.revision.is_empty())
-                .then(|| self.uploads.get(&key(&tab.revision)))
-                .flatten();
+            let same_file = own.then(|| self.uploads.get(&key(&tab.revision))).flatten();
             same_document
                 .or(same_file)
                 .filter(|(path, size)| has_size(path, *size))
@@ -774,13 +804,34 @@ impl Saver {
             .map(str::to_owned)
         };
         let saved = (file.clone(), tab.size);
-        if tab.kind == "BLOB" && !tab.revision.is_empty() {
+        if unchanged::own_content(&tab.kind) && !tab.revision.is_empty() {
             self.uploads.insert(key(&tab.revision), saved.clone());
         }
         // Files of the current state are found in the progress file.
         if !tab.current {
             self.at_revision
                 .insert(key(&saved_row.version.microversion), saved);
+        }
+    }
+
+    /// Forgets the file of a tab that holds another revision by now. No file is removed.
+    fn let_go(&mut self, row: usize, index: usize) {
+        let saved_row = &mut self.rows[row];
+        let tab = &mut saved_row.tabs[index];
+        tab.current = false;
+        let Some(file) = tab.file.take() else {
+            return;
+        };
+        let key = [
+            saved_row.host.as_str(),
+            &saved_row.document,
+            &tab.element,
+            &tab.revision,
+        ]
+        .map(str::to_owned);
+        let known = self.uploads.get(&key);
+        if known.is_some_and(|(path, _)| *path == file) {
+            self.uploads.remove(&key);
         }
     }
 

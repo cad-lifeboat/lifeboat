@@ -122,3 +122,36 @@ fn an_entry_takes_over_only_a_file_of_its_size() {
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn an_uploaded_history_is_taken_over_with_its_tab_and_without_a_mark() {
+    let dir = tmp_dir("arriving-uploaded");
+    let state_file = dir.join("state.json");
+    let manifest = json!({"elements": [{"end_mark": {"after_step": 1, "steps": 2}}]});
+    let bytes = bundle::zip(&[("manifest.json".into(), manifest.to_string().into_bytes())]);
+    let path = dir.join("mine.onshape-bundle");
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(resume::end_mark_of(&path), Some([1, 2]));
+    let noted = json!({"revision": "r", "name": "mine.onshape-bundle"});
+    // An entry of an earlier version has no tab.
+    for tab in [Some(noted), None] {
+        let mut note = json!({"host": "cad.onshape.com", "document": "d", "element": "e",
+            "microversion": "m", "uploaded": true, "workspace": null});
+        if let Some(tab) = &tab {
+            note["tab"] = tab.clone();
+        }
+        let entry = json!({"note": {"tab": note}, "files": [{"name": "mine.onshape-bundle",
+            "temporary": "mine.onshape-bundle.tmp-1-1", "size": bytes.len()}]});
+        let list = Beside::Pending.path(&state_file);
+        std::fs::write(list, entry.to_string()).unwrap();
+        arriving::take_over(&dir, &state_file).unwrap();
+        let state = resume::load(Some(&state_file)).unwrap();
+        assert_eq!(state.len(), 1);
+        assert!(state[0].uploaded);
+        // The mark is that of the design the person uploaded, not of this tab.
+        assert_eq!((state[0].end_mark, state[0].end_checked), (None, false));
+        assert_eq!(serde_json::to_value(&state[0].tab).unwrap(), json!(tab));
+        std::fs::remove_file(&state_file).unwrap();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

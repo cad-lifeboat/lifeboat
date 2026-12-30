@@ -78,6 +78,7 @@ fn record(path: &Path, uploaded: bool) -> resume::HostedRecord {
             uploaded,
             workspace: None,
             end_mark: None,
+            tab: None,
             end_checked: false,
             finish_checked: false,
         },
