@@ -5,6 +5,9 @@ use crate::test_support::tmp_dir;
 use crate::waiting_tests::{answer, id, write_download, TestClock};
 
 const STEP: &str = "ISO-10303-21;\nEND-ISO-10303-21;\n";
+/// The same with a point, which tells one configuration from another.
+const POINT: &str = "ISO-10303-21;\n#1=CARTESIAN_POINT('',(1.,2.,3.));\nEND-ISO-10303-21;\n";
+const PARASOLID: &str = "**ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz**\nbody";
 /// The current revision of every document.
 const NOW: &str = "now";
 
@@ -40,6 +43,14 @@ struct Account {
     no_lists: HashSet<usize>,
     /// Documents whose Part Studio has two sizes.
     sizes: HashSet<usize>,
+    /// The export also saves Parasolid files.
+    parasolid: bool,
+    /// Documents whose shapes this account may not have as Parasolid.
+    no_parasolid: HashSet<usize>,
+    /// The export also saves every configuration.
+    configurations: bool,
+    /// Documents of which this account may have only the default configuration.
+    only_default: HashSet<usize>,
     /// Requests whose path has this in it are refused, such as those about a deleted version.
     refused_at: Option<String>,
     /// The person stops the export when this is asked for.
@@ -99,7 +110,7 @@ impl Transport for Account {
         _: &str,
         path: &str,
         _: &str,
-        _: Option<Value>,
+        body: Option<Value>,
         _: bool,
     ) -> Result<Response, String> {
         self.asked.push(path.to_owned());
@@ -124,6 +135,13 @@ impl Transport for Account {
             }
         }
         let n = document.unwrap_or(0);
+        let body = body.unwrap_or_default();
+        let parasolid = body["formatName"] == "PARASOLID";
+        if parasolid && self.no_parasolid.contains(&n)
+            || body["configuration"].is_string() && self.only_default.contains(&n)
+        {
+            return answer(404, String::new(), None).unwrap();
+        }
         let gone = self.refused_at.as_deref();
         if gone.is_some_and(|gone| path.contains(gone))
             || path.ends_with("/features") && self.no_history.contains(&n)
@@ -150,6 +168,8 @@ impl Transport for Account {
                 {"id": "gear", "name": "Gear", "elementType": "PARTSTUDIO"},
                 {"id": "asm", "name": "Box", "elementType": "ASSEMBLY"},
             ])
+        } else if parasolid {
+            json!({"requestState": "DONE", "resultExternalDataIds": ["parasolid"]})
         } else if shape {
             json!({"requestState": "DONE", "resultExternalDataIds": ["step"]})
         } else if path.starts_with("/assemblies/") {
@@ -189,7 +209,10 @@ impl Transport for Account {
             json!({})
         };
         let text = if path.ends_with("/externaldata/step") {
-            STEP.to_owned()
+            let step = if self.configurations { POINT } else { STEP };
+            step.to_owned()
+        } else if path.ends_with("/externaldata/parasolid") {
+            PARASOLID.to_owned()
         } else {
             value.to_string()
         };
@@ -208,6 +231,8 @@ fn run(dir: &Path, account: &mut Account, on: bool) -> (Summary, Vec<Event>) {
     opts.assembly_definitions = true;
     opts.linked_documents = on;
     opts.part_properties = account.properties;
+    opts.shape_formats.parasolid = account.parasolid;
+    opts.configurations = account.configurations;
     let events = RefCell::new(Vec::new());
     let cancel = account.cancel.clone();
     let summary = export_all_with_transport(
@@ -365,10 +390,10 @@ fn a_derived_part_in_a_part_studio_counts_and_is_followed_after_its_history() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-/// Makes the only saved history what version 0.2.0 wrote: it ends at the end mark, and nobody
+/// Makes this saved history what version 0.2.0 wrote: it ends at the end mark, and nobody
 /// looked at that yet.
-fn as_saved_by_0_2_0(dir: &Path) {
-    let path = dir.join("out/Doc 0 - Gear.onshape-bundle");
+fn as_saved_by_0_2_0(dir: &Path, name: &str) {
+    let path = dir.join("out").join(name);
     let manifest = bundle::read_member(&path, "manifest.json");
     let mut manifest: Value = serde_json::from_slice(&manifest.unwrap().unwrap()).unwrap();
     manifest["fetcher"] = json!("onshape-export 0.2.0");
@@ -386,7 +411,7 @@ fn as_saved_by_0_2_0(dir: &Path) {
     let mut rows: Vec<Value> = serde_json::from_slice(&rows).unwrap();
     let is_it = |row: &&mut Value| {
         let path = row["path"].as_str();
-        path.is_some_and(|path| path.ends_with(".onshape-bundle"))
+        path.is_some_and(|path| path.ends_with(name))
     };
     let row = rows.iter_mut().find(is_it).unwrap();
     let row = row.as_object_mut().unwrap();
@@ -405,7 +430,7 @@ fn a_short_history_is_completed_and_what_its_design_uses_is_saved_first() {
     account.marks = HashMap::from([(0, 0), (5, 0)]);
     let (summary, _) = run(&dir, &mut account, false);
     assert_eq!((summary.failed, summary.saved), (0, 2));
-    as_saved_by_0_2_0(&dir);
+    as_saved_by_0_2_0(&dir, "Doc 0 - Gear.onshape-bundle");
 
     let (summary, events) = run(&dir, &mut account, true);
     assert_eq!((summary.failed, summary.linked_documents), (0, None));
@@ -433,6 +458,77 @@ fn a_short_history_is_completed_and_what_its_design_uses_is_saved_first() {
     assert_eq!(account.count(0, "/bodydetails"), 0);
     let again = account.asked.iter().filter(|path| number(path) == Some(5));
     assert_eq!(again.count(), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_short_history_that_cannot_be_completed_is_not_said_to_be_unsaved() {
+    let dir = tmp_dir("linked-short-refused");
+    let mut account = Account::new(1, &[(0, &[(5, "gear", "rev5")])]);
+    account.marks = HashMap::from([(5, 0)]);
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.saved), (0, 3));
+    as_saved_by_0_2_0(&dir, "Doc 5 - Gear.onshape-bundle");
+
+    account.refused_at = Some("/bodydetails".into());
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    assert_eq!(account.count(5, "/bodydetails"), 1);
+    assert_eq!(steps(&events, "the end of its saved history"), 1);
+    assert_eq!(steps(&events, "does not let your account save this tab"), 0);
+    // Its history is in the backup, so no design lacks it.
+    assert_eq!(summary.linked_documents, None);
+    assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
+
+    // Once Onshape gives it, the history is completed.
+    account.refused_at = None;
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.saved), (0, 1));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn refused_parasolid_files_of_other_documents_are_a_note_and_do_not_end_the_asking() {
+    let dir = tmp_dir("linked-no-parasolid");
+    let uses: Vec<Use> = (10..17).map(|n| (n, "gear", "r")).collect();
+    let mut account = Account::new(1, &[(0, &uses)]);
+    account.parasolid = true;
+    account.no_parasolid = (10..17).collect();
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    assert!(there(&dir, "Doc 0 - Gear.x_t") && there(&dir, "Doc 0 - Box.x_t"));
+    for n in 10..17 {
+        assert_eq!(account.count(n, "/translations"), 1, "{n}");
+        assert!(there(&dir, &format!("Doc {n} - Gear.step")), "{n}");
+    }
+    assert_eq!(steps(&events, "save the Parasolid file of this tab"), 7);
+    assert!(!events
+        .iter()
+        .any(|event| matches!(event, Event::FailedItem { .. })));
+
+    // The person's own ones are still failures.
+    account.no_parasolid.insert(0);
+    std::fs::remove_file(dir.join("out/Doc 0 - Gear.x_t")).unwrap();
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!(summary.failed, 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn refused_configurations_of_other_documents_do_not_end_the_asking() {
+    let dir = tmp_dir("linked-no-configurations");
+    let uses: Vec<Use> = (10..17).map(|n| (n, "gear", "r")).collect();
+    let mut account = Account::new(1, &[(0, &uses)]);
+    account.configurations = true;
+    account.sizes = (10..17).collect();
+    account.only_default = (10..17).collect();
+    let (summary, events) = run(&dir, &mut account, true);
+    assert_eq!((summary.failed, summary.halted), (0, None));
+    // The default one, and then the other one, which is refused.
+    for n in 10..17 {
+        assert_eq!(account.count(n, "/export/step"), 2, "{n}");
+    }
+    assert_eq!(steps(&events, "this configuration could not be saved"), 7);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

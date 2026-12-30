@@ -25,6 +25,9 @@ struct Doc {
     /// What failed is only the state of it that another design uses.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     use_failed: bool,
+    /// Known only because another design uses it: the tabs that were listed are not all it has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    only_used: bool,
     #[serde(default)]
     tabs: Vec<Tab>,
 }
@@ -256,6 +259,7 @@ impl Summaries {
         let at = &link.workspace_or_version_id;
         let doc = &mut self.docs[place];
         doc.listed = true;
+        doc.only_used = false;
         // What failed for another workspace of the document stays.
         if document.workspace.is_none() {
             doc.failed = None;
@@ -336,6 +340,7 @@ impl Summaries {
         let at = &link.workspace_or_version_id;
         let place = self.document(&link.host, &link.document_id, "");
         let doc = &mut self.docs[place];
+        let only_used = doc.only_used || !doc.listed;
         let only_use = std::mem::take(&mut doc.use_failed);
         let failed = doc.failed.take().filter(|_| !only_use);
         // A link of the person's own can be to this very state.
@@ -343,6 +348,7 @@ impl Summaries {
         let own: HashSet<String> = own.map(|tab| tab.element.clone()).collect();
         self.listed(document, tabs, opts);
         self.docs[place].failed = failed;
+        self.docs[place].only_used = only_used;
         for tab in &tabs.0 {
             let element = tab["id"].as_str().unwrap_or("");
             if own.contains(element) {
@@ -1010,7 +1016,8 @@ impl Summaries {
                 });
             }
             // The document itself: not listed, without tabs, or a part of it could not be listed.
-            let only_used = doc.tabs.iter().any(|tab| tab.used);
+            // One that is here only for a design is named with the other documents.
+            let only_used = doc.only_used || doc.tabs.iter().any(|tab| tab.used);
             if doc.failed.is_some() || rows.len() == before && !only_used {
                 let status = match (&doc.failed, doc.listed) {
                     (Some(_), _) => "failed",

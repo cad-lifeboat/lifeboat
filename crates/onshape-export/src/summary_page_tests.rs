@@ -284,6 +284,40 @@ fn a_design_that_uses_a_document_does_not_hide_why_that_document_failed() {
 }
 
 #[test]
+fn a_document_known_only_through_a_design_is_not_said_to_have_no_tabs() {
+    let out = dir();
+    let opts = Options::new(out.join("profile"), out.clone());
+    let mut summaries = Summaries::default();
+    listed(&mut summaries, &out, "Doc", &[("a", "Tab")]);
+    let mut state = resume::State::default();
+    saved(&mut state, "a", "mid", &out.join("a.step"));
+    let other = |kind: &str| Document {
+        link: parse_link(&format!("https://cad.onshape.com/documents/{AT}/{kind}/{AT}")).unwrap(),
+        mid: AT.into(),
+        name: "Other".into(),
+        workspace: None,
+    };
+    let none = (Vec::new(), Vec::new());
+    let shown = |summaries: &Summaries| {
+        write(summaries, &out, &state);
+        let rows = rows(&out.join("index.html"));
+        let row = rows.iter().find(|row| row["d"] == "Other");
+        row.map(|row| row["s"].clone())
+    };
+    // The tab that is used is of a kind that is not saved, or is gone. Said again by a later run.
+    for _ in 0..2 {
+        summaries.listed_use(&other("m"), &none, &opts);
+        assert_eq!(shown(&summaries), None);
+    }
+    // The person exports it too, and there it has no tabs. A design that uses it changes nothing.
+    summaries.listed(&other("w"), &none, &opts);
+    assert_eq!(shown(&summaries), Some(json!("none")));
+    summaries.listed_use(&other("m"), &none, &opts);
+    assert_eq!(shown(&summaries), Some(json!("none")));
+    std::fs::remove_dir_all(out).unwrap();
+}
+
+#[test]
 fn a_design_whose_file_cannot_be_read_keeps_its_links_or_counts_as_not_checked() {
     let out = dir();
     let document = Document {

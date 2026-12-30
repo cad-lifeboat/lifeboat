@@ -84,6 +84,8 @@ pub(crate) struct Job {
     pub tab: Value,
     /// The STEP file: the other format goes beside it, under the same name.
     pub step: PathBuf,
+    /// The tab is here only because a design uses it.
+    pub used: bool,
 }
 
 impl Job {
@@ -214,7 +216,7 @@ impl Formats {
         Ok(())
     }
 
-    /// Ask for one file. False: it failed, and is listed with its reason, or a
+    /// Ask for one file. False: it failed, and is listed with its reason, or it was left out, or a
     /// request limit ended this kind. An error ends the run.
     fn save_one(&mut self, run: &mut Run<'_, '_, '_>, job: &Job) -> Result<bool, String> {
         run.f.check()?;
@@ -297,6 +299,16 @@ impl Formats {
                 (run.events)(Event::Step {
                     text: format!(
                         "{tab_name}: the document changed, so the Parasolid file is left for a later run."
+                    ),
+                });
+                Ok(false)
+            }
+            // A refusal about a document of somebody else is no failure, and says nothing about
+            // others. A file that was saved and is lost now is one.
+            Err(e) if job.used && linked::no_access(&e) && !self.repairing => {
+                (run.events)(Event::Step {
+                    text: format!(
+                        "{tab_name}: Onshape does not let your account save the Parasolid file of this tab, which another design uses. Its STEP file is saved."
                     ),
                 });
                 Ok(false)

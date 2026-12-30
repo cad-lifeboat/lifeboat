@@ -2140,6 +2140,11 @@ fn export_source(
                 } else {
                     None
                 };
+                // Only its last snapshot is missing: it says already what the design uses, also when
+                // that snapshot cannot be had now.
+                if let Some(short) = &short {
+                    linked.source(&link, eid, Some(short.path.clone()));
+                }
                 if short.is_some() && opts.shapes_first && !history {
                     report.borrow_mut().shape_done(
                         place,
@@ -2149,8 +2154,6 @@ fn export_source(
                     );
                     show(true);
                     done -= 1;
-                    // Only its last snapshot is missing: it says already what the design uses.
-                    linked.source(&link, eid, short.map(|short| short.path));
                     let workspace = workspace.map(str::to_owned);
                     let document = Document {
                         link,
@@ -2333,7 +2336,7 @@ fn export_source(
                         found.parts.push_back(item);
                     }
                     if result.is_ok() {
-                        configured.queue(&link, &mid, &name, &tab);
+                        configured.queue(&link, &mid, &name, &tab, used);
                         about.mark(&link, &listed_mid, eid, document_info::Mark::Shape);
                         let step = shapes
                             .get(&link.host, &link.document_id, eid, &mid)
@@ -2345,6 +2348,7 @@ fn export_source(
                                 document: shown_name.clone(),
                                 tab: tab.clone(),
                                 step: step.path.clone(),
+                                used,
                             });
                         }
                     }
@@ -2874,7 +2878,19 @@ fn export_source(
                                 if studios::is_studio(&tab) {
                                     refused_studios.uncount(&tab);
                                 }
-                                not_given();
+                                if short.is_some() {
+                                    // Its files are saved, and they stay.
+                                    report.borrow_mut().item_done(Ok(false), clock.monotonic());
+                                    events(Event::Step {
+                                        text: format!(
+                                            "{}: Onshape does not let your account open this tab, which another design uses, so the end of its saved history is still missing. The saved file stays, and a later run asks again.",
+                                            tab["name"].as_str().unwrap_or("Part Studio")
+                                        ),
+                                    });
+                                    show(true);
+                                } else {
+                                    not_given();
+                                }
                                 continue;
                             }
                             item_log(
@@ -2944,7 +2960,7 @@ fn export_source(
                     });
                 }
                 if counted.is_some() {
-                    configured.queue(&link, &mid, &name, &tab);
+                    configured.queue(&link, &mid, &name, &tab, used);
                 }
                 if counted.is_some() && drawing::is_drawing(&tab) {
                     // The other formats get the name of the PDF.
@@ -2984,6 +3000,7 @@ fn export_source(
                             document: shown_name.clone(),
                             tab: tab.clone(),
                             step,
+                            used,
                         });
                     }
                 }
