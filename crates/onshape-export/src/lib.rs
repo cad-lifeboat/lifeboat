@@ -35,6 +35,7 @@ mod history_savings;
 mod kinds;
 mod limits;
 mod links;
+mod more_configurations;
 mod moved;
 #[cfg(test)]
 mod moved_tests;
@@ -73,6 +74,7 @@ pub use folders::{sorts_into_folders, Folders};
 pub use helper::look_into;
 use kinds::{Aside, Kind};
 pub use links::{parse_link, parse_pasted_links, valid_host, whole_documents, Link};
+pub use more_configurations::{more_configurations_text, MoreConfigurations};
 pub use named_versions::NamedVersions;
 pub use resume::in_use as progress_in_use;
 pub use run_log::FAILED_LIST;
@@ -215,6 +217,10 @@ pub enum Event {
         /// Absent when none.
         #[serde(skip_serializing_if = "is_zero")]
         same_shape_tabs: usize,
+        /// Configurations in Onshape that are not in the output folder, of all tabs saved there.
+        /// Absent when every one is saved.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        configurations: Option<MoreConfigurations>,
     },
 }
 fn is_zero(n: &usize) -> bool {
@@ -374,6 +380,8 @@ pub struct Summary {
     pub empty_tabs: usize,
     /// Tabs whose configurations all came back with the default shape, so none was saved.
     pub same_shape_tabs: usize,
+    /// Configurations in Onshape that are not in the output folder. None when every one is saved.
+    pub configurations: Option<MoreConfigurations>,
 }
 // Classify at the halt site, before adding any user-facing context.
 #[derive(Clone, Copy)]
@@ -575,6 +583,7 @@ fn export_in_browser(
             not_saved: BTreeMap::new(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            configurations: None,
         });
     }
     result
@@ -1218,7 +1227,9 @@ fn export_source(
                     report.tab_found(place, tab);
                 }
                 if page.borrow_mut().due(clock.monotonic()) {
-                    let page = page.borrow();
+                    let mut page = page.borrow_mut();
+                    // Not all of a large folder at once: the rest comes with the next page.
+                    page.look_at_configurations(&state, Some(Duration::from_secs(2)));
                     page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
                 }
                 // The wait of these is over. Their documents can have changed meanwhile.
@@ -2975,8 +2986,9 @@ fn export_source(
     }
     // Without the saved progress, an older page is better than a new one.
     if loaded && disk::answers() {
-        let page = page.borrow();
-        page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
+        let mut page = page.borrow_mut();
+        page.look_at_configurations(&state, None);
+        summary.configurations = page.write(&opts.out_dir, &state, &shapes, &empties, clock.now());
     }
     if disk::finish(free_space) {
         log.borrow_mut().reopen();
@@ -3001,6 +3013,7 @@ fn finished(summary: &Summary, halt_code: HaltCode) -> Event {
         not_saved: summary.not_saved.clone(),
         empty_tabs: summary.empty_tabs,
         same_shape_tabs: summary.same_shape_tabs,
+        configurations: summary.configurations.clone(),
     }
 }
 /// Makes the folder ready for the lists to be read. A disk that is full now, or that goes away
