@@ -797,7 +797,7 @@ fn with_short_history(dir: &Path) -> PathBuf {
         (LAST.to_owned(), last),
     ];
     let mut out = Vec::new();
-    bundle::rewrite(&path, &replaced, &mut out, &|| Ok(())).unwrap();
+    bundle::rewrite(&path, &replaced, None, &mut out, &|| Ok(())).unwrap();
     std::fs::write(&path, &out).unwrap();
     let mut rows = rows(dir);
     let row = rows.iter_mut().find(|row| row["element"] == "gear");
