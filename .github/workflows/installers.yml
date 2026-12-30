@@ -164,9 +164,9 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 2
         run: python3 scripts/smoke_macos.py
-      - name: Smoke test Windows install and uninstall
+      - name: Smoke test Windows install, upgrade, and uninstall
         if: runner.os == 'Windows'
-        timeout-minutes: 5
+        timeout-minutes: 12
         shell: pwsh
         run: ./scripts/smoke_windows.ps1
       # On macOS also after a failed smoke test: Mac builders are scarce, and the job still fails.
