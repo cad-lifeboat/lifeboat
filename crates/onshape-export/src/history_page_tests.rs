@@ -251,6 +251,36 @@ fn a_number_without_a_unit_is_marked_and_other_fields_stay_beside_a_bare_number(
 }
 
 #[test]
+fn what_was_picked_in_the_model_is_a_number_and_its_codes_are_folded() {
+    let query = json!({"btType": "BTMIndividualQuery-138", "deterministicIds": ["JDC"]});
+    let faces = |queries: Value| {
+        json!({"btType": "BTMParameterQueryList-148", "parameterId": "faces",
+            "filter": {"btType": "BTOrFilter-167", "operand1": {"geometryType": "PLANE"}},
+            "queries": queries})
+    };
+    let page = |queries: Value| {
+        let features =
+            json!({"features": [{"featureType": "extrude", "parameters": [faces(queries)]}]});
+        page_with("history-page-picked", &[("features", features)])
+    };
+    for (queries, words) in [
+        (json!([query]), "1 selection in the model"),
+        (json!([query, query]), "2 selections in the model"),
+        (json!([]), "0 selections in the model"),
+    ] {
+        let page = page(queries);
+        holds(&page, &format!("<bdi>faces</bdi></th><td>{words}</td>"));
+        // Nothing is left out: the codes are with the other fields.
+        let folded = page.find("Other fields of this feature").unwrap();
+        assert!(page.find("PLANE").unwrap() > folded);
+    }
+    // A value that a person typed is never folded away.
+    let page = page(json!([{"expression": "7 mm"}]));
+    let folded = page.find("Other fields of this feature").unwrap();
+    assert!(page.find("7 mm").unwrap() < folded);
+}
+
+#[test]
 fn what_is_not_whole_or_not_known_is_said() {
     let deep = (0..DEPTH + 2).fold(json!({"expression": "9 mm"}), |value, _| json!([value]));
     let features = json!({"isComplete": false, "features": [
