@@ -93,7 +93,7 @@ While CAD Lifeboat is open it keeps `~/.cad-export/agents/lifeboat-onshape.json`
 | `pace` | string | `"normal"` | `"normal"` or `"slow"`. Slow waits about 6 s between requests to Onshape instead of 2 s; it is gentler on Onshape's daily allowance. Anything else fails the job with `invalid_job` (`"pace" must be "normal" or "slow".`). Offered by agents that list `pace` in `features`; check for it before sending the key. |
 | `x-*` | any | | The requester's own fields; ignored. |
 
-Job files must be regular files (not links) of at most 1 MiB, in UTF-8 with or without a byte-order mark; duplicate JSON keys are rejected. `output_dir` must be an absolute path without `..` steps or NUL characters, and cannot be a filesystem root; network folders and folders reached through links are fine.
+Job files must be regular files (not links) of at most 1 MiB, in UTF-8 with or without a byte-order mark; duplicate JSON keys are rejected. `output_dir` must be an absolute path without `..` steps or NUL characters, and cannot be a filesystem root; network folders and folders reached through links are fine. A folder in which CAD Lifeboat keeps its own settings, or in which it is installed, ends the job as `failed`, because uninstalling can delete it.
 
 Any other field, a wrong type, or a link that is not an Onshape document link fails the job at
 once (`failed`, reason `invalid_job`, the message saying what is wrong). An integer `protocol` other than

@@ -70,6 +70,8 @@ pub struct View {
     last: Option<Last>,
     output_dir: Option<String>,
     folder_missing: bool,
+    /// The folder is one of the app's own, from before those were refused: no backup starts.
+    folder_refused: bool,
     /// The export that just finished is one of this backup, so there is nothing to offer.
     covers_finished: bool,
     /// Some documents are unchecked.
@@ -80,6 +82,13 @@ pub struct View {
 async fn folder_there(backup: &Backup) -> bool {
     let backup = backup.clone();
     crate::in_folder(backup.output_dir.clone(), move || backup.folder_there()).await == Some(true)
+}
+
+/// Whether the folder of the backup is one that uninstalling the app can delete.
+async fn folder_refused(app: &AppHandle, backup: &Backup) -> bool {
+    let (folder, own) = (backup.output_dir.clone(), crate::own_folders(app));
+    let look = move || lifeboat_core::output::refuse_own_folder(&folder, &own).is_err();
+    crate::in_folder(backup.output_dir.clone(), look).await == Some(true)
 }
 
 #[tauri::command]
@@ -98,6 +107,10 @@ pub async fn backup_status(app: AppHandle) -> Result<View, String> {
         Some(backup) => !folder_there(backup).await,
         None => false,
     };
+    let folder_refused = match &backup {
+        Some(backup) => folder_refused(&app, backup).await,
+        None => false,
+    };
     Ok(View {
         covers_finished,
         some_left_out: backup
@@ -108,6 +121,7 @@ pub async fn backup_status(app: AppHandle) -> Result<View, String> {
         next: backup.as_ref().map(|b| b.next),
         last: backup.as_ref().and_then(|b| b.last),
         folder_missing,
+        folder_refused,
         output_dir: backup.map(|b| b.output_dir.display().to_string()),
     })
 }
@@ -204,5 +218,18 @@ fn start_when_due(app: &AppHandle) {
         return;
     }
     // Refused while another export runs. The date stays due, so the next look tries again.
-    let _ = onshape::start_export(app, backup.request(), true, true);
+    let refused = onshape::start_export(app, backup.request(), true, true).err();
+    // Set up by an earlier version. It cannot work before the person chooses another folder, so
+    // this one has had its turn, and the person hears of it.
+    if refused.as_deref() == Some(lifeboat_core::output::OWN_FOLDER) {
+        update(&dir, |backup| {
+            backup.note(Outcome::Failed, now());
+            true
+        });
+        onshape::notify(
+            app,
+            "The backup did not start",
+            "It saves into a folder that uninstalling CAD Lifeboat can delete. Export all your documents into another folder, then switch the backup on there.",
+        );
+    }
 }

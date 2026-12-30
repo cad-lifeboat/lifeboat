@@ -142,6 +142,7 @@ fn enterprise_transport_and_hosted_resume() {
             tab: None,
             end_mark: None,
             end_checked: false,
+            finish_checked: false,
         },
     });
     resume::store(Some(&state_path), &state).unwrap();
@@ -278,6 +279,7 @@ fn enterprise_single_sign_on_page_waits() {
             tab: None,
             end_mark: None,
             end_checked: false,
+            finish_checked: false,
         },
     }];
     resume::store(Some(&state_path), &state).unwrap();

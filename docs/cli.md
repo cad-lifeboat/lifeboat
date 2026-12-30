@@ -17,6 +17,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--company-documents` | With `--all`: also saves the documents in your list that a company or school owns and you can open. Ask your company first if you are not sure you may keep copies. Off by default. |
 | `--host NAME.onshape.com` | With `--all`: reads the list at your company's or school's own Onshape address instead of `cad.onshape.com`. No other site is accepted. |
 | `--versions N\|all` | Also saves the named versions of each document: the newest `N` of them, or all. See [Named versions](#named-versions). Off by default. |
+| `--linked-documents` | Also saves the tabs of other documents that your assemblies and Part Studios use. See [Parts from other documents](#parts-from-other-documents). Off by default. |
 | `--state FILE` | Remembers what is saved, so the next run skips it. Without it, bundles already in the folder are still recognized. Assemblies, drawings, studios, and uploaded files are exported again. An assembly with nothing in it gets no file; the command notes it in a second file beside this one, with `.empty` added to its name. See `empty_tabs` below. A third file, with `.definitions` added to its name, notes which assemblies have their list of parts and mates. |
 | `--profile DIR` | Uses a separate browser profile. |
 | `--keep-browser` | Leaves the browser window open at the end, and uses the one that is already open for this profile. Closing the window can end the sign-in, so without this option the next export may ask you to sign in again. Use it for one export at a time. |
@@ -29,6 +30,7 @@ command has its own browser profile, so sign in once here too, even if you alrea
 | `--drawing-formats LIST` | Also saves each drawing as DWG, DXF, or both: `pdf,dwg`, `pdf,dxf`, or `pdf,dwg,dxf`. The list always includes `pdf`. Each extra format is one more translation per drawing. They are asked for after all PDFs, models, and files. The histories go first, and these use the time while the histories wait. Without `--wait-for-allowance`, these go first. A drawing already saved as PDF gets only the missing formats. A format Onshape refuses is listed as a failed item, and the PDF stays; after 5 refusals in a row for the same reason that format is left for the next run. A failed translation counts toward the 5 like a refused request. A file is saved only if it begins like a DWG, a DXF, or a ZIP, and its extension follows that. A ZIP from Onshape is kept whole, as `<name> DWG.zip` or `<name> DXF.zip`. |
 | `--json` | Prints one JSON object per line instead of plain progress. |
 | `--verify DIR` | Checks a finished folder instead of exporting: see below. Use it only with `--state` and `--json`. |
+| `--history-pages DIR` | Makes the pages to read the histories already saved in a folder, instead of exporting: see [Pages to read a history](#pages-to-read-a-history). Use it only with `--state` and `--json`. |
 | `--version`, `-V` | Prints the version. |
 | `--help`, `-h` | Prints the options, and what each exit code means. |
 | `--` | Ends options; all following arguments are links. |
@@ -97,7 +99,7 @@ exports them. It cannot be combined with links or `--links-file`.
   Without it, a run that uses up the allowance while it reads the list starts the list over next time.
 - What can cost more than is known comes after all current shapes, drawings, and files, in this order: Feature
   Studios and Variable Studios, other drawing formats, Parasolid files, `.assembly.json` lists, part properties with
-  parts lists, configurations, and named versions. Histories come last. When Onshape refuses one of these, the others are
+  parts lists, configurations, and named versions. With `--linked-documents`, the parts from other documents follow. Histories come last. When Onshape refuses one of these, the others are
   still asked for. Without `--wait-for-allowance`, a request limit on one of them ends only that one, with a message,
   and the export goes on. A later run gets the rest.
 - When a document changed, the next run saves its Part Studios, assemblies, drawings, and Variable Studios again, also when only
@@ -133,6 +135,35 @@ still name all your documents.
   current state only, not for versions.
 - After five refusals in a row for the same reason, one kind of file of versions (such as their drawings) is left out
   of that run, and the other kinds go on. Refused lists of versions leave the other versions out.
+
+### Parts from other documents
+
+An assembly or a Part Studio can use parts from another Onshape document. At the end, the command reads the saved files
+and says how many designs use documents that the backup lacks, for example
+"3 designs use parts from 2 documents that aren't in this backup". The overview page has a list, **Parts from other
+documents**, with links to Onshape and to your designs. This asks Onshape for nothing, and it is a note, not a failure:
+the exit code stays the same.
+
+- The STEP file of an assembly already has the shape of these parts. Only their own history is missing.
+- The backup can also have a document only in part, or at another revision than the one that is used. That is counted apart.
+  A Part Studio of which only a named version is saved is one of these: its shape is there, and its history is not.
+- An assembly without its `.assembly.json` file, or a Part Studio whose history isn't saved yet, doesn't say what it uses.
+  The overview page says how many of these there are. They aren't in the counts. The same goes for one whose file can't be read.
+
+`--linked-documents` also saves them:
+
+- It saves exactly the tabs that are used, in the state that is used, and nothing else of those documents.
+- They come after your own documents, and their histories last. The parts in a history are known only once that history is
+  saved, so some follow later.
+- Documents that those documents use are saved too, up to 5 steps away. One export saves at most 200 such documents. The
+  command says when it reaches a limit. Each document is saved once, also when they use each other.
+- A document that your account can't open or save is named on the overview page. It is not a failure, and it doesn't count
+  toward the five refusals in a row that end other kinds. The same goes for its Parasolid files and other
+  configurations: a message says that one is missing, and the STEP file is saved.
+- It costs up to three requests for each document, and what its tabs need. `<state>.linked`, beside the state file, keeps
+  the lists of tabs, so that a later run asks only about documents it couldn't open.
+- It works with links and with `--all`. With `--no-step`, there are no assemblies, so only Part Studios are looked at.
+- Tabs that an earlier run saved stay in the folder when you leave out the option.
 
 ### Other workspaces
 
@@ -219,11 +250,50 @@ These still end it:
 An export that saved at least one file writes `index.html` into the output folder. Open it in a web browser. It lists every
 document with its tabs: the kind, the state (complete, shape only, failed with the reason, or not saved yet), the size, the
 date saved, and links to the files. It has totals, search, and sorting. It needs no network.
+When your designs use documents that the backup lacks, it lists them under **Parts from other documents**. Only the links
+to those documents lead to Onshape.
 
 It is written at the end of an export, and at most every 10 minutes during one. A page that cannot be written does not fail
 the export. An `index.html` that the export did not write is never replaced: the page is then `lifeboat-overview.html`.
 
 **The page contains the names of your documents and tabs**: keep it on the computer.
+
+## Pages to read a history
+
+Beside each saved history, `NAME.onshape-bundle`, an export writes `NAME.history.html`. Open it in a web browser. It
+lists every feature with its type, whether it is suppressed, and its values with their units as they were typed. Sketches
+also list what is in them by kind. Then come the variables and the configuration options. The page needs no network, and it
+can be printed.
+
+**It is no CAD file.** No program rebuilds the model from it. The STEP file with the same name has the shape.
+
+- The page is made from the saved history on your computer, right after the history is saved. It costs no requests.
+- The overview page links to it beside each history: **Read the history**.
+- A page that is missing, or older than its history, is made again by the next export. So is the page of a history that an
+  export completes (`short_histories`, see [Checking a folder](#checking-a-folder)). A page that you changed or put there
+  yourself is never replaced.
+- A page that cannot be made does not fail the export. `lifeboat-onshape.log` then has one line for it. When the disk did
+  not give the history, that says nothing about the history itself: the next export tries again.
+- Types and fields that CAD Lifeboat does not know are shown under the names Onshape gives them.
+- A length or an angle that was typed without a unit is marked. Onshape uses the unit set in the document for it, which the
+  page cannot tell.
+- A list of features that Onshape marked as not complete is named as such at its top.
+- A very large history gives a page that says how much is left out. All of it stays in the `.onshape-bundle`.
+
+`onshape-export --history-pages DIR [--state FILE] [--json]` makes the missing and old pages of a backup that is already
+there, also one from an earlier version. It opens no browser, needs no sign-in, and works without the state file too.
+If the folder has an overview page with its state file, new pages are linked there at once. In a folder that was moved or
+copied, or whose state file names a file that is gone, the next export adds the links, and a line on stderr says so.
+Nothing else is changed.
+A folder that an export is using is refused.
+
+It prints counts: `History pages: N made, A already there, K of your own kept, F not made`. Each history without a
+page is one line on stderr, with its file name and the reason. With `--json` it prints one `finished` object with
+`histories`, `made`, `already_there`, `kept`, `not_made` (a list of objects with `file` and `reason`), `folders_not_opened`,
+`overview_waits` (true when only the next export links the new pages in the overview), and `exit_code`. Exit 0 means that every history has its page; 1 means that some pages were not made, or a folder inside
+`DIR` could not be opened; 2 means that `DIR` could not be read or is in use (reason `folder_unreadable`), or the options were wrong.
+
+**The pages contain names and values from your designs**: keep them on the computer.
 
 ## Items that failed
 
@@ -274,10 +344,12 @@ moved or copied to another drive or computer too. A file outside of `DIR` is nev
 that leads out of it, and not a link to a file elsewhere, which counts as missing. The contents of each bundle are
 compared with their checksums (a mismatch counts as a bad bundle), and the document files must be there.
 
-`short_histories` counts the histories saved by version 0.2.0 or earlier that lack the picture of the design after its last
+`short_histories` counts the histories saved by version 0.2.2 or earlier that lack the picture of the design after its last
 step, because its end mark was further up. In plain mode one sentence on stderr says so. The files are not damaged, so
 the exit code stays the same. An export into the folder completes those of designs that did not change since.
 `short_older_histories` counts the same for earlier revisions, where the folder has a later history of the same tab.
+
+The pages to read a history (`NAME.history.html`) are not on the lists, so they are neither checked nor missed.
 
 The app's check also works without a state file. The command does not.
 
@@ -294,7 +366,7 @@ stdout cannot receive this final event. Help and version are plain output except
 Unicode text and names are preserved; embedded newlines are JSON escapes.
 
 A JSON Schema for these events is in [cli-events.schema.json](cli-events.schema.json). It does not cover
-the `finished` object of `--verify`, described above.
+the `finished` objects of `--verify` and `--history-pages`, described above.
 
 Plain progress and errors go to stderr. Without `--json`, stdout contains only the
 finished summary (or the requested help or version).
@@ -310,15 +382,17 @@ finished summary (or the requested help or version).
 | `paused` | `until` (UTC timestamp) |
 | `saved` | `path` (string) |
 | `no_step` | `part_studio` (string) |
-| `end_mark` | `document`, `tab`, `link` (strings), `step`, `steps` (integers): the end mark of this history stands after `step` of `steps` steps, so the STEP file holds only those |
+| `end_mark` | `document`, `tab`, `link` (strings), `step`, `steps` (integers): the end mark of this history stands after `step` of `steps` steps, so the STEP file holds only those; the saved history has the finished shape too |
 | `error` | `reason`, `message`, `plain` (strings; `plain` appears on export errors) |
 | `failed_item` | `document`, `tab`, `reason`, `link` (strings; the tab is empty when the whole document failed); an error event follows |
 | `checked` | `checked` (saved files looked at), `not_right` (files that were missing or damaged, and were saved once more), `not_repaired` (tabs whose files are still not right; each is also a failure) (integers); once, when every document is through |
-| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer) |
+| `finished` | `saved`, `failed`, `skipped`, `renamed`, `folders_not_opened` (integers), `stopped` (boolean), `exit_code` (integer), `halted` (string; only when the run halted), `not_saved` (object; only when tabs were left out), `empty_tabs` appears only when tabs had nothing in them (integer), `same_shape_tabs` appears only with `--configurations`, when every configuration of a tab came back with the default shape (integer), `linked_documents` appears only when saved designs use documents that the backup lacks (object; see below), `configurations` appears only when Onshape has configurations that are not in the output folder, or when that is not known (object; its fields are in [the schema](cli-events.schema.json)) |
 
 `halted` is a fixed code for why a run ended early, never the message: `limit` (Onshape's request allowance), `disk_full` (not with `--wait-for-allowance`, which waits for space), `browser_closed` (the browser window was closed, or could not be opened again), `network`, `list_incomplete` (the document list of `--all` could not be read to its end), or `other`. It is absent when the run was not halted or was stopped by the person.
 
 `empty_tabs` counts the tabs with nothing in them. They are not failures, and no file is missing for them. A STEP file that comes back without any shape is not kept. An assembly with nothing in it is not counted in `saved` or `skipped`. A Part Studio with no parts and no features is counted here in the run that saves its history, and in `skipped` in later runs. When unsure, the command saves what it got.
+
+`linked_documents` has three integers: `designs` (saved assemblies and Part Studios that use such documents), `documents` (documents that are not in the backup at all), and `other_revision` (documents that the backup has only in part or at another revision than the one that is used). It is a note, never a failure. See [Parts from other documents](#parts-from-other-documents).
 
 `not_saved` counts, per type, the tabs left out because the exporter does not save their type. For example:
 `{"feature_studio": 1, "variable_studio": 2}`. Assemblies are counted here too with `--no-step`. So are drawings with `--no-drawings`. They are not failures.
@@ -335,7 +409,7 @@ Texts, paths, and names can hold document names: keep them on the computer.
 
 | Code | Meaning |
 |---|---|
-| 0 | Done. |
+| 0 | Done. For `--history-pages`: every history has its page. |
 | 1 | Some exports failed, some folders of `--all` could not be opened, or the export stopped early (Onshape's daily allowance, repeated refusals, a closed browser window, no connection, or a disk problem). |
 | 2 | Wrong options or links, the output folder cannot be created, or the default profile path is unavailable. |
 | 3 | Sign-in did not complete. |
@@ -362,6 +436,7 @@ Help and version remain successful plain output.
 | `output_unwritable` | Choose a writable folder with `--out DIR`. |
 | `profile_unavailable` | Supply `--profile DIR` when the default user data directory is unavailable. |
 | `state_unreadable` | `--verify` could not read the saved progress file. |
+| `folder_unreadable` | `--history-pages` could not read the folder, or an export is using it. |
 | `export_error` | The message says what to do. Covers browser startup, sign-in, network, allowance, export, state, and disk failures. |
 | `output_closed` | Keep the output reader open, then run again (exit 130). |
 | `output_error` | Check the destination receiving command output (exit 5). |

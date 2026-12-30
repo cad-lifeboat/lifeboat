@@ -22,7 +22,10 @@ $('f-choose').addEventListener('click', async () => {
   $('f-folder').value = folder;
   showFolder('f');
   fusionStartMessage('');
-  try { localStorage.setItem(FUSION_FOLDER_KEY, folder); } catch (_) {}
+  const problem = await saveFolderProblem(folder);
+  if ($('f-folder').value !== folder) return;
+  if (problem) fusionStartMessage(problem, 'error');
+  else try { localStorage.setItem(FUSION_FOLDER_KEY, folder); } catch (_) {}
 });
 
 $('f-start').addEventListener('click', async () => {

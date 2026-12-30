@@ -17,3 +17,27 @@ Function .onVerifyInstDir
   SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^InstallBtn)"
   Pop $0
 FunctionEnd
+
+; An older version is installed over: no page "Already Installed", and no uninstaller. The bundled
+; installer (tauri-cli 2.12.5, installer.nsi, PageReinstall) sets that page's title after it has
+; compared the versions and before it shows anything, and Abort at that point skips the page. $R0 is
+; 1 for an older version, $WixMode is 1 for an installation by the .msi (which has to be removed
+; first), and $R4 is "older" unless the installed version is unknown. The same or a newer version
+; keeps the page. Passive mode never shows it, and goes on as before.
+; The two lines that set the title are those of NSIS (Contrib/Modern UI 2/Pages.nsh, zlib license).
+!macroundef MUI_HEADER_TEXT
+!macro MUI_HEADER_TEXT TEXT SUBTEXT
+  !verbose push
+  !verbose ${MUI_VERBOSE}
+  !if "${TEXT}" == "$(alreadyInstalled)"
+    ${If} $R0 = 1
+    ${AndIf} $R4 == "$(older)"
+    ${AndIf} $WixMode <> 1
+    ${AndIf} $PassiveMode <> 1
+      Abort
+    ${EndIf}
+  !endif
+  SendMessage $mui.Header.Text ${WM_SETTEXT} 0 "STR:${TEXT}"
+  SendMessage $mui.Header.SubText ${WM_SETTEXT} 0 "STR:${SUBTEXT}"
+  !verbose pop
+!macroend

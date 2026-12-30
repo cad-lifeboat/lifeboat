@@ -3,7 +3,7 @@
   const data = JSON.parse(document.getElementById('data').textContent);
   const PAGE = 200;
   const STATES = {
-    complete: 'Complete', end_mark: 'Saved up to the end mark', unchecked: 'Not checked yet', shape: 'Shape only', failed: 'Failed', waiting: 'Not saved yet',
+    complete: 'Complete', end_mark: 'STEP file only up to the end mark', unchecked: 'Not checked yet', configurations: 'Not every configuration', shape: 'Shape only', failed: 'Failed', waiting: 'Not saved yet',
     older: 'Changed since it was saved', empty: 'Complete (empty, so no file)',
     not_saved: 'This kind is not saved', none: 'No tabs',
   };
@@ -35,6 +35,30 @@
   let page = 0;
   let shown = rows;
 
+  const fileList = files => {
+    const list = make('ul');
+    for (const file of files) {
+      const item = make('li');
+      const inside = make('bdi', file.n);
+      // Only addresses beside this page are ever links.
+      if (file.h && file.h.startsWith('./')) {
+        const link = make('a');
+        link.setAttribute('href', file.h);
+        link.append(inside);
+        item.append(link);
+      } else {
+        item.append(inside);
+      }
+      if (file.old) item.append(' (earlier version)');
+      if (file.p && file.p.startsWith('./')) {
+        const page = make('a', 'Read the history');
+        page.setAttribute('href', file.p);
+        item.append(' · ', page);
+      }
+      list.append(item);
+    }
+    return list;
+  };
   const cell = (row, key, label) => {
     const td = make('td');
     td.setAttribute('data-label', label);
@@ -47,23 +71,7 @@
       td.textContent = row.f.length ? size(row.b) : '';
     } else if (key === 'f') {
       if (!row.f.length) return td;
-      const list = make('ul');
-      for (const file of row.f) {
-        const item = make('li');
-        const inside = make('bdi', file.n);
-        // Only addresses beside this page are ever links.
-        if (file.h && file.h.startsWith('./')) {
-          const link = make('a');
-          link.setAttribute('href', file.h);
-          link.append(inside);
-          item.append(link);
-        } else {
-          item.append(inside);
-        }
-        if (file.old) item.append(' (earlier version)');
-        list.append(item);
-      }
-      td.append(list);
+      td.append(fileList(row.f));
     } else {
       td.textContent = row[key];
     }
@@ -100,6 +108,51 @@
     render();
   }
 
+  // Documents that saved designs use and that are not in the backup. The only links of this page
+  // that leave it, so only to Onshape's own addresses.
+  const ONSHAPE = /^https:\/\/(?:[a-z0-9-]+\.)+onshape\.com\/documents\/[A-Za-z0-9/]+$/;
+  const otherDocument = other => {
+    const item = make('li');
+    item.append(make('bdi', other.n || (other.o ? 'A document whose name isn’t known' : 'A document that isn’t in this backup')));
+    if (other.o) item.append('. This backup has it only in part or at another revision');
+    if (other.a) item.append('. Onshape didn’t let your account save it');
+    item.append('. ');
+    const links = other.u.filter(address => ONSHAPE.test(address)).slice(0, 5);
+    links.forEach((address, n) => {
+      const link = make('a', links.length > 1 ? 'Open in Onshape (' + (n + 1) + ')' : 'Open in Onshape');
+      link.setAttribute('href', address);
+      link.setAttribute('rel', 'noreferrer');
+      item.append(link, ' ');
+    });
+    const designs = make('details');
+    designs.append(make('summary', 'Used by ' + plural(other.d.length, 'design')));
+    const list = make('ul');
+    for (const design of other.d) {
+      const row = make('li');
+      if (design.d) row.append(make('bdi', design.d), ', ');
+      row.append(make('bdi', design.t), fileList(design.f));
+      list.append(row);
+    }
+    designs.append(list);
+    item.append(designs);
+    return item;
+  };
+  const others = data.others || [];
+  if (others.length || data.unread) {
+    byId('others').append(make('h2', 'Parts from other documents'));
+  }
+  if (others.length) {
+    const list = make('ul');
+    list.append(...others.map(otherDocument));
+    byId('others').append(
+      make('p', 'Some of your designs use parts from these documents. The STEP file of an assembly already has the shape of these parts. Only their own history is missing.'),
+      list,
+    );
+  }
+  if (data.unread) {
+    byId('others').append(make('p', plural(data.unread, 'design') + ' could not be checked for parts from other documents: no history or list of parts is saved, or it can’t be read.'));
+  }
+
   const headers = COLUMNS.map(([key, label]) => {
     const th = make('th');
     th.setAttribute('scope', 'col');
@@ -126,6 +179,8 @@
   }
   byId('totals').textContent = plural(data.documents, 'document') + ', ' + plural(data.files, 'file') + ', ' + size(data.bytes)
     + '. Written on ' + data.written.slice(0, 10) + ' at ' + data.written.slice(11, 16) + ' UTC.';
+  byId('note').textContent = data.note || '';
+  byId('note').hidden = !data.note;
   byId('search').addEventListener('input', update);
   byId('filter').addEventListener('change', update);
   byId('tools').addEventListener('submit', event => event.preventDefault());

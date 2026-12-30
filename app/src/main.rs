@@ -9,7 +9,7 @@ mod unattended;
 
 use lifeboat_core::fusion;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -40,6 +40,52 @@ async fn in_folder<T: Send + 'static>(
     })
     .await
     .ok()
+    .flatten()
+}
+
+/// The folders the app keeps for itself, and the one it is installed in. An uninstaller can delete
+/// them, so no design is saved there.
+fn own_folders(app: &AppHandle) -> Vec<PathBuf> {
+    let path = app.path();
+    [
+        path.app_data_dir(),
+        path.app_local_data_dir(),
+        path.app_config_dir(),
+        path.app_cache_dir(),
+        path.app_log_dir(),
+    ]
+    .into_iter()
+    .flatten()
+    .chain(
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| install_folder(&exe)),
+    )
+    .collect()
+}
+
+/// The folder of the program, or the whole app on a Mac. Never the top of a disk.
+fn install_folder(exe: &Path) -> Option<PathBuf> {
+    let bundle = exe
+        .ancestors()
+        .nth(3)
+        .filter(|app| app.extension().is_some_and(|end| end == "app"));
+    bundle
+        .or(exe.parent())
+        .filter(|folder| folder.parent().is_some())
+        .map(Path::to_path_buf)
+}
+
+/// Why nothing can be saved into the folder the person just chose, or None. A folder that does not
+/// answer is left to the start of the export, which looks again.
+#[tauri::command]
+async fn save_folder_problem(app: AppHandle, path: String) -> Option<String> {
+    let own = own_folders(&app);
+    let folder = PathBuf::from(path);
+    in_folder(folder.clone(), move || {
+        lifeboat_core::output::refuse_own_folder(&folder, &own).err()
+    })
+    .await
     .flatten()
 }
 
@@ -362,6 +408,7 @@ fn main() {
             fusion_export::fusion_export_stop,
             fusion_install,
             choose_folder,
+            save_folder_problem,
             default_folder,
             open_folder,
             has_overview,
@@ -382,6 +429,7 @@ fn main() {
             onshape::onshape_sign_in_again,
             check::onshape_check,
             check::onshape_check_stop,
+            check::onshape_history_pages,
             backup::backup_status,
             backup::backup_on,
             backup::backup_off,
@@ -420,4 +468,31 @@ fn main() {
                 onshape::remove_agent(app);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_install_folder_is_the_whole_app_and_never_a_whole_disk() {
+        let folder = |exe: &str| install_folder(Path::new(exe));
+        assert_eq!(
+            folder("/Applications/CAD Lifeboat.app/Contents/MacOS/lifeboat"),
+            Some(PathBuf::from("/Applications/CAD Lifeboat.app"))
+        );
+        assert_eq!(
+            folder("/opt/CAD Lifeboat/lifeboat"),
+            Some(PathBuf::from("/opt/CAD Lifeboat"))
+        );
+        assert_eq!(folder("/lifeboat"), None);
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                folder(r"C:\Users\me\AppData\Local\CAD Lifeboat\lifeboat.exe"),
+                Some(PathBuf::from(r"C:\Users\me\AppData\Local\CAD Lifeboat"))
+            );
+            assert_eq!(folder(r"D:\lifeboat.exe"), None);
+        }
+    }
 }

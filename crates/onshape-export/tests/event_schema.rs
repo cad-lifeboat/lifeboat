@@ -142,6 +142,17 @@ fn every_event_matches_the_documented_schema() {
             not_saved: [("drawing".to_owned(), 2)].into(),
             empty_tabs: 12,
             same_shape_tabs: 2,
+            linked_documents: Some(onshape_export::LinkedDocuments {
+                designs: 3,
+                documents: 2,
+                other_revision: 1,
+            }),
+            configurations: Some(onshape_export::MoreConfigurations {
+                tabs: 17,
+                in_all: 81,
+                saved: 0,
+                not_known: 3,
+            }),
         },
         Event::Finished {
             renamed: 0,
@@ -154,6 +165,8 @@ fn every_event_matches_the_documented_schema() {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
+            configurations: None,
         },
         Event::Finished {
             renamed: 0,
@@ -166,6 +179,8 @@ fn every_event_matches_the_documented_schema() {
             not_saved: Default::default(),
             empty_tabs: 0,
             same_shape_tabs: 0,
+            linked_documents: None,
+            configurations: None,
         },
     ];
     for event in events {

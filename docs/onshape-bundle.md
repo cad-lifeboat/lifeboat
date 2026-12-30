@@ -6,6 +6,9 @@ fields in a supported schema. Additive optional fields may keep this identifier;
 removing fields, changing types or meanings, or changing required layout needs a
 new schema identifier. This is the compatibility policy for future changes.
 
+An export writes a page for people beside each bundle, `<same name>.history.html`. It is made from the bundle alone and is
+no part of the format: see [Pages to read a history](cli.md#pages-to-read-a-history).
+
 An export also saves one file about each document, beside the bundles: see [the file about each document](document-file.md).
 
 ## Archive layout
@@ -29,9 +32,14 @@ The JSON payloads other than the manifest and bodydetails index are saved API
 responses, not normalized records. Bodydetails snapshots are selected around
 features needing topology and certain body-creating operations. An index equal
 to the feature count means after the last feature, wherever the user left the end
-mark. Up to version 0.2.0 that snapshot shows the design at the end mark instead.
-A later export into the same folder replaces that snapshot and the manifest in
-such a file, if the design did not change since, and keeps everything else. The
+mark. When the end mark is before the last feature, `elements[].end_mark` gives
+the features before it (`after_step`) and all features (`steps`). That snapshot
+is always there then, with the finished shape. The STEP file and the final
+topology response stop at the mark. Up to version 0.2.0 that snapshot shows the
+design at the end mark instead, and up to version 0.2.2 it can be left out. A
+later export into the same folder replaces or adds that snapshot in such a file,
+if the design did not change since. It updates the manifest and the index to
+match, and keeps everything else. The
 manifest's `fetcher` still names the version that saved the file, and
 `repaired_by` names the one that completed it.
 The index can be empty.

@@ -30,8 +30,9 @@ Beside the state file, at the same path plus a suffix:
 | `<state>.configurations` | For an export with every configuration: the lists and checkboxes of each Part Studio and assembly, and for each configuration asked for, its STEP file with its path and size, or why there is none. A tab where only the default shape came back notes the version of the request instead, and is not asked about again until a newer version of the app asks in another way. Safe to delete: the choices are asked for again, and STEP files are exported again under new names. |
 | `<state>.formats` | The Parasolid (or ZIP) files of Part Studios and assemblies. Each is listed by tab, revision, and format, with its path and size. The STEP file is the record of the shape as before, so versions without this list read the state file as before. Safe to delete: those files are then asked for again and saved under a new name. |
 | `<state>.versions` | What is in each saved named version: document and tab names, and the file that holds each tab, with its size. A file of the current state is named when it has the same revision. Version files are only listed here, not in the state file, so they keep their names, and `--verify` checks them from this list. Safe to delete: version files are then asked for again and saved under new names. |
+| `<state>.linked` | Written only with `--linked-documents` or its checkbox. The tabs of other documents that saved designs use: for each document and revision, its name, its tabs, and the named versions that are this revision. A revision never changes, so its tabs are asked for once. It holds names. Older versions ignore it. Safe to delete: those lists are asked for again, and no file is saved twice. |
 | `<state>.recent` | The last 20 lines of "What happened", so that the window still shows them after a restart. It holds names of tabs. Safe to delete. |
-| `<state>.names` | The names of documents and tabs, their kinds, and why one failed, for the overview page (`index.html`). Written at the end of an export, and at most every 10 minutes during one. Safe to delete: the next export lists the names again. Files of documents it no longer lists show under their file names. |
+| `<state>.names` | The names of documents and tabs, their kinds, why one failed, and how many configurations each saved Part Studio has, for the overview page (`index.html`). Written at the end of an export, and at most every 10 minutes during one. Safe to delete: the next export lists the names again. Files of documents it no longer lists show under their file names. |
 | `<state>.tmp-<pid>-<n>` | A temporary copy used to replace the state file whole. Normally gone within a moment. |
 
 Without a state file the exporter records no saved files and renames nothing. It still finds bundles already in the output folder and in the document folders (see "What is safe to delete").
@@ -122,7 +123,7 @@ The steps:
 
 1. Pick the new name without clobbering anything, and check that no destination exists.
 2. Write `<state>.rename`. It holds the list of old and new paths and the complete state file as it will look afterwards.
-3. Move each file. The exporter links the file to its new name and then removes the old name. On drives without hard links (FAT, exFAT, some network shares) it renames instead.
+3. Move each file. The exporter links the file to its new name and then removes the old name. On drives without hard links (FAT, exFAT, some network shares) it renames instead. The page to read the history (`<name>.history.html`) moves along without being on the list. If that fails, the next export makes a new page.
 4. Write the new state file, then delete the journal.
 
 After a crash, the next run reads the journal before the state file (`load`) and finishes the job:
@@ -147,6 +148,7 @@ Only while no export is running.
 | --- | --- | --- |
 | `<state>.lock` | Yes | It is created again. |
 | `<state>.names` and `index.html` | Yes | The next export writes them again. |
+| `<name>.history.html` | Yes | The page to read a history. No list names it. The next export makes it again from the `.onshape-bundle` beside it. |
 | `<state>.tmp-*` and `*.tmp-*` in the output folder | Yes | Each run also removes temporary files whose process has ended or that are over a day old, in the output folder and in the state file's folder. |
 | The state file | Yes, but costly | Bundles in the output folder, and in the document folders that `<state>.folders` lists, are found again from the manifest inside each (`recover`), so they are skipped. Assemblies, drawings, studios, and uploaded files have no such manifest and are exported again, under a numbered name while the earlier file is there. A missing STEP file next to a bundle is rebuilt from the bundle without a request. A recovered record has no `step_path`, so the STEP file is looked for under the bundle's name with `.step`. |
 | `.lifeboat-running` in the output folder | Yes | A word of the export that runs, by which it knows its folder again after the disk was away. It is removed at the end. One that a cut-off export left is replaced by the next one. |

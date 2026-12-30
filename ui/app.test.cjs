@@ -29,7 +29,7 @@ function app(invoke = async () => ({}), listen = async () => () => {}, history =
       get parentNode() { return el(String(id) + '^'); },
       append(...nodes) { this.children = [...(this.children || []), ...nodes]; },
       replaceChildren(...nodes) { this.children = nodes; },
-      prepend() {}, appendChild() {}, focus() { active = id; }, scrollIntoView() {},
+      prepend() {}, appendChild(node) { this.append(node); return node; }, focus() { active = id; }, scrollIntoView() {},
     });
     return elements.get(id);
   }
@@ -563,7 +563,7 @@ test('pause banner shows the local clock time and hides on resume or progress', 
   const shown = a.el('o-paused');
   assert.equal(shown.hidden, false);
   const clock = new Date(ISO).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  assert.equal(shown.textContent, 'Onshape asked us to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
+  assert.equal(shown.textContent, 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock + '; CAD Lifeboat carries on by itself.');
   a.run("handleEvent({type:'resumed'})");
   assert.equal(shown.hidden, true);
   a.run("handleEvent({type:'paused', until:'" + ISO + "'}); handleEvent({type:'progress', n:1, total:3})");
@@ -635,7 +635,7 @@ test('a job from another program shows who asked, its progress, and ends on a te
   assert.equal(a.el('o-step-text').textContent, 'Working');
   assert.equal(a.el('o-run.progress-text').textContent, '1 of 4 items');
   assert.equal(a.el('o-paused').hidden, false);
-  assert.match(a.el('o-paused').textContent, /^Onshape asked us to slow down\. Paused until /);
+  assert.match(a.el('o-paused').textContent, /^Onshape asked CAD Lifeboat to slow down\. Paused until /);
   assert.equal(a.run('onshapeSaved'), 1);
   assert.equal(a.run('runFolder'), '/jobs');
   a.run("receiveEvent({job:'j', event:{type:'job_status', status:{state:'failed', message:'Allowance used up', saved:[]}}})");
@@ -1530,7 +1530,7 @@ test('Onshape state table shows the right buttons, at most one primary, visible 
       a.el(id).disabled = /\bdisabled\b/.test(attrs);
       if (/class="primary"/.test(attrs)) a.el(id).classList.add('primary');
       if (match[0].startsWith('<button')) ids.push(id);
-      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-versions', 'o-all', 'o-workspaces', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
+      const parent = ['o-choose', 'o-pick', 'o-start', 'o-folder', 'o-links', 'o-pace', 'o-step', 'o-drawings', 'o-versions', 'o-all', 'o-workspaces', 'o-linked', 'o-company', 'o-address', 'o-message'].includes(id) ? 'o-form'
         : ['o-stop', 'o-resume', 'o-open', 'o-again', 'o-step-text', 'o-paused'].includes(id) ? 'o-run' : id.startsWith('o-docs-') ? 'o-docs' : id.startsWith('r-') ? 'o-view' : null;
       a.el(id).closest = () => a.el('onshape').hidden || (parent && a.el(parent).hidden) ? {} : null;
     }
@@ -1601,7 +1601,7 @@ test('Fusion replaces previous file state when the next read is missing', () => 
 for (const cmd of [
   'set_zoom', 'app_info', 'fusion_status', 'fusion_job_progress', 'fusion_result',
   'fusion_install', 'fusion_agent', 'fusion_open_output', 'onshape_available',
-  'default_folder', 'choose_folder', 'onshape_start', 'onshape_history',
+  'default_folder', 'choose_folder', 'save_folder_problem', 'onshape_start', 'onshape_history',
   'onshape_stop', 'onshape_pace', 'onshape_pause', 'onshape_show_browser', 'onshape_unfinished', 'onshape_forget_unfinished', 'open_folder', 'onshape_forget_sign_in', 'onshape_sign_in_again', 'onshape_check_stop', 'backup_on', 'backup_off', 'backup_now',
 ]) {
   test(cmd + ' remains visible with guidance when invoke never answers', async () => {
@@ -1750,7 +1750,7 @@ test('every screen has a heading focus target and buttons in reading order', () 
     home: ['go-fusion', 'go-onshape', 'newer-open', 'go-check', 'about-source', 'about-license', 'about-privacy', 'about-credits', 'about-report'],
     fusion: ['back', 'f-choose', 'f-start', 'f-copy-diagnostics', 'f-open-report', 'f-open-folder', 'f-install', 'fv-report', 'fv-folder', 'fv-back', 'fv-stop', 'fv-copy'],
     onshape: ['back', 'o-start', 'o-choose', 'o-pick', 'o-docs-check', 'o-docs-uncheck', 'o-docs-export', 'o-docs-cancel', 'r-browser', 'r-pause', 'r-again', 'r-stop', 'r-open', 'r-overview', 'r-more', 'r-show-all', 'r-show-failed', 'r-follow', 'o-stop', 'o-resume', 'o-open', 'o-again', 'o-check', 'o-forget'],
-    check: ['back', 'c-choose', 'c-stop', 'c-again'],
+    check: ['back', 'c-choose', 'c-stop', 'c-again', 'c-pages'],
   };
   const screens = [...html.matchAll(/<section id="([^"]+)" class="screen"[^>]*>([\s\S]*?)<\/section>/g)];
   assert.deepEqual(screens.map(m => m[1]), Object.keys(expected));
@@ -1857,6 +1857,54 @@ test('tabs whose configurations all looked like the default one are said at the 
     a.run("handleEvent({type:'ended', state:'done'})");
     assert.ok(a.el('o-step-text').textContent.includes(text));
   }
+});
+
+test('documents that designs use and the backup lacks are a note at the end, not a failure', () => {
+  for (const [linked_documents, text] of [
+    [{ designs: 3, documents: 2, other_revision: 0 }, ' 3 designs use parts from 2 documents that aren’t in this backup.'],
+    [{ designs: 1, documents: 1, other_revision: 0 }, ' 1 design uses parts from 1 document that isn’t in this backup.'],
+    [{ designs: 2, documents: 0, other_revision: 1 }, ' 2 designs use parts from 1 document that this backup has only in part or at another revision.'],
+    [{ designs: 4, documents: 1, other_revision: 2 }, ' 4 designs use parts from 1 document that isn’t in this backup, and from 2 that it has only in part or at another revision.'],
+  ]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents }) + ')');
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + text));
+    assert.equal(a.el('o-step-text').classList.contains('error'), false);
+  }
+  const a = app();
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0}); handleEvent({type:'ended', state:'done'})");
+  assert.equal(a.el('o-step-text').textContent.includes('designs'), false);
+});
+
+test('configurations that are not saved are said at the end, with their number', () => {
+  for (const [configurations, text] of [
+    [{ tabs: 17, in_all: 81, saved: 0, not_known: 35 }, '17 tabs have more configurations in Onshape (81 in all), and only the default one of each is saved. For 35 others, such as assemblies, this is not known.'],
+    [{ tabs: 1, in_all: 8, saved: 0, not_known: 1 }, '1 tab has more configurations in Onshape (8 in all), and only the default one is saved. For 1 other tab, this is not known.'],
+    [{ tabs: 3, in_all: 1280, saved: 49, not_known: 0 }, '3 tabs have more configurations in Onshape than are saved (1,280 in all, 49 saved beside the default one of each).'],
+    [{ tabs: 1, in_all: 0, saved: 0, not_known: 0 }, '1 tab has more configurations in Onshape than are saved.'],
+    [{ tabs: 0, in_all: 0, saved: 0, not_known: 3 }, 'Whether 3 tabs, such as assemblies, have more configurations than the saved one is not known.'],
+  ]) {
+    const a = app();
+    a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, configurations }) + ')');
+    assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(' ' + text));
+    a.run("handleEvent({type:'ended', state:'done'})");
+    assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved. ' + text));
+  }
+  const a = app();
+  a.run("handleEvent({type:'finished', saved:3, failed:0, skipped:0}); handleEvent({type:'ended', state:'done'})");
+  assert.doesNotMatch(a.el('o-step-text').textContent, /configurations/);
+});
+
+test('other documents and configurations that are not saved are both said at the end', () => {
+  const a = app();
+  const linked_documents = { designs: 1, documents: 1, other_revision: 0 };
+  const configurations = { tabs: 1, in_all: 8, saved: 0, not_known: 0 };
+  const both = ' 1 design uses parts from 1 document that isn’t in this backup. 1 tab has more configurations in Onshape (8 in all), and only the default one is saved.';
+  a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents, configurations }) + ')');
+  assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(both));
+  a.run("handleEvent({type:'ended', state:'done'})");
+  assert.ok(a.el('o-step-text').textContent.includes('3 saved, 0 failed, 0 already saved.' + both));
 });
 
 test('one end message has the counts, the tabs left out, and the folders not opened', () => {
@@ -2371,18 +2419,26 @@ test('a running export says where it is, how much is left, and what comes next',
 });
 
 test('a design saved only up to its end mark never looks finished', async () => {
-  const end_mark = 'Part 1: Saved as far as step 2 of 4, because the end mark in Onshape stands there. Drag it to the end and export again for the whole part.';
+  const end_mark = 'Part 1: A STEP file from Onshape goes only as far as step 2 of 4, because the end mark in Onshape stands there. The saved history has the finished shape. For a STEP file of the whole part, drag the end mark to the end and export again.';
   const { a, send, text } = await running(undefined, { state: 'finished', step: 'done', saved: 2, skipped: 0, failed: 0, document: { n: 2, total: 2, name: 'Vise' }, part: null,
     documents: [{ name: 'Lamp', state: 'saved' }, { name: 'Vise', state: 'saved', end_mark }] });
-  assert.equal(text('r-headline'), 'Saved, but 1 document only in part');
+  assert.equal(text('r-headline'), 'Saved, but the STEP files of 1 document stop early');
+  assert.match(text('r-why'), /The saved histories have the finished shape/);
   assert.match(a.el('r-now').className, /some-failed/);
   const row = a.el('r-list').children[1];
   assert.equal(row.className, 'partly');
   assert.ok(row.children[1].children.some(part => part.textContent === end_mark));
-  assert.equal(row.children[2].textContent, 'partly saved');
+  assert.equal(row.children[2].textContent, 'STEP in part');
   const mark = { type: 'end_mark', document: 'Vise', tab: 'Part 1', step: 2, steps: 4, link: 'x' };
   send(mark);
   assert.equal(a.el('o-marks').hidden, false);
+  // Dragging the end mark does nothing for a revision that another design uses.
+  send({ ...mark, tab: 'Part 2', link: 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear' });
+  const [own, used] = a.el('o-marks-list').children.map(row => row.textContent);
+  // The same words as in the list of documents.
+  assert.equal(own, 'Vise, ' + end_mark);
+  assert.match(used, /Part 2: A STEP file from Onshape goes only as far as step 2 of 4, .*A version never changes/);
+  assert.doesNotMatch(used, /drag the end mark/);
 });
 
 test('the time left is a range in one unit, and never a number before it is known', () => {
@@ -2552,13 +2608,13 @@ const limitsOf = a => a.el('r-limit-list').children.map(row => row.children.map(
 test('a wait says which limit it is, and only what was measured about it', async () => {
   const wait = { kind: 'onshape', per_round: 90 };
   const { send, text } = await running(undefined, { state: 'waiting', wait, limits: [LIMIT] });
-  assert.equal(text('r-why'), 'Onshape lets us read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
+  assert.equal(text('r-why'), 'Onshape lets CAD Lifeboat read the features of about 100 Part Studios, then it needs a break. The export goes on by itself.');
   const why = learned_seconds => { send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, learned_seconds }] }); return text('r-why'); };
   assert.match(why(17100), /then it needs a break of up to 5 hours\./);
   assert.match(why(2000), /then it needs a break of up to 35 minutes\./);
   for (const kind of ['features', 'featurescript', 'body_details', 'sketches', 'step', 'assembly', 'drawing', 'other', 'new']) {
     send({ ...VIEW, state: 'waiting', wait, limits: [{ ...LIMIT, kind }] });
-    assert.match(text('r-why'), /^Onshape lets us .* about 100 .*, then it needs a break\. /, kind);
+    assert.match(text('r-why'), /^Onshape lets CAD Lifeboat .* about 100 .*, then it needs a break\. /, kind);
   }
 });
 
@@ -3507,12 +3563,13 @@ const found = (over = {}) => ({ list: 'read', total: 3, checked: 3, bad: [], mov
 const gone = { file: 'Bracket - Part Studio 1.step', fault: 'missing', uploaded: false, replaced: true };
 const flipped = { file: 'a - b - c.onshape-bundle', fault: 'damaged', uploaded: false, replaced: false };
 
-async function checked(result, storage = new Map()) {
+async function checked(result, storage = new Map(), pages = {}) {
   const calls = [];
   const a = app(async (cmd, args) => {
     calls.push([cmd, plain(args || {})]);
     if (cmd === 'choose_folder') return '/backup';
     if (cmd === 'onshape_check') { if (result instanceof Error) throw result; return result; }
+    if (cmd === 'onshape_history_pages') { if (pages instanceof Error) throw pages; return pages; }
     return {};
   }, async () => () => {}, undefined, storage);
   const rows = [];
@@ -3571,6 +3628,69 @@ test('a folder without a list, and files an export keeps get no button', async (
   }
   const without = await checked(found({ list: 'missing', not_checked: 2 }));
   assert.match(without.a.el('c-notes').textContent, /no list of saved files.*cannot tell whether a file is missing[\s\S]*2 other files were not checked/);
+});
+
+const PAGES = { histories: 3, made: 2, already_there: 1, kept: 0, not_made: [], folders_not_opened: 0, overview_waits: false, stopped: false };
+
+test('pages to read the histories are offered only where one is missing, and made with one click', async () => {
+  const none = await checked(found({ without_page: 0 }));
+  assert.equal(none.a.el('c-pages').hidden, true);
+  assert.equal(none.a.el('c-pages-hint').hidden, true);
+  const renaming = await checked(found({ without_page: 2, rename_pending: true }));
+  assert.equal(renaming.a.el('c-pages').hidden, true);
+
+  const { a, calls } = await checked(found({ without_page: 2 }), undefined, PAGES);
+  assert.equal(a.el('c-pages').hidden, false);
+  assert.match(a.el('c-pages-hint').textContent, /^2 saved histories have no page to read yet\./);
+  assert.ok(!calls.some(([cmd]) => cmd === 'onshape_history_pages'));
+  await a.el('c-pages').click();
+  assert.deepEqual(calls.find(([cmd]) => cmd === 'onshape_history_pages')[1], { folder: '/backup' });
+  assert.match(a.el('c-pages-text').textContent, /^2 pages were made\. .*\.history\.html.* 1 was there already\.$/);
+  // The result of the check stays.
+  assert.equal(a.el('c-text').textContent, 'All 3 files are right.');
+  assert.equal(a.el('c-pages').hidden, true);
+  assert.equal(a.el('c-stop').hidden, true);
+  assert.equal(a.el('c-choose').disabled, false);
+});
+
+test('a short history without a page gets both offers', async () => {
+  const storage = new Map([['onshape-requests', JSON.stringify([REQUEST])]]);
+  const { a } = await checked(found({ short_histories: 1, without_page: 1 }), storage, { ...PAGES, made: 1, already_there: 0 });
+  assert.equal(a.el('c-again').hidden, false);
+  assert.equal(a.el('c-pages').hidden, false);
+  await a.el('c-pages').click();
+  assert.match(a.el('c-pages-text').textContent, /^1 page was made\./);
+  // The history is still short, and an export still completes it.
+  assert.match(a.el('c-text').textContent, /1 design history is incomplete/);
+  assert.equal(a.el('c-again').hidden, false);
+});
+
+test('a folder that could not be opened keeps the pages from being called complete', async () => {
+  const { a } = await checked(found({ without_page: 1 }), undefined, { ...PAGES, made: 0, already_there: 3, folders_not_opened: 1 });
+  await a.el('c-pages').click();
+  assert.equal(a.el('c-pages-text').textContent, 'Every history that was found has its page already. 1 folder inside could not be opened.');
+  assert.equal(a.el('c-pages-text').classList.contains('ok'), false);
+});
+
+test('pages that could not be made are named, and work that ended early is offered again', async () => {
+  const bad = { ...PAGES, made: 0, already_there: 0, kept: 1, overview_waits: true,
+    not_made: [{ file: 'Bad.onshape-bundle', reason: 'The saved history is damaged, so it cannot be read.' }] };
+  const { a } = await checked(found({ without_page: 1 }), undefined, bad);
+  const rows = [];
+  a.el('c-list').appendChild = row => rows.push(row.textContent);
+  await a.el('c-pages').click();
+  assert.match(a.el('c-pages-text').textContent, /^Error: 1 page of your own was left as it is\. 1 page could not be made\. The overview gets its links/);
+  assert.deepEqual(rows, ['Bad.onshape-bundle: The saved history is damaged, so it cannot be read.']);
+  assert.equal(a.el('c-list').hidden, false);
+  assert.equal(a.el('c-pages').hidden, true);
+
+  for (const pages of [{ ...PAGES, stopped: true }, new Error('An export is using this folder.')]) {
+    const again = await checked(found({ without_page: 1 }), undefined, pages);
+    await again.a.el('c-pages').click();
+    assert.match(again.a.el('c-pages-text').textContent, /^(Stopped\. 2 pages were made|Error: An export is using this folder)/);
+    assert.equal(again.a.el('c-pages').hidden, false);
+    assert.equal(again.a.el('c-choose').disabled, false);
+  }
 });
 
 test('a file is named by document and tab only when the name can be read one way', () => {
@@ -3781,7 +3901,7 @@ test('an export from the command line gets no Stop, and its counts do not stay f
 // "Keep this backup up to date".
 const NEXT = Date.UTC(2099, 11, 28, 12) / 1000;
 const backupDay = seconds => new Date(seconds * 1000).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' });
-const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, covers_finished: false, ...over });
+const switchedOn = (over = {}) => ({ state: 'on', every: 'week', next: NEXT, last: { at: NEXT - 604800, outcome: 'done' }, output_dir: '/exports', folder_missing: false, folder_refused: false, covers_finished: false, ...over });
 const allRequest = { links: [], outputDir: '/exports', step: true, drawings: true, slow: false, waitForAllowance: true, allDocuments: true };
 async function withBackup(view = { state: 'off' }) {
   const calls = [];
@@ -3863,6 +3983,15 @@ test('the page says when the next backup is and how the last one ended, and swit
   assert.equal(a.el('backup').hidden, true);
 });
 
+test('a backup set up in a folder of the app says that none starts, why, and what to do', async () => {
+  const a = await withBackup(switchedOn({ folder_refused: true, last: { at: 0, outcome: 'failed' } }));
+  assert.equal(a.el('backup-text').textContent, 'All documents you own are backed up every week into /exports.\n'
+    + 'No new backup starts there, because uninstalling CAD Lifeboat can delete that folder. Export all your documents into another folder, then switch the backup on there.');
+  // An export into another folder offers to keep that one up to date instead.
+  await exportedAll(a, 'done', { ...allRequest, outputDir: '/elsewhere' });
+  assert.equal(a.el('backup-offer').hidden, false);
+});
+
 test('damaged backup settings are said, and nothing is on', async () => {
   const a = await withBackup({ state: 'damaged' });
   assert.equal(a.el('backup').hidden, false);
@@ -3910,7 +4039,7 @@ test('a finished export offers the overview only when the page is there', async 
 });
 
 // The script of the overview page that the export writes, run on a small stand-in for a browser.
-function overview(rows) {
+function overview(rows, note = '', others, unread) {
   const nodes = new Map();
   const node = tag => ({
     tag, children: [], attrs: {}, value: '', textContent: '', disabled: false,
@@ -3923,7 +4052,7 @@ function overview(rows) {
     if (!nodes.has(id)) nodes.set(id, node(id));
     return nodes.get(id);
   };
-  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, rows });
+  el('data').textContent = JSON.stringify({ written: '2026-01-02T03:04:05Z', documents: 2, files: 1, bytes: 1500, note, rows, others, unread });
   vm.runInNewContext(fs.readFileSync(__dirname + '/../crates/onshape-export/src/summary_page.js', 'utf8'),
     { document: { getElementById: el, createElement: node }, Intl });
   const text = n => typeof n === 'string' ? n : n.textContent + n.children.map(text).join('');
@@ -3945,6 +4074,45 @@ test('the overview page shows names as text and links only to files beside it', 
   assert.match(page.text(row.children[6]), /javascript:alert\(1\) \(earlier version\)/);
   assert.equal(page.text(row.children[4]), '1.5 KB');
   assert.match(page.el('totals').textContent, /2 documents, 1 file, 1.5 KB/);
+});
+
+test('the overview page names other documents as text and links only to Onshape', () => {
+  const address = 'https://cad.onshape.com/documents/0123456789abcdef01234567/m/r/e/gear';
+  const file = { h: './Top.step', n: 'Top.step', old: false };
+  const page = overview([pageRow('Doc', 'Top')], '', [
+    { n: '<img src=x>', o: true, a: false, u: [address], d: [{ d: '<b>Doc</b>', t: 'Top', f: [file] }] },
+    { n: '', o: false, a: true, u: ['javascript:alert(1)', 'https://example.com/documents/x', 'https://onshape.com.example.com/documents/x'], d: [{ d: '', t: 'Top', f: [] }, { d: 'Doc', t: 'Other', f: [] }] },
+  ]);
+  const section = page.el('others');
+  const text = page.text(section);
+  assert.equal(page.all(section, 'h2')[0].textContent, 'Parts from other documents');
+  assert.match(text, /The STEP file of an assembly already has the shape of these parts\. Only their own history is missing\./);
+  assert.match(text, /<img src=x>\. This backup has it only in part or at another revision/);
+  assert.match(text, /A document that isn’t in this backup\. Onshape didn’t let your account save it/);
+  assert.match(text, /Used by 1 design/);
+  assert.match(text, /Used by 2 designs/);
+  assert.deepEqual(page.all(section, 'a').map(a => a.attrs.href), [address, './Top.step']);
+  assert.equal(page.all(section, 'img').length, 0);
+  assert.equal(overview([pageRow('Doc', 'Top')]).el('others').children.length, 0);
+  // A note about configurations does not take the place of these.
+  const both = overview([pageRow('Doc', 'Top')], '1 tab has more.', [{ n: 'Gears', o: false, a: false, u: [address], d: [] }]);
+  assert.equal(both.el('note').textContent, '1 tab has more.');
+  assert.match(both.text(both.el('others')), /Gears/);
+  // Designs that say nothing yet are named too, also when no other document is known.
+  const unread = overview([pageRow('Doc', 'Top')], '', undefined, 2);
+  assert.match(unread.text(unread.el('others')), /2 designs could not be checked for parts from other documents: no history or list of parts is saved, or it can’t be read\./);
+});
+
+test('the overview page says which tabs lack configurations, and how many in all', () => {
+  const r = 'Onshape has 8 configurations of it, and only the default one is saved.';
+  const page = overview([pageRow('Doc', 'One', { s: 'configurations', r }), pageRow('Doc', 'Two')], '1 tab has more.');
+  assert.equal(page.el('note').textContent, '1 tab has more.');
+  assert.equal(page.el('note').hidden, false);
+  assert.equal(page.text(page.shownRows()[0].children[3]), 'Not every configuration: ' + r);
+  page.el('filter').value = 'configurations';
+  page.el('filter').change();
+  assert.equal(page.shownRows().length, 1);
+  assert.equal(overview([pageRow('Doc', 'Two')]).el('note').hidden, true);
 });
 
 test('the overview page searches, filters, sorts, and pages through many rows', () => {
@@ -4002,6 +4170,55 @@ test('company documents and another address are chosen only with all documents',
   assert.equal(kept.address, 'acme.onshape.com');
 });
 
+test('documents my designs use are chosen only with all documents, and the choice is kept', async () => {
+  const requests = [];
+  const a = app(async (cmd, args) => { if (cmd === 'onshape_start') requests.push(plain(args)); return {}; });
+  assert.match(html, /id="o-linked" type="checkbox"[^>]*> Also save documents my designs use/);
+  assert.doesNotMatch(html, /id="o-linked"[^>]*checked/);
+  const submit = async () => {
+    a.el('o-form').submit({ preventDefault() {} });
+    await a.run('eventsReady');
+    await new Promise(setImmediate);
+    a.run("handleEvent({type:'ended', state:'done'})");
+  };
+  await a.run('eventsReady');
+  a.el('o-folder').value = '/exports';
+  for (const id of ['o-step', 'o-drawings', 'o-wait']) a.el(id).checked = true;
+  a.el('o-links').value = 'x';
+  a.el('o-all').checked = false;
+  a.el('o-all').change();
+  assert.equal(a.el('o-linked-field').hidden, true);
+  a.el('o-linked').checked = true;
+  await submit();
+  assert.equal('linkedDocuments' in requests[0], false);
+  a.el('o-all').checked = true;
+  a.el('o-all').change();
+  assert.equal(a.el('o-linked-field').hidden, false);
+  await submit();
+  assert.equal(requests[1].linkedDocuments, true);
+  assert.equal(plain(a.run('checkedRequest(lastRequest)')).linkedDocuments, true);
+  a.el('o-linked').checked = false;
+  await submit();
+  assert.equal('linkedDocuments' in requests[2], false);
+});
+
+test('Resume after a reload keeps the choice of documents my designs use', async () => {
+  for (const linked_documents of [true, false, undefined]) {
+    const history = {
+      request: { documents: [], output_dir: '/out', step: true, drawings: true, slow: false, wait_for_allowance: true, all_documents: true, linked_documents },
+      events: [{ sequence: 1, output_dir: '/out', event: { type: 'started' } }],
+    };
+    const calls = [];
+    const a = app(async (cmd, args) => { calls.push([cmd, plain(args ?? {})]); return cmd === 'onshape_history' ? history : {}; }, undefined, history);
+    await a.run('eventsReady');
+    a.run("handleEvent({type:'ended', state:'canceled'})");
+    a.el('o-resume').click();
+    await new Promise(setImmediate);
+    const start = calls.find(c => c[0] === 'onshape_start')[1];
+    assert.equal(start.linkedDocuments, linked_documents ? true : undefined);
+  }
+});
+
 test('the count says own and company documents apart, and names the address', () => {
   const a = app();
   const text = ev => a.run('listedText(' + JSON.stringify({ not_owned: 0, trashed: 0, folders_not_opened: 0, ...ev }) + ')');
@@ -4034,7 +4251,7 @@ test('the start of an export shows few choices, and the rest is under More optio
   assert.equal(html.match(/<details id="o-more"[^>]*\bopen\b/), null);
   const ids = text => [...text.matchAll(/<(?:input|select|textarea|button)\b[^>]*?\bid="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(ids(form.slice(0, start)), ['o-start', 'o-choose', 'o-folder', 'o-all', 'o-pick', 'o-links', 'o-one-tab']);
-  assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-versions']);
+  assert.deepEqual(ids(form.slice(start, card)), ['o-company', 'o-address', 'o-workspaces', 'o-linked', 'o-versions']);
   // The other cards stand beside the first one only while More options is open.
   const css = fs.readFileSync(__dirname + '/style.css', 'utf8');
   assert.match(css, /#page:not\(\.options-open\) \.o-card \{ display: none; \}/);
@@ -4099,10 +4316,11 @@ test('options of all documents count only with all documents, and keep their val
   a.el('o-company').checked = true;
   a.el('o-address').value = ' name.onshape.com ';
   a.el('o-workspaces').checked = true;
+  a.el('o-linked').checked = true;
   assert.equal(changed(), '');
   a.el('o-all').checked = true;
   a.el('o-all').change();
-  assert.equal(a.el('o-more-changed').textContent, ': 3 changed (company documents, Onshape address, other workspaces)');
+  assert.equal(a.el('o-more-changed').textContent, ': 4 changed (company documents, Onshape address, other workspaces, documents my designs use)');
   a.el('o-all').checked = false;
   a.el('o-all').change();
   assert.equal(a.el('o-more-changed').textContent, '');
@@ -4171,6 +4389,7 @@ async function startPage(over = {}, storage = new Map([['fusion-folder', '/expor
     }
     if (cmd === 'fusion_export_stop') return { withdrawn: fake.withdrawn };
     if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'save_folder_problem') return fake.problem;
     return {};
   }, undefined, undefined, storage);
   // The test page starts with every part shown.
@@ -4215,6 +4434,102 @@ test('an export that fails before any progress still shows why', async () => {
   Object.assign(fake, { current: null, result: { state: 'failed', reason: 'folder_busy', finished: new Date().toISOString() } });
   await poll();
   assert.equal(a.el('fv-headline').textContent, 'Another export is using the output folder.');
+});
+
+const OWN_FOLDER = 'CAD Lifeboat keeps its own settings in this folder, and uninstalling can delete it. Choose another folder.';
+test('the Fusion page refuses a folder of the app when it is chosen and when the export starts', async () => {
+  const { a, fake, storage, sent } = await startPage({ problem: OWN_FOLDER, refuse: OWN_FOLDER });
+  await a.el('f-choose').click();
+  assert.deepEqual(plain(sent('save_folder_problem')), [['save_folder_problem', { path: '/elsewhere' }]]);
+  // The message is about the folder that is shown, and the last good one is still remembered.
+  assert.equal(a.el('f-folder-full').textContent, '/elsewhere');
+  assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(storage.get('fusion-folder'), '/exports');
+  fake.problem = null;
+  await a.el('f-choose').click();
+  assert.equal(a.el('f-folder-message').hidden, true);
+  assert.equal(storage.get('fusion-folder'), '/elsewhere');
+  // A folder from saved settings is refused by the start.
+  await a.el('f-start').click();
+  assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(a.el('f-view').hidden, true);
+  assert.equal(a.active(), 'f-choose');
+});
+test('the Onshape page refuses a folder of the app when it is chosen and when the export starts', async () => {
+  const storage = new Map([['onshape-folder', '/exports']]);
+  const asked = [];
+  let problem = OWN_FOLDER;
+  const a = app(async (cmd, args) => {
+    if (cmd === 'onshape_available') return true;
+    if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'save_folder_problem') { asked.push(plain(args)); return problem; }
+    if (cmd === 'onshape_start') throw OWN_FOLDER;
+    return {};
+  }, undefined, undefined, storage);
+  await a.run('eventsReady');
+  a.run("show('onshape')");
+  await a.run('onshapeOpen()');
+  await a.el('o-choose').click();
+  assert.deepEqual(asked, [{ path: '/elsewhere' }]);
+  assert.equal(a.el('o-folder-full').textContent, '/elsewhere');
+  assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(storage.get('onshape-folder'), '/exports');
+  problem = null;
+  await a.el('o-choose').click();
+  assert.equal(a.el('o-folder-message').hidden, true);
+  assert.equal(storage.get('onshape-folder'), '/elsewhere');
+  await a.run('startOnshape(formRequest(true))');
+  assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
+  assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(a.active(), 'o-choose');
+});
+test('an unfinished export into a folder of the app offers to choose another one', async () => {
+  const storage = new Map([[UNFINISHED, record()]]);
+  const into = [];
+  const a = await reopened(storage, async (cmd, args) => {
+    if (cmd === 'choose_folder') return '/elsewhere';
+    if (cmd === 'onshape_start') { into.push(args.outputDir); if (args.outputDir !== '/elsewhere') throw OWN_FOLDER; }
+    return {};
+  });
+  await a.el('unfinished-resume').click();
+  assert.equal(a.el('unfinished-message').textContent, 'Error: ' + OWN_FOLDER);
+  assert.equal(a.el('unfinished-choose').hidden, false);
+  await a.el('unfinished-choose').click();
+  assert.deepEqual(into, ['/exports', '/elsewhere']);
+});
+test('a check of the folder that fails, or answers for an earlier choice, refuses nothing', async () => {
+  for (const page of ['o', 'f']) {
+    const storage = new Map();
+    const answers = [];
+    let chosen = '/first';
+    const a = app(async cmd => {
+      if (cmd === 'choose_folder') return chosen;
+      if (cmd === 'save_folder_problem') return new Promise((yes, no) => answers.push({ yes, no }));
+      return {};
+    }, undefined, undefined, storage);
+    await a.run('eventsReady');
+    const first = a.el(page + '-choose').click();
+    await new Promise(setImmediate);
+    chosen = '/second';
+    const second = a.el(page + '-choose').click();
+    await new Promise(setImmediate);
+    assert.equal(answers.length, 2);
+    answers[1].no(Error('no answer'));
+    await second;
+    answers[0].yes(OWN_FOLDER);
+    await first;
+    assert.equal(a.el(page + '-folder-full').textContent, '/second');
+    assert.equal(a.el(page + '-folder-message').hidden, true);
+    assert.equal(storage.get(page === 'o' ? 'onshape-folder' : 'fusion-folder'), '/second');
+  }
+});
+test('Check a saved backup reads any folder, also one of the app, and does not ask whether it can save there', async () => {
+  const { calls } = await checked(found());
+  assert.equal(calls.filter(([cmd]) => cmd === 'onshape_check').length, 1);
+  assert.equal(calls.some(([cmd]) => cmd === 'save_folder_problem'), false);
 });
 
 test('a refused start says what to do, and no folder starts nothing', async () => {

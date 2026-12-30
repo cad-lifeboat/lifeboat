@@ -57,6 +57,8 @@ pub struct Backup {
     #[serde(default)]
     pub company_documents: bool,
     #[serde(default)]
+    pub linked_documents: bool,
+    #[serde(default)]
     pub address: Option<String>,
     #[serde(default)]
     pub drawing_dwg: bool,
@@ -187,6 +189,7 @@ impl Backup {
             newest_first: request.newest_first,
             folders: request.folders,
             company_documents: request.company_documents,
+            linked_documents: request.linked_documents,
             address: request.address.clone(),
             drawing_dwg: request.drawing_dwg,
             drawing_dxf: request.drawing_dxf,
@@ -216,6 +219,7 @@ impl Backup {
             newest_first: self.newest_first,
             folders: self.folders,
             company_documents: self.company_documents,
+            linked_documents: self.linked_documents,
             address: self.address.clone(),
             versions: self.versions.clone(),
         }
@@ -228,6 +232,7 @@ impl Backup {
             && request.output_dir == self.output_dir
             && request.address == self.address
             && (request.company_documents || !self.company_documents)
+            && (request.linked_documents || !self.linked_documents)
             && request
                 .skip_documents
                 .iter()
@@ -289,6 +294,7 @@ mod tests {
             newest_first: true,
             folders: Some(false),
             company_documents: true,
+            linked_documents: true,
             address: Some("acme.onshape.com".into()),
             versions: Some("3".into()),
         }
@@ -405,6 +411,7 @@ mod tests {
             "newest_first",
             "folders",
             "company_documents",
+            "linked_documents",
             "address",
             "drawing_dwg",
             "drawing_dxf",
@@ -422,6 +429,7 @@ mod tests {
         let older = older.request();
         assert!(!older.drawing_dwg && !older.drawing_dxf && older.versions.is_none());
         assert!(!older.configurations);
+        assert!(!older.linked_documents);
         assert!(!older.shape_parasolid);
 
         // A file of an app with more fields is read; a damaged one or another version means off.
@@ -455,6 +463,9 @@ mod tests {
         let mut company = backup.request();
         company.company_documents = false;
         assert!(!backup.covers(&company));
+        let mut linked = backup.request();
+        linked.linked_documents = false;
+        assert!(!backup.covers(&linked));
         let mut address = backup.request();
         address.address = None;
         assert!(!backup.covers(&address));

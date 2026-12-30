@@ -26,13 +26,23 @@ pub(crate) struct Record {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<SavedTab>,
     /// Steps before the end mark and steps in all, when the mark was before the last step: the
-    /// STEP file holds the design only up to there.
+    /// STEP file holds the design only up to there. The history also has the finished shape.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_mark: Option<[usize; 2]>,
     /// The last snapshot of this history is known to hold every step, or it has none. Up to
     /// version 0.2.0 that snapshot was taken at the end mark: see `old_histories`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub end_checked: bool,
+    /// With an end mark: this history is known to have the snapshot after its last step. Up to
+    /// version 0.2.2 it could be left out: see `old_histories`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finish_checked: bool,
+}
+impl Record {
+    /// Whether nothing is missing at the end of this history, as far as an export looked.
+    pub(crate) fn end_known(&self) -> bool {
+        self.end_checked && (self.end_mark.is_none() || self.finish_checked)
+    }
 }
 fn default_host() -> String {
     "cad.onshape.com".into()
@@ -407,6 +417,15 @@ fn finish_rename(path: &Path, plan: &Rename) -> Result<(), String> {
             return Err(RENAME_ERROR.into());
         }
     }
+    // The page to read a history goes with it. An uploaded file is never touched.
+    for (old, new) in &plan.moves {
+        let page = history_page::beside(old);
+        let uploaded = |row: &Value| row["uploaded"] == true && row["path"] == json!(page);
+        let rows = plan.state.as_array().map(Vec::as_slice).unwrap_or_default();
+        if history_page::is_history(old) && !rows.iter().any(uploaded) {
+            history_page::follow_rename(old, new);
+        }
+    }
     store_now(path, &plan.state)?;
     std::fs::remove_file(journal(path)).map_err(|_| RENAME_ERROR)?;
     Ok(())
@@ -769,6 +788,7 @@ pub(crate) fn recover_all(folders: &[PathBuf], state: &mut State) {
                     tab: None,
                     end_mark,
                     end_checked: false,
+                    finish_checked: false,
                 },
             });
         }
@@ -821,6 +841,7 @@ mod unit_tests {
                 tab: None,
                 end_mark: None,
                 end_checked: false,
+                finish_checked: false,
             },
         }
     }
@@ -1336,6 +1357,7 @@ mod rename_tests {
                 tab: None,
                 end_mark: None,
                 end_checked: false,
+                finish_checked: false,
             },
         });
         store(Some(&progress), &state).unwrap();
@@ -1410,6 +1432,7 @@ mod rename_tests {
                     tab: None,
                     end_mark: None,
                     end_checked: false,
+                    finish_checked: false,
                 },
             });
             store(Some(&progress), &state).unwrap();

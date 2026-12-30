@@ -289,6 +289,7 @@ fn note(
                             tab,
                             end_mark,
                             end_checked: false,
+                            finish_checked: false,
                         },
                     },
                     size,
