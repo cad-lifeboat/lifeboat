@@ -1239,7 +1239,7 @@ function handleEvent(ev) {
       showFailedItem(ev);
       break;
     case 'paused':
-      $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
+      $('o-paused').textContent = 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock(ev.until) + '; CAD Lifeboat carries on by itself.';
       $('o-paused').hidden = false;
       break;
     case 'resumed':
@@ -1314,7 +1314,7 @@ function receiveEvent(payload) {
       if (s.progress && s.progress.total) setProgress($('o-run'), s.progress.done, s.progress.total, s.progress.done + ' of ' + s.progress.total + ' items');
       if (s.message) message($('o-step-text'), s.message);
       $('o-paused').hidden = !s.paused_until;
-      if (s.paused_until) $('o-paused').textContent = 'Onshape asked us to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
+      if (s.paused_until) $('o-paused').textContent = 'Onshape asked CAD Lifeboat to slow down. Paused until ' + clock(s.paused_until) + '; CAD Lifeboat carries on by itself.';
       $('o-saved').textContent = '';
       for (const path of (s.saved || []).slice().reverse()) {
         const li = resultRow(String(path).split(/[\\/]/).pop(), String(path));

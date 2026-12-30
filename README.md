@@ -87,7 +87,7 @@ save its other workspaces (branches) too. That costs one more request for each d
 what all tabs of a workspace with changes of its own need. Without it they are neither saved nor counted.
 Each document also gets a small file that says [what it is](docs/document-file.md), with its versions and tabs. The app
 starts as soon as it has counted your documents. A large account can take several days of
-Onshape's daily allowance. In that time Onshape ends your sign-in, in our tests about a day after you signed in. If you let
+Onshape's daily allowance. In that time Onshape ends your sign-in, usually about a day after you signed in. If you let
 the browser window save your password at the first sign-in, CAD Lifeboat signs in again with it by itself: it clicks the
 fields and takes the browser's own suggestion. The password stays in that browser, and CAD Lifeboat never reads it. It
 tries once per sign-out, only on Onshape's own sign-in page, and stops at an error, a request code, or a captcha. Then, and for
