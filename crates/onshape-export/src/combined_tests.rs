@@ -397,7 +397,7 @@ impl Everything {
             Kind::FeatureStudios => {
                 path.starts_with("/featurestudios/") && path.contains("/m/now/")
             }
-            Kind::VariableStudios => path.ends_with("/e/vars/variables") && !path.contains("/v/"),
+            Kind::VariableStudios => path.ends_with("/e/vars/variables"),
             Kind::DrawingFormats => format == "DWG",
             Kind::ShapeFormats => format == "PARASOLID",
             Kind::Definitions => path.starts_with("/assemblies/") && path.ends_with("/e/box"),
@@ -1001,7 +1001,10 @@ fn a_kind_limited_for_hours_is_put_aside_while_the_histories_go_on() {
         let dir = tmp_dir(&format!("combined-aside-{n}"));
         let clock = TestClock(RefCell::new(UNIX_EPOCH));
         let (transport, said) = timed(&dir, &clock, &[(kind, 11)], false);
-        assert!(histories_done(&transport) < HOURS_11, "{kind:?}");
+        // A history has the variables of its Part Studio, from the same address as a Variable
+        // Studio: Onshape limits both together, so then the histories wait too.
+        let shared = matches!(kind, Kind::VariableStudios);
+        assert_eq!(histories_done(&transport) < HOURS_11, !shared, "{kind:?}");
         // The kind was completed in the same run.
         assert!(clock.since_start() >= HOURS_11, "{kind:?}");
         // A wait is named only when nothing else is left.
@@ -1011,7 +1014,10 @@ fn a_kind_limited_for_hours_is_put_aside_while_the_histories_go_on() {
             .collect();
         assert!(!waits.is_empty(), "{kind:?}: {said:?}");
         for (at, text) in waits {
-            assert!(*at >= histories_done(&transport), "{kind:?}: {text}");
+            assert!(
+                shared || *at >= histories_done(&transport),
+                "{kind:?}: {text}"
+            );
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
