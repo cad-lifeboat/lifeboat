@@ -1,5 +1,6 @@
 //! The window's Start and Stop for a Fusion export (lifeboat-core's fusion_export.rs).
 
+use crate::fusion_backup;
 use lifeboat_core::{fusion, fusion_export};
 use std::path::PathBuf;
 use tauri::AppHandle;
@@ -17,10 +18,19 @@ pub async fn fusion_export_start(app: AppHandle, output_dir: String) -> Result<(
         .await
         .ok_or(super::NO_ANSWER)??;
     }
-    let installed = fusion::addins_dir()
-        .and_then(|addins| fusion::installed(&addins))
-        .and_then(|installed| installed.version);
-    fusion_export::start(&super::home()?, installed.as_deref(), &folder)
+    // The timer of the backup can be waiting for its folder, so not on the window's thread.
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let id = fusion_export::start(&super::home()?, installed_version().as_deref(), &folder)?;
+        fusion_backup::started(&app, &id, &folder);
+        Ok(())
+    })
+    .await
+    .map_err(super::failed)?
+}
+
+/// The version of the add-in in Fusion's folder.
+pub fn installed_version() -> Option<String> {
+    fusion::installed(&fusion::addins_dir()?)?.version
 }
 
 #[tauri::command]

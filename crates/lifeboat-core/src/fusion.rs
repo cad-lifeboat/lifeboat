@@ -25,6 +25,9 @@ pub struct JobResult {
     pub folder_available: bool,
     #[serde(default)]
     pub report_available: bool,
+    /// Fusion could not read every folder or tool library.
+    #[serde(default)]
+    pub unread: bool,
     #[serde(skip)]
     pub result_path: Option<PathBuf>,
     #[serde(default)]
@@ -84,6 +87,7 @@ pub fn latest_job_result(home: &Path) -> Option<JobResult> {
         value["state"] = status["state"].clone();
         value["reason"] = status["reason"].clone();
         value["finished"] = status["finished"].as_str().into();
+        value["unread"] = crate::fusion_export::left_unread(&status).into();
         let mut result: JobResult = serde_json::from_value(value).ok()?;
         result.result_path = Some(PathBuf::from(path));
         result.folder_available = finished_output_path(&result, false).is_ok();

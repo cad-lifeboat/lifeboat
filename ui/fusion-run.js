@@ -3,6 +3,9 @@
 // for the button in Fusion, newer add-ins say it in `agent.progress`.
 // Only an export started here gets a Stop button (fusion-export.js).
 
+// Also said about a backup (fusion-backup.js).
+const FUSION_LOST = ['Fusion stopped answering', 'Fusion was closed, or the add-in was switched off. Saved files stay. Open Fusion and export again to carry on.'];
+
 // The export this page watches, or null when the setup page shows.
 let fusionSeen = null;
 
@@ -27,9 +30,12 @@ function fusionRows(id, items, build) {
   list.replaceChildren(...items.map(build));
 }
 
+// Whether the export is the backup that is kept up to date: it may have started by itself.
+function fusionIsBackup() { return typeof fusionBackupRunning === 'function' && fusionBackupRunning(); }
+
 // Whether an export ended with everything saved.
 function fusionClean(result) {
-  return result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0);
+  return result?.state === 'done' && !result.stopped_code && !(result.counts?.failed > 0) && !result.unread;
 }
 
 // Takes what app.js read last. `now` is for tests.
@@ -52,7 +58,7 @@ function fusionRun(now = Date.now()) {
   const started = !!busy && (!seen || seen.ended || !!(job?.started && seen.job?.started && job.started !== seen.job.started));
   if (started) {
     seen = fusionSeen = { since: now, busy, job: null, call: '', failed: 0, ended: false, lost: false, result: null, failures: null, history: [] };
-    fusionNote(seen, '●', fusionMine?.waiting && !job ? 'You started an export' : 'Fusion is exporting', now);
+    fusionNote(seen, '●', fusionMine?.waiting && !job ? fusionIsBackup() ? 'The Fusion backup starts' : 'You started an export' : 'Fusion is exporting', now);
   }
   if (!seen) return;
   if (busy) {
@@ -87,6 +93,8 @@ function fusionRun(now = Date.now()) {
     seen.lost = false;
     if (fusionOutcome(seen.result)[0]) fusionNote(seen, fusionClean(seen.result) ? '✓' : '!', fusionOutcome(seen.result)[0], now);
     if (seen.result.counts?.failed > 0) fusionReadFailures(seen);
+    // An export that has just ended can be kept up to date.
+    if (typeof fusionBackupRefresh === 'function') fusionBackupRefresh();
   }
   const opened = $('f-view').hidden || started;
   $('fusion-main').hidden = true;
@@ -117,14 +125,14 @@ function fusionWords(seen, now) {
     }
     return ['Fusion is exporting', (seen.mine
       ? seen.stopping ? 'Stopping after this design. Saved files stay.'
-        : 'You started this export here. You cannot use Fusion until it ends, and Fusion must stay signed in.'
+        : (fusionIsBackup() ? 'This is your Fusion backup.' : 'You started this export here.') + ' You cannot use Fusion until it ends, and Fusion must stay signed in.'
       : seen.busy === 'job'
       ? 'Another program on this computer asked Fusion for this export.'
       : 'You started this export in Fusion. Its progress window there shows how far it is.') + slow];
   }
   const outcome = seen.result ? fusionOutcome(seen.result) : [];
   if (outcome.length) return outcome;
-  if (seen.lost) return ['Fusion stopped answering', 'Fusion was closed, or the add-in was switched off. Saved files stay. Open Fusion and export again to carry on.'];
+  if (seen.lost) return FUSION_LOST;
   return ['Fusion is no longer exporting', 'Fusion did not report here how this export ended. Look at its message in Fusion, or at the report in your output folder.'];
 }
 

@@ -3,11 +3,13 @@
 
 mod backup;
 mod check;
+mod fusion_backup;
 mod fusion_export;
 mod onshape;
 mod unattended;
 
 use lifeboat_core::fusion;
+use lifeboat_core::output::NO_ANSWER;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -25,9 +27,6 @@ struct AppState {
 fn failed(e: impl std::fmt::Display) -> String {
     format!("CAD Lifeboat could not complete this action. Try again; if it keeps happening, restart CAD Lifeboat. ({e})")
 }
-
-/// A network folder can stop answering, and a call into it then never comes back.
-const NO_ANSWER: &str = "The folder does not answer. Check the disk, or the connection to the network folder, then try again.";
 
 /// What `look` finds in this folder, or None when the folder does not answer. The window stays
 /// usable meanwhile.
@@ -434,6 +433,11 @@ fn main() {
             backup::backup_on,
             backup::backup_off,
             backup::backup_now,
+            fusion_backup::fusion_backup_status,
+            fusion_backup::fusion_backup_on,
+            fusion_backup::fusion_backup_off,
+            fusion_backup::fusion_backup_answer,
+            fusion_backup::fusion_backup_by_itself,
         ])
         .on_page_load(|webview, load| {
             if load.event() == tauri::webview::PageLoadEvent::Finished {
@@ -453,6 +457,7 @@ fn main() {
             });
             onshape::start_job_watcher(app.handle().clone());
             backup::start_timer(app.handle().clone());
+            fusion_backup::start_timer(app.handle().clone());
             Ok(())
         })
         .build(tauri::generate_context!())
