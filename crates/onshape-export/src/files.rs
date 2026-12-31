@@ -104,11 +104,9 @@ pub(crate) fn save_as(
     f.keep_names(&opts.out_dir, own)?;
     let mut path = f.output_file(&opts.out_dir, stem, extension)?;
     let mut pending = PendingFile::new(&path).map_err(bundle::save_error)?;
+    let (kind, at) = link.workspace_or_version();
     f.download(
-        &format!(
-            "/blobelements/d/{}/{}/{}/e/{eid}",
-            link.document_id, link.kind, link.workspace_or_version_id
-        ),
+        &format!("/blobelements/d/{}/{kind}/{at}/e/{eid}", link.document_id),
         pending.file(),
     )
     .map_err(|e| {

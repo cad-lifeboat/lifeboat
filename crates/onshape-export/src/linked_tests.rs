@@ -177,7 +177,7 @@ impl Transport for Account {
             let uses = self.uses.get(&n).map_or(&own[..], Vec::as_slice);
             let instances: Vec<Value> = uses
                 .iter()
-                .map(|(document, tab, at)| json!({"documentId": id(*document), "elementId": tab, "documentMicroversion": at}))
+                .map(|(document, tab, at)| json!({"documentId": id(*document), "elementId": tab, "documentMicroversion": at, "documentVersion": format!("v{at}")}))
                 .collect();
             json!({"rootAssembly": {"instances": instances}, "subAssemblies": []})
         } else if path.ends_with("/configuration") && self.sizes.contains(&n) {
@@ -304,7 +304,7 @@ fn an_assembly_with_own_foreign_and_older_parts_names_what_is_missing() {
         (&others[1]["n"], &others[1]["o"]),
         (&json!(""), &json!(false))
     );
-    let address = format!("https://cad.onshape.com/documents/{}/m/rev5/e/gear", id(5));
+    let address = format!("https://cad.onshape.com/documents/{}/v/vrev5/e/gear", id(5));
     assert_eq!(others[1]["u"], json!([address]));
     let design = &others[1]["d"][0];
     assert_eq!(
@@ -878,7 +878,7 @@ fn a_deleted_state_does_not_cost_the_other_states_of_a_document() {
     assert!(there(&dir, "Doc 5 - Gear.onshape-bundle"));
     assert_eq!(account.count(5, &format!("/documents/{}", id(5))), 1);
     assert_eq!(summary.linked_documents, linked(1, 0, 1));
-    let address = format!("https://cad.onshape.com/documents/{}/m/bad/e/gear", id(5));
+    let address = format!("https://cad.onshape.com/documents/{}/v/vbad/e/gear", id(5));
     assert_eq!(others_on_page(&dir)[0]["u"], json!([address]));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -891,6 +891,7 @@ fn only_a_tab_that_a_design_uses_is_held_also_after_giving_up() {
         kind: kind.into(),
         workspace_or_version_id: "r".into(),
         element_id: None,
+        version: None,
     };
     let mut follow = Follow {
         on: true,
@@ -984,6 +985,10 @@ fn names_with_html_stay_inside_the_data_of_the_page() {
 #[test]
 fn only_ids_and_other_documents_are_taken_from_saved_files() {
     let part = |document: &str, element: &str, at: Value| json!({"documentId": document, "elementId": element, "documentMicroversion": at});
+    let mut versioned = part("d4", "c", json!("r"));
+    versioned["documentVersion"] = json!("v4");
+    let mut odd = part("d5", "c", json!("r"));
+    odd["documentVersion"] = json!("../x");
     let file = json!({"document": {"id": "own"}, "definition": {
         "rootAssembly": {"instances": [part("own", "a", json!("r")), part("d1", "a", json!("r"))]},
         "subAssemblies": [{"instances": [
@@ -991,17 +996,25 @@ fn only_ids_and_other_documents_are_taken_from_saved_files() {
             part("d2", "b", Value::Null),
             part("../x", "b", json!("r")),
             part("d3", "\"><b>", json!("r")),
+            versioned,
+            odd,
         ]}],
     }});
     let reference = |document: &str, element: &str, at: At| Reference {
         document: document.into(),
         element: element.into(),
         at,
+        version: None,
     };
     let set = |all: Vec<Reference>| all.into_iter().collect::<BTreeSet<Reference>>();
     let expected = set(vec![
         reference("d1", "a", At::Revision("r".into())),
         reference("d2", "b", At::Unknown),
+        Reference {
+            version: Some("v4".into()),
+            ..reference("d4", "c", At::Revision("r".into()))
+        },
+        reference("d5", "c", At::Revision("r".into())),
     ]);
     assert_eq!(of_assembly(&file), expected);
 
@@ -1021,6 +1034,64 @@ fn only_ids_and_other_documents_are_taken_from_saved_files() {
     let derived = reference("d9", "e7", At::Version("v8".into()));
     assert_eq!(found, set(vec![code, derived]));
     assert!(of_history(&history("down::ee7", String::new()), "own").is_empty());
+}
+
+#[test]
+fn files_and_variables_of_a_used_document_are_asked_for_by_its_version() {
+    let dir = tmp_dir("linked-by-version");
+    // Two parts of one document: a Part Studio and an assembly. The Part Studio of document 6 is
+    // used by a feature, which names a version only.
+    let uses: &[(usize, &[Use])] = &[(0, &[(5, "gear", "rev5"), (5, "asm", "rev5")])];
+    let mut account = Account::new(1, uses);
+    account.parasolid = true;
+    account.configurations = true;
+    account.sizes.insert(5);
+    account
+        .derived
+        .insert(0, format!("d{}::vver6::egear::mx", id(6)));
+    let (summary, _) = run(&dir, &mut account, true);
+    assert_eq!(summary.failed, 0);
+    assert_eq!(summary.linked_documents, None);
+    for (document, at) in [(5, "/v/vrev5/"), (6, "/v/ver6/")] {
+        for end in ["/export/step", "/variables", "/translations"] {
+            let mut asked = (account.asked.iter())
+                .filter(|path| number(path) == Some(document) && path.ends_with(end))
+                .peekable();
+            assert!(asked.peek().is_some(), "{document} {end}");
+            assert!(asked.all(|path| path.contains(at)), "{document} {end}");
+        }
+    }
+    // What never changes is still read at the revision itself.
+    assert_eq!(account.count(5, "/m/rev5/e/gear/features"), 1);
+    // The history has the variables, and says where they and the shape came from.
+    let bundle = dir.join("out/Doc 5 - Gear.onshape-bundle");
+    let member = |name: &str| bundle::read_member_checked(&bundle, name).unwrap();
+    assert!(member("partstudios/gear/variables.json").is_some());
+    let manifest: Value = serde_json::from_slice(&member("manifest.json").unwrap()).unwrap();
+    assert_eq!(manifest["omitted"], json!([]));
+    let sources = &manifest["file_sources"];
+    for (name, end) in [
+        ("variables.json", "variables"),
+        ("export.step", "export/step"),
+    ] {
+        assert_eq!(
+            sources[format!("partstudios/gear/{name}")]["source"]
+                .as_str()
+                .unwrap()
+                .split_once("/v/")
+                .unwrap()
+                .1,
+            format!("vrev5/e/gear/{end}")
+        );
+    }
+    // Nothing is asked for again: the files are known by the revision.
+    let (again, _) = run(&dir, &mut account, true);
+    assert_eq!((again.saved, again.failed), (0, 0));
+    assert_eq!(
+        account.count(5, "/export/step") + account.count(6, "/export/step"),
+        0
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -873,10 +873,8 @@ fn translate(
 ) -> Result<PendingFile, String> {
     let link = &item.document.link;
     let eid = item.tab["id"].as_str().unwrap_or("");
-    let at = format!(
-        "d/{}/{}/{}/e/{eid}",
-        link.document_id, link.kind, link.workspace_or_version_id
-    );
+    let (kind, at) = link.workspace_or_version();
+    let at = format!("d/{}/{kind}/{at}/e/{eid}", link.document_id);
     let (path, mut body) = if item.tab["elementType"] == "ASSEMBLY" {
         (
             format!("/assemblies/{at}/translations"),

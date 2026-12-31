@@ -532,7 +532,7 @@ static KINDS: &[Row] = &[
     json(
         "Variable Studio",
         Of::VariableStudio,
-        "/variables/d/{d}/m/{m}/e/{e}/variables",
+        "/variables/d/{d}/w/{w}/e/{e}/variables",
         "",
         &[every("", Any)],
     ),

@@ -259,6 +259,7 @@ mod tests {
                     kind: "w".into(),
                     workspace_or_version_id: "w".into(),
                     element_id: None,
+                    version: None,
                 },
                 mid: "m".into(),
                 name: document.into(),

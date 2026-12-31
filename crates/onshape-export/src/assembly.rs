@@ -190,12 +190,13 @@ fn translate(
     eid: &str,
     file: &mut std::fs::File,
 ) -> Result<(), String> {
+    let (kind, at) = link.workspace_or_version();
     translation::run(
         f,
         &link.document_id,
         &format!(
-            "/assemblies/d/{}/{}/{}/e/{eid}/translations",
-            link.document_id, link.kind, link.workspace_or_version_id
+            "/assemblies/d/{}/{kind}/{at}/e/{eid}/translations",
+            link.document_id
         ),
         step_request(),
         "STEP",

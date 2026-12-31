@@ -1287,6 +1287,12 @@ impl<'a> Fetcher<'a> {
         binary: bool,
         mut output: Option<&mut std::fs::File>,
     ) -> Result<Option<String>, String> {
+        // Onshape answers 404 to these for a revision, whatever a test's own account would say.
+        #[cfg(test)]
+        assert!(
+            !crate::test_support::unknown_to_onshape(path),
+            "Onshape has no {path}: see Link::workspace_or_version"
+        );
         let (mut limited, mut server, mut network) = (0u32, 0u32, 0u32);
         let (mut sign_ins, mut signed_in) = (0, UNIX_EPOCH);
         let mut asked_again = false;

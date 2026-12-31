@@ -397,7 +397,7 @@ impl Everything {
             Kind::FeatureStudios => {
                 path.starts_with("/featurestudios/") && path.contains("/m/now/")
             }
-            Kind::VariableStudios => path.contains("/m/now/") && path.ends_with("/variables"),
+            Kind::VariableStudios => path.ends_with("/e/vars/variables") && !path.contains("/v/"),
             Kind::DrawingFormats => format == "DWG",
             Kind::ShapeFormats => format == "PARASOLID",
             Kind::Definitions => path.starts_with("/assemblies/") && path.ends_with("/e/box"),

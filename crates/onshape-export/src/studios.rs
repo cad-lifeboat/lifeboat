@@ -90,13 +90,18 @@ pub(crate) fn save_as(
     let eid = tab["id"].as_str().filter(|id| !id.is_empty()).ok_or(
         "Onshape did not identify this tab. Open it in Onshape to check that it loads, then try again.",
     )?;
-    let at = format!("d/{}/m/{mid}/e/{eid}", link.document_id);
     let (data, extension) = if tab["elementType"] == "VARIABLESTUDIO" {
-        let answer = f.json("GET", &format!("/variables/{at}/variables"), "", None)?;
+        let (kind, at) = link.workspace_or_version();
+        let path = format!(
+            "/variables/d/{}/{kind}/{at}/e/{eid}/variables",
+            link.document_id
+        );
+        let answer = f.json("GET", &path, "", None)?;
         let data = serde_json::to_vec_pretty(&answer).map_err(bundle::save_error)?;
         (data, "variables.json")
     } else {
-        let mut answer = f.json("GET", &format!("/featurestudios/{at}"), "", None)?;
+        let path = format!("/featurestudios/d/{}/m/{mid}/e/{eid}", link.document_id);
+        let mut answer = f.json("GET", &path, "", None)?;
         let Some(Value::String(text)) = answer.get_mut("contents").map(Value::take) else {
             return Err("Onshape sent no text for this Feature Studio. Open it in Onshape to check that it loads, then try again.".into());
         };
