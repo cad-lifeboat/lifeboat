@@ -514,6 +514,7 @@ impl Saver {
             kind: "v".into(),
             workspace_or_version_id: version.id.clone(),
             element_id: None,
+            version: None,
         };
         let known = version.microversion.clone();
         let listed = attempt(run, |run| {
@@ -623,6 +624,7 @@ impl Saver {
             kind: "v".into(),
             workspace_or_version_id: version.id.clone(),
             element_id: None,
+            version: None,
         };
         (run.events)(Event::Step {
             text: format!("Saving {} of version {}…", tab.name, version.name),

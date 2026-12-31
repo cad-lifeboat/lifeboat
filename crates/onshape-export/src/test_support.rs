@@ -17,3 +17,13 @@ pub(crate) fn tmp_dir(tag: &str) -> PathBuf {
         }
     }
 }
+
+/// Whether Onshape has no such address: it makes files and lists variables of a workspace (`w`) or
+/// a version (`v`), not of a revision (`m`). So says its API description, and so it answered on a
+/// real account: 404 to `/variables/d/…/m/…/e/…/variables`.
+pub(crate) fn unknown_to_onshape(path: &str) -> bool {
+    path.contains("/m/")
+        && ["/export/step", "/translations", "/variables"]
+            .iter()
+            .any(|end| path.ends_with(end))
+}

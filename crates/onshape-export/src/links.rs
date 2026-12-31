@@ -5,6 +5,18 @@ pub struct Link {
     pub kind: String,
     pub workspace_or_version_id: String,
     pub element_id: Option<String>,
+    /// With a revision (`m`): a version that is this revision, when one is known.
+    pub version: Option<String>,
+}
+impl Link {
+    /// The letter and the id for the requests that Onshape takes only for a workspace or a version:
+    /// those that make a file, and those for variables. It answers 404 to them for a revision.
+    pub(crate) fn workspace_or_version(&self) -> (&str, &str) {
+        match &self.version {
+            Some(version) if self.kind == "m" => ("v", version),
+            _ => (&self.kind, &self.workspace_or_version_id),
+        }
+    }
 }
 pub fn parse_link(link: &str) -> Option<Link> {
     let link = link.trim();
@@ -44,6 +56,7 @@ pub fn parse_link(link: &str) -> Option<Link> {
         kind: p[1].into(),
         workspace_or_version_id: p[2].to_ascii_lowercase(),
         element_id: p.get(4).map(|x| x.to_ascii_lowercase()),
+        version: None,
     })
 }
 

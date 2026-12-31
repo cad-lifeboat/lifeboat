@@ -497,13 +497,12 @@ fn text_dxf(start: &[u8]) -> bool {
 fn translate(f: &mut Fetcher<'_>, job: &Job, format: &str) -> Result<Vec<SavedFile>, String> {
     let upper = format.to_ascii_uppercase();
     let link = &job.link;
+    let (kind, at) = link.workspace_or_version();
     let started = f.json(
         "POST",
         &format!(
-            "/drawings/d/{}/{}/{}/e/{}/translations",
+            "/drawings/d/{}/{kind}/{at}/e/{}/translations",
             link.document_id,
-            link.kind,
-            link.workspace_or_version_id,
             job.element()
         ),
         "",

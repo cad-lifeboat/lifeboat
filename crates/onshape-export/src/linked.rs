@@ -31,6 +31,8 @@ pub(crate) struct Reference {
     pub document: String,
     pub element: String,
     pub at: At,
+    /// With a revision: the version that is this revision, when the saved file names it.
+    pub version: Option<String>,
 }
 
 /// An id becomes part of an address, so nothing else is taken for one.
@@ -56,6 +58,7 @@ fn of_assembly(file: &Value) -> BTreeSet<Reference> {
                 element: id("elementId")?.to_owned(),
                 at: id("documentMicroversion")
                     .map_or(At::Unknown, |mid| At::Revision(mid.to_owned())),
+                version: id("documentVersion").map(str::to_owned),
             })
         })
         .collect()
@@ -103,6 +106,7 @@ fn in_namespace(text: &str) -> Option<Reference> {
         document: part('d')?,
         element: part('e')?,
         at: part('v').map_or(At::Unknown, At::Version),
+        version: None,
     })
 }
 
@@ -115,6 +119,7 @@ fn in_path(path: &str) -> Option<Reference> {
             document: document.to_owned(),
             element: element.to_owned(),
             at: At::Version(version.to_owned()),
+            version: None,
         }),
         _ => None,
     }
@@ -415,8 +420,14 @@ fn address_of(host: &str, reference: &Reference) -> String {
         document,
         element,
         at,
+        version,
     } = reference;
     match at {
+        // This address can also be pasted into the app: it can make files of a version.
+        At::Revision(_) if version.is_some() => {
+            let id = version.as_deref().unwrap_or_default();
+            format!("https://{host}/documents/{document}/v/{id}/e/{element}")
+        }
         At::Revision(id) => format!("https://{host}/documents/{document}/m/{id}/e/{element}"),
         At::Version(id) => format!("https://{host}/documents/{document}/v/{id}/e/{element}"),
         At::Unknown => format!("https://{host}/documents/{document}"),
@@ -494,6 +505,7 @@ pub(crate) struct Wanted {
     pub host: String,
     pub document: String,
     at: At,
+    version: Option<String>,
     elements: Vec<String>,
     depth: usize,
 }
@@ -644,6 +656,7 @@ impl Follow {
             document,
             element,
             at,
+            version,
         } = reference;
         let revision = match &at {
             At::Revision(revision) => Some(revision.clone()),
@@ -687,13 +700,18 @@ impl Follow {
             .iter_mut()
             .find(|w| w.host == *host && w.document == document && w.at == at);
         if let Some(wanted) = same {
-            wanted.elements.push(element);
+            wanted.version = wanted.version.take().or(version);
+            // Two versions can be the same revision.
+            if !wanted.elements.contains(&element) {
+                wanted.elements.push(element);
+            }
             return;
         }
         self.wanted.push_back(Wanted {
             host: host.clone(),
             document,
             at,
+            version,
             elements: vec![element],
             depth,
         });
@@ -739,6 +757,7 @@ impl Follow {
                 workspace_or_version_id: row.revision.clone(),
                 // One tab: this says nothing about the others of the document.
                 element_id: wanted.elements.first().cloned(),
+                version: (wanted.version.clone()).or_else(|| row.versions.first().cloned()),
             },
             mid: row.revision.clone(),
             name: row.name.clone(),
@@ -762,7 +781,7 @@ impl Follow {
     ) -> Result<usize, String> {
         let (kind, id, version) = match &wanted.at {
             At::Version(id) => ("v", id, Some(id.clone())),
-            At::Revision(id) => ("m", id, None),
+            At::Revision(id) => ("m", id, wanted.version.clone()),
             At::Unknown => return Err("The state of the document is not known.".into()),
         };
         let mut link = Link {
@@ -771,6 +790,7 @@ impl Follow {
             kind: kind.into(),
             workspace_or_version_id: id.clone(),
             element_id: None,
+            version: None,
         };
         // The name first: a document that gives none cannot be opened at any state.
         let of = (wanted.host.clone(), wanted.document.clone());
@@ -823,6 +843,7 @@ pub(crate) fn address(wanted: &Wanted) -> String {
         document: wanted.document.clone(),
         element: wanted.elements.first().cloned().unwrap_or_default(),
         at: wanted.at.clone(),
+        version: wanted.version.clone(),
     };
     address_of(&wanted.host, &reference)
 }

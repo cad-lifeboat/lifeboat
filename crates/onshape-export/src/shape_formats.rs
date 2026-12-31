@@ -446,7 +446,8 @@ pub(crate) fn request() -> Value {
 // is kept as it came when it begins like Parasolid text or like a ZIP. Its extension follows that.
 fn translate(f: &mut Fetcher<'_>, job: &Job) -> Result<Vec<SavedFile>, String> {
     let link = &job.link;
-    let kind = if job.tab["elementType"] == "ASSEMBLY" {
+    let (kind, at) = link.workspace_or_version();
+    let tabs = if job.tab["elementType"] == "ASSEMBLY" {
         "assemblies"
     } else {
         "partstudios"
@@ -454,10 +455,8 @@ fn translate(f: &mut Fetcher<'_>, job: &Job) -> Result<Vec<SavedFile>, String> {
     let started = f.json(
         "POST",
         &format!(
-            "/{kind}/d/{}/{}/{}/e/{}/translations",
+            "/{tabs}/d/{}/{kind}/{at}/e/{}/translations",
             link.document_id,
-            link.kind,
-            link.workspace_or_version_id,
             job.element()
         ),
         "",

@@ -306,9 +306,10 @@ pub(crate) fn step_request() -> Value {
 
 /// Where the STEP file of a Part Studio is asked for.
 fn step_path(link: &Link, eid: &str) -> String {
+    let (kind, at) = link.workspace_or_version();
     format!(
-        "/partstudios/d/{}/{}/{}/e/{eid}/export/step",
-        link.document_id, link.kind, link.workspace_or_version_id
+        "/partstudios/d/{}/{kind}/{at}/e/{eid}/export/step",
+        link.document_id
     )
 }
 
@@ -493,6 +494,10 @@ pub(crate) fn save_with(
         .as_str()
         .ok_or("Onshape did not identify the Part Studio. Open it in Onshape to check that it loads, then try again.")?;
     let base = format!("/partstudios/d/{did}/m/{mid}/e/{eid}");
+    let variables = {
+        let (kind, at) = link.workspace_or_version();
+        format!("/variables/d/{did}/{kind}/{at}/e/{eid}/variables")
+    };
     let prefix = format!("partstudios/{eid}");
     let mut files: Vec<(String, Vec<u8>, &str)> = Vec::new();
     let mut paths = serde_json::Map::new();
@@ -622,7 +627,7 @@ pub(crate) fn save_with(
     }
     if let Some(t) = f.call(
         "GET",
-        &format!("/variables/d/{did}/{kind}/{wid}/e/{eid}/variables"),
+        &variables,
         "includeValuesAndReferencedVariables=true",
         None,
         true,
@@ -634,9 +639,11 @@ pub(crate) fn save_with(
             json!(format!("{prefix}/variables.json")),
         );
     } else {
-        omitted.push(json!({"member": format!("{prefix}/variables.json"), "status": 404,
-            "source": format!("/variables/d/{did}/{kind}/{wid}/e/{eid}/variables"), "microversion": mid,
-            "note": "Onshape did not provide variable data."}));
+        omitted.push(
+            json!({"member": format!("{prefix}/variables.json"), "status": 404,
+            "source": variables, "microversion": mid,
+            "note": "Onshape did not provide variable data."}),
+        );
     }
     // Optional: a Part Studio still saves when Onshape will not list its parts.
     let parts = f.call(
@@ -778,10 +785,7 @@ pub(crate) fn save_with(
         let source = if n.ends_with("/configuration.json") {
             format!("/elements/d/{did}/m/{mid}/e/{eid}/configuration")
         } else if n.ends_with("/variables.json") {
-            format!(
-                "/variables/d/{did}/{kind}/{wid}/e/{eid}/variables",
-                kind = link.kind
-            )
+            variables.clone()
         } else if n.ends_with("/parts.json") {
             format!("/parts/d/{did}/m/{mid}/e/{eid}")
         } else if n.ends_with("/featurescript-final.json") {
@@ -823,7 +827,7 @@ pub(crate) fn save_with(
         let (size, crc) = measure(f, step.file())?;
         sources.insert(
             format!("{prefix}/export.step"),
-            json!({"microversion": mid, "path_kind": link.kind, "source": format!("/partstudios/d/{did}/{kind}/{wid}/e/{eid}/export/step"), "size": size, "crc32": crc}),
+            json!({"microversion": mid, "path_kind": link.workspace_or_version().0, "source": step_path(link, eid), "size": size, "crc32": crc}),
         );
     }
     sources.insert(

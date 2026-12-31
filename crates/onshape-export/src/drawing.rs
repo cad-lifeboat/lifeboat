@@ -44,12 +44,13 @@ fn translate(
     eid: &str,
     file: &mut std::fs::File,
 ) -> Result<(), String> {
+    let (kind, at) = link.workspace_or_version();
     translation::run(
         f,
         &link.document_id,
         &format!(
-            "/drawings/d/{}/{}/{}/e/{eid}/translations",
-            link.document_id, link.kind, link.workspace_or_version_id
+            "/drawings/d/{}/{kind}/{at}/e/{eid}/translations",
+            link.document_id
         ),
         request("PDF"),
         "PDF",

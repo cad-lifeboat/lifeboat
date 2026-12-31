@@ -111,6 +111,9 @@ fn studios_are_saved_skipped_and_saved_again_after_an_edit() {
     let summary = run(&dir, &mut account);
     assert_eq!((summary.saved, summary.failed), (3, 0));
     assert!(summary.not_saved.is_empty());
+    // Onshape has no address for the variables of a revision.
+    let of_studio = format!("/variables/d/{}/w/{}/e/", id(1), id(2));
+    assert_eq!(account.count(&of_studio), 2, "{:?}", account.asked);
     assert_eq!(std::fs::read(&code).unwrap(), CODE.as_bytes());
     let saved: Value = serde_json::from_slice(&std::fs::read(&variables).unwrap()).unwrap();
     assert_eq!(saved[0]["variables"][0]["expression"], "4 mm");
