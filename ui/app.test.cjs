@@ -3852,6 +3852,38 @@ test('an export from the button shows the counts, the step, and the time left th
   }
 });
 
+test('a running Fusion export says how fast it went lately, once there is enough to go on', () => {
+  const { step, text, shown } = fusionPage();
+  const at = (minute, done, over = {}) => step(fvBusy('job'), { ...JOB, total: null, done, updated: new Date(FT + minute * 60000).toISOString(), ...over }, null, FT + minute * 60000);
+  at(0, 220);
+  assert.ok(shown('fv-count') && !shown('fv-pace'));
+  at(2, 238);
+  assert.ok(!shown('fv-pace'), 'two minutes say too little');
+  for (let minute = 3; minute <= 33; minute++) at(minute, 220 + 9 * minute);
+  assert.equal(text('fv-count'), '517 items done');
+  assert.equal(text('fv-pace'), 'Lately about 9 items a minute');
+  // One large design: no news, and the pace goes down with it.
+  at(38, 517);
+  assert.equal(text('fv-pace'), 'Lately about 5 items a minute');
+  at(60, 517);
+  assert.ok(!shown('fv-pace'), 'nothing done lately');
+  // Another export begins at its own count.
+  at(61, 4, { started: '2026-11-23T10:31:00Z' });
+  assert.ok(!shown('fv-pace'));
+  for (let minute = 70; minute <= 100; minute += 5) at(minute, 4 + (minute - 60) / 5 * 3, { started: '2026-11-23T10:31:00Z' });
+  assert.equal(text('fv-pace'), 'Lately about 36 items an hour');
+  step({ state: 'running', version: '0.8.0', busy: null }, null, null, FT + 101 * 60000);
+  assert.ok(!shown('fv-pace'), 'not after the end');
+});
+
+test('the saved items that an export passes by at its start do not count in its later pace', () => {
+  const { step, text } = fusionPage();
+  const at = (minute, done) => step(fvBusy('job'), { ...JOB, done, total: 2400 }, null, FT + minute * 60000);
+  at(0, 0); at(1, 1500);
+  for (let minute = 2; minute <= 14; minute++) at(minute, 1500 + 8 * (minute - 1));
+  assert.equal(text('fv-pace'), 'Lately about 8 items a minute');
+});
+
 test('an export from the button without a total has no bar, and without counts promises none', () => {
   const { step, text, shown } = fusionPage();
   step(pressed({ total: null, minutes_left: null }), null, null);
