@@ -1,6 +1,6 @@
 cask "cad-lifeboat" do
-  version "0.2.2"
-  sha256 "7560b90a79ffbfc75e5a3d2dc60d64f4db5090f4a626e8baa7f288a0c86d3922"
+  version "0.3.0"
+  sha256 "853072a2ca79b38a39aa1e2e509a52ac2e6f8f080bae25911f86cd7282c09e3e"
 
   url "https://github.com/cad-lifeboat/lifeboat/releases/download/v#{version}/CAD.Lifeboat_#{version}_universal.dmg"
   name "CAD Lifeboat"
