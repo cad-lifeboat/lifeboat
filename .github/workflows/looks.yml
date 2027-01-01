@@ -1,9 +1,9 @@
 name: Pictures of a release
 
-# Takes the published installers of one version, unchanged, and photographs what a person sees:
+# Takes the installers of one version, published or still a draft, unchanged, and photographs what a person sees:
 # the Windows installer in light and dark mode, the version installed over the one before it on Windows
 # and Linux, and the message about a folder that isn't there. The Mac's installer window needs a real Mac.
-# Somebody looks at the pictures before the next release. No account is used.
+# Somebody looks at the pictures before that version is published. No account is used.
 on:
   workflow_dispatch:
     inputs:
@@ -17,7 +17,8 @@ on:
     branches: [shots]
 
 permissions:
-  contents: read
+  # GitHub shows a draft only to those who could change it. Nothing here writes.
+  contents: write
 
 jobs:
   windows:
@@ -39,6 +40,8 @@ jobs:
           releases=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName')
           TAG=${TAG:-$(sed -n 1p <<<"$releases")}
           PREVIOUS=${PREVIOUS:-$(grep -Fx -A1 -- "$TAG" <<<"$releases" | sed -n 2p)}
+          # A draft is not in that list: it follows the latest release.
+          PREVIOUS=${PREVIOUS:-$(sed -n 1p <<<"$releases")}
           echo "Looking at $TAG, installed over $PREVIOUS"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -O new-setup.exe
           gh release download "$PREVIOUS" -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -O old-setup.exe
@@ -73,6 +76,8 @@ jobs:
           releases=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName')
           TAG=${TAG:-$(sed -n 1p <<<"$releases")}
           PREVIOUS=${PREVIOUS:-$(grep -Fx -A1 -- "$TAG" <<<"$releases" | sed -n 2p)}
+          # A draft is not in that list: it follows the latest release.
+          PREVIOUS=${PREVIOUS:-$(sed -n 1p <<<"$releases")}
           echo "Looking at $TAG, installed over $PREVIOUS"
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*_amd64.deb' -O new.deb
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*_amd64.AppImage' -O new.AppImage
