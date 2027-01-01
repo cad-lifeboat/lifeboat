@@ -4037,6 +4037,12 @@ test('a backup set up in a folder of the app says that none starts, why, and wha
   // An export into another folder offers to keep that one up to date instead.
   await exportedAll(a, 'done', { ...allRequest, outputDir: '/elsewhere' });
   assert.equal(a.el('backup-offer').hidden, false);
+  // One question at a time, and what becomes of the other backup.
+  assert.equal(a.el('backup-on-state').hidden, true);
+  assert.match(a.el('backup-replaces').textContent, /would replace the one into \/exports\. The files there stay\./);
+  a.el('backup-not-now').click();
+  assert.equal(a.el('backup-on-state').hidden, false);
+  assert.equal(a.el('backup-replaces').hidden, true);
 });
 
 test('damaged backup settings are said, and nothing is on', async () => {

@@ -43,8 +43,12 @@ function renderBackup() {
   const offer = backupOffered && !onshapeRunning && !(view?.state === 'on' && view.covers_finished);
   $('backup').hidden = !on && !damaged && !offer;
   $('backup-offer').hidden = !offer;
-  $('backup-on-state').hidden = !on;
+  // One question at a time: the offer says what would happen to the backup that is on.
+  $('backup-on-state').hidden = !on || offer;
   $('backup-damaged').hidden = !damaged;
+  const other = offer && view?.state === 'on';
+  $('backup-replaces').hidden = !other;
+  $('backup-replaces').textContent = other ? 'There is one such backup at a time. This one would replace the one into ' + plainFolder(view.output_dir) + '. The files there stay.' : '';
   if (!on) return;
   $('backup-text').textContent = backupText(view);
   $('backup-now').disabled = onshapeRunning;
