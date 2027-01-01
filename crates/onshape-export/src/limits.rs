@@ -388,8 +388,7 @@ impl Limits {
         }
         changed |= kind.used && highest > kind.highest;
         (kind.remaining, kind.highest) = (remaining, highest);
-        // None left and still not low: a refusal without a number is over, and nothing is known.
-        kind.number_at = (low || remaining > 0).then_some(now);
+        kind.number_at = Some(now);
         // The clock was set back: how long it has been is not known.
         if kind.low_since.is_some_and(|since| now < since) {
             (kind.low_since, kind.last_low) = (Some(now), now);
@@ -410,6 +409,16 @@ impl Limits {
         if changed {
             kind.seen = now;
             self.save();
+        }
+    }
+
+    /// The last answer told no number: the one that is kept is for the pacing only.
+    pub(crate) fn without_number(&mut self, group: &str) {
+        if let Some(kind) = self.kinds.get_mut(&key(group)) {
+            kind.number_at = None;
+            if kind.used {
+                self.save();
+            }
         }
     }
 
@@ -621,7 +630,9 @@ impl Limits {
                 // The number of files is that of a minute: short pauses are no news.
                 let long = !files || kind.tried > fetch::SHORT_WAITS.len();
                 let closed = until.is_some() || long && (planned || looked);
-                let low_since = kind.low_since.filter(|_| !over && closed);
+                // Refused once more after the end that Onshape had given.
+                let again = kind.until.is_some_and(|until| kind.last_low > until);
+                let low_since = kind.low_since.filter(|_| (!over || again) && closed);
                 // The day on which the number was given can be over by now.
                 let number_ends = kind
                     .number_at
@@ -1333,6 +1344,32 @@ mod tests {
         assert!(shown(&restarted, HOUR)["body_details"].1);
         assert_eq!(shown(&restarted, 5 * HOUR)["body_details"], unknown);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_refusal_without_a_number_shows_no_number() {
+        let features = format!("cad.onshape.com{FEATURES}");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let mut limits = Limits::default();
+        let shown = |limits: &Limits, now| {
+            let limit = limits.view("cad.onshape.com", at(now)).remove(0);
+            (limit.left, limit.waiting, limit.used_up)
+        };
+        limits.answered(&features, at(0), (50, 100), false, 0);
+        limits.told(&features, at(10), hours(1));
+        assert_eq!(shown(&limits, 11), (Some(50), true, true));
+        // Over, and refused once more, without a time: it is closed all the same.
+        let end = HOUR + 10 + MARGIN;
+        assert_eq!(shown(&limits, end), (None, false, false));
+        limits.answered(&features, at(end + 5), (0, 100), true, 0);
+        assert_eq!(shown(&limits, end + 6), (Some(0), true, false));
+        // It goes on, and no answer told how many are left.
+        limits.given(&features, at(end + 70));
+        limits.answered(&features, at(end + 70), (100, 100), false, 1);
+        limits.without_number(&features);
+        assert_eq!(shown(&limits, end + 71), (None, false, false));
+        limits.answered(&features, at(end + 80), (98, 100), false, 0);
+        assert_eq!(shown(&limits, end + 81), (Some(98), false, false));
     }
 
     #[test]

@@ -1640,6 +1640,7 @@ impl<'a> Fetcher<'a> {
                         false,
                         tried,
                     );
+                    self.limits.without_number(&group);
                 }
             }
             if r.status == 429 || over_limit {

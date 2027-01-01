@@ -978,7 +978,10 @@ impl<'a> Report<'a> {
 
     /// The person had paused the export for this long.
     pub fn idle(&mut self, time: Duration, now: Duration) {
-        self.away += time;
+        // A wait for the sign-in counts this time itself.
+        if self.away_since.is_none() {
+            self.away += time;
+        }
         self.time_left(now);
     }
 
@@ -1523,6 +1526,10 @@ mod tests {
         r.idle(HOUR * 10, HOUR * 83);
         r.held("busy", None, HOUR * 83);
         r.wait("", None, HOUR * 90);
+        // Paused while it waited for the sign-in: the same hours count once.
+        r.wait("sign_in", None, HOUR * 90);
+        r.idle(HOUR * 5, HOUR * 96);
+        r.wait("", None, HOUR * 96);
         assert!((high(&r) - 2.7).abs() < 0.01, "{}", high(&r));
     }
 
