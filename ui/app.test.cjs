@@ -332,8 +332,8 @@ test('the export makes the suggested folder, and only that one', async () => {
   // The same export going on later needs what it saved.
   await a.run('startOnshape(lastRequest)');
   assert.equal('createFolder' in sent[1], false);
-  // What went wrong stands above and at Save into, where the button is.
-  assert.match(a.el('o-message').textContent, /Lifeboat\/Onshape" is not there/);
+  // What went wrong stands once, at Save into, where the button is.
+  assert.equal(a.el('o-message').textContent, 'Error: The export did not start. See “Save into” below.');
   assert.match(a.el('o-folder-message').textContent, /Lifeboat\/Onshape" is not there/);
   assert.equal(a.el('o-folder-message').hidden, false);
   assert.equal(a.active(), 'o-choose');
@@ -3180,7 +3180,7 @@ test('Home names a newer version once, and stays quiet without one', async () =>
 });
 
 test('a refused Resume says why, keeps the line, and creates nothing', async () => {
-  const reasons = ['The folder "/Volumes/Backup/Designs" is not there. Reconnect its drive, or choose another folder.',
+  const reasons = ['The folder "/Volumes/Backup/Designs" is not there. It is on another drive. Connect that drive, or choose another folder.',
     'An export is already running for this folder. Wait for it to finish, or stop it.', 'Line 1 is not an Onshape document link.'];
   for (const reason of reasons) {
     const storage = new Map([[UNFINISHED, record()]]);
@@ -4475,6 +4475,7 @@ test('the Fusion page refuses a folder of the app when it is chosen and when the
   assert.equal(a.el('f-folder-full').textContent, '/elsewhere');
   assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(a.el('f-export-message').textContent, '', 'nothing was started yet');
   assert.equal(storage.get('fusion-folder'), '/exports');
   fake.problem = null;
   await a.el('f-choose').click();
@@ -4484,6 +4485,7 @@ test('the Fusion page refuses a folder of the app when it is chosen and when the
   await a.el('f-start').click();
   assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('f-folder-message').hidden, false);
+  assert.match(a.el('f-export-message').textContent, /did not start/);
   assert.equal(a.el('f-view').hidden, true);
   assert.equal(a.active(), 'f-choose');
 });
@@ -4506,6 +4508,7 @@ test('the Onshape page refuses a folder of the app when it is chosen and when th
   assert.equal(a.el('o-folder-full').textContent, '/elsewhere');
   assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(a.el('o-message').textContent, '', 'nothing was started yet');
   assert.equal(storage.get('onshape-folder'), '/exports');
   problem = null;
   await a.el('o-choose').click();

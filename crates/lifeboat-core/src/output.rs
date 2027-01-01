@@ -117,7 +117,7 @@ fn names(path: &str, system: &str) -> Vec<String> {
 fn advice(path: &Path) -> &'static str {
     let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
     if !path.exists() && on_another_drive(&shown(path), &system) {
-        "Reconnect its drive, or choose another folder."
+        "It is on another drive. Connect that drive, or choose another folder."
     } else {
         "Choose another folder."
     }

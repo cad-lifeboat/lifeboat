@@ -5,8 +5,8 @@ const FUSION_FOLDER_KEY = 'fusion-folder';
 try { $('f-folder').value = localStorage.getItem(FUSION_FOLDER_KEY) || ''; } catch (_) {}
 showFolder('f');
 
-function fusionStartMessage(text, kind) {
-  message($('f-export-message'), text, kind);
+function fusionStartMessage(text, kind, started = true) {
+  message($('f-export-message'), besideStart(text, started), kind);
   return folderMessage('f', text);
 }
 
@@ -24,7 +24,7 @@ $('f-choose').addEventListener('click', async () => {
   fusionStartMessage('');
   const problem = await saveFolderProblem(folder);
   if ($('f-folder').value !== folder) return;
-  if (problem) fusionStartMessage(problem, 'error');
+  if (problem) fusionStartMessage(problem, 'error', false);
   else try { localStorage.setItem(FUSION_FOLDER_KEY, folder); } catch (_) {}
 });
 

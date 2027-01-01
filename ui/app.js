@@ -454,7 +454,7 @@ $('f-copy-diagnostics').addEventListener('click', async () => {
 const fusionGuidance = {
   disk_full: ['The export stopped because the disk is full.', 'Free space on the output disk, then export again.'],
   failing: ['The export stopped after several designs failed in a row.', 'Check that Fusion is online and signed in, then export again.'],
-  output_missing: ['The output folder is no longer there.', 'Choose another folder, or bring this one back (reconnect its drive if it has one), then export again.'],
+  output_missing: ['The output folder is no longer there.', 'Choose another folder, or bring this one back (if it is on another drive, connect the drive), then export again.'],
   output_unwritable: ['Fusion cannot write to the output folder.', 'Choose a writable output folder, then export again.'],
   output_unusable: ['Fusion cannot create or use the output folder.', 'Choose another output folder, then export again.'],
   memory: ['The export stopped because Fusion is using too much memory.', 'Restart Fusion, then export again to carry on.'],
@@ -865,7 +865,7 @@ function showFolder(page) {
 }
 const updateFolderText = () => showFolder('o');
 
-// Errors about the folder also stand at "Save into", beside the button that chooses another one.
+// Errors about the folder stand at "Save into", beside the button that chooses another one.
 const aboutFolder = text => /choose another folder|the folder does not answer/i.test(text);
 function folderMessage(page, text) {
   const shown = aboutFolder(text);
@@ -873,6 +873,8 @@ function folderMessage(page, text) {
   $(page + '-folder-message').hidden = !shown;
   return shown;
 }
+// What stands at Start then, where the click was. A folder just chosen needs no second message.
+const besideStart = (text, started) => !aboutFolder(text) ? text : started ? 'The export did not start. See “Save into” below.' : '';
 
 // Why nothing can be saved into this folder, or ''. The start of an export asks again.
 async function saveFolderProblem(folder) {
@@ -893,15 +895,16 @@ async function chooseFolder() {
   const problem = await saveFolderProblem(folder);
   if ($('o-folder').value !== folder) return;
   // A refused folder stays on the page, because the message is about it, and is not remembered.
-  if (problem) startMessage(problem);
+  if (problem) startMessage(problem, false);
   else try { localStorage.setItem(FOLDER_KEY, folder); } catch (_) {}
   foldersChosen = false;
   await showFolders();
 }
 $('o-choose').addEventListener('click', chooseFolder);
 
-function startMessage(text) {
-  message($('o-message'), text, !!text);
+function startMessage(text, started = true) {
+  const note = besideStart(text, started);
+  message($('o-message'), note, !!note);
   return folderMessage('o', text);
 }
 
