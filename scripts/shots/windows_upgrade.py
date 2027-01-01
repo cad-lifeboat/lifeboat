@@ -269,7 +269,7 @@ def main():
         'the message does not name the folder': 'E:' not in error,
         'the button that helps is not chosen': button != 'o-choose',
     }.items() if wrong]
-    print('problems:', problems or 'none')
+    print('problems:', '; '.join(problems) or 'none')
     raise SystemExit(bool(problems))
 
 

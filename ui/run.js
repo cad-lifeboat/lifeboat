@@ -46,7 +46,7 @@ function waitUntil(iso, weekday = 'long') {
 
 // What the check of the saved files found, for the end.
 function checkResult(check) {
-  return plural(check.files, 'file') + ' checked, ' + (check.not_right ? check.not_right + ' not right' : 'all right');
+  return check.not_right ? check.not_right + ' of ' + plural(check.files, 'file') + ' not right' : 'all right';
 }
 
 // Onshape's limits: [what it is for, what it lets the app do before it needs a break].
@@ -164,7 +164,7 @@ function runWords(view) {
   const saved = onshapeSummary ? onshapeSummary.saved + onshapeSummary.skipped : 0;
   // Tabs of a kind that cannot be saved count too: the text after this names them.
   const others = onshapeSummary?.notSavedTabs || 0;
-  const tabs = saved ? ' In it: ' + (others ? saved + ' of ' : '') + plural(saved + others, 'tab') + '.' : '';
+  const tabs = saved ? ' Saved: ' + (others ? saved + ' of ' : '') + plural(saved + others, 'tab') + '.' : '';
   switch (view.state) {
     case 'sign_in':
       if (view.step === 'sign_in' && !['not_taken', 'elsewhere'].includes(view.sign_in_note)) return ['Please sign in to Onshape', !$('o-sign-in').checked ? 'Sign in in the browser window that CAD Lifeboat opened. The export goes on by itself when you have.' : 'Sign in once in the browser window that CAD Lifeboat opened. When it asks to save the password, choose Save. CAD Lifeboat can then sign in again by itself when Onshape signs you out, so a long export doesn’t stop. The password stays in that browser, and CAD Lifeboat never reads it.'];
