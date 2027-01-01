@@ -2636,7 +2636,7 @@ test('the limits show what is left, and a time only when it is known', async () 
   assert.ok(shown('r-limits') && shown('r-limits-none') && !limitsOf(a).length);
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
   assert.ok(!shown('r-limits'));
-  assert.match(css, /\.r-limits \{[^}]*height: 236px/);
+  assert.match(css, /\.r-limits \{[^}]*height: 264px/);
 });
 
 test('numbers of an earlier day are not shown as today’s', async () => {

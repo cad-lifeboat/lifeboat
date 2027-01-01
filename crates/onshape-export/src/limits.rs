@@ -873,7 +873,7 @@ mod tests {
         assert_eq!(view.len(), 1, "{view:?}");
         assert_eq!(
             (view[0].kind, view[0].left, view[0].highest),
-            ("features", 90, 100)
+            ("features", Some(90), 100)
         );
         assert_eq!((view[0].waiting, view[0].back_at), (false, None));
         // Low, and nothing measured yet: no time.
