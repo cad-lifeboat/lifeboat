@@ -35,6 +35,8 @@ const SAFE: u64 = 80;
 struct Kind {
     remaining: u64,
     highest: u64,
+    /// When Onshape gave `remaining`. Unknown in the files of earlier versions.
+    number_at: Option<u64>,
     /// Short pauses and looks since it ran low.
     tried: usize,
     /// When the numbers were last written, in seconds since 1970, as all times here.
@@ -89,6 +91,8 @@ pub(crate) struct Limits {
     /// Kinds with a wait that also counts without waiting: one that an earlier run saved, or one
     /// that Onshape said in the answer about a file.
     held: HashSet<String>,
+    /// Kinds that Onshape has told a number for in this run.
+    heard: HashSet<String>,
 }
 
 /// Where the numbers are kept for this progress file.
@@ -258,6 +262,7 @@ impl Limits {
             held: waiting.map(|(key, _)| key.clone()).collect(),
             kinds,
             due: HashMap::new(),
+            heard: HashSet::new(),
         }
     }
 
@@ -375,6 +380,7 @@ impl Limits {
         tried: usize,
     ) {
         let now = seconds(now);
+        self.heard.insert(key(group));
         let kind = self.kinds.entry(key(group)).or_default();
         let mut changed = false;
         if !kind.used && (low || remaining < highest / 2) {
@@ -382,6 +388,8 @@ impl Limits {
         }
         changed |= kind.used && highest > kind.highest;
         (kind.remaining, kind.highest) = (remaining, highest);
+        // None left and still not low: a refusal without a number is over, and nothing is known.
+        kind.number_at = (low || remaining > 0).then_some(now);
         // The clock was set back: how long it has been is not known.
         if kind.low_since.is_some_and(|since| now < since) {
             (kind.low_since, kind.last_low) = (Some(now), now);
@@ -425,7 +433,7 @@ impl Limits {
         // No answer of its own says that this one is back, too.
         if over && other {
             (kind.low_since, kind.due, kind.tried) = (None, None, 0);
-            kind.remaining = kind.highest;
+            (kind.remaining, kind.number_at) = (kind.highest, None);
         }
         if over && !same_day || kind.day.is_none_or(|day| sent < day || sent >= day + DAY) {
             (kind.day, kind.given) = (Some(sent), 0);
@@ -576,8 +584,9 @@ impl Limits {
         length(&kind.waits).map(Duration::from_secs)
     }
 
-    /// The limits of this site that an export can run into, for the window. A wait that is over by
-    /// `now` counts no more, also before the first answer after it.
+    /// The limits of this site that an export can run into, for the window. A number counts only on
+    /// the day on which Onshape gave it, and a limit that is used up only until it is over, or while
+    /// this run looks at it again and again. What an earlier run left is for the pacing alone.
     pub(crate) fn view(&self, host: &str, now: SystemTime) -> Vec<overview::Limit> {
         let (site, now) = (key(host), seconds(now));
         self.kinds
@@ -601,11 +610,55 @@ impl Limits {
                 let learned = length(&kind.waits);
                 let over = kind.until.is_some_and(|until| until <= now);
                 let until = kind.until.filter(|_| !over);
-                let low_since = kind.low_since.filter(|_| !over);
-                let more = overview::usual_a_day(name).is_some_and(|usual| kind.most > usual);
+                let files = makes_files(key);
+                let ends = kind.day.map(|day| day.saturating_add(DAY));
+                // A look that is planned: until then nothing of this kind is asked for. One further
+                // ahead than any look is from a clock that was set back.
+                let planned = kind
+                    .due
+                    .is_some_and(|due| due > now && due <= now + LONGEST_STEP + 20 * MINUTE);
+                let looked = self.heard.contains(key) && now.saturating_sub(kind.last_low) < DAY;
+                // The number of files is that of a minute: short pauses are no news.
+                let long = !files || kind.tried > fetch::SHORT_WAITS.len();
+                let closed = until.is_some() || long && (planned || looked);
+                let low_since = kind.low_since.filter(|_| !over && closed);
+                // The day on which the number was given can be over by now.
+                let number_ends = kind
+                    .number_at
+                    .filter(|&at| at <= now && kind.day.is_none_or(|day| at >= day))
+                    .map(|at| (at + DAY).min(ends.unwrap_or(u64::MAX)))
+                    .filter(|&end| end > now && !over);
+                let left = match kind.low_since {
+                    _ if files => None,
+                    Some(_) => low_since.map(|_| kind.remaining),
+                    None => number_ends.map(|_| kind.remaining),
+                };
+                let day_ends = ends.filter(|&end| end > now && (!over || kind.same_day));
+                let made = files.then(|| day_ends.map_or(0, |_| kind.given));
+                let usual = overview::usual_a_day(name);
+                let more = usual.is_some_and(|usual| kind.most > usual);
+                let a_day = kind
+                    .per_day
+                    .map(nine_tenths)
+                    .or_else(|| kind.safe_number(files).then_some(SAFE));
                 Some(overview::Limit {
                     kind: name,
-                    left: if over { kind.highest } else { kind.remaining },
+                    left,
+                    made,
+                    // The same number that the sentence about a day names.
+                    made_of: kind
+                        .per_day
+                        .or(a_day)
+                        .or(usual.filter(|_| !more))
+                        .filter(|&all| made.is_some_and(|made| made <= all)),
+                    known_until: if files {
+                        day_ends
+                    } else if low_since.is_some() {
+                        Some(kind.last_low + DAY)
+                    } else {
+                        number_ends
+                    }
+                    .map(|at| at * 1000),
                     highest: kind.highest,
                     waiting: low_since.is_some(),
                     low_since: low_since.map(|since| since * 1000),
@@ -614,11 +667,7 @@ impl Limits {
                         .map(|at| at * 1000),
                     used_up: until.is_some(),
                     per_day: kind.per_day,
-                    a_day: kind
-                        .per_day
-                        .map(nine_tenths)
-                        .or_else(|| kind.safe_number(makes_files(key)).then_some(SAFE))
-                        .or_else(|| more.then_some(kind.most)),
+                    a_day: a_day.or_else(|| more.then_some(kind.most)),
                     refused: kind
                         .refused
                         .is_some_and(|at| now.saturating_sub(at) < STALE),
@@ -1188,29 +1237,102 @@ mod tests {
             view.sort_by_key(|limit| limit.kind);
             let told = view
                 .iter()
-                .map(|l| (l.kind, l.used_up, l.waiting, l.left, l.back_at.is_some()));
+                .map(|l| (l.kind, l.used_up, l.waiting, l.made, l.back_at.is_some()));
             told.collect::<Vec<_>>()
         };
         let before = [
-            ("assembly", true, true, 0, true),
-            ("step", true, false, 9, true),
+            ("assembly", true, true, Some(0), true),
+            ("step", true, false, Some(0), true),
         ];
         // The wait ends 10 minutes after the day.
         let end = DAY + MARGIN;
         assert_eq!(shown(&limits, end - 1), before);
-        let after = |left: u64| {
+        let after = |made: u64| {
             [
-                ("assembly", false, false, 10, false),
-                ("step", false, false, left, false),
+                ("assembly", false, false, Some(made), false),
+                ("step", false, false, Some(made), false),
             ]
         };
         // Over, also before anything was asked for again.
-        assert_eq!(shown(&limits, end), after(10));
-        // The shapes go on, and no assembly was asked for yet.
+        assert_eq!(shown(&limits, end), after(0));
+        // The shapes go on, and Onshape counts both together.
         assert_eq!(limits.rest(STEP, at(end)), None);
         limits.given(STEP, at(end));
         limits.answered(STEP, at(end), (8, 10), false, 0);
-        assert_eq!(shown(&limits, end + 1), after(8));
+        assert_eq!(shown(&limits, end + 1), after(1));
+    }
+
+    #[test]
+    fn numbers_of_an_earlier_day_are_not_shown_as_todays() {
+        let dir = tmp_dir("limits-earlier-day");
+        let state = dir.join("state.json");
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(START + s);
+        let of = |kind: &str| format!("cad.onshape.com/partstudios/d/*/w/*/e/*/{kind}");
+        let mut limits = Limits::load(Some(&state));
+        for (kind, numbers) in [
+            ("features", (75, 100)),
+            ("featurescript", (78, 100)),
+            ("sketches", (200, 500)),
+        ] {
+            limits.answered(&of(kind), at(0), numbers, false, 0);
+            limits.given(&of(kind), at(0));
+        }
+        limits.answered(STEP, at(0), (8, 10), false, 0);
+        for n in 0..22 {
+            limits.given(STEP, at(n));
+        }
+        // Used up, and Onshape did not say until when.
+        limits.answered(&of("bodydetails"), at(60), (0, 500), true, 0);
+        let shown = |limits: &Limits, now| {
+            let view = limits.view("cad.onshape.com", at(now));
+            let told = view.into_iter().map(|l| {
+                assert!(!l.used_up && l.back_at.is_none());
+                (l.kind, (l.left, l.waiting, l.made, l.made_of))
+            });
+            told.collect::<BTreeMap<_, _>>()
+        };
+        let number = |left| (Some(left), false, None, None);
+        let unknown = (None, false, None, None);
+        // The run itself is waiting for it.
+        assert_eq!(
+            shown(&limits, 61)["body_details"],
+            (Some(0), true, None, None)
+        );
+
+        // A restart on the same day: the numbers are still those of this day. Nothing holds up the
+        // kind that ran low, because the next request looks at once.
+        let same = shown(&Limits::load(Some(&state)), HOUR);
+        assert_eq!(same["features"], number(75));
+        assert_eq!(same["featurescript"], number(78));
+        assert_eq!(same["sketches"], number(200));
+        assert_eq!(same["body_details"], unknown);
+        assert_eq!(same["step"], (None, false, Some(22), Some(90)));
+
+        // Yesterday, and three days ago, also without a restart.
+        for later in [DAY + HOUR, 3 * DAY] {
+            for limits in [&limits, &Limits::load(Some(&state))] {
+                let old = shown(limits, later);
+                for kind in ["features", "featurescript", "sketches", "body_details"] {
+                    assert_eq!(old[kind], unknown, "{kind} after {later}");
+                }
+                assert_eq!(old["step"], (None, false, Some(0), Some(90)));
+            }
+        }
+        // The pacing keeps what it learned, and the first answer brings today's number.
+        let mut next = Limits::load(Some(&state));
+        let now = 3 * DAY;
+        assert_eq!(next.restore(&of("bodydetails"), at(now)), Some((0, 500, 0)));
+        next.given(&of("features"), at(now));
+        next.answered(&of("features"), at(now), (99, 100), false, 0);
+        assert_eq!(shown(&next, now + 1)["features"], number(99));
+        assert_eq!(shown(&next, now + 1)["featurescript"], unknown);
+
+        // A look that an earlier run had planned is still ahead: this kind is closed until then.
+        limits.planned(&of("bodydetails"), at(100), at(4 * HOUR), 3);
+        let restarted = Limits::load(Some(&state));
+        assert!(shown(&restarted, HOUR)["body_details"].1);
+        assert_eq!(shown(&restarted, 5 * HOUR)["body_details"], unknown);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

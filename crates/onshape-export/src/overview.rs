@@ -181,11 +181,23 @@ pub struct Shapes {
 }
 
 /// What is left of one of Onshape's limits.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Limit {
     /// `features`, `featurescript`, `body_details`, `sketches`, `step`, `assembly`, or `drawing`.
     pub kind: &'static str,
-    pub left: u64,
+    /// None: Onshape has not told it today, and a number of an earlier day says nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub left: Option<u64>,
+    /// For files, whose number left is that of a minute: how many were made on this day, which began
+    /// with the first of them. Assemblies and STEP files are counted together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<u64>,
+    /// Out of about how many.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made_of: Option<u64>,
+    /// When `left` and `made` are those of an earlier day, in milliseconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub known_until: Option<u64>,
     /// The highest number seen.
     pub highest: u64,
     /// It ran low, and the export waits until it is back.
@@ -254,8 +266,11 @@ pub struct Overview {
     pub sign_in_note: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
-    /// Long breaks for Onshape so far.
+    /// Long breaks for Onshape since the export was started or carried on last.
     pub waits: usize,
+    /// When the first of them began, in milliseconds since 1970.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_since: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_saved: Option<LastSaved>,
     /// Newest first.
@@ -293,6 +308,9 @@ pub(crate) struct Report<'a> {
     started: Option<Duration>,
     waiting_since: Option<Duration>,
     waited: Duration,
+    /// Signed out, held, or paused by the person: that says nothing about the speed.
+    away_since: Option<Duration>,
+    away: Duration,
     worked_items: usize,
     per_round: Option<usize>,
     /// How long the last break takes, when that was learned.
@@ -351,6 +369,7 @@ impl Default for Report<'_> {
                 sign_in_note: None,
                 wait: None,
                 waits: 0,
+                waits_since: None,
                 last_saved: None,
                 history: Vec::new(),
                 tabs: Vec::new(),
@@ -369,6 +388,8 @@ impl Default for Report<'_> {
             started: None,
             waiting_since: None,
             waited: Duration::ZERO,
+            away_since: None,
+            away: Duration::ZERO,
             worked_items: 0,
             per_round: None,
             period: None,
@@ -455,6 +476,7 @@ impl<'a> Report<'a> {
         }
         self.started = Some(now);
         self.waited = Duration::ZERO;
+        self.away = Duration::ZERO;
         // Breaks of the first round say nothing about those of the histories.
         self.worked_items = 0;
         self.at_break = 0;
@@ -565,6 +587,9 @@ impl<'a> Report<'a> {
     pub fn item(&mut self, document: usize, id: &str, name: &str, now: Duration) {
         self.set_tab(document, id, "now");
         id.clone_into(&mut self.current_tab);
+        if self.started.is_none() {
+            self.away = Duration::ZERO;
+        }
         self.started.get_or_insert(now);
         self.shapes_started.get_or_insert(now);
         self.view.step = "save";
@@ -908,7 +933,7 @@ impl<'a> Report<'a> {
                 .iter()
                 .map(|t| t.total.saturating_sub(t.done))
                 .sum::<usize>();
-        let elapsed = now.saturating_sub(self.started.unwrap_or(now));
+        let elapsed = self.elapsed(self.started, now);
         self.view.eta = None;
         self.view.eta_after_break = false;
         if begun < ENOUGH || self.worked_items == 0 || left == 0 {
@@ -942,6 +967,21 @@ impl<'a> Report<'a> {
         });
     }
 
+    /// The time since then that the export could work in.
+    fn elapsed(&self, since: Option<Duration>, now: Duration) -> Duration {
+        let away = self
+            .away_since
+            .map_or(Duration::ZERO, |at| now.saturating_sub(at));
+        now.saturating_sub(since.unwrap_or(now))
+            .saturating_sub(self.away + away)
+    }
+
+    /// The person had paused the export for this long.
+    pub fn idle(&mut self, time: Duration, now: Duration) {
+        self.away += time;
+        self.time_left(now);
+    }
+
     fn part_studios(&self, open: impl Fn(&Tab) -> bool) -> f64 {
         self.tabs_ahead("part_studio", open)
     }
@@ -963,7 +1003,7 @@ impl<'a> Report<'a> {
         let left = self
             .part_studios(|tab| !tab.shape && !matches!(tab.state, "saved" | "skipped" | "failed"));
         let enough = self.worked_shapes >= SHAPES_ENOUGH;
-        let elapsed = now.saturating_sub(self.shapes_started.unwrap_or(now));
+        let elapsed = self.elapsed(self.shapes_started, now);
         let each = elapsed.as_secs_f64() / 3600.0 / self.worked_shapes.max(1) as f64;
         if let Some(shapes) = self.view.shapes.as_mut().filter(|shapes| !shapes.done) {
             shapes.eta = enough.then_some(TimeLeft {
@@ -1027,7 +1067,9 @@ impl<'a> Report<'a> {
         if limit.highest < COUNTS || !limit.waiting && measured.is_none() {
             return None;
         }
-        let breaks = ((left - limit.left as f64) / round as f64).max(0.0).ceil();
+        // Not told today: after a day all of them are back.
+        let known = limit.left.unwrap_or(limit.highest);
+        let breaks = ((left - known as f64) / round as f64).max(0.0).ceil();
         let low_since = limit.low_since.unwrap_or(u64::MAX);
         let so_far = self.at().saturating_sub(low_since) as f64 / 3_600_000.0;
         let (low, high) = match measured {
@@ -1047,6 +1089,10 @@ impl<'a> Report<'a> {
         if let Some(since) = self.waiting_since.take() {
             self.waited += now.saturating_sub(since);
         }
+        let away = self.away_since.take();
+        if let Some(since) = away {
+            self.away += now.saturating_sub(since);
+        }
         let at = self.at();
         let mut waited = false;
         if let Some(wait) = self.view.wait.take() {
@@ -1064,10 +1110,13 @@ impl<'a> Report<'a> {
         }
         self.view.state = "running";
         match cause {
+            // The hours that were told before are old by now.
+            "" if away.is_some() => self.time_left(now),
             "" => {}
             "sign_in" | "sign_in_not_saved" | "sign_in_not_taken" | "sign_in_elsewhere" => {
                 self.view.state = "sign_in";
                 self.signing_in = true;
+                self.away_since = Some(now);
                 if std::mem::take(&mut self.asked) {
                     self.happened("sign_in_needed", None, None);
                 }
@@ -1075,9 +1124,14 @@ impl<'a> Report<'a> {
             "other_account" => {
                 self.view.state = "sign_in";
                 self.signing_in = true;
+                self.away_since = Some(now);
             }
             _ => {
-                self.waiting_since = Some(now);
+                if cause == "held" {
+                    self.away_since = Some(now);
+                } else {
+                    self.waiting_since = Some(now);
+                }
                 self.view.state = "waiting";
                 self.wait_began = at;
                 // Each look at a limit that is still low ends one wait and begins the next one, and
@@ -1112,6 +1166,8 @@ impl<'a> Report<'a> {
     /// The first look of a long break, after the short ones did not help.
     pub fn long_break(&mut self, period: Option<Duration>) {
         self.view.waits += 1;
+        let at = self.at();
+        self.view.waits_since.get_or_insert(at);
         self.breaks += 1;
         self.period = period;
         let since = self.worked_items.saturating_sub(self.at_break);
@@ -1444,6 +1500,33 @@ mod tests {
     }
 
     #[test]
+    fn hours_without_a_sign_in_do_not_count_as_speed() {
+        let mut r = Report::default();
+        r.shapes_first();
+        let place = r.document("a", Some("Gear"));
+        for part in 0..30 {
+            r.tab_found(place, tab(&part.to_string()));
+        }
+        r.looked(place);
+        r.item(place, "0", "Gear", Duration::ZERO);
+        for part in 0..10 {
+            r.shape_done(place, &part.to_string(), Ok(true), HOUR);
+        }
+        let high = |r: &Report| r.view.shapes.as_ref().unwrap().eta.unwrap().high_hours;
+        // 20 more at 10 an hour.
+        assert!((high(&r) - 2.7).abs() < 0.01, "{}", high(&r));
+        // Three days later somebody signs in again.
+        r.wait("sign_in", None, HOUR);
+        r.wait("", None, HOUR * 73);
+        assert!((high(&r) - 2.7).abs() < 0.01, "{}", high(&r));
+        // The same for a pause by the person, and for another program that holds the export.
+        r.idle(HOUR * 10, HOUR * 83);
+        r.held("busy", None, HOUR * 83);
+        r.wait("", None, HOUR * 90);
+        assert!((high(&r) - 2.7).abs() < 0.01, "{}", high(&r));
+    }
+
+    #[test]
     fn step_files_that_need_days_say_so() {
         let mut r = Report::default();
         r.shapes_first();
@@ -1454,7 +1537,7 @@ mod tests {
         r.looked(place);
         let mut step = Limit {
             kind: "step",
-            left: 0,
+            left: Some(0),
             highest: 10,
             waiting: true,
             low_since: Some(0),
@@ -1465,6 +1548,7 @@ mod tests {
             refused: false,
             learned_seconds: None,
             last_wait: None,
+            ..Default::default()
         };
         let hours = |r: &mut Report, limit: &Limit| {
             r.limits(vec![limit.clone()]);
@@ -1503,7 +1587,7 @@ mod tests {
         }
         let limit = |kind, per_day: Option<u64>, learned_seconds| Limit {
             kind,
-            left: 0,
+            left: Some(0),
             highest: 10,
             waiting: false,
             low_since: None,
@@ -1514,6 +1598,7 @@ mod tests {
             refused: false,
             learned_seconds,
             last_wait: None,
+            ..Default::default()
         };
         let ends = |r: &mut Report, features: Option<Limit>| {
             let mut limits = vec![limit("step", None, None)];
@@ -1547,7 +1632,7 @@ mod tests {
         }
         let limit = |kind, back_at: Option<u64>| Limit {
             kind,
-            left: 0,
+            left: Some(0),
             highest: 10,
             waiting: back_at.is_some(),
             low_since: None,
@@ -1558,6 +1643,7 @@ mod tests {
             refused: false,
             learned_seconds: None,
             last_wait: None,
+            ..Default::default()
         };
         let time = |r: &mut Report| {
             r.wait("network", None, HOUR);
@@ -1599,7 +1685,7 @@ mod tests {
     fn day_limit(kind: &'static str, back_hours: Option<u64>, a_day: Option<u64>) -> Limit {
         Limit {
             kind,
-            left: 0,
+            left: Some(0),
             highest: 10,
             waiting: back_hours.is_some(),
             low_since: None,
@@ -1610,6 +1696,7 @@ mod tests {
             refused: back_hours.is_some(),
             learned_seconds: None,
             last_wait: None,
+            ..Default::default()
         }
     }
 
@@ -1821,7 +1908,7 @@ mod tests {
         }
         let limit = |waiting, learned_seconds, last_wait| Limit {
             kind: "features",
-            left: 10,
+            left: Some(10),
             highest: 100,
             waiting,
             low_since: waiting.then_some(0),
@@ -1832,6 +1919,7 @@ mod tests {
             refused: false,
             learned_seconds,
             last_wait,
+            ..Default::default()
         };
         r.limits(vec![limit(false, None, None)]);
         r.wait("network", None, HOUR);

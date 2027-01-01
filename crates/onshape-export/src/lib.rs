@@ -139,6 +139,8 @@ pub enum Event {
     /// Internal, never sent to the caller of an export.
     /// The short pauses did not help, so a longer break for Onshape's limit begins.
     LongBreak,
+    /// Internal, never sent to the caller of an export: the person had paused it for this long.
+    Idle(Duration),
     /// Where the export is, for a window: see [`overview::Overview`]. The command line leaves it out.
     Overview(Box<overview::Overview>),
     /// The account's document list was read to its end: counts only, before anything is exported.
@@ -893,6 +895,11 @@ fn export_source(
                 report
                     .borrow_mut()
                     .wait(cause, until.clone(), clock.monotonic());
+                show(false);
+                return;
+            }
+            Event::Idle(time) => {
+                report.borrow_mut().idle(*time, clock.monotonic());
                 show(false);
                 return;
             }

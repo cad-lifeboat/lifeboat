@@ -2621,7 +2621,7 @@ test('a wait says which limit it is, and only what was measured about it', async
 test('the limits show what is left, and a time only when it is known', async () => {
   const back = new Date(2026, 11, 22, 21, 30).getTime();
   const { a, send, shown, text } = await running(undefined, { limits: [
-    { kind: 'sketches', left: 500, highest: 500 }, { kind: 'features', left: 25, highest: 100, back_at: Date.now() + 9e6 }, { kind: 'step', left: 0, highest: 60 }, { kind: 'drawing' }] });
+    { kind: 'sketches', left: 500, highest: 500 }, { kind: 'features', left: 25, highest: 100, back_at: Date.now() + 9e6 }, { kind: 'step', left: 0, highest: 60 }] });
   assert.ok(shown('r-limits'));
   // Always in the same order, whatever is left of them.
   const rows = limitsOf(a);
@@ -2637,6 +2637,35 @@ test('the limits show what is left, and a time only when it is known', async () 
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined });
   assert.ok(!shown('r-limits'));
   assert.match(css, /\.r-limits \{[^}]*height: 236px/);
+});
+
+test('numbers of an earlier day are not shown as today’s', async () => {
+  const shapes = { saved: 30, total: 312, done: false };
+  // What a restart knows from three days ago, while the shapes are saved.
+  const { a, send, shown, text } = await running(undefined, { shapes, limits: [
+    { kind: 'features', highest: 100 }, { kind: 'body_details', highest: 500 }, { kind: 'assembly', highest: 10, made: 12, made_of: 90 }, { kind: 'step', highest: 10, made: 12, made_of: 90 }] });
+  assert.deepEqual(limitsOf(a), ['Features|not known yet', 'Part details|not known yet', 'STEP files|12 of about 90 made today']);
+  assert.ok(a.el('r-limit-list').children.every(row => row.className !== 'empty'));
+  assert.equal(a.el('r-limit-list').children[2].title, 'STEP files: 12 of about 90 made today. Assemblies count here too');
+  assert.equal(text('r-limits-still'), 'Not known yet: checked when the histories start.');
+  // The page stood open until the day was over.
+  const until = Date.now() - 1000;
+  send({ ...VIEW, shapes, limits: [{ ...LIMIT, known_until: until }, { kind: 'sketches', left: 476, highest: 500, known_until: until }, { kind: 'step', highest: 10, made: 70, known_until: until }] });
+  assert.deepEqual(limitsOf(a), ['Features|not known yet', 'Sketches|not known yet', 'STEP files|0 made today']);
+  assert.doesNotMatch(text('r-limits-still'), /Still saved/);
+  // Used up until a time that Onshape gave stays that.
+  send({ ...VIEW, shapes, limits: [{ kind: 'step', highest: 10, made: 90, used_up: true, back_at: Date.now() + 3600000, known_until: until }] });
+  assert.match(limitsOf(a)[0], /^STEP files\|used up, back /);
+  // Once the histories run, the first answers bring the numbers.
+  send({ ...VIEW, shapes: { ...shapes, done: true }, limits: [{ kind: 'features', highest: 100 }] });
+  assert.deepEqual(limitsOf(a), ['Features|not known yet']);
+  assert.ok(!text('r-limits-still'));
+  // Breaks of several days say since when.
+  const now = Date.now(), before = new Date(now - 3 * 86400000);
+  send({ ...VIEW, waits: 27, waits_since: now });
+  assert.ok(planOf(a).some(row => row.includes('Wait for Onshape, 27×|')));
+  send({ ...VIEW, waits: 27, waits_since: before.getTime() });
+  assert.ok(planOf(a).some(row => row.includes('Wait for Onshape, 27× since ' + before.toLocaleDateString([], { month: 'long', day: 'numeric' }) + '|')));
 });
 
 test('the tabs of the current document stand with their kind and state, and the page works without them', async () => {
