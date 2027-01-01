@@ -247,10 +247,11 @@ def main():
 
     # A folder chosen earlier whose drive is gone.
     page.put('o-folder', r'E:\Backup\My Onshape')
+    page.js('updateFolderText()')
     page.off('o-all')
     page.put('o-links', LINK)
     page.click('o-start')
-    error = wait('the message about the folder', lambda: page.text('o-message'))
+    error = wait('the message about the folder', lambda: page.text('o-folder-message'))
     button = page.js('document.activeElement.id')
     time.sleep(1)
     shot('folder-gone')
@@ -266,6 +267,7 @@ def main():
         'saved files changed': now != files or not (suggested / 'Bracket.step').exists(),
         'not one app running': running.count('lifeboat.exe') != 1,
         'the message does not name the folder': 'E:' not in error,
+        'the button that helps is not chosen': button != 'o-choose',
     }.items() if wrong]
     print('problems:', problems or 'none')
     raise SystemExit(bool(problems))
