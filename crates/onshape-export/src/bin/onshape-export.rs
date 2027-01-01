@@ -598,6 +598,7 @@ fn plain_event(e: &Event) -> String {
         // For a window, or inside the export only: never printed.
         Event::Overview(_)
         | Event::Now(_)
+        | Event::Idle(_)
         | Event::Held { .. }
         | Event::BrowserOpened
         | Event::Limits(_)

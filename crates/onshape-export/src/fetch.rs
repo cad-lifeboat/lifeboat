@@ -777,7 +777,7 @@ impl<'a> Fetcher<'a> {
     /// Wait here for as long as the person has paused the export, or another program holds it.
     pub(crate) fn while_paused(&mut self) -> Result<(), String> {
         let since = self.clock.monotonic();
-        let mut shown = None;
+        let (mut shown, mut idle) = (None, Duration::ZERO);
         // While another program holds the export, one thing goes on: hours without any request could
         // end the sign-in, and nobody would hear of it before the hold is over.
         let (mut asked, mut signed_out) = (since, false);
@@ -834,8 +834,15 @@ impl<'a> Fetcher<'a> {
                     _ => {}
                 }
             }
+            let slept = self.clock.monotonic();
             self.sleep(Duration::from_millis(200))?;
+            if shown.is_none() {
+                idle += self.clock.monotonic().saturating_sub(slept);
+            }
             self.tell_limits();
+        }
+        if idle >= Duration::from_secs(1) {
+            (self.events)(Event::Idle(idle));
         }
         // The list of documents may have changed meanwhile.
         self.pauses += usize::from(self.clock.monotonic().saturating_sub(since) >= MINUTE);
@@ -1633,6 +1640,7 @@ impl<'a> Fetcher<'a> {
                         false,
                         tried,
                     );
+                    self.limits.without_number(&group);
                 }
             }
             if r.status == 429 || over_limit {

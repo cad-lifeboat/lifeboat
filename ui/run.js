@@ -49,6 +49,11 @@ function checkResult(check) {
   return check.not_right ? check.not_right + ' of ' + plural(check.files, 'file') + ' not right' : 'all right';
 }
 
+// A count of several days says since when.
+function sinceDay(time, now = Date.now()) {
+  return time && new Date(time).toDateString() !== new Date(now).toDateString() ? ' since ' + new Date(time).toLocaleDateString([], { month: 'long', day: 'numeric' }) : '';
+}
+
 // Onshape's limits: [what it is for, what it lets the app do before it needs a break].
 const LIMITS = {
   features: ['Features', n => 'read the features of about ' + n + ' Part Studios'],
@@ -111,7 +116,7 @@ function limitWords(view) {
 function closedNow(view, now = Date.now()) {
   const limits = view.limits || [];
   const steps = limits.find(l => l.kind === 'step' && l.used_up && l.back_at > now);
-  return { steps: view.shapes && !view.shapes.done && steps ? steps.back_at : null, histories: limits.some(l => ['features', 'featurescript', 'body_details', 'sketches'].includes(l.kind) && l.waiting) };
+  return { steps: view.shapes && !view.shapes.done && steps ? steps.back_at : null, histories: limits.some(l => HISTORY_LIMITS.includes(l.kind) && limitToday(l, now).waiting) };
 }
 
 // Beside a limit that is used up: what goes on all the same.
@@ -122,25 +127,37 @@ function stillSaved(view, now = Date.now()) {
   return 'Still saved meanwhile: ' + listed([!closed.steps && 'shapes', !closed.histories && 'histories', drawings && 'drawings', 'files'].filter(Boolean)) + '.';
 }
 
+const HISTORY_LIMITS = ['features', 'featurescript', 'body_details', 'sketches'];
+
+// A number that Onshape gave on an earlier day is not today’s, also when the page stood open meanwhile.
+function limitToday(limit, now) {
+  if (!(limit.known_until <= now) || limit.used_up) return limit;
+  return { ...limit, left: undefined, waiting: false, made: limit.made == null ? undefined : 0 };
+}
+
 function renderLimits(limits, view, now = Date.now()) {
-  const known = limits.filter(l => l.waiting || l.left != null);
+  // Onshape counts assemblies and STEP files together, so one row is enough for both.
+  const steps = limits.some(l => l.kind === 'step' && l.made != null);
+  const known = limits.filter(l => l.kind !== 'assembly' || !steps).map(l => limitToday(l, now));
   const nextTry = view.state === 'waiting' && view.wait.kind === 'onshape' && !isNaN(new Date(view.wait.until || NaN)) ? view.wait.until : null;
   const waitingFor = known.filter(l => l.waiting).length;
-  const share = l => l.waiting || !l.left ? 0 : l.highest ? l.left / l.highest : 1;
+  const usedUp = l => l.waiting || l.used_up || l.left === 0;
+  const share = l => usedUp(l) ? 0 : l.made != null ? (l.made_of ? Math.max(0, 1 - l.made / l.made_of) : 1) : l.left == null ? 0 : l.highest ? l.left / l.highest : 1;
   // Always in the same order and one line each, so that no row changes its place while the numbers fall.
   const place = l => Object.keys(LIMITS).indexOf(LIMITS[l.kind] ? l.kind : 'other');
   known.sort((a, b) => place(a) - place(b));
   $('r-limits').hidden = view.state === 'finished' || view.state === 'stopped';
   $('r-limits-none').hidden = !!known.length;
   $('r-limit-list').replaceChildren(...known.map(l => {
-    const empty = l.waiting || !l.left;
+    const empty = usedUp(l), unknown = !empty && l.left == null && l.made == null;
     const row = runNode('li', empty ? 'empty' : '');
     // The next try at the top and the time here are the same one.
     const next = l.waiting && nextTry && (!l.back_at || waitingFor === 1) ? waitUntil(nextTry, 'short') : '';
     const back = l.back_at > now ? waitUntil(l.back_at, 'short') : '';
-    const much = !empty ? l.left + (l.highest ? ' of ' + l.highest : '') + ' left' : 'used up, ' + (next ? 'next try ' + next : back ? 'back ' + back : l.back_at ? 'back any minute' : 'back later');
+    const much = unknown ? 'not known yet' : !empty && l.made != null ? l.made + (l.made_of ? ' of about ' + l.made_of : '') + ' made today' : !empty ? l.left + (l.highest ? ' of ' + l.highest : '') + ' left' : 'used up, ' + (next ? 'next try ' + next : back ? 'back ' + back : l.back_at ? 'back any minute' : 'back later');
     row.append(runNode('span', 'one', limitOf(l.kind)[0]), runNode('span', 'much', much));
-    row.title = limitOf(l.kind)[0] + ': ' + much + (empty && !next && !l.back_at ? '; not known when yet' : !empty && back ? '; more at about ' + back : '');
+    const why = unknown ? '. Onshape tells it with the next answer of this kind' : !empty && l.kind === 'step' && l.made != null ? '. Assemblies count here too' : '';
+    row.title = limitOf(l.kind)[0] + ': ' + much + why + (empty && !next && !l.back_at ? '; not known when yet' : !empty && back ? '; more at about ' + back : '');
     const meter = runNode('span', 'meter'), fill = runNode('span');
     meter.setAttribute('aria-hidden', 'true');
     fill.style.width = Math.round(100 * share(l)) + '%';
@@ -148,8 +165,8 @@ function renderLimits(limits, view, now = Date.now()) {
     row.append(meter);
     return row;
   }));
-  const still = stillSaved(view, now);
-  setText('r-limits-still', still);
+  const later = view.shapes && !view.shapes.done && known.some(l => HISTORY_LIMITS.includes(l.kind) && !usedUp(l) && l.left == null);
+  setText('r-limits-still', stillSaved(view, now) || (later ? 'Not known yet: checked when the histories start.' : ''));
 }
 
 // The headline with what is happening and the reason.
@@ -662,7 +679,7 @@ function renderRun(view) {
     if (id === 'wait') state = view.state === 'waiting' && !diskWait(view) ? 'now' : now > order.indexOf('save') ? 'done' : 'later';
     let what = id === 'save' && view.shapes ? 'Save the histories' : text;
     // There from the start, so that the first wait moves nothing.
-    if (id === 'wait' && view.waits) what += ', ' + view.waits + '×';
+    if (id === 'wait' && view.waits) what += ', ' + view.waits + '×' + sinceDay(view.waits_since);
     if (id === 'check' && view.check) {
       // How far it is stands under "Right now".
       if (state === 'done') what += ' (' + checkResult(view.check) + ')';
