@@ -142,7 +142,7 @@ function renderLimits(limits, view, now = Date.now()) {
   const nextTry = view.state === 'waiting' && view.wait.kind === 'onshape' && !isNaN(new Date(view.wait.until || NaN)) ? view.wait.until : null;
   const waitingFor = known.filter(l => l.waiting).length;
   const usedUp = l => l.waiting || l.used_up || l.left === 0;
-  const share = l => usedUp(l) ? 0 : l.made != null ? (l.made_of ? Math.max(0, 1 - l.made / l.made_of) : 1) : l.left == null ? 0 : l.highest ? l.left / l.highest : 1;
+  const share = l => usedUp(l) ? 0 : l.made != null ? (l.made_of ? 1 - l.made / l.made_of : 0) : l.left == null ? 0 : l.highest ? l.left / l.highest : 1;
   // Always in the same order and one line each, so that no row changes its place while the numbers fall.
   const place = l => Object.keys(LIMITS).indexOf(LIMITS[l.kind] ? l.kind : 'other');
   known.sort((a, b) => place(a) - place(b));
@@ -154,9 +154,9 @@ function renderLimits(limits, view, now = Date.now()) {
     // The next try at the top and the time here are the same one.
     const next = l.waiting && nextTry && (!l.back_at || waitingFor === 1) ? waitUntil(nextTry, 'short') : '';
     const back = l.back_at > now ? waitUntil(l.back_at, 'short') : '';
-    const much = unknown ? 'not known yet' : !empty && l.made != null ? l.made + (l.made_of ? ' of about ' + l.made_of : '') + ' made today' : !empty ? l.left + (l.highest ? ' of ' + l.highest : '') + ' left' : 'used up, ' + (next ? 'next try ' + next : back ? 'back ' + back : l.back_at ? 'back any minute' : 'back later');
+    const much = unknown ? 'not known yet' : !empty && l.made != null ? (l.made_of ? 'about ' + (l.made_of - l.made) + ' of ' + l.made_of + ' left today' : l.made + ' made today') : !empty ? l.left + (l.highest ? ' of ' + l.highest : '') + ' left' : 'used up, ' + (next ? 'next try ' + next : back ? 'back ' + back : l.back_at ? 'back any minute' : 'back later');
     row.append(runNode('span', 'one', limitOf(l.kind)[0]), runNode('span', 'much', much));
-    const why = unknown ? '. Onshape tells it with the next answer of this kind' : !empty && l.kind === 'step' && l.made != null ? '. Assemblies count here too' : '';
+    const why = unknown ? '. Onshape tells it with the next answer of this kind' : !empty && l.made != null ? (l.made_of ? ', ' + l.made + ' made' : '') + (l.kind === 'step' ? '. Assemblies count here too' : '') : '';
     row.title = limitOf(l.kind)[0] + ': ' + much + why + (empty && !next && !l.back_at ? '; not known when yet' : !empty && back ? '; more at about ' + back : '');
     const meter = runNode('span', 'meter'), fill = runNode('span');
     meter.setAttribute('aria-hidden', 'true');

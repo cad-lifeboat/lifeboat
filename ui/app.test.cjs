@@ -2644,9 +2644,11 @@ test('numbers of an earlier day are not shown as today’s', async () => {
   // What a restart knows from three days ago, while the shapes are saved.
   const { a, send, shown, text } = await running(undefined, { shapes, limits: [
     { kind: 'features', highest: 100 }, { kind: 'body_details', highest: 500 }, { kind: 'assembly', highest: 10, made: 12, made_of: 90 }, { kind: 'step', highest: 10, made: 12, made_of: 90 }] });
-  assert.deepEqual(limitsOf(a), ['Features|not known yet', 'Part details|not known yet', 'STEP files|12 of about 90 made today']);
+  assert.deepEqual(limitsOf(a), ['Features|not known yet', 'Part details|not known yet', 'STEP files|about 78 of 90 left today']);
   assert.ok(a.el('r-limit-list').children.every(row => row.className !== 'empty'));
-  assert.equal(a.el('r-limit-list').children[2].title, 'STEP files: 12 of about 90 made today. Assemblies count here too');
+  assert.equal(a.el('r-limit-list').children[2].title, 'STEP files: about 78 of 90 left today, 12 made. Assemblies count here too');
+  // Every bar shows what is left, as its words do.
+  assert.equal(a.el('r-limit-list').children[2].children[2].children[0].style.width, '87%');
   assert.equal(text('r-limits-still'), 'Not known yet: checked when the histories start.');
   // The page stood open until the day was over.
   const until = Date.now() - 1000;
