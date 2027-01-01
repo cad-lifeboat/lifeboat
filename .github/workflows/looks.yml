@@ -1,0 +1,91 @@
+name: Pictures of a release
+
+# Takes the published installers of one version, unchanged, and photographs what a person sees:
+# the Windows installer in light and dark mode, the version installed over the one before it on Windows
+# and Linux, and the message about a folder that isn't there. The Mac's installer window needs a real Mac.
+# Somebody looks at the pictures before the next release. No account is used.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version to look at, such as v0.3.0 (empty: the latest release)"
+        required: false
+      previous:
+        description: "Version to install it over (empty: the release before it)"
+        required: false
+  push:
+    branches: [shots]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      PREVIOUS: ${{ inputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Get both versions
+        shell: bash
+        run: |
+          releases=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName')
+          TAG=${TAG:-$(sed -n 1p <<<"$releases")}
+          PREVIOUS=${PREVIOUS:-$(grep -Fx -A1 -- "$TAG" <<<"$releases" | sed -n 2p)}
+          echo "Looking at $TAG, installed over $PREVIOUS"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -O new-setup.exe
+          gh release download "$PREVIOUS" -R "$GITHUB_REPOSITORY" -p '*-setup.exe' -O old-setup.exe
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+      - run: pip install websocket-client==1.8.0 pillow==12.0.0
+      - name: Install it over the version before
+        run: python -u scripts/shots/windows_upgrade.py "$PWD\old-setup.exe" "$PWD\new-setup.exe" $env:TAG pictures
+      - name: Go through the installer's pages, in light and dark mode
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process lifeboat -ErrorAction SilentlyContinue | Stop-Process -Force
+          ./scripts/shots/windows_installer.ps1 -Setup "$PWD\new-setup.exe" -Out pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-pictures-windows
+          path: pictures/*
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+      PREVIOUS: ${{ inputs.previous }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get both versions
+        run: |
+          releases=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 30 --json tagName --jq '.[].tagName')
+          TAG=${TAG:-$(sed -n 1p <<<"$releases")}
+          PREVIOUS=${PREVIOUS:-$(grep -Fx -A1 -- "$TAG" <<<"$releases" | sed -n 2p)}
+          echo "Looking at $TAG, installed over $PREVIOUS"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*_amd64.deb' -O new.deb
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p '*_amd64.AppImage' -O new.AppImage
+          gh release download "$PREVIOUS" -R "$GITHUB_REPOSITORY" -p '*_amd64.deb' -O old.deb
+      - name: A small desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb xfce4-session xfwm4 xfce4-panel xfdesktop4 xfce4-settings \
+            xfce4-appfinder dbus-x11 xdotool imagemagick adwaita-icon-theme librsvg2-common
+      - name: Install, start from the menu, and take pictures
+        run: ./scripts/shots/linux_desktop.sh old.deb new.deb new.AppImage pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: release-pictures-linux
+          path: pictures/*

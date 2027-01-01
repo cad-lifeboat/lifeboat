@@ -282,7 +282,7 @@ test('Save into shows the folder name large, its whole path under it, and the na
       a.run(`showFolder('${page}')`);
       assert.equal(a.el(page + '-folder-name').textContent, name);
       assert.equal(a.el(page + '-folder-full').textContent, path);
-      assert.equal(a.el(page + '-into').textContent, 'Saves into ' + name);
+      assert.equal(a.el(page + '-into').textContent, 'Saves into your folder “' + name + '”');
     }
   }
   a.el('f-folder').value = '';
@@ -332,8 +332,8 @@ test('the export makes the suggested folder, and only that one', async () => {
   // The same export going on later needs what it saved.
   await a.run('startOnshape(lastRequest)');
   assert.equal('createFolder' in sent[1], false);
-  // What went wrong stands above and at Save into, where the button is.
-  assert.match(a.el('o-message').textContent, /Lifeboat\/Onshape" is not there/);
+  // What went wrong stands once, at Save into, where the button is.
+  assert.equal(a.el('o-message').textContent, 'Error: The export did not start. See “Save into” below.');
   assert.match(a.el('o-folder-message').textContent, /Lifeboat\/Onshape" is not there/);
   assert.equal(a.el('o-folder-message').hidden, false);
   assert.equal(a.active(), 'o-choose');
@@ -364,7 +364,7 @@ test('the chosen folder is still there after the app was closed, also one from 0
   assert.equal(kept, '/home/me/Designs');
   const next = (await fresh({ 'onshape-folder': kept })).a;
   assert.equal(next.el('o-folder').value, '/home/me/Designs');
-  assert.equal(next.el('o-into').textContent, 'Saves into Designs');
+  assert.equal(next.el('o-into').textContent, 'Saves into your folder “Designs”');
   // 0.2.0 kept the requests of its exports, the newest last.
   const request = outputDir => ({ links: ['https://cad.onshape.com/documents/' + 'a'.repeat(24)], outputDir, step: true, drawings: true, slow: false, waitForAllowance: true });
   const old = await fresh({ 'onshape-requests': JSON.stringify([request('/old'), request('/home/me/Backup')]) });
@@ -808,7 +808,7 @@ test('Onshape folder defaults once, keeps a typed folder, and Choose updates it'
   calls.chosen = '/data/designs';
   await a.el('o-choose').click();
   assert.equal(a.el('o-folder').value, '/data/designs');
-  assert.equal(a.el('o-into').textContent, 'Saves into designs');
+  assert.equal(a.el('o-into').textContent, 'Saves into your folder “designs”');
   assert.deepEqual(plain(calls.filter(c => c[0] === 'choose_folder').pop()[1]), { start: '/home/me/Onshape' });
   calls.chosen = null;
   await a.el('o-choose').click();
@@ -1842,7 +1842,7 @@ test('Onshape final summaries use exporter counts once and replace transient pro
 });
 
 test('empty tabs are counted apart, and not as failures', async () => {
-  for (const [empty_tabs, text] of [[1, ' 1 empty tab, nothing to save.'], [12, ' 12 empty tabs, nothing to save.']]) {
+  for (const [empty_tabs, text] of [[1, ' 1 tab is empty in Onshape, so there is nothing to save from it.'], [12, ' 12 tabs are empty in Onshape, so there is nothing to save from them.']]) {
     const a = app();
     a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, empty_tabs }) + ')');
     a.run("handleEvent({type:'ended', state:'done'})");
@@ -1861,10 +1861,10 @@ test('tabs whose configurations all looked like the default one are said at the 
 
 test('documents that designs use and the backup lacks are a note at the end, not a failure', () => {
   for (const [linked_documents, text] of [
-    [{ designs: 3, documents: 2, other_revision: 0 }, ' 3 designs use parts from 2 documents that aren’t in this backup.'],
-    [{ designs: 1, documents: 1, other_revision: 0 }, ' 1 design uses parts from 1 document that isn’t in this backup.'],
-    [{ designs: 2, documents: 0, other_revision: 1 }, ' 2 designs use parts from 1 document that this backup has only in part or at another revision.'],
-    [{ designs: 4, documents: 1, other_revision: 2 }, ' 4 designs use parts from 1 document that isn’t in this backup, and from 2 that it has only in part or at another revision.'],
+    [{ designs: 3, documents: 2, other_revision: 0 }, ' 3 designs use parts from 2 documents that aren’t in this backup. The overview names them.'],
+    [{ designs: 1, documents: 1, other_revision: 0 }, ' 1 design uses parts from 1 document that isn’t in this backup. The overview names it.'],
+    [{ designs: 2, documents: 0, other_revision: 1 }, ' 2 designs use parts from 1 document that this backup has only in part or at another revision. The overview names it.'],
+    [{ designs: 4, documents: 1, other_revision: 2 }, ' 4 designs use parts from 1 document that isn’t in this backup, and from 2 that it has only in part or at another revision. The overview names them.'],
   ]) {
     const a = app();
     a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents }) + ')');
@@ -1883,7 +1883,7 @@ test('configurations that are not saved are said at the end, with their number',
     [{ tabs: 1, in_all: 8, saved: 0, not_known: 1 }, '1 tab has more configurations in Onshape (8 in all), and only the default one is saved. For 1 other tab, this is not known.'],
     [{ tabs: 3, in_all: 1280, saved: 49, not_known: 0 }, '3 tabs have more configurations in Onshape than are saved (1,280 in all, 49 saved beside the default one of each).'],
     [{ tabs: 1, in_all: 0, saved: 0, not_known: 0 }, '1 tab has more configurations in Onshape than are saved.'],
-    [{ tabs: 0, in_all: 0, saved: 0, not_known: 3 }, 'Whether 3 tabs, such as assemblies, have more configurations than the saved one is not known.'],
+    [{ tabs: 0, in_all: 0, saved: 0, not_known: 3 }, 'For 3 tabs, such as assemblies, CAD Lifeboat can’t tell whether they have more configurations than the saved one.'],
   ]) {
     const a = app();
     a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, configurations }) + ')');
@@ -1900,7 +1900,7 @@ test('other documents and configurations that are not saved are both said at the
   const a = app();
   const linked_documents = { designs: 1, documents: 1, other_revision: 0 };
   const configurations = { tabs: 1, in_all: 8, saved: 0, not_known: 0 };
-  const both = ' 1 design uses parts from 1 document that isn’t in this backup. 1 tab has more configurations in Onshape (8 in all), and only the default one is saved.';
+  const both = ' 1 design uses parts from 1 document that isn’t in this backup. The overview names it. 1 tab has more configurations in Onshape (8 in all), and only the default one is saved.';
   a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 3, failed: 0, skipped: 0, linked_documents, configurations }) + ')');
   assert.ok(a.run("runWords({ state: 'finished', saved: 1, skipped: 0, failed: 0, document: { total: 1 } })")[1].endsWith(both));
   a.run("handleEvent({type:'ended', state:'done'})");
@@ -2042,8 +2042,8 @@ test('the end says how many of a document’s tabs are saved, and names the othe
     a.run('handleEvent(' + JSON.stringify({ type: 'finished', saved: 48, failed: 0, skipped: 2, not_saved }) + ')');
     return a.run("runWords({state:'finished',document:{total:1},documents:[],saved:1,skipped:0,failed:0})").join(' ');
   };
-  assert.match(words({ billofmaterials: 1, publication: 1 }), /In it: 50 of 52 tabs\. Not saved: 1 billofmaterials tab and 1 publication tab\./);
-  assert.match(words({}), /In it: 50 tabs\.$/);
+  assert.match(words({ billofmaterials: 1, publication: 1 }), /Saved: 50 of 52 tabs\. Not saved: 1 billofmaterials tab and 1 publication tab\./);
+  assert.match(words({}), /Saved: 50 tabs\.$/);
 });
 
 test('a halt code in the finished event gives one plain sentence', async t => {
@@ -2596,8 +2596,8 @@ test('the check of the saved files stands in the plan, and the end shows its res
   send({ ...VIEW, check: { ...check, n: 9, not_right: 2 } });
   assert.ok(planOf(a).includes('○|Check the saved files|later'));
   send({ ...VIEW, state: 'finished', step: 'done', part: undefined, saved: 312, check: { n: 2, total: 2, files: 1234, not_right: 2 } });
-  assert.ok(planOf(a).includes('✓|Check the saved files (1234 files checked, 2 not right)|done'));
-  assert.match(text('r-why'), /Saved files: 1234 files checked, 2 not right; those were saved once more\./);
+  assert.ok(planOf(a).includes('✓|Check the saved files (2 of 1234 files not right)|done'));
+  assert.match(text('r-why'), /Saved files: 2 of 1234 files not right; those were saved once more\./);
 });
 
 const LIMIT = { kind: 'features', left: 0, highest: 100, waiting: true };
@@ -3180,7 +3180,7 @@ test('Home names a newer version once, and stays quiet without one', async () =>
 });
 
 test('a refused Resume says why, keeps the line, and creates nothing', async () => {
-  const reasons = ['The folder "/Volumes/Backup/Designs" is not there. Reconnect its drive, or choose another folder.',
+  const reasons = ['The folder "/Volumes/Backup/Designs" is not there. It is on another drive. Connect that drive, or choose another folder.',
     'An export is already running for this folder. Wait for it to finish, or stop it.', 'Line 1 is not an Onshape document link.'];
   for (const reason of reasons) {
     const storage = new Map([[UNFINISHED, record()]]);
@@ -3999,7 +3999,7 @@ test('the page says when the next backup is and how the last one ended, and swit
   const a = await withBackup(switchedOn());
   const text = () => a.el('backup-text').textContent;
   assert.equal(text(), 'All documents you own are backed up every week into /exports.\nNext backup: ' + backupDay(NEXT)
-    + '.\nLast backup: ' + backupDay(NEXT - 604800) + '. It finished.');
+    + '. CAD Lifeboat must be open then. It opens by itself when you log in.\nLast backup: ' + backupDay(NEXT - 604800) + '. It finished.');
   for (const [over, expected] of [
     [{ last: { at: 0, outcome: 'sign_in' } }, /waiting for you to sign in to Onshape\. Click Back up now\./],
     [{ last: { at: 0, outcome: 'running' } }, /It did not finish\./],
@@ -4015,6 +4015,21 @@ test('the page says when the next backup is and how the last one ended, and swit
   assert.equal(a.el('backup').hidden, true);
 });
 
+test('the line about the backup is on the start page and where the next export begins, and nowhere else', async () => {
+  const a = await withBackup(switchedOn());
+  const shown = id => { a.run("show('" + id + "')"); return !a.el('backup').hidden; };
+  assert.deepEqual(['home', 'onshape', 'check', 'fusion', 'home'].map(shown), [true, true, false, false, true]);
+  // While an export runs, its own page has the room.
+  a.run("show('onshape')");
+  await a.run('startOnshape(' + JSON.stringify(linkRequest()) + ')');
+  send(a, { type: 'started', documents: [LINK] });
+  await settle();
+  assert.equal(a.el('backup').hidden, true);
+  send(a, { type: 'ended', state: 'done' });
+  await settle();
+  assert.equal(a.el('backup').hidden, false);
+});
+
 test('a backup set up in a folder of the app says that none starts, why, and what to do', async () => {
   const a = await withBackup(switchedOn({ folder_refused: true, last: { at: 0, outcome: 'failed' } }));
   assert.equal(a.el('backup-text').textContent, 'All documents you own are backed up every week into /exports.\n'
@@ -4022,6 +4037,12 @@ test('a backup set up in a folder of the app says that none starts, why, and wha
   // An export into another folder offers to keep that one up to date instead.
   await exportedAll(a, 'done', { ...allRequest, outputDir: '/elsewhere' });
   assert.equal(a.el('backup-offer').hidden, false);
+  // One question at a time, and what becomes of the other backup.
+  assert.equal(a.el('backup-on-state').hidden, true);
+  assert.match(a.el('backup-replaces').textContent, /would replace the one into \/exports\. The files there stay\./);
+  a.el('backup-not-now').click();
+  assert.equal(a.el('backup-on-state').hidden, false);
+  assert.equal(a.el('backup-replaces').hidden, true);
 });
 
 test('damaged backup settings are said, and nothing is on', async () => {
@@ -4475,6 +4496,7 @@ test('the Fusion page refuses a folder of the app when it is chosen and when the
   assert.equal(a.el('f-folder-full').textContent, '/elsewhere');
   assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('f-folder-message').hidden, false);
+  assert.equal(a.el('f-export-message').textContent, '', 'nothing was started yet');
   assert.equal(storage.get('fusion-folder'), '/exports');
   fake.problem = null;
   await a.el('f-choose').click();
@@ -4484,6 +4506,7 @@ test('the Fusion page refuses a folder of the app when it is chosen and when the
   await a.el('f-start').click();
   assert.equal(a.el('f-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('f-folder-message').hidden, false);
+  assert.match(a.el('f-export-message').textContent, /did not start/);
   assert.equal(a.el('f-view').hidden, true);
   assert.equal(a.active(), 'f-choose');
 });
@@ -4506,6 +4529,7 @@ test('the Onshape page refuses a folder of the app when it is chosen and when th
   assert.equal(a.el('o-folder-full').textContent, '/elsewhere');
   assert.equal(a.el('o-folder-message').textContent, OWN_FOLDER);
   assert.equal(a.el('o-folder-message').hidden, false);
+  assert.equal(a.el('o-message').textContent, '', 'nothing was started yet');
   assert.equal(storage.get('onshape-folder'), '/exports');
   problem = null;
   await a.el('o-choose').click();

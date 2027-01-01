@@ -26,7 +26,7 @@ function backupText(view) {
   }
   if (view.folder_missing) lines.push('That folder is not there now, or it is empty. The backup runs when your disk is back.');
   else if (view.next * 1000 <= Date.now()) lines.push('Next backup: as soon as nothing else is running.');
-  else lines.push('Next backup: ' + backupDate(view.next) + '.');
+  else lines.push('Next backup: ' + backupDate(view.next) + '. CAD Lifeboat must be open then. It opens by itself when you log in.');
   if (view.last) {
     const how = view.last.outcome !== 'running' ? BACKUP_ENDED[view.last.outcome] : onshapeRunning ? 'It is running now.' : 'It did not finish.';
     lines.push('Last backup: ' + backupDate(view.last.at) + '. ' + how);
@@ -36,13 +36,19 @@ function backupText(view) {
 
 function renderBackup() {
   const view = backupView;
-  const on = view?.state === 'on';
-  const damaged = view?.state === 'damaged';
-  const offer = backupOffered && !onshapeRunning && !(on && view.covers_finished);
+  // On the start page, and where the next export begins. Elsewhere it would look like part of that page.
+  const here = !$('home').hidden || (!$('onshape').hidden && !onshapeRunning);
+  const on = view?.state === 'on' && here;
+  const damaged = view?.state === 'damaged' && here;
+  const offer = backupOffered && !onshapeRunning && !(view?.state === 'on' && view.covers_finished);
   $('backup').hidden = !on && !damaged && !offer;
   $('backup-offer').hidden = !offer;
-  $('backup-on-state').hidden = !on;
+  // One question at a time: the offer says what would happen to the backup that is on.
+  $('backup-on-state').hidden = !on || offer;
   $('backup-damaged').hidden = !damaged;
+  const other = offer && view?.state === 'on';
+  $('backup-replaces').hidden = !other;
+  $('backup-replaces').textContent = other ? 'There is one such backup at a time. This one would replace the one into ' + plainFolder(view.output_dir) + '. The files there stay.' : '';
   if (!on) return;
   $('backup-text').textContent = backupText(view);
   $('backup-now').disabled = onshapeRunning;
@@ -92,6 +98,7 @@ $('backup-now').addEventListener('click', async () => {
   if (await backupCommand('backup_now') && $('onshape').hidden) show('onshape');
 });
 
+pageShown = renderBackup;
 // Dates pass and drives come and go while the app is open.
 setInterval(backupRefresh, 30000);
 backupRefresh();

@@ -141,9 +141,12 @@ pub fn more_configurations_text(more: &MoreConfigurations) -> String {
     }
     if more.not_known > 0 {
         text += &match (more.tabs, more.not_known) {
-            (0, 1) => "Whether 1 tab has more configurations than the saved one is not known.".into(),
+            (0, 1) => {
+                "For 1 tab, CAD Lifeboat can’t tell whether it has more configurations than the saved one."
+                    .into()
+            },
             (0, n) => format!(
-                "Whether {}, such as assemblies, have more configurations than the saved one is not known.",
+                "For {}, such as assemblies, CAD Lifeboat can’t tell whether they have more configurations than the saved one.",
                 tabs(n)
             ),
             (_, 1) => " For 1 other tab, this is not known.".into(),
@@ -250,7 +253,7 @@ mod tests {
         };
         assert_eq!(
             more_configurations_text(&unknown),
-            "Whether 3 tabs, such as assemblies, have more configurations than the saved one is not known."
+            "For 3 tabs, such as assemblies, CAD Lifeboat can’t tell whether they have more configurations than the saved one."
         );
     }
 }

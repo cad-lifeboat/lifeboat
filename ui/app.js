@@ -61,10 +61,13 @@ const $ = (id) => document.getElementById(id);
 
 let previousScreen = 'fusion';
 
+// Set by the scripts loaded after this one.
+let pageShown = () => {};
 function show(id) {
   if (id !== 'fusion') fusionViewClose();
   for (const s of document.querySelectorAll('.screen')) s.hidden = s.id !== id;
   layoutPage();
+  pageShown();
   window.scrollTo(0, 0);
   // Back on Home, focus returns to the button that opened the screen; a new screen starts at its heading.
   if (id === 'home') $('go-' + previousScreen).focus();
@@ -454,7 +457,7 @@ $('f-copy-diagnostics').addEventListener('click', async () => {
 const fusionGuidance = {
   disk_full: ['The export stopped because the disk is full.', 'Free space on the output disk, then export again.'],
   failing: ['The export stopped after several designs failed in a row.', 'Check that Fusion is online and signed in, then export again.'],
-  output_missing: ['The output folder is no longer there.', 'Choose another folder, or bring this one back (reconnect its drive if it has one), then export again.'],
+  output_missing: ['The output folder is no longer there.', 'Choose another folder, or bring this one back (if it is on another drive, connect the drive), then export again.'],
   output_unwritable: ['Fusion cannot write to the output folder.', 'Choose a writable output folder, then export again.'],
   output_unusable: ['Fusion cannot create or use the output folder.', 'Choose another output folder, then export again.'],
   memory: ['The export stopped because Fusion is using too much memory.', 'Restart Fusion, then export again to carry on.'],
@@ -860,12 +863,12 @@ function showFolder(page) {
   const path = $(page + '-folder').value;
   $(page + '-folder-name').textContent = path ? folderName(path) : 'No folder chosen yet';
   $(page + '-folder-full').textContent = path;
-  $(page + '-into').textContent = path ? 'Saves into ' + folderName(path) : '';
+  $(page + '-into').textContent = path ? 'Saves into your folder “' + folderName(path) + '”' : '';
   $(page + '-into').title = path;
 }
 const updateFolderText = () => showFolder('o');
 
-// Errors about the folder also stand at "Save into", beside the button that chooses another one.
+// Errors about the folder stand at "Save into", beside the button that chooses another one.
 const aboutFolder = text => /choose another folder|the folder does not answer/i.test(text);
 function folderMessage(page, text) {
   const shown = aboutFolder(text);
@@ -873,6 +876,8 @@ function folderMessage(page, text) {
   $(page + '-folder-message').hidden = !shown;
   return shown;
 }
+// What stands at Start then, where the click was. A folder just chosen needs no second message.
+const besideStart = (text, started) => !aboutFolder(text) ? text : started ? 'The export did not start. See “Save into” below.' : '';
 
 // Why nothing can be saved into this folder, or ''. The start of an export asks again.
 async function saveFolderProblem(folder) {
@@ -893,15 +898,16 @@ async function chooseFolder() {
   const problem = await saveFolderProblem(folder);
   if ($('o-folder').value !== folder) return;
   // A refused folder stays on the page, because the message is about it, and is not remembered.
-  if (problem) startMessage(problem);
+  if (problem) startMessage(problem, false);
   else try { localStorage.setItem(FOLDER_KEY, folder); } catch (_) {}
   foldersChosen = false;
   await showFolders();
 }
 $('o-choose').addEventListener('click', chooseFolder);
 
-function startMessage(text) {
-  message($('o-message'), text, !!text);
+function startMessage(text, started = true) {
+  const note = besideStart(text, started);
+  message($('o-message'), note, !!note);
   return folderMessage('o', text);
 }
 
@@ -1108,7 +1114,7 @@ function notSavedText(counts) {
 
 // Tabs with nothing in them are not failures, and no file is missing for them.
 function emptyText(n) {
-  return n ? n + ' empty tab' + (n === 1 ? '' : 's') + ', nothing to save' : '';
+  return n ? n + (n === 1 ? ' tab is' : ' tabs are') + ' empty in Onshape, so there is nothing to save from ' + (n === 1 ? 'it' : 'them') : '';
 }
 
 function sameShapeText(n) {
@@ -1121,9 +1127,10 @@ function linkedText(linked) {
   if (!designs) return '';
   const start = designs + (designs === 1 ? ' design uses' : ' designs use') + ' parts from ';
   const missing = documents === 1 ? '1 document that isn’t in this backup' : documents + ' documents that aren’t in this backup';
-  if (!older) return start + missing;
-  if (!documents) return start + older + (older === 1 ? ' document' : ' documents') + ' that this backup has only in part or at another revision';
-  return start + missing + ', and from ' + older + ' that it has only in part or at another revision';
+  const names = '. The overview names ' + (documents + older === 1 ? 'it' : 'them');
+  if (!older) return start + missing + names;
+  if (!documents) return start + older + (older === 1 ? ' document' : ' documents') + ' that this backup has only in part or at another revision' + names;
+  return start + missing + ', and from ' + older + ' that it has only in part or at another revision' + names;
 }
 
 // The same sentence as on the overview page: `more_configurations_text` in the exporter.
@@ -1140,8 +1147,8 @@ function configurationsText(more) {
     else text += ' than are saved (' + count(in_all) + ' in all, ' + count(saved) + ' saved beside the default one' + each + ').';
     if (not_known) text += not_known === 1 ? ' For 1 other tab, this is not known.' : ' For ' + count(not_known) + ' others, such as assemblies, this is not known.';
   } else if (not_known) {
-    text = not_known === 1 ? 'Whether 1 tab has more configurations than the saved one is not known.'
-      : 'Whether ' + count(not_known) + ' tabs, such as assemblies, have more configurations than the saved one is not known.';
+    text = not_known === 1 ? 'For 1 tab, CAD Lifeboat can’t tell whether it has more configurations than the saved one.'
+      : 'For ' + count(not_known) + ' tabs, such as assemblies, CAD Lifeboat can’t tell whether they have more configurations than the saved one.';
   }
   return text;
 }
